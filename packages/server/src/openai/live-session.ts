@@ -54,6 +54,18 @@ export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
   "error",
 ];
 
+/**
+ * The only commands the browser may send on its data channel: ending the conversation and
+ * muting its own microphone. Everything that steers the model (appends, session updates) stays
+ * on the trusted sideband. Without `session.close` here, the page's End button is silently
+ * rejected and the session only dies when the peer connection drops.
+ */
+export const BROWSER_ALLOWED_CLIENT_EVENTS: readonly string[] = [
+  "session.close",
+  "session.input_audio.mute",
+  "session.input_audio.unmute",
+];
+
 /** Everything needed to open a Live session for one browser peer. */
 export interface CreateLiveSessionOptions {
   readonly apiKey: string;
@@ -96,7 +108,7 @@ export function buildSessionConfig(
     audio: { output: { voice: opts.voice } },
     client: {
       data_channel: {
-        allowed_client_events: [],
+        allowed_client_events: [...BROWSER_ALLOWED_CLIENT_EVENTS],
         allowed_server_events: BROWSER_VISIBLE_SERVER_EVENTS.map((type) => ({ type })),
       },
     },

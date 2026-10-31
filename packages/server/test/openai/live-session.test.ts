@@ -344,7 +344,7 @@ describe("buildSessionConfig", () => {
 
   it("restricts the browser data channel to captions and lifecycle events and sends nothing", () => {
     expect(config.client?.data_channel).toEqual({
-      allowed_client_events: [],
+      allowed_client_events: ["session.close", "session.input_audio.mute", "session.input_audio.unmute"],
       allowed_server_events: [
         { type: "session.started" },
         { type: "session.closed" },
