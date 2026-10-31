@@ -1,6 +1,6 @@
 {
   "name": "voice-claude",
-  "description": "Talk to this Claude Code session through a GPT-Live-1 voice agent (/voice).",
   "version": "0.1.0",
+  "description": "Voice front door for this Claude Code session: /voice-claude:voice command, hooks that report progress to the voice bridge, and the voice-etiquette skill.",
   "author": { "name": "Mike North" }
 }

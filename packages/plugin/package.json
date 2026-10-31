@@ -2,10 +2,10 @@
   "name": "@voice-claude/plugin",
   "private": true,
   "version": "0.1.0",
-  "description": "Claude Code plugin: /voice command, hooks, and say/present MCP tools for voice-claude",
+  "description": "Claude Code plugin: /voice command, hooks, and voice-etiquette skill for voice-claude",
   "type": "module",
   "scripts": {
-    "check": "node --check hooks/validate.mjs 2>/dev/null || true",
+    "check": "node scripts/validate.mjs && bash -n scripts/voice-start.sh",
     "test": "echo \"no tests in plugin package\""
   }
 }

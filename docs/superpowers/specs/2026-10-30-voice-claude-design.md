@@ -119,7 +119,7 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
      and `postToSession`. Tracks active delegation id ↔ Claude turn. Maps hook events:
      `PostToolUse` → throttled `thinking.append` ("Claude edited src/foo.ts", ≤1 per ~5 s);
      `Stop` → if no `say` was called this turn, `thinking.append("Claude finished; it did not
-     ask to speak. Offer to summarize if asked.")`; `say` tool → `commentary.append`;
+ask to speak. Offer to summarize if asked.")`; `say` tool → `commentary.append`;
      `PermissionRequest` → `commentary.append("Claude wants to run X — okay?")` and a pending
      decision slot. A user turn that the voice model classifies as a yes/no while a permission
      is pending resolves it (the voice model is instructed to delegate approvals too, with a
@@ -132,7 +132,7 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
      status chips (session name, delegation active, pending permission), mute button.
 2. **`packages/plugin`** — a Claude Code plugin directory (`.claude-plugin/plugin.json`):
    - `commands/voice.md` (`/voice`): starts `voice-claude --socket $CLAUDE_CODE_MESSAGING_SOCKET
-     --token $CLAUDE_CODE_MESSAGING_TOKEN` in the background if not already running for this
+--token $CLAUDE_CODE_MESSAGING_TOKEN` in the background if not already running for this
      session, opens the browser tab, and tells Claude the voice bridge is active.
    - `hooks/hooks.json`: `Stop`, `PostToolUse`, `PermissionRequest`, `Notification` as `http`
      hooks to `http://127.0.0.1:7331/hooks/<event>` with short timeouts and `onFailure` not
@@ -140,7 +140,7 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
      fast and is ignored.
    - `mcp/voice-tools` (stdio MCP server, TypeScript, uses `@modelcontextprotocol/sdk`): tools
      `say(text)` (≤ 2 sentences, spoken via commentary) and `present({title, markdown?,
-     mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is down they
+mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is down they
      return a clear "voice bridge not running" result. **Not a channel**: no `claude/channel`
      capability.
    - `CLAUDE.md` fragment / skill `voice-etiquette`: when a message arrives from the voice bridge

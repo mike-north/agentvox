@@ -1,0 +1,32 @@
+{
+  "description": "Reports Claude Code activity to the local voice-claude bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [{ "type": "http", "url": "http://127.0.0.1:7331/hooks/stop", "timeout": 5 }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          { "type": "http", "url": "http://127.0.0.1:7331/hooks/post-tool-use", "timeout": 5 }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          { "type": "http", "url": "http://127.0.0.1:7331/hooks/permission-request", "timeout": 30 }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [
+          { "type": "http", "url": "http://127.0.0.1:7331/hooks/notification", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,121 @@
+// Validates the plugin's static files: JSON syntax and the structural rules Claude Code relies on.
+// Exits non-zero with a list of problems. Run via `pnpm check` in this package.
+//
+// Schema references:
+//   https://code.claude.com/docs/en/plugins/components  (plugin layout, hooks/hooks.json)
+//   https://code.claude.com/docs/en/hooks               (http hook fields)
+//   https://code.claude.com/docs/en/plugins/create-marketplace (marketplace.json)
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(pluginRoot, "..", "..");
+const problems = [];
+
+function fail(message) {
+  problems.push(message);
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    fail(`${path}: ${err instanceof Error ? err.message : String(err)}`);
+    return undefined;
+  }
+}
+
+function frontmatter(path) {
+  const text = readFileSync(path, "utf8");
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  if (!match) {
+    fail(`${path}: missing YAML frontmatter`);
+    return "";
+  }
+  return match[1];
+}
+
+// --- plugin.json ---------------------------------------------------------------------------
+const manifest = readJson(join(pluginRoot, ".claude-plugin", "plugin.json"));
+const packageJson = readJson(join(pluginRoot, "package.json"));
+if (manifest) {
+  if (typeof manifest.name !== "string" || manifest.name === "")
+    fail("plugin.json: `name` is required");
+  if (packageJson && manifest.version !== packageJson.version) {
+    fail(
+      `plugin.json version (${manifest.version}) must match package.json (${packageJson.version})`,
+    );
+  }
+}
+
+// --- hooks/hooks.json ----------------------------------------------------------------------
+const EXPECTED_HOOKS = {
+  Stop: "/hooks/stop",
+  PostToolUse: "/hooks/post-tool-use",
+  PermissionRequest: "/hooks/permission-request",
+  Notification: "/hooks/notification",
+};
+const hooksFile = readJson(join(pluginRoot, "hooks", "hooks.json"));
+if (hooksFile) {
+  const events = hooksFile.hooks ?? {};
+  for (const [event, path] of Object.entries(EXPECTED_HOOKS)) {
+    const groups = events[event];
+    if (!Array.isArray(groups) || groups.length === 0) {
+      fail(`hooks.json: missing ${event} hook`);
+      continue;
+    }
+    for (const group of groups) {
+      for (const hook of group.hooks ?? []) {
+        if (hook.type !== "http") fail(`hooks.json: ${event} hook must have type "http"`);
+        if (hook.url !== `http://127.0.0.1:7331${path}`)
+          fail(`hooks.json: ${event} url must be http://127.0.0.1:7331${path}`);
+        if (!Number.isInteger(hook.timeout) || hook.timeout <= 0)
+          fail(`hooks.json: ${event} needs a positive integer timeout (seconds)`);
+        if (hook.onFailure === "block")
+          fail(`hooks.json: ${event} must never block the session when the server is down`);
+        if (event !== "PermissionRequest" && hook.timeout > 5)
+          fail(`hooks.json: ${event} timeout must be 5s or less`);
+      }
+    }
+  }
+  for (const event of Object.keys(events)) {
+    if (!(event in EXPECTED_HOOKS)) fail(`hooks.json: unexpected hook event ${event}`);
+  }
+}
+
+// --- command and skill ---------------------------------------------------------------------
+const commandPath = join(pluginRoot, "commands", "voice.md");
+if (!/^description:\s*\S/m.test(frontmatter(commandPath)))
+  fail("commands/voice.md: frontmatter needs a description");
+const skillPath = join(pluginRoot, "skills", "voice-etiquette", "SKILL.md");
+const skillMeta = frontmatter(skillPath);
+if (!/^description:\s*\S/m.test(skillMeta)) fail("SKILL.md: frontmatter needs a description");
+if (!/^name:\s*voice-etiquette\s*$/m.test(skillMeta))
+  fail("SKILL.md: frontmatter `name` must be voice-etiquette");
+if (!existsSync(join(pluginRoot, "scripts", "voice-start.sh")))
+  fail("scripts/voice-start.sh is missing (used by /voice)");
+
+// --- repo-level marketplace ----------------------------------------------------------------
+const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
+if (marketplace) {
+  if (marketplace.name !== "voice-claude-local")
+    fail("marketplace.json: name must be voice-claude-local");
+  if (typeof marketplace.owner?.name !== "string") fail("marketplace.json: owner.name is required");
+  const entry = (marketplace.plugins ?? []).find((p) => p.name === manifest?.name);
+  if (!entry) {
+    fail(`marketplace.json: no plugin entry named ${manifest?.name}`);
+  } else {
+    if (!String(entry.source).startsWith("./"))
+      fail("marketplace.json: relative source must start with ./");
+    if (!existsSync(join(repoRoot, String(entry.source), ".claude-plugin", "plugin.json"))) {
+      fail(`marketplace.json: source ${entry.source} does not contain .claude-plugin/plugin.json`);
+    }
+  }
+}
+
+if (problems.length > 0) {
+  console.error(problems.map((p) => `- ${p}`).join("\n"));
+  process.exit(1);
+}
+console.log("plugin files are valid");

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Starts the voice-claude bridge for the current Claude Code session (or re-binds a running one
+# to it) and opens the companion page. Run from the Bash tool of the session to be voiced:
+# Claude Code exports CLAUDE_CODE_MESSAGING_SOCKET / _TOKEN / CLAUDE_CODE_SESSION_ID there.
+#
+# Server binary resolution: $VOICE_CLAUDE_BIN, then `voice-claude` on PATH, then the sibling
+# server package's build output (works when the plugin is loaded straight from this repo).
+set -euo pipefail
+
+PORT="${VOICE_CLAUDE_PORT:-7331}"
+BASE="http://127.0.0.1:${PORT}"
+LOG_DIR="${HOME}/.voice-claude"
+LOG_FILE="${LOG_DIR}/server.log"
+
+SOCKET="${CLAUDE_CODE_MESSAGING_SOCKET:-}"
+TOKEN="${CLAUDE_CODE_MESSAGING_TOKEN:-}"
+SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+CWD="${PWD}"
+
+if [ -z "${SOCKET}" ]; then
+  echo "voice-claude: CLAUDE_CODE_MESSAGING_SOCKET is not set, so this session cannot receive spoken requests (needs Claude Code 2.1.224+ with messaging enabled)." >&2
+  exit 1
+fi
+
+healthy() {
+  curl -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
+}
+
+# JSON for POST /api/bind; empty values become null on the server.
+bind_body() {
+  S="${SOCKET}" T="${TOKEN}" I="${SESSION_ID}" C="${CWD}" node -e \
+    'console.log(JSON.stringify({ socketPath: process.env.S, token: process.env.T, sessionId: process.env.I, cwd: process.env.C }))'
+}
+
+resolve_server_command() {
+  if [ -n "${VOICE_CLAUDE_BIN:-}" ]; then
+    SERVER_CMD=("${VOICE_CLAUDE_BIN}")
+  elif command -v voice-claude >/dev/null 2>&1; then
+    SERVER_CMD=(voice-claude)
+  elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/../server/dist/cli.js" ]; then
+    SERVER_CMD=(node "${CLAUDE_PLUGIN_ROOT}/../server/dist/cli.js")
+  else
+    echo "voice-claude: cannot find the server. Build it (pnpm build), then put \`voice-claude\` on PATH or set VOICE_CLAUDE_BIN." >&2
+    exit 1
+  fi
+}
+
+if healthy; then
+  curl -fsS --max-time 5 -X POST -H 'content-type: application/json' --data "$(bind_body)" \
+    "${BASE}/api/bind" >/dev/null || {
+    echo "voice-claude: the running server refused to bind to this session." >&2
+    exit 1
+  }
+  echo "voice-claude: re-bound the running server to this session."
+else
+  resolve_server_command
+  mkdir -p "${LOG_DIR}"
+  ARGS=(--port "${PORT}" --no-open --socket "${SOCKET}" --cwd "${CWD}")
+  [ -n "${TOKEN}" ] && ARGS+=(--token "${TOKEN}")
+  [ -n "${SESSION_ID}" ] && ARGS+=(--session-id "${SESSION_ID}")
+  nohup "${SERVER_CMD[@]}" "${ARGS[@]}" >>"${LOG_FILE}" 2>&1 &
+  disown || true
+
+  for _ in $(seq 1 50); do
+    healthy && break
+    sleep 0.3
+  done
+  if ! healthy; then
+    echo "voice-claude: the server did not become healthy; last log lines:" >&2
+    tail -n 20 "${LOG_FILE}" >&2 || true
+    exit 1
+  fi
+  echo "voice-claude: server started (log: ${LOG_FILE})."
+fi
+
+if command -v open >/dev/null 2>&1; then
+  open "${BASE}"
+elif command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "${BASE}" >/dev/null 2>&1 || true
+fi
+echo "voice-claude: companion page at ${BASE}"
