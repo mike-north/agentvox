@@ -53,7 +53,14 @@ export interface ApiDeps {
   readonly now?: () => Date;
 }
 
-const sessionRequestSchema = z.object({ sdp: z.string().trim().min(1) });
+/**
+ * The SDP offer is forwarded byte-for-byte: SDP lines end in CRLF and the final line's CRLF is
+ * significant, so the value must never be trimmed (OpenAI answers "failed to unmarshal SDP: EOF"
+ * when it is).
+ */
+const sessionRequestSchema = z.object({
+  sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be empty"),
+});
 
 /** Empty strings from shell scripts (unset env vars) are treated as "not provided". */
 const optionalString = z

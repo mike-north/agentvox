@@ -86,6 +86,14 @@ describe("POST /api/session", () => {
     expect(h.offers).toEqual(["offer-sdp"]);
   });
 
+  it("forwards the offer byte-for-byte, keeping the trailing CRLF (regression: trimmed SDP made OpenAI fail with 'unmarshal SDP: EOF')", async () => {
+    const offer = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
+    const res = await postJson(url("/api/session"), { sdp: offer });
+
+    expect(res.status).toBe(200);
+    expect(h.offers).toEqual([offer]);
+  });
+
   it.each([{}, { sdp: "" }, { sdp: "   " }, { sdp: 5 }])("rejects a missing or invalid sdp: %j", async (body) => {
     const res = await postJson(url("/api/session"), body);
 
