@@ -19,7 +19,7 @@ import type { ClaudeEvent, PermissionDecision } from "../core/contracts.js";
 import { sendJson, type Handler, type Router } from "../http/router.js";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
-export const DEFAULT_PERMISSION_HOLD_MS = 20_000;
+export const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 
 /** Max characters of a command/pattern/query included in a one-line summary. */
 const SUMMARY_MAX_CHARS = 60;

@@ -79,7 +79,7 @@ interface PendingPermission {
 
 const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
-const DEFAULT_PERMISSION_HOLD_MS = 20_000;
+const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
 
 function defaultSetTimer(fn: () => void, ms: number): () => void {

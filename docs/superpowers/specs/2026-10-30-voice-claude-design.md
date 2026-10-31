@@ -175,12 +175,16 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
 
 ### Permissions: hook hold-open vs. terminal prompt (my call, verified by Spike 3)
 
-The `PermissionRequest` http hook holds the response open for up to 20 s waiting on a voice
-verdict, then returns no decision so the normal terminal dialog appears. Spike 3 checks whether
-Claude Code shows the terminal dialog while the hook is pending; if it does, the hold becomes
-60 s and both stay live. If it does not, we keep 20 s so typing in the terminal is never blocked
-for long. Meanwhile the `Notification(permission_prompt)` hook (non-blocking) is what triggers
-the spoken "Claude wants to run X, okay?" so the announcement never depends on the hold.
+The `PermissionRequest` http hook holds the response open for up to 60 s waiting on a voice
+verdict, then returns no decision so Claude Code falls through to its normal terminal dialog.
+Spike 3 (2026-10-30, Claude Code 2.1.314) established that the terminal dialog is shown
+concurrently while the hook is pending, that whichever answer arrives first wins, that a hook
+timeout or an empty `{}` response falls through to the prompt rather than denying, and that an
+allow returned by the hook runs the tool with no human input. The hook's `timeout` in the
+plugin is 70 s so the server's own 60 s hold always answers first; `onFailure` must stay at its
+default because `block` would turn a timeout into a deny. The `Notification(permission_prompt)`
+event fires about 6 s after the prompt opens and only if the hook has not already answered;
+the router uses it as a fallback announcement, not the primary one.
 
 ### Whiteboard and the voice model
 
@@ -265,7 +269,7 @@ details.
 - `present` carries a required spoken-size summary so the voice model can discuss the board.
 - Plugin installed user-wide from a local marketplace; one bound session at a time, `/voice`
   re-binds.
-- Permission hook holds ≤ 20 s then falls through to the terminal dialog (Spike 3 may raise it).
+- Permission hook holds ≤ 60 s then falls through to the terminal dialog (set after Spike 3).
 - Language/toolchain: TypeScript strict, Node 24, pnpm workspaces, vitest, vanilla TS web page.
 
 ## Sources

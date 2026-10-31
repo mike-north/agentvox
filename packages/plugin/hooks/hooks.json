@@ -16,7 +16,7 @@
     "PermissionRequest": [
       {
         "hooks": [
-          { "type": "http", "url": "http://127.0.0.1:7331/hooks/permission-request", "timeout": 30 }
+          { "type": "http", "url": "http://127.0.0.1:7331/hooks/permission-request", "timeout": 70 }
         ]
       }
     ],
