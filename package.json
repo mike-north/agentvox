@@ -16,7 +16,7 @@
     "fix": "pnpm -r fix && pnpm fix:workspace",
     "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\"",
     "test": "pnpm -r --parallel --aggregate-output test",
-    "clean": "pnpm -r clean && rm -rf node_modules"
+    "clean": "pnpm -r --if-present run clean && rm -rf node_modules"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
