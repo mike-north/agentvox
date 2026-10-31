@@ -13,6 +13,11 @@ export interface ServerConfig {
   readonly port: number;
   /** OpenAI API key; required to start a voice session, not to run hooks or the web page. */
   readonly openaiApiKey: string | null;
+  /**
+   * OpenAI project id sent as the `OpenAI-Project` header. GPT-Live session creation answers
+   * `403 Voice session access denied` without it, even for a project-scoped key.
+   */
+  readonly openaiProjectId: string | null;
   /** GPT-Live model id. */
   readonly liveModel: string;
   /** Built-in voice name. */
@@ -21,7 +26,7 @@ export interface ServerConfig {
   readonly openBrowser: boolean;
 }
 
-export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey"> = {
+export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
   port: DEFAULT_PORT,
   liveModel: "gpt-live-1",
   voice: "marin",

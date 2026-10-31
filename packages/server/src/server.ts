@@ -150,6 +150,7 @@ export class VoiceClaudeServer {
     const bound = this.#bound;
     const live = await LiveVoiceSession.create({
       apiKey,
+      projectId: this.#opts.config.openaiProjectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions: buildInstructions({

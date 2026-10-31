@@ -57,6 +57,12 @@ export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
 /** Everything needed to open a Live session for one browser peer. */
 export interface CreateLiveSessionOptions {
   readonly apiKey: string;
+  /**
+   * OpenAI project id, sent as `OpenAI-Project`. Required in practice: without it the Live
+   * endpoint refuses session creation with `403 Voice session access denied` even when the
+   * key itself is scoped to the project.
+   */
+  readonly projectId?: string | null;
   /** Live model id, e.g. `gpt-live-1`. */
   readonly model: string;
   /** Built-in voice name; fixed for the life of the session. */
@@ -231,7 +237,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
   ): Promise<LiveVoiceSession> {
-    const resolved = deps ?? openAiDeps(opts.apiKey);
+    const resolved = deps ?? openAiDeps(opts.apiKey, opts.projectId ?? null);
     const created = await resolved.createSession({
       session: buildSessionConfig(opts),
       transport: { type: "webrtc", sdp: opts.sdpOffer },
@@ -339,9 +345,14 @@ const APPEND_EVENT_TYPE = {
   instructions: "session.instructions.append",
 } as const satisfies Record<VoiceCommand["kind"], string>;
 
+/** Builds the OpenAI client; `project` makes the SDK send the `OpenAI-Project` header. */
+export function createOpenAiClient(apiKey: string, projectId: string | null): OpenAI {
+  return new OpenAI({ apiKey, ...(projectId !== null ? { project: projectId } : {}) });
+}
+
 /** Production network seams backed by the OpenAI SDK. */
-function openAiDeps(apiKey: string): LiveSessionDeps {
-  const client = new OpenAI({ apiKey });
+function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
+  const client = createOpenAiClient(apiKey, projectId);
   return {
     createSession: (params) => client.live.create(params),
     connect: (sessionId) => connectSideband(client, sessionId),

@@ -43,8 +43,13 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 5. Put your OpenAI API key in a `.env` file in the repository root:
 
    ```bash
-   OPENAI_API_KEY=sk-...
+   OPENAI_API_KEY=sk-proj-...
+   OPENAI_PROJECT_ID=proj_...
    ```
+
+   Both are required. GPT-Live session creation returns `403 Voice session access denied`
+   unless the request carries an explicit `OpenAI-Project` header, even when the key is already
+   scoped to that project. The key must also allow `Live (/v1/live)` if it is a restricted key.
 
 6. In the Claude Code session you want to talk to, run `/voice-claude:voice`. Claude Code already
    has a built-in `/voice` (dictation), which takes the bare name, so the plugin command is

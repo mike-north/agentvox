@@ -42,7 +42,7 @@ function readVersion(): string {
 
 /** Loads the first `.env` found walking up from `cwd`, then the package root; never throws. */
 function loadDotEnv(cwd: string): void {
-  if (process.env.OPENAI_API_KEY) return;
+  if (process.env.OPENAI_API_KEY && process.env.OPENAI_PROJECT_ID) return;
   const candidates: string[] = [];
   let dir = cwd;
   for (let depth = 0; depth < 6; depth += 1) {
@@ -192,6 +192,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       voice: cli.voice,
       openBrowser: cli.open,
       openaiApiKey: process.env.OPENAI_API_KEY ?? null,
+      openaiProjectId: process.env.OPENAI_PROJECT_ID ?? null,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     userName: cli.user,
@@ -204,6 +205,11 @@ async function runServer(cli: ParsedCli): Promise<void> {
   log("info", `voice-claude ${readVersion()} listening at ${url}`);
   if (process.env.OPENAI_API_KEY === undefined || process.env.OPENAI_API_KEY === "") {
     log("warn", "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start");
+  } else if (process.env.OPENAI_PROJECT_ID === undefined || process.env.OPENAI_PROJECT_ID === "") {
+    log(
+      "warn",
+      "OPENAI_PROJECT_ID is not set: GPT-Live refuses sessions without an explicit project header",
+    );
   }
   if (cli.open) openBrowser(url);
   const shutdown = () => {
