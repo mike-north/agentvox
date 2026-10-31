@@ -1,0 +1,42 @@
+{
+  "name": "voice-claude",
+  "version": "0.1.0",
+  "description": "Voice front door for a running Claude Code session, powered by OpenAI GPT-Live-1",
+  "type": "module",
+  "bin": {
+    "voice-claude": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "public"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm build:server && pnpm build:web",
+    "build:server": "tsc -p tsconfig.build.json",
+    "build:web": "esbuild src/web/main.ts --bundle --format=esm --outfile=public/main.js --sourcemap --log-level=warning",
+    "dev": "tsx watch src/cli.ts",
+    "check": "concurrently --success all --names types,lint --prefix \"[{name}]\" \"pnpm check:typecheck\" \"pnpm check:lint-ts\"",
+    "check:typecheck": "tsc -p tsconfig.json --noEmit",
+    "check:lint-ts": "eslint .",
+    "fix": "eslint . --fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "clean": "rm -rf dist public/main.js public/main.js.map node_modules"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "openai": "^7.45.1",
+    "ws": "^8.19.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.27.2",
+    "marked": "^17.0.0",
+    "mermaid": "^11.12.0",
+    "tsx": "^4.21.0"
+  }
+}

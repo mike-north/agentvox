@@ -1,0 +1,283 @@
+# voice-claude: GPT-Live-1 voice front door for a running Claude Code session
+
+## Context
+
+Mike wants to talk to Claude Code the way the Codex desktop voice session works: a full-duplex,
+interruptible voice agent (OpenAI `gpt-live-1`) carries the conversation, and hands real work to
+Claude Code (Fable 5.1) running in a session Mike can also see and type into as a normal Claude Code
+session. Two user stories drove the design:
+
+1. **Delegated work.** "Refactor this module" is spoken; the voice agent hands it to Claude; Claude
+   works in the visible terminal session; the voice agent keeps the conversation alive and reports
+   back in speech when there is something worth saying.
+2. **Shared whiteboard.** Discussing an architecture by voice while Claude presents a Mermaid
+   diagram both parties can look at and talk about.
+
+Decisions Mike made in the brainstorm:
+
+- Voice model: OpenAI GPT-Live-1 (full duplex, interruption, interjection). Covered by his
+  ChatGPT Pro API credit (~$0.05/min).
+- The target is a **real, visible Claude Code session** that he activates the voice from (a
+  `/voice` command in the session) or points the voice at (`--session <name|id>`), not an
+  SDK-owned headless session rendered by us.
+- **No dependency on Claude Code channels** (research preview). Channels may be an optional
+  later transport, never a requirement.
+- **Claude's final answers are not always spoken.** Claude decides what is worth saying aloud;
+  verbose output (JSON, diffs, lists) stays in the terminal or on the whiteboard.
+
+Key facts established during research (links at bottom):
+
+- GPT-Live-1 is only on `wss://api.openai.com/v1/live/sessions` (not `/v1/realtime`). It has a
+  built-in **client delegation** mode: the model emits `session.delegation.created` when it decides
+  a request needs backend work; the app runs any agent it likes and feeds results back with
+  `session.thinking.append` (quiet context) and `session.commentary.append` (spoken, paraphrased).
+  Each append ≤ 500 tokens. Interrupting speech never cancels backend work; the app owns cancel.
+  Delegation is requested in the prompt via the `<|SpawnThinking|>` token convention.
+- Recommended transport: browser **WebRTC** for audio (echo cancellation for free), app server
+  does the SDP exchange via `POST /v1/live/sessions`, then attaches a **sideband WebSocket**
+  (`/v1/live/sessions/{id}/attach`) for control events, transcripts, and appends.
+- **Injecting into a live interactive Claude Code session without channels:** every interactive
+  session binds an inbox Unix socket at `/tmp/cc-socks/<pid>.sock` (exported to hooks/Bash as
+  `CLAUDE_CODE_MESSAGING_SOCKET`). `claude agents --json` lists interactive sessions with `pid`,
+  `cwd`, `name`, `sessionId`, so `--session <name>` resolves to a socket. Messages arrive between
+  tool calls mid-turn or start a new turn when idle, and render as a dim "Message from …" line.
+  The line format after the optional auth line is **undocumented**; GitHub issues #103048 /
+  #103123 report `{"type":"user","message":{"role":"user","content":"…"}}` works today. This is the
+  single biggest feasibility risk and is spiked first. Fallback: keystroke injection via
+  `tmux send-keys` / `agtermctl session type` (both installed).
+- **Getting output back without channels:** hooks. `Stop` carries `last_assistant_message`;
+  `PostToolUse` gives progress; `PermissionRequest` can allow/deny on the user's behalf (and can
+  wait on an external decision); `Notification` observes `permission_prompt` / `idle_prompt`.
+  Hooks can be `command` or `http`. Hooks receive `CLAUDE_CODE_MESSAGING_SOCKET`, which identifies
+  the session they fire from.
+- The Agent SDK cannot attach to a running interactive session (one process per transcript), so it
+  is not used.
+
+## Non-goals / anti-goals
+
+- Not a general voice framework; one user, one laptop, localhost only.
+- Never read long output aloud. Never auto-approve permissions without a spoken yes.
+- Do not require channels, Bun, or a published plugin marketplace.
+- No cloud/remote sessions in v1.
+
+## Architecture
+
+```
+ ┌──────────────── browser tab (companion) ─────────────────┐
+ │  mic/speaker ⇄ WebRTC ⇄ OpenAI GPT-Live-1                │
+ │  captions (data channel)  │  whiteboard: markdown+mermaid │
+ └───────────────┬───────────┴───────────────▲───────────────┘
+                 │ SDP offer/answer, SSE/WS UI events        │
+ ┌───────────────▼───────────────────────────┴───────────────┐
+ │ voice-claude server (Node 24, TypeScript, one process)    │
+ │  • POST /api/session  → OpenAI POST /v1/live/sessions     │
+ │  • sideband WS attach → delegation + transcripts + appends │
+ │  • Delegation router → Claude inbox socket (inject prompt)│
+ │  • POST /hooks/*  ← Claude Code hooks (Stop, PostToolUse, │
+ │                     PermissionRequest, Notification)      │
+ │  • POST /present, /say ← MCP tool proxy                   │
+ │  • /api/health, /api/state                                │
+ └──────▲──────────────────────────────▲─────────────────────┘
+        │ hooks (http) + MCP tools      │ inbox socket write
+ ┌──────┴──────────────────────────────┴─────────────────────┐
+ │ Claude Code interactive session (terminal, Fable 5.1)     │
+ │  plugin "voice-claude": /voice command, hooks, MCP server │
+ └───────────────────────────────────────────────────────────┘
+```
+
+### Components (all in this repo, `/Users/mnorth/Development/voice-claude`)
+
+Language: **TypeScript**, strict (per `typescript-compiler-configuration` skill). Runtime Node 24,
+pnpm, vitest. Monorepo-lite with pnpm workspaces:
+
+1. **`packages/server`** — the single long-running process (`voice-claude` CLI).
+   - `cli.ts`: `voice-claude [--session <name|id|pid>] [--port 7331] [--no-open]`. Version from
+     package.json (no hardcoded version). Resolves target session via `claude agents --json`
+     (interactive entries, match name/sessionId/pid; if exactly one session in `$PWD`, pick it) →
+     socket `/tmp/cc-socks/<pid>.sock`. When launched from inside a session by `/voice`, the
+     command passes `--socket $CLAUDE_CODE_MESSAGING_SOCKET` directly.
+   - `claude/inbox.ts`: `postToSession(socketPath, text, {token?})` — connects, optional auth
+     line, one newline-terminated JSON user message, closes. Wire format isolated in one constant
+     with a comment pointing at the GitHub issues, and a `--probe` mode (see Spike 1).
+   - `claude/sessions.ts`: wrapper over `claude agents --json`.
+   - `claude/hooks-receiver.ts`: HTTP endpoints for the four hooks; verifies the hook's
+     `session_id` matches the bound session; converts to internal events.
+   - `openai/live-session.ts`: creates the Live session (SDP exchange), opens sideband WS, typed
+     event parsing for `session.started`, `session.delegation.created`,
+     `session.input_transcript.delta`, `session.output_transcript.delta`, `error`,
+     `session.closed`; send helpers for `thinking.append`, `commentary.append`,
+     `instructions.append`, `session.close`.
+   - `openai/prompt.ts`: the GPT-Live instructions (Backchannel / Interruption / Delegation
+     policy template from OpenAI's prompting guide), listing Claude's capabilities and the
+     `<|SpawnThinking|>` rules: delegate anything needing code, files, tools or facts about the
+     project; never guess results; brief acknowledgment then quiet; stop on interruption.
+   - `core/turns.ts`: groups `input_transcript.delta` fragments into user turns using
+     `start_ms/end_ms` gaps (no turn-complete event exists); on `session.delegation.created`,
+     the request text = user turn(s) since the last delegation, with a short tail of assistant
+     transcript for context.
+   - `core/delegation-router.ts`: the brain. On delegation: build the prompt envelope (below)
+     and `postToSession`. Tracks active delegation id ↔ Claude turn. Maps hook events:
+     `PostToolUse` → throttled `thinking.append` ("Claude edited src/foo.ts", ≤1 per ~5 s);
+     `Stop` → if no `say` was called this turn, `thinking.append("Claude finished; it did not
+     ask to speak. Offer to summarize if asked.")`; `say` tool → `commentary.append`;
+     `PermissionRequest` → `commentary.append("Claude wants to run X — okay?")` and a pending
+     decision slot. A user turn that the voice model classifies as a yes/no while a permission
+     is pending resolves it (the voice model is instructed to delegate approvals too, with a
+     structured `[approve:<id>]`/`[deny:<id>]` phrase we parse). Interruption handling: a new
+     delegation while one is active posts a follow-up message to the same session (Claude Code
+     queues it mid-turn), never silently drops.
+   - `core/whiteboard.ts`: current board state (markdown + mermaid); broadcast to the browser.
+   - `web/` static companion page (vanilla TS, no framework): mic permission, WebRTC setup
+     (`oai-events` data channel), captions, whiteboard rendering with `mermaid` + `marked`,
+     status chips (session name, delegation active, pending permission), mute button.
+2. **`packages/plugin`** — a Claude Code plugin directory (`.claude-plugin/plugin.json`):
+   - `commands/voice.md` (`/voice`): starts `voice-claude --socket $CLAUDE_CODE_MESSAGING_SOCKET
+     --token $CLAUDE_CODE_MESSAGING_TOKEN` in the background if not already running for this
+     session, opens the browser tab, and tells Claude the voice bridge is active.
+   - `hooks/hooks.json`: `Stop`, `PostToolUse`, `PermissionRequest`, `Notification` as `http`
+     hooks to `http://127.0.0.1:7331/hooks/<event>` with short timeouts and `onFailure` not
+     blocking; a tiny `command` fallback is not needed because an unreachable server just fails
+     fast and is ignored.
+   - `mcp/voice-tools` (stdio MCP server, TypeScript, uses `@modelcontextprotocol/sdk`): tools
+     `say(text)` (≤ 2 sentences, spoken via commentary) and `present({title, markdown?,
+     mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is down they
+     return a clear "voice bridge not running" result. **Not a channel**: no `claude/channel`
+     capability.
+   - `CLAUDE.md` fragment / skill `voice-etiquette`: when a message arrives from the voice bridge
+     (identifiable by its envelope), finish with `say(...)` summarizing in ≤ 2 sentences; put
+     JSON, diffs, code, and lists in the terminal or `present(...)`; use `present` for diagrams
+     when discussing structure.
+3. Prompt envelope posted to Claude (plain text, user role):
+   ```
+   [voice-claude · delegation d_123] Spoken request from Mike:
+   "<transcript>"
+   Reply for voice with the `say` tool (≤2 sentences); use `present` for anything visual.
+   ```
+
+### Voice-agent intents (approve / deny / stop)
+
+In client delegation mode the only model-authored signal our app receives is the assistant's own
+speech (`session.output_transcript.delta`) plus `session.delegation.created`. We never parse
+Mike's raw speech for consent or cancellation; we let the voice model interpret him and then
+emit a **structured spoken trigger phrase** that we parse from the output transcript:
+
+- While a permission is pending we `instructions.append` (scoped to that delegation): "Ask Mike.
+  If he clearly consents say exactly 'Approving <word>'; if he declines say exactly 'Denying
+  <word>'; otherwise keep asking." `<word>` is a fresh short codeword per request.
+- Session-wide: "If Mike wants Claude to stop and you decide to stop it, say exactly 'Stopping
+  Claude now'." On that phrase the router cancels: if the bound session runs under tmux or
+  agterm (detected via `TMUX` / `AGTERM_*` env captured by the `/voice` command, or by matching
+  the session pid to a tmux pane / agterm session), send Escape to that pane; otherwise post a
+  "stop what you're doing and wait" message to the inbox and tell the voice model it was queued,
+  not forced. `Spike 1` also verifies the Escape path.
+- Phrase matching is exact-ish (case/punctuation-insensitive) on completed sentences; anything
+  else is ignored and the terminal prompt remains the source of truth.
+
+### Permissions: hook hold-open vs. terminal prompt (my call, verified by Spike 3)
+
+The `PermissionRequest` http hook holds the response open for up to 20 s waiting on a voice
+verdict, then returns no decision so the normal terminal dialog appears. Spike 3 checks whether
+Claude Code shows the terminal dialog while the hook is pending; if it does, the hold becomes
+60 s and both stay live. If it does not, we keep 20 s so typing in the terminal is never blocked
+for long. Meanwhile the `Notification(permission_prompt)` hook (non-blocking) is what triggers
+the spoken "Claude wants to run X, okay?" so the announcement never depends on the hold.
+
+### Whiteboard and the voice model
+
+`present({title, summary, markdown?, mermaid?})` requires a `summary` (≤ 2 sentences). The
+diagram/markdown goes to the browser only; the `title` + `summary` go to the voice model as
+`thinking.append` so it can discuss what is on screen. Claude is told to call `say` separately
+if it wants the board introduced aloud.
+
+### Plugin installation and `--session` mode
+
+The plugin ships as a local marketplace in this repo (`.claude-plugin/marketplace.json`), added
+once with `/plugin marketplace add <repo path>` and installed at user scope, so every session has
+the hooks, `say`/`present` tools and the etiquette skill. `--session <name>` therefore works
+fully. If a target session lacks the plugin (hooks never arrive), the server logs a warning and
+runs inject-only.
+
+### One bound session at a time
+
+The server binds one Claude session. Running `/voice` in a second session while the server is up
+re-binds the server to that session (POST `/api/bind`) rather than starting a second server;
+hook events from any other session are ignored.
+
+### Spikes (throwaway, first)
+
+1. **Inbox socket probe** — `voice-claude probe --socket <path>`: post a harmless message
+   ("voice-claude probe: reply with the word pong") to a scratch `claude` session and watch it
+   render. Confirms the wire format and the inbound-control behaviour (default mode delivers;
+   document setting `crossSessionInbound: "accept"` if held). If it fails, implement the
+   `tmux send-keys` fallback in `claude/inbox.ts` behind the same interface before going on.
+2. **GPT-Live hello** — browser WebRTC + sideband attach, client delegation mode, print
+   `session.delegation.created` and transcripts; confirm `commentary.append` is spoken and that
+   an instructed trigger phrase ("Approving <word>") appears verbatim in the output transcript.
+3. **Permission hook behaviour** — an http `PermissionRequest` hook that sleeps 15 s: observe
+   whether the terminal dialog shows during the hold and what happens on timeout.
+
+### Implementation order
+
+1. Repo scaffold: pnpm workspace, strict tsconfig, vitest, eslint/prettier, `scratch/` ignored,
+   `.gitignore` with `*.local.*`, `.DS_Store`. Design doc committed to
+   `docs/superpowers/specs/2026-10-30-voice-claude-design.md` (this document's content).
+2. Spikes 1–3 (gate: 1 and 2 pass; 3 only sets the hold duration).
+3. `packages/server`: sessions + inbox + hooks receiver + health (unit tests with a fake socket
+   server and recorded hook payloads).
+4. OpenAI live session client + prompt (unit tests against recorded event fixtures; UAT = manual
+   checklist per `manual-test-design`, since it needs a mic and a paid key).
+5. Delegation router + turn grouping (unit tests: transcript fixture → request text; hook
+   sequence → expected appends; permission yes/no parsing).
+6. Companion web page + whiteboard; MCP tools `say`/`present`; plugin command and hooks.
+7. End-to-end manual UAT script: `/voice` in a scratch project → "what files are in this
+   project?" → hear a summary; "draw me the module diagram" → mermaid appears; a permission
+   prompt → spoken approval.
+
+### Verification
+
+- `pnpm build && pnpm lint && pnpm test` green (`/clean_blt`).
+- Spike-1 probe shows the message in the target session and Claude responds.
+- Manual UAT checklist (docs/manual-tests.md): delegation, interruption while Claude works
+  (voice stops, Claude continues, follow-up queued), `say` spoken, `present` rendered, permission
+  approve/deny by voice, server down → tools report clearly, `--session` by name resolves.
+
+### Risks
+
+- Undocumented inbox line format may change → isolated, probed, fallback exists.
+- Hooks fire for all sessions once the plugin is installed; the server ignores events whose
+  `session_id` isn't the bound one, and an unreachable server costs one fast failed HTTP call.
+- Permission approval by voice is a safety surface: only resolve a pending request on an explicit
+  structured verdict; anything ambiguous stays unanswered in the terminal.
+- GPT-Live `acknowledgement_delay_ms` and 500-token appends need tuning; left to the builder.
+
+### Left to the builder
+
+Port choice, exact throttling numbers, voice choice, CSS, mermaid theme, how `--session`
+disambiguates duplicate names (ask the user), codeword generation, tmux/agterm pane detection
+details.
+
+### Calls I made (for Mike to check while reading)
+
+- Approvals, denials and stop are parsed from the voice model's spoken trigger phrases, never
+  from Mike's raw speech.
+- Stop uses Escape via tmux/agterm when available, else a queued message; the voice agent decides
+  when to stop, Mike only tells the voice agent.
+- `present` carries a required spoken-size summary so the voice model can discuss the board.
+- Plugin installed user-wide from a local marketplace; one bound session at a time, `/voice`
+  re-binds.
+- Permission hook holds ≤ 20 s then falls through to the terminal dialog (Spike 3 may raise it).
+- Language/toolchain: TypeScript strict, Node 24, pnpm workspaces, vitest, vanilla TS web page.
+
+## Sources
+
+- https://developers.openai.com/api/docs/models/gpt-live-1
+- https://developers.openai.com/api/docs/guides/live-delegation
+- https://developers.openai.com/api/docs/guides/live-prompting
+- https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
+- https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+- https://developers.openai.com/api/docs/guides/live-conversations
+- https://code.claude.com/docs/en/cross-session-messaging
+- https://github.com/anthropics/claude-code/issues/103048
+- https://code.claude.com/docs/en/hooks
+- https://code.claude.com/docs/en/agent-view
+- https://code.claude.com/docs/en/channels-reference (optional future transport only)

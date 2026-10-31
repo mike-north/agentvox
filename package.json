@@ -1,0 +1,31 @@
+{
+  "name": "voice-claude-workspace",
+  "private": true,
+  "version": "0.0.0",
+  "description": "GPT-Live-1 voice front door for a running Claude Code session",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@11.28.10",
+  "scripts": {
+    "build": "pnpm -r build",
+    "check": "concurrently --success all --names packages,workspace --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:workspace\"",
+    "check:packages": "pnpm -r --parallel --aggregate-output check",
+    "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\"",
+    "fix": "pnpm -r fix && pnpm fix:workspace",
+    "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\"",
+    "test": "pnpm -r --parallel --aggregate-output test",
+    "clean": "pnpm -r clean && rm -rf node_modules"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^24.10.0",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^3.2.4"
+  }
+}

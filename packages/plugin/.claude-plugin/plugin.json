@@ -1,0 +1,6 @@
+{
+  "name": "voice-claude",
+  "description": "Talk to this Claude Code session through a GPT-Live-1 voice agent (/voice).",
+  "version": "0.1.0",
+  "author": { "name": "Mike North" }
+}
