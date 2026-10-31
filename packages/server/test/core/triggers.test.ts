@@ -1,0 +1,140 @@
+/**
+ * Tests for trigger-phrase detection and sentence splitting. Expected phrases come from the
+ * design's "Voice-agent intents" section: "Stopping Claude now", "Approving <codeword>",
+ * "Denying <codeword>".
+ *
+ * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
+ * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
+ */
+import { describe, expect, it } from "vitest";
+import { SentenceSplitter, detectTrigger } from "../../src/core/triggers.js";
+
+const PENDING = { codeword: "walnut" };
+
+describe("detectTrigger: stop", () => {
+  it.each([
+    "Stopping Claude now",
+    "Stopping Claude now.",
+    "stopping claude now!",
+    "  Stopping   Claude, now.  ",
+    "Okay, stopping Claude now.",
+  ])("matches %j", (sentence) => {
+    expect(detectTrigger(sentence, null)).toEqual({ kind: "stop" });
+  });
+
+  it.each([
+    "I'm not stopping Claude now.",
+    "Should I be stopping Claude now?",
+    "Stopping Claude now would lose the refactor.",
+    "I said stopping Claude now.",
+    "Stopping Claude.",
+    "Stopping Claude now, and then restarting it.",
+    "",
+  ])("rejects %j", (sentence) => {
+    expect(detectTrigger(sentence, null)).toBeNull();
+  });
+
+  it("works while a permission is pending", () => {
+    expect(detectTrigger("Stopping Claude now.", PENDING)).toEqual({ kind: "stop" });
+  });
+});
+
+describe("detectTrigger: approve and deny", () => {
+  it("approves with the matching codeword, ignoring case and punctuation", () => {
+    expect(detectTrigger("Approving walnut.", PENDING)).toEqual({ kind: "approve" });
+    expect(detectTrigger("approving WALNUT", PENDING)).toEqual({ kind: "approve" });
+    expect(detectTrigger("Sure, approving walnut!", PENDING)).toEqual({ kind: "approve" });
+  });
+
+  it("denies with the matching codeword", () => {
+    expect(detectTrigger("Denying walnut.", PENDING)).toEqual({ kind: "deny" });
+  });
+
+  it("supports hyphenated codewords", () => {
+    expect(detectTrigger("Approving blue-fox.", { codeword: "blue-fox" })).toEqual({
+      kind: "approve",
+    });
+  });
+
+  it("does not approve or deny with a wrong codeword", () => {
+    expect(detectTrigger("Approving almond.", PENDING)).toBeNull();
+    expect(detectTrigger("Denying almond.", PENDING)).toBeNull();
+  });
+
+  it("never matches approve or deny when nothing is pending", () => {
+    expect(detectTrigger("Approving walnut.", null)).toBeNull();
+    expect(detectTrigger("Denying walnut.", null)).toBeNull();
+  });
+
+  it.each([
+    "I won't be approving walnut.",
+    "Approving walnut would run rm -rf.",
+    "Not approving walnut.",
+    "Approving",
+    "Approving walnut and almond.",
+  ])("rejects %j", (sentence) => {
+    expect(detectTrigger(sentence, PENDING)).toBeNull();
+  });
+});
+
+describe("SentenceSplitter", () => {
+  it("emits complete sentences and holds the unfinished tail", () => {
+    const s = new SentenceSplitter();
+    expect(s.push("Sure thing. I will look")).toEqual(["Sure thing."]);
+    expect(s.push(" at it now! Give me")).toEqual(["I will look at it now!"]);
+    expect(s.flush()).toBe("Give me");
+  });
+
+  it("joins a sentence split across many delta boundaries", () => {
+    const s = new SentenceSplitter();
+    const out = ["Stop", "ping Cl", "aude no", "w", ". ", "Okay"].flatMap((d) => s.push(d));
+    expect(out).toEqual(["Stopping Claude now."]);
+    expect(s.flush()).toBe("Okay");
+  });
+
+  it("holds a terminator at the end of the buffer until more text or flush", () => {
+    const s = new SentenceSplitter();
+    expect(s.push("Approving walnut.")).toEqual([]);
+    expect(s.flush()).toBe("Approving walnut.");
+  });
+
+  it("completes a held terminator when whitespace arrives in the next delta", () => {
+    const s = new SentenceSplitter();
+    expect(s.push("Approving walnut.")).toEqual([]);
+    expect(s.push(" Done")).toEqual(["Approving walnut."]);
+  });
+
+  it("does not split inside decimals or file names", () => {
+    const s = new SentenceSplitter();
+    expect(s.push("It is version 3.5 in foo.ts today. Next")).toEqual([
+      "It is version 3.5 in foo.ts today.",
+    ]);
+  });
+
+  it("handles ?, !, ellipsis and closing quotes", () => {
+    const s = new SentenceSplitter();
+    expect(s.push('Really? Yes! He said "go." Fine… ok')).toEqual([
+      "Really?",
+      "Yes!",
+      'He said "go."',
+      "Fine…",
+    ]);
+  });
+
+  it("returns null from flush when nothing is buffered and resets afterwards", () => {
+    const s = new SentenceSplitter();
+    expect(s.flush()).toBeNull();
+    s.push("Half a");
+    s.flush();
+    expect(s.flush()).toBeNull();
+    expect(s.push("   ")).toEqual([]);
+  });
+
+  it("feeds detectTrigger end to end", () => {
+    const s = new SentenceSplitter();
+    const sentences = ["Got it. ", "Appro", "ving walnut", ". Running it now."].flatMap((d) =>
+      s.push(d),
+    );
+    expect(sentences.map((x) => detectTrigger(x, PENDING))).toEqual([null, { kind: "approve" }]);
+  });
+});

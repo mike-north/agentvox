@@ -1,0 +1,333 @@
+/**
+ * Tests for the Claude Code hook endpoints, driven by real HTTP requests against a real server.
+ * Payload fixtures follow the hook input schemas in the Claude Code docs.
+ *
+ * @see https://code.claude.com/docs/en/hooks
+ */
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  describeToolRequest,
+  generateRequestId,
+  registerHookRoutes,
+  summarizeToolUse,
+} from "../../src/claude/hooks-receiver.js";
+import type { ClaudeEvent } from "../../src/core/contracts.js";
+import { Router } from "../../src/http/router.js";
+
+const BOUND = "sess-bound-1";
+const OTHER = "sess-other-2";
+
+const COMMON = {
+  transcript_path: "/Users/m/.claude/projects/x/t.jsonl",
+  cwd: "/Users/m/proj",
+  permission_mode: "default",
+};
+
+let server: Server;
+let baseUrl: string;
+let events: ClaudeEvent[];
+
+/** Starts a hook server; `throwing` makes the event consumer throw after recording the event. */
+async function start(permissionHoldMs: number, throwing = false): Promise<void> {
+  events = [];
+  const router = new Router();
+  registerHookRoutes(router, {
+    isBoundSession: (id) => id === BOUND,
+    onEvent: (e) => {
+      events.push(e);
+      if (throwing) throw new Error("consumer exploded");
+    },
+    permissionHoldMs,
+  });
+  server = router.createServer();
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  baseUrl = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+}
+
+async function stop(): Promise<void> {
+  server.closeAllConnections();
+  await new Promise<void>((done) => server.close(() => { done(); }));
+}
+
+async function restart(holdMs: number, throwing = false): Promise<void> {
+  await stop();
+  await start(holdMs, throwing);
+}
+
+async function post(path: string, body: unknown): Promise<{ status: number; json: unknown }> {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) };
+}
+
+beforeEach(async () => {
+  await start(50);
+});
+
+afterEach(stop);
+
+function lastPermission(): Extract<ClaudeEvent, { kind: "permission_request" }> {
+  const e = events.at(-1);
+  if (e?.kind !== "permission_request") throw new Error("expected a permission_request event");
+  return e;
+}
+
+const permissionPayload = {
+  ...COMMON,
+  session_id: BOUND,
+  hook_event_name: "PermissionRequest",
+  tool_name: "Bash",
+  tool_input: { command: "rm -rf build", description: "Remove build output" },
+};
+
+const allowBody = { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } };
+
+describe("Stop", () => {
+  it("emits a stop event and acknowledges immediately with {}", async () => {
+    const res = await post("/hooks/stop", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "Stop",
+      stop_hook_active: false,
+      last_assistant_message: "Refactor done; 4 files changed.",
+    });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([
+      { kind: "stop", sessionId: BOUND, lastAssistantMessage: "Refactor done; 4 files changed.", stopHookActive: false },
+    ]);
+  });
+
+  it("defaults missing optional fields instead of dropping the event", async () => {
+    await post("/hooks/stop", { session_id: BOUND, hook_event_name: "Stop", stop_hook_active: true });
+    expect(events).toEqual([{ kind: "stop", sessionId: BOUND, lastAssistantMessage: "", stopHookActive: true }]);
+  });
+});
+
+describe("PostToolUse", () => {
+  it("emits tool_used with a one-line summary", async () => {
+    const res = await post("/hooks/post-tool-use", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "PostToolUse",
+      tool_name: "Edit",
+      tool_input: { file_path: "/Users/m/proj/src/core/turns.ts", old_string: "a", new_string: "b" },
+      tool_response: { success: true },
+      tool_use_id: "toolu_01",
+    });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([
+      { kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited core/turns.ts" },
+    ]);
+  });
+
+  it("ignores a payload without tool_name", async () => {
+    const res = await post("/hooks/post-tool-use", { session_id: BOUND, hook_event_name: "PostToolUse" });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("Notification", () => {
+  it("emits a notification event", async () => {
+    await post("/hooks/notification", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "Notification",
+      message: "Claude needs your permission to use Bash",
+      title: "Permission needed",
+      notification_type: "permission_prompt",
+    });
+    expect(events).toEqual([
+      {
+        kind: "notification",
+        sessionId: BOUND,
+        notificationType: "permission_prompt",
+        message: "Claude needs your permission to use Bash",
+      },
+    ]);
+  });
+
+  it("uses notificationType 'unknown' when the type is absent", async () => {
+    await post("/hooks/notification", { session_id: BOUND, message: "hi" });
+    expect(events[0]).toMatchObject({ kind: "notification", notificationType: "unknown" });
+  });
+
+  it("ignores a payload without a message", async () => {
+    await post("/hooks/notification", { session_id: BOUND, notification_type: "idle_prompt" });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("PermissionRequest", () => {
+  it("holds the response until allowed, then returns the allow decision", async () => {
+    const pending = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    const event = lastPermission();
+    expect(event).toMatchObject({
+      sessionId: BOUND,
+      toolName: "Bash",
+      description: "run `rm -rf build`",
+    });
+    expect(event.requestId).toMatch(/^[a-km-z]{5}$/);
+    event.resolve({ behavior: "allow" });
+    expect(await pending).toEqual({ status: 200, json: allowBody });
+  });
+
+  it("returns the deny decision with its message", async () => {
+    const pending = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    lastPermission().resolve({ behavior: "deny", message: "Mike said no" });
+    expect(await pending).toEqual({
+      status: 200,
+      json: {
+        hookSpecificOutput: {
+          hookEventName: "PermissionRequest",
+          decision: { behavior: "deny", message: "Mike said no" },
+        },
+      },
+    });
+  });
+
+  it("returns {} for an explicit passthrough", async () => {
+    const pending = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    lastPermission().resolve({ behavior: "passthrough" });
+    expect(await pending).toEqual({ status: 200, json: {} });
+  });
+
+  it("falls through with {} when nobody decides within permissionHoldMs", async () => {
+    const started = performance.now();
+    const res = await post("/hooks/permission-request", permissionPayload);
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(40);
+  });
+
+  it("answers exactly once: a late resolve after timeout is ignored", async () => {
+    const res = await post("/hooks/permission-request", permissionPayload);
+    expect(res.json).toEqual({});
+    expect(() => {
+      lastPermission().resolve({ behavior: "allow" });
+    }).not.toThrow();
+  });
+
+  it("treats the first of two resolves as final", async () => {
+    const pending = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    const { resolve } = lastPermission();
+    resolve({ behavior: "allow" });
+    resolve({ behavior: "deny", message: "too late" });
+    expect((await pending).json).toEqual(allowBody);
+  });
+
+  it("does not throw on resolve after the client disconnected", async () => {
+    await restart(5000);
+    const controller = new AbortController();
+    const request = fetch(`${baseUrl}/hooks/permission-request`, {
+      method: "POST",
+      body: JSON.stringify(permissionPayload),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await expect.poll(() => events.length).toBe(1);
+    controller.abort();
+    await request;
+    // Allow the server to observe the closed connection.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(() => {
+      lastPermission().resolve({ behavior: "allow" });
+    }).not.toThrow();
+  });
+
+  it("passes through when the event consumer throws", async () => {
+    await restart(5000, true);
+    const res = await post("/hooks/permission-request", permissionPayload);
+    expect(res).toEqual({ status: 200, json: {} });
+  });
+
+  it("ignores a payload without tool_name", async () => {
+    const res = await post("/hooks/permission-request", { session_id: BOUND });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("unbound and malformed input", () => {
+  const routes = [
+    ["/hooks/stop", { hook_event_name: "Stop", last_assistant_message: "x", stop_hook_active: false }],
+    ["/hooks/post-tool-use", { hook_event_name: "PostToolUse", tool_name: "Read", tool_input: {} }],
+    ["/hooks/notification", { hook_event_name: "Notification", message: "m", notification_type: "idle_prompt" }],
+    ["/hooks/permission-request", { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: {} }],
+  ] as const;
+
+  it.each(routes)("%s from an unbound session is acknowledged and ignored", async (path, payload) => {
+    const res = await post(path, { ...payload, session_id: OTHER });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+
+  it.each(routes)("%s without a session_id is acknowledged and ignored", async (path, payload) => {
+    const res = await post(path, payload);
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+
+  it.each(routes)("%s with a non-object JSON body is acknowledged and ignored", async (path) => {
+    const res = await post(path, "[1,2,3]");
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+
+  it.each(routes)("%s with invalid JSON is rejected with 400", async (path) => {
+    const res = await post(path, "{not json");
+    expect(res.status).toBe(400);
+    expect(events).toEqual([]);
+  });
+});
+
+describe("generateRequestId", () => {
+  it("produces 5 lowercase letters that never include 'l'", () => {
+    for (let i = 0; i < 500; i++) expect(generateRequestId()).toMatch(/^[a-km-z]{5}$/);
+  });
+});
+
+describe("summarizeToolUse", () => {
+  it.each([
+    ["Edit", { file_path: "/Users/m/proj/src/foo.ts" }, "edited src/foo.ts"],
+    ["Write", { file_path: "/a/b/c/new.md" }, "edited c/new.md"],
+    ["MultiEdit", { file_path: "foo.ts" }, "edited foo.ts"],
+    ["Edit", {}, "edited a file"],
+    ["Read", { file_path: "/etc/hosts" }, "read etc/hosts"],
+    ["Bash", { command: "pnpm test" }, "ran `pnpm test`"],
+    ["Bash", { command: `echo ${"x".repeat(100)}` }, `ran \`echo ${"x".repeat(54)}…\``],
+    ["Bash", { command: "line1\n  line2" }, "ran `line1 line2`"],
+    ["Grep", { pattern: "TODO" }, "searched for TODO"],
+    ["Glob", { pattern: "**/*.ts" }, "searched for **/*.ts"],
+    ["WebFetch", { url: "https://code.claude.com/docs/en/hooks" }, "looked up code.claude.com"],
+    ["WebSearch", { query: "node 24 release" }, "looked up node 24 release"],
+    ["Agent", { prompt: "go" }, "delegated to a subagent"],
+    ["Task", {}, "delegated to a subagent"],
+    ["mcp__voice__say", {}, "used voice say"],
+    ["mcp__plugin_x__do__thing", {}, "used plugin_x do__thing"],
+    ["TodoWrite", {}, "used TodoWrite"],
+  ])("%s %j -> %s", (tool, input, expected) => {
+    expect(summarizeToolUse(tool, input)).toBe(expected);
+  });
+
+  it("tolerates a non-object tool_input", () => {
+    expect(summarizeToolUse("Bash", "oops")).toBe("ran a command");
+    expect(summarizeToolUse("Edit", null)).toBe("edited a file");
+  });
+});
+
+describe("describeToolRequest", () => {
+  it("uses the present tense for permission prompts", () => {
+    expect(describeToolRequest("Bash", { command: "pnpm test" })).toBe("run `pnpm test`");
+    expect(describeToolRequest("Edit", { file_path: "/a/src/x.ts" })).toBe("edit src/x.ts");
+    expect(describeToolRequest("WebFetch", { url: "https://example.com/a" })).toBe("look up example.com");
+    expect(describeToolRequest("mcp__srv__tool", {})).toBe("use srv tool");
+  });
+});

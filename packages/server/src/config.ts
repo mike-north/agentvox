@@ -1,0 +1,29 @@
+/**
+ * Runtime configuration for the voice-claude server. Values come from CLI flags and the
+ * environment; this module only defines the shape and defaults so every component agrees.
+ */
+
+/** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
+export const DEFAULT_PORT = 7331;
+
+/** Directory where Claude Code binds per-session inbox sockets on this machine. */
+export const CLAUDE_SOCKET_DIR = "/tmp/cc-socks";
+
+export interface ServerConfig {
+  readonly port: number;
+  /** OpenAI API key; required to start a voice session, not to run hooks or the web page. */
+  readonly openaiApiKey: string | null;
+  /** GPT-Live model id. */
+  readonly liveModel: string;
+  /** Built-in voice name. */
+  readonly voice: string;
+  /** Open the companion page in the default browser on start. */
+  readonly openBrowser: boolean;
+}
+
+export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey"> = {
+  port: DEFAULT_PORT,
+  liveModel: "gpt-live-1",
+  voice: "marin",
+  openBrowser: true,
+};

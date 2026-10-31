@@ -1,0 +1,136 @@
+/**
+ * Tests for posting messages to a session inbox socket, against a fake Unix-socket server.
+ * The message line format is undocumented upstream; these tests pin our chosen serialization.
+ *
+ * @see https://code.claude.com/docs/en/cross-session-messaging
+ * @see https://github.com/anthropics/claude-code/issues/103048
+ * @see https://github.com/anthropics/claude-code/issues/103123
+ */
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { encodeInboxAuth, encodeInboxUserMessage, postToSession } from "../../src/claude/inbox.js";
+
+interface FakeInbox {
+  readonly socketPath: string;
+  /** Resolves with everything the client has written once it sends FIN or `settleMs` passes. */
+  received(): Promise<string>;
+  close(): Promise<void>;
+}
+
+let dir: string;
+const servers: Server[] = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "vc-inbox-"));
+});
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((s) => new Promise<void>((done) => s.close(() => { done(); }))));
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** Starts a fake inbox. `onData` may write a reply and/or close the connection. */
+async function startFakeInbox(onData?: (socket: Socket) => void): Promise<FakeInbox> {
+  const socketPath = join(dir, "4242.sock");
+  let buffer = "";
+  let sockets: Socket[] = [];
+  let notify: (() => void) | undefined;
+  const server = createServer((socket) => {
+    sockets.push(socket);
+    socket.setEncoding("utf8");
+    socket.on("data", (d: string) => {
+      buffer += d;
+      notify?.();
+      onData?.(socket);
+    });
+    socket.on("error", () => undefined);
+  });
+  servers.push(server);
+  await new Promise<void>((ready) => server.listen(socketPath, ready));
+  return {
+    socketPath,
+    received: async () => {
+      if (buffer === "") await new Promise<void>((got) => { notify = got; });
+      return buffer;
+    },
+    close: () => {
+      for (const s of sockets) s.destroy();
+      sockets = [];
+      return Promise.resolve();
+    },
+  };
+}
+
+describe("wire encoding", () => {
+  it("encodes the documented auth line", () => {
+    expect(encodeInboxAuth("abc")).toBe('{"type":"auth","token":"abc"}\n');
+  });
+
+  it("encodes a user message as one JSON line with newlines escaped", () => {
+    const line = encodeInboxUserMessage('say "hi"\nsecond line');
+    expect(line).toBe('{"type":"user","message":{"role":"user","content":"say \\"hi\\"\\nsecond line"}}\n');
+    expect(line.indexOf("\n")).toBe(line.length - 1);
+  });
+});
+
+describe("postToSession", () => {
+  it("writes exactly one message line when there is no token", async () => {
+    const inbox = await startFakeInbox();
+    const result = await postToSession({ socketPath: inbox.socketPath, token: null }, "hello there", {
+      replyWindowMs: 30,
+    });
+    expect(await inbox.received()).toBe(
+      '{"type":"user","message":{"role":"user","content":"hello there"}}\n',
+    );
+    expect(result).toEqual({ reply: "" });
+  });
+
+  it("writes the auth line first when a token is present", async () => {
+    const inbox = await startFakeInbox();
+    await postToSession({ socketPath: inbox.socketPath, token: "secret-token" }, "do the thing", {
+      replyWindowMs: 30,
+    });
+    expect(await inbox.received()).toBe(
+      '{"type":"auth","token":"secret-token"}\n' +
+        '{"type":"user","message":{"role":"user","content":"do the thing"}}\n',
+    );
+  });
+
+  it("captures the response written by the session", async () => {
+    const inbox = await startFakeInbox((socket) => {
+      socket.write('{"type":"ack"}\n');
+    });
+    const result = await postToSession({ socketPath: inbox.socketPath, token: null }, "ping", {
+      replyWindowMs: 100,
+    });
+    expect(result.reply).toBe('{"type":"ack"}\n');
+  });
+
+  it("resolves as soon as the peer closes, without waiting out the reply window", async () => {
+    const inbox = await startFakeInbox((socket) => {
+      socket.end("bye\n");
+    });
+    const started = performance.now();
+    const result = await postToSession({ socketPath: inbox.socketPath, token: null }, "ping", {
+      replyWindowMs: 5000,
+    });
+    expect(result.reply).toBe("bye\n");
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("rejects with the socket path when the socket does not exist", async () => {
+    const missing = join(dir, "missing.sock");
+    await expect(postToSession({ socketPath: missing, token: null }, "x")).rejects.toThrow(missing);
+  });
+
+  it("rejects with the socket path when nothing is listening on the path", async () => {
+    // A stale socket file from a dead session: the path exists but refuses connections.
+    const inbox = await startFakeInbox();
+    const stale = inbox.socketPath;
+    await new Promise<void>((done) => servers[0]?.close(() => { done(); }));
+    await expect(postToSession({ socketPath: stale, token: null }, "x")).rejects.toThrow(stale);
+  });
+});

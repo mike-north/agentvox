@@ -1,0 +1,121 @@
+/**
+ * Posting a user message into a running interactive Claude Code session through its inbox
+ * Unix socket. Messages arrive between tool calls mid-turn, or start a new turn when idle.
+ *
+ * The transport is documented; the message line format is not (see {@link encodeInboxUserMessage}),
+ * so the wire format is isolated in that single function.
+ *
+ * @see https://code.claude.com/docs/en/cross-session-messaging (section "The session's inbox socket")
+ */
+import { connect } from "node:net";
+import type { BoundSession } from "../core/contracts.js";
+
+/** Default budget for connecting to the socket before the post is abandoned. */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+
+/** How long to keep listening for a response after the message is written. */
+export const DEFAULT_REPLY_WINDOW_MS = 1000;
+
+/** Options for {@link postToSession}. */
+export interface PostOptions {
+  /** Maximum time to wait for the connection to be established. */
+  readonly timeoutMs?: number;
+  /** Maximum time to collect response bytes after writing; the peer closing ends it sooner. */
+  readonly replyWindowMs?: number;
+}
+
+/** Outcome of a post: whatever the session wrote back (usually nothing). */
+export interface PostResult {
+  /** Raw response text from the socket; empty when the session said nothing. */
+  readonly reply: string;
+}
+
+/**
+ * Encodes the optional first line that authenticates to the inbox socket.
+ * Documented format: `{"type":"auth","token":"<token>"}`.
+ */
+export function encodeInboxAuth(token: string): string {
+  return `${JSON.stringify({ type: "auth", token })}\n`;
+}
+
+/**
+ * Encodes one user message as a single newline-terminated JSON line.
+ *
+ * UNDOCUMENTED FORMAT: the cross-session-messaging docs do not specify the message line. The
+ * shape below is the one reported to work in anthropics/claude-code#103048 and #103123. If Claude
+ * Code changes or documents a different shape, this is the only function to change.
+ *
+ * @see https://github.com/anthropics/claude-code/issues/103048
+ * @see https://github.com/anthropics/claude-code/issues/103123
+ */
+export function encodeInboxUserMessage(text: string): string {
+  return `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
+}
+
+/**
+ * Connects to the session's inbox socket, sends the (optional) auth line and `text` as a user
+ * message, then collects any response for a short window before closing.
+ * Rejects with an error naming the socket path if the connection fails or times out.
+ */
+export function postToSession(
+  session: Pick<BoundSession, "socketPath" | "token">,
+  text: string,
+  opts: PostOptions = {},
+): Promise<PostResult> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const replyWindowMs = opts.replyWindowMs ?? DEFAULT_REPLY_WINDOW_MS;
+  const { socketPath, token } = session;
+
+  return new Promise<PostResult>((resolve, reject) => {
+    const socket = connect(socketPath);
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let connectTimer: NodeJS.Timeout | undefined = setTimeout(() => {
+      fail(new Error(`Timed out after ${String(timeoutMs)} ms connecting to Claude Code inbox socket ${socketPath}`));
+    }, timeoutMs);
+    let replyTimer: NodeJS.Timeout | undefined;
+
+    function cleanup(): void {
+      clearTimeout(connectTimer);
+      clearTimeout(replyTimer);
+      connectTimer = undefined;
+      replyTimer = undefined;
+    }
+
+    function fail(error: Error): void {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      socket.destroy();
+      reject(error);
+    }
+
+    function finish(): void {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const reply = Buffer.concat(chunks).toString("utf8");
+      socket.end();
+      socket.destroy();
+      resolve({ reply });
+    }
+
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    socket.on("end", finish);
+    socket.on("close", finish);
+    socket.on("error", (error: Error) => {
+      fail(new Error(`Could not post to Claude Code inbox socket ${socketPath}: ${error.message}`, { cause: error }));
+    });
+    socket.on("connect", () => {
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
+      const payload = (token === null ? "" : encodeInboxAuth(token)) + encodeInboxUserMessage(text);
+      socket.write(payload, (error) => {
+        if (error) return; // surfaced through the "error" event
+        replyTimer = setTimeout(finish, replyWindowMs);
+      });
+    });
+  });
+}

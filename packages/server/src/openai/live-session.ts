@@ -1,0 +1,386 @@
+/**
+ * Server-side handle on one OpenAI GPT-Live session.
+ *
+ * The browser carries audio over WebRTC directly to OpenAI; this server creates the session (the
+ * SDP exchange, so the API key never reaches the page) and then attaches a trusted "sideband"
+ * WebSocket to it. The sideband is the control plane: it delivers delegation requests and
+ * transcripts to the server and accepts context appends, mute and close commands from it.
+ *
+ * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
+ * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
+ * the session logic is testable without a network; {@link connectSideband} is the only code that
+ * touches the real SDK socket.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-delegation
+ * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ */
+import OpenAI from "openai";
+import type {
+  DelegationCreatedEvent,
+  ErrorEvent,
+  InputTranscriptDeltaEvent,
+  LiveCreateParams,
+  LiveCreateResponse,
+  MediaSessionConfig,
+  OutputTranscriptDeltaEvent,
+  SessionClosedEvent,
+  SessionStartedEvent,
+} from "openai/resources/live/live";
+import type {
+  ConnectClientEvent,
+  ConnectServerEvent,
+} from "openai/resources/live/sideband/sideband";
+import { SidebandWS } from "openai/resources/live/sideband/ws";
+import type { VoiceCommand } from "../core/contracts.js";
+
+/** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
+export const CLOSE_TIMEOUT_MS = 15_000;
+
+/**
+ * Delay before the model speaks an automatic acknowledgement of a delegation. Gives the router a
+ * moment to append its own context (which cancels the automatic one) when it has something better.
+ */
+export const DEFAULT_ACKNOWLEDGEMENT_DELAY_MS = 800;
+
+/**
+ * Server events a browser data channel may receive: just enough to render captions and know the
+ * session started or ended. Delegation, appends and usage stay on the trusted sideband only.
+ */
+export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
+  "session.started",
+  "session.closed",
+  "session.input_transcript.delta",
+  "session.output_transcript.delta",
+  "error",
+];
+
+/** Everything needed to open a Live session for one browser peer. */
+export interface CreateLiveSessionOptions {
+  readonly apiKey: string;
+  /** Live model id, e.g. `gpt-live-1`. */
+  readonly model: string;
+  /** Built-in voice name; fixed for the life of the session. */
+  readonly voice: string;
+  /** Frontend instructions; immutable after startup (see `prompt.ts`). */
+  readonly instructions: string;
+  /** The browser's WebRTC SDP offer. */
+  readonly sdpOffer: string;
+  /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
+  readonly acknowledgementDelayMs?: number;
+}
+
+/**
+ * Builds the startup configuration for a client-delegated media session whose browser data
+ * channel is locked down to {@link BROWSER_VISIBLE_SERVER_EVENTS} and may send nothing: every
+ * control action is made by this server over the sideband.
+ */
+export function buildSessionConfig(
+  opts: Pick<
+    CreateLiveSessionOptions,
+    "model" | "voice" | "instructions" | "acknowledgementDelayMs"
+  >,
+): MediaSessionConfig {
+  return {
+    model: opts.model,
+    instructions: opts.instructions,
+    delegation: {
+      type: "client",
+      acknowledgement_delay_ms: opts.acknowledgementDelayMs ?? DEFAULT_ACKNOWLEDGEMENT_DELAY_MS,
+    },
+    audio: { output: { voice: opts.voice } },
+    client: {
+      data_channel: {
+        allowed_client_events: [],
+        allowed_server_events: BROWSER_VISIBLE_SERVER_EVENTS.map((type) => ({ type })),
+      },
+    },
+  };
+}
+
+/** Events a sideband connection produces, in the shape {@link LiveVoiceSession} consumes. */
+export interface SidebandEvents {
+  /** Every decoded server event, including `error` events from the API. */
+  readonly event: [ConnectServerEvent];
+  /** Transport-level failure (socket error, undecodable frame); not an API `error` event. */
+  readonly error: [Error];
+  /** The socket closed; no further events will arrive. */
+  readonly close: [];
+}
+
+/** The slice of a sideband WebSocket the session needs; implemented by {@link connectSideband} and test fakes. */
+export interface SidebandLike {
+  on<K extends keyof SidebandEvents>(
+    event: K,
+    listener: (...args: SidebandEvents[K]) => void,
+  ): void;
+  send(event: ConnectClientEvent): void;
+  close(): void;
+}
+
+/** A failure surfaced on the session's `error` event. */
+export type LiveSessionError =
+  | {
+      /** The Live API rejected a command or reported a session error. */
+      readonly source: "server";
+      readonly event: ErrorEvent;
+    }
+  | {
+      /** The sideband socket itself failed. */
+      readonly source: "transport";
+      readonly error: Error;
+    };
+
+/** Events emitted by {@link LiveVoiceSession}. */
+export interface LiveSessionEvents {
+  readonly started: [SessionStartedEvent];
+  /** The voice model asked for backend work; the event carries no request text. */
+  readonly delegation: [DelegationCreatedEvent];
+  /** A fragment of the user's speech. Fragments do not delimit turns. */
+  readonly inputTranscript: [InputTranscriptDeltaEvent];
+  /** A fragment of the model's speech. */
+  readonly outputTranscript: [OutputTranscriptDeltaEvent];
+  /** Emitted only when a listener is attached; otherwise the failure is dropped, never thrown. */
+  readonly error: [LiveSessionError];
+  /** The session finished finalizing (any reason, including our own close request). */
+  readonly closed: [SessionClosedEvent];
+  /** The sideband socket went away. The Live session may still be running without control. */
+  readonly disconnected: [];
+}
+
+type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
+
+/**
+ * Minimal type-safe emitter: listener signatures are derived from an event-to-arguments map.
+ * Unlike `node:events`, emitting `error` with no listener is a no-op rather than a throw.
+ */
+class TypedEmitter<E extends { readonly [K in keyof E]: readonly unknown[] }> {
+  #listeners: { [K in keyof E]?: Set<Listener<E[K]>> } = {};
+
+  on<K extends keyof E>(event: K, listener: Listener<E[K]>): this {
+    (this.#listeners[event] ??= new Set()).add(listener);
+    return this;
+  }
+
+  off<K extends keyof E>(event: K, listener: Listener<E[K]>): this {
+    this.#listeners[event]?.delete(listener);
+    return this;
+  }
+
+  protected emit<K extends keyof E>(event: K, ...args: E[K]): void {
+    for (const listener of [...(this.#listeners[event] ?? [])]) listener(...args);
+  }
+}
+
+/** Dependencies of {@link LiveVoiceSession}; the sideband is injected for testability. */
+export interface LiveVoiceSessionInit {
+  readonly sessionId: string;
+  /** SDP answer the browser must apply as its remote description. */
+  readonly sdpAnswer: string;
+  readonly sideband: SidebandLike;
+  /** Overrides {@link CLOSE_TIMEOUT_MS}. */
+  readonly closeTimeoutMs?: number;
+}
+
+/** Network seams of {@link LiveVoiceSession.create}, replaceable in tests. */
+export interface LiveSessionDeps {
+  readonly createSession: (params: LiveCreateParams) => PromiseLike<LiveCreateResponse>;
+  readonly connect: (sessionId: string) => SidebandLike;
+}
+
+/**
+ * One running Live session as seen by the server. Emits typed events for what the voice model and
+ * user do, and accepts {@link VoiceCommand}s to steer the model. Owns the sideband connection for
+ * its lifetime.
+ */
+export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
+  /** Opaque Live session id (keep unchanged, including prefix). */
+  readonly sessionId: string;
+  /** SDP answer for the browser's peer connection. */
+  readonly sdpAnswer: string;
+
+  readonly #sideband: SidebandLike;
+  readonly #closeTimeoutMs: number;
+  #commandCount = 0;
+  #closePromise: Promise<void> | null = null;
+  #resolveClose: (() => void) | null = null;
+  #finished = false;
+
+  constructor(init: LiveVoiceSessionInit) {
+    super();
+    this.sessionId = init.sessionId;
+    this.sdpAnswer = init.sdpAnswer;
+    this.#sideband = init.sideband;
+    this.#closeTimeoutMs = init.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+    this.#sideband.on("event", (event) => {
+      this.#handle(event);
+    });
+    this.#sideband.on("error", (error) => {
+      this.emit("error", { source: "transport", error });
+    });
+    this.#sideband.on("close", () => {
+      this.#finish();
+      this.emit("disconnected");
+    });
+  }
+
+  /**
+   * Creates the Live session from the browser's SDP offer and attaches the sideband.
+   * Rejects if OpenAI refuses the offer or configuration.
+   */
+  static async create(
+    opts: CreateLiveSessionOptions,
+    deps?: LiveSessionDeps,
+  ): Promise<LiveVoiceSession> {
+    const resolved = deps ?? openAiDeps(opts.apiKey);
+    const created = await resolved.createSession({
+      session: buildSessionConfig(opts),
+      transport: { type: "webrtc", sdp: opts.sdpOffer },
+    });
+    return new LiveVoiceSession({
+      sessionId: created.session.id,
+      sdpAnswer: created.transport.sdp,
+      sideband: resolved.connect(created.session.id),
+    });
+  }
+
+  /**
+   * Sends a context append to the model and returns the `event_id` (`vc_<n>`) it was tagged with,
+   * so an `error` event's `client_event_id` can be matched to the command that caused it.
+   */
+  send(command: VoiceCommand): string {
+    const eventId = this.#nextEventId();
+    this.#sideband.send({
+      type: APPEND_EVENT_TYPE[command.kind],
+      delegation_id: command.delegationId,
+      content: command.content,
+      event_id: eventId,
+    });
+    return eventId;
+  }
+
+  /** Stops sending the user's microphone audio to the model; the session stays open. */
+  mute(): void {
+    this.#sideband.send({ type: "session.input_audio.mute", event_id: this.#nextEventId() });
+  }
+
+  /** Resumes sending the user's microphone audio to the model. */
+  unmute(): void {
+    this.#sideband.send({ type: "session.input_audio.unmute", event_id: this.#nextEventId() });
+  }
+
+  /**
+   * Asks the session to finish and resolves once `session.closed` arrives, the sideband drops, or
+   * the close timeout elapses; then releases the sideband. Idempotent: concurrent and repeated
+   * calls share one handshake.
+   */
+  close(): Promise<void> {
+    if (this.#closePromise !== null) return this.#closePromise;
+    this.#closePromise = new Promise<void>((resolve) => {
+      if (this.#finished) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.#finish();
+      }, this.#closeTimeoutMs);
+      this.#resolveClose = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.#sideband.send({ type: "session.close", event_id: this.#nextEventId() });
+    });
+    return this.#closePromise;
+  }
+
+  #nextEventId(): string {
+    this.#commandCount += 1;
+    return `vc_${String(this.#commandCount)}`;
+  }
+
+  /** Marks the session over, releases the sideband and unblocks a pending {@link close}. */
+  #finish(): void {
+    if (this.#finished) return;
+    this.#finished = true;
+    this.#sideband.close();
+    this.#resolveClose?.();
+  }
+
+  #handle(event: ConnectServerEvent): void {
+    switch (event.type) {
+      case "session.started":
+        this.emit("started", event);
+        break;
+      case "session.delegation.created":
+        this.emit("delegation", event);
+        break;
+      case "session.input_transcript.delta":
+        this.emit("inputTranscript", event);
+        break;
+      case "session.output_transcript.delta":
+        this.emit("outputTranscript", event);
+        break;
+      case "session.closed":
+        this.emit("closed", event);
+        this.#finish();
+        break;
+      case "error":
+        this.emit("error", { source: "server", event });
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+/** Wire event type for each kind of context append. */
+const APPEND_EVENT_TYPE = {
+  thinking: "session.thinking.append",
+  commentary: "session.commentary.append",
+  instructions: "session.instructions.append",
+} as const satisfies Record<VoiceCommand["kind"], string>;
+
+/** Production network seams backed by the OpenAI SDK. */
+function openAiDeps(apiKey: string): LiveSessionDeps {
+  const client = new OpenAI({ apiKey });
+  return {
+    createSession: (params) => client.live.create(params),
+    connect: (sessionId) => connectSideband(client, sessionId),
+  };
+}
+
+/** Listener registry for the adapter returned by {@link connectSideband}. */
+class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLike {
+  readonly #ws: SidebandWS;
+
+  constructor(ws: SidebandWS) {
+    super();
+    this.#ws = ws;
+    ws.on("event", (event) => {
+      this.emit("event", event);
+    });
+    ws.on("error", (error) => {
+      // API `error` events are already delivered through "event"; the SDK repeats them here
+      // wrapped with the original attached. Forward only genuine transport failures.
+      if (error.error === undefined) this.emit("error", error);
+    });
+    ws.on("close", () => {
+      this.emit("close");
+    });
+  }
+
+  send(event: ConnectClientEvent): void {
+    this.#ws.send(event);
+  }
+
+  close(): void {
+    this.#ws.close();
+  }
+}
+
+/**
+ * Attaches the SDK's sideband WebSocket to an existing Live session. The only place that
+ * touches the real socket; everything else goes through {@link SidebandLike}.
+ */
+export function connectSideband(client: OpenAI, sessionId: string): SidebandLike {
+  return new SidebandAdapter(new SidebandWS(client, { session_id: sessionId }));
+}

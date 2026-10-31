@@ -1,0 +1,427 @@
+/**
+ * The delegation router is the brain of voice-claude. It sits between three parties and owns
+ * all cross-party state:
+ *
+ *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
+ *    appends.
+ *  - Claude Code (work): receives spoken requests over its inbox socket; reports back through
+ *    hooks (`tool_used`, `stop`, `permission_request`, `notification`) and MCP tools
+ *    (`say`, `present`).
+ *  - The browser companion (eyes): receives status, captions and the whiteboard.
+ *
+ * Invariants:
+ *  - Mike's raw speech is never parsed for consent or cancellation. Only the voice model's own
+ *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission
+ *    or stop Claude.
+ *  - At most one permission request is pending at a time; a second one falls through to the
+ *    terminal immediately.
+ *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
+ *  - Appends to the voice model are kept short (well under the 500-token cap).
+ */
+import type {
+  DelegationCreatedEvent,
+  InputTranscriptDeltaEvent,
+  OutputTranscriptDeltaEvent,
+} from "openai/resources/live/live";
+import type {
+  ClaudeEvent,
+  PermissionDecision,
+  ServerStatus,
+  UiEvent,
+  VoiceCommand,
+  Whiteboard,
+} from "./contracts.js";
+import { renderDelegationEnvelope } from "./contracts.js";
+import { pickCodeword } from "./codewords.js";
+import { SentenceSplitter, detectTrigger } from "./triggers.js";
+import { TranscriptAssembler } from "./turns.js";
+import { permissionInstructions } from "../openai/prompt.js";
+
+/** Everything the router needs from the outside world, injected so it is testable in isolation. */
+export interface DelegationRouterDeps {
+  /** Posts a user message into the bound Claude Code session. Rejects when it cannot. */
+  readonly postToClaude: (text: string) => Promise<void>;
+  /** Sends an append to the live voice session; returns false when no voice session is up. */
+  readonly sendVoice: (command: VoiceCommand) => boolean;
+  /** Attempts to interrupt Claude's current turn (Escape). Resolves true on success. */
+  readonly interruptClaude: () => Promise<boolean>;
+  /** Pushes an event to the browser companion. */
+  readonly ui: (event: UiEvent) => void;
+  /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
+  readonly onStatusChanged?: () => void;
+  readonly log?: (level: "info" | "warn" | "error", message: string) => void;
+  /** Minimum spacing between tool-progress thinking appends. */
+  readonly toolProgressThrottleMs?: number;
+  /** Silence after the last assistant delta before the sentence buffer is flushed. */
+  readonly quietFlushMs?: number;
+  /** How long a permission stays voice-answerable before the terminal prompt takes over. */
+  readonly permissionHoldMs?: number;
+  /** Clock and timer hooks, injectable for deterministic tests. */
+  readonly now?: () => number;
+  readonly setTimer?: (fn: () => void, ms: number) => () => void;
+  /** Codeword source, injectable so tests can predict the approval phrase. */
+  readonly pickCodeword?: (avoid: string | null) => string;
+}
+
+/** Text Claude receives when the voice agent decided to stop it but no Escape path exists. */
+export const QUEUED_STOP_MESSAGE =
+  "[voice-claude] Mike asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.";
+
+interface PendingPermission {
+  readonly requestId: string;
+  readonly codeword: string;
+  readonly toolName: string;
+  readonly description: string;
+  readonly resolve: (decision: PermissionDecision) => void;
+  readonly delegationId: string | null;
+  readonly cancelTimer: () => void;
+}
+
+const DEFAULT_TOOL_THROTTLE_MS = 5_000;
+const DEFAULT_QUIET_FLUSH_MS = 700;
+const DEFAULT_PERMISSION_HOLD_MS = 20_000;
+const STOP_EXCERPT_CHARS = 300;
+
+function defaultSetTimer(fn: () => void, ms: number): () => void {
+  const handle = setTimeout(fn, ms);
+  return () => {
+    clearTimeout(handle);
+  };
+}
+
+export class DelegationRouter {
+  readonly #deps: DelegationRouterDeps;
+  readonly #assembler = new TranscriptAssembler();
+  readonly #splitter = new SentenceSplitter();
+  #activeDelegationId: string | null = null;
+  #saidThisTurn = false;
+  #pending: PendingPermission | null = null;
+  #lastCodeword: string | null = null;
+  #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
+  #cancelQuietTimer: (() => void) | null = null;
+  #whiteboard: Whiteboard | null = null;
+  #lastPermissionHandledAt = Number.NEGATIVE_INFINITY;
+
+  constructor(deps: DelegationRouterDeps) {
+    this.#deps = deps;
+  }
+
+  /** Router-owned slice of {@link ServerStatus}. The server merges in connection state. */
+  status(): Pick<ServerStatus, "activeDelegationId" | "pendingPermission"> {
+    return {
+      activeDelegationId: this.#activeDelegationId,
+      pendingPermission: this.#pending
+        ? {
+            requestId: this.#pending.requestId,
+            toolName: this.#pending.toolName,
+            description: this.#pending.description,
+          }
+        : null,
+    };
+  }
+
+  whiteboard(): Whiteboard | null {
+    return this.#whiteboard;
+  }
+
+  // ---------------------------------------------------------------- voice → router
+
+  onInputTranscript(delta: InputTranscriptDeltaEvent): void {
+    this.#assembler.feedInput(delta);
+    this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
+  }
+
+  onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
+    this.#assembler.feedOutput(delta);
+    this.#deps.ui({ kind: "caption", role: "assistant", text: delta.delta, final: false });
+    for (const sentence of this.#splitter.push(delta.delta)) this.#handleAssistantSentence(sentence);
+    this.#cancelQuietTimer?.();
+    this.#cancelQuietTimer = this.#setTimer(() => {
+      const tail = this.#splitter.flush();
+      if (tail !== null) this.#handleAssistantSentence(tail);
+    }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
+  }
+
+  /** A new client delegation: hand the spoken request to Claude Code. */
+  async onDelegation(event: DelegationCreatedEvent): Promise<void> {
+    if (event.delegation.target !== "client") return;
+    const text = this.#assembler.requestTextSince(
+      this.#assembler.lastDelegationOffsetMs,
+      event.offset_ms,
+    );
+    this.#assembler.markDelegation(event.offset_ms);
+    const id = event.delegation.id;
+    this.#activeDelegationId = id;
+    this.#saidThisTurn = false;
+    this.#statusChanged();
+    if (text.trim() === "") {
+      this.#voice({
+        kind: "thinking",
+        delegationId: id,
+        content:
+          "No spoken request text was captured; ask Mike to repeat what he wants Claude to do.",
+      });
+      return;
+    }
+    try {
+      await this.#deps.postToClaude(renderDelegationEnvelope(id, text));
+      this.#log("info", `delegation ${id}: posted "${truncate(text, 80)}"`);
+      this.#voice({
+        kind: "thinking",
+        delegationId: id,
+        content:
+          "The request was handed to Claude Code, which is now working in the terminal. Acknowledge briefly and wait; results will arrive as commentary.",
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.#log("error", `delegation ${id}: post failed: ${message}`);
+      this.#activeDelegationId = null;
+      this.#statusChanged();
+      this.#voice({
+        kind: "commentary",
+        delegationId: id,
+        content: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell Mike.`,
+      });
+    }
+  }
+
+  /** The voice session ended; drop voice-specific state but keep the whiteboard. */
+  onVoiceEnded(): void {
+    this.#cancelQuietTimer?.();
+    this.#cancelQuietTimer = null;
+    this.#activeDelegationId = null;
+    this.#statusChanged();
+  }
+
+  // ---------------------------------------------------------------- claude → router
+
+  onClaudeEvent(event: ClaudeEvent): void {
+    switch (event.kind) {
+      case "tool_used":
+        this.#onToolUsed(event.summary);
+        return;
+      case "stop":
+        this.#onStop(event.lastAssistantMessage);
+        return;
+      case "say":
+        this.#saidThisTurn = true;
+        this.#voice({
+          kind: "commentary",
+          delegationId: this.#activeDelegationId,
+          content: event.text,
+        });
+        this.#deps.ui({ kind: "log", level: "info", message: `say: ${event.text}` });
+        return;
+      case "present":
+        this.#whiteboard = event.board;
+        this.#deps.ui({ kind: "whiteboard", board: event.board });
+        this.#voice({
+          kind: "thinking",
+          delegationId: this.#activeDelegationId,
+          content: `The shared whiteboard now shows "${event.board.title}": ${event.board.summary}`,
+        });
+        return;
+      case "permission_request":
+        this.#onPermissionRequest(event);
+        return;
+      case "notification":
+        this.#onNotification(event.notificationType, event.message);
+        return;
+    }
+  }
+
+  #onToolUsed(summary: string): void {
+    if (this.#activeDelegationId === null) return;
+    const now = this.#now();
+    const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
+    if (now - this.#lastToolThinkingAt < throttle) return;
+    this.#lastToolThinkingAt = now;
+    this.#voice({
+      kind: "thinking",
+      delegationId: this.#activeDelegationId,
+      content: `Claude ${summary}.`,
+    });
+  }
+
+  #onStop(lastAssistantMessage: string): void {
+    if (this.#activeDelegationId === null) return;
+    if (!this.#saidThisTurn) {
+      const excerpt = truncate(lastAssistantMessage.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
+      this.#voice({
+        kind: "thinking",
+        delegationId: this.#activeDelegationId,
+        content: `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell Mike it is done and offer to summarize if asked.`,
+      });
+    }
+    this.#activeDelegationId = null;
+    this.#saidThisTurn = false;
+    this.#statusChanged();
+  }
+
+  #onPermissionRequest(event: Extract<ClaudeEvent, { kind: "permission_request" }>): void {
+    if (this.#pending !== null) {
+      event.resolve({ behavior: "passthrough" });
+      this.#log(
+        "warn",
+        `permission ${event.requestId}: another request is pending; falling through to terminal`,
+      );
+      return;
+    }
+    const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#lastCodeword);
+    this.#lastCodeword = codeword;
+    const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
+    const cancelTimer = this.#setTimer(() => {
+      if (this.#pending?.requestId !== event.requestId) return;
+      this.#pending = null;
+      this.#statusChanged();
+      this.#voice({
+        kind: "instructions",
+        delegationId: this.#activeDelegationId,
+        content:
+          "The permission prompt is now shown in Claude's terminal; Mike can answer it there. Do not say the approval or denial phrase any more.",
+      });
+    }, holdMs);
+    this.#pending = {
+      requestId: event.requestId,
+      toolName: event.toolName,
+      description: event.description,
+      resolve: event.resolve,
+      codeword,
+      delegationId: this.#activeDelegationId,
+      cancelTimer,
+    };
+    this.#lastPermissionHandledAt = this.#now();
+    this.#statusChanged();
+    this.#voice({
+      kind: "commentary",
+      delegationId: this.#activeDelegationId,
+      content: `Claude wants to ${event.description}. Ask Mike whether to allow it.`,
+    });
+    this.#voice({
+      kind: "instructions",
+      delegationId: this.#activeDelegationId,
+      content: permissionInstructions(codeword, event.toolName, event.description),
+    });
+  }
+
+  #onNotification(type: string, message: string): void {
+    if (type === "permission_prompt") {
+      // The PermissionRequest hook normally announces first; avoid a double announcement.
+      if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
+      this.#voice({
+        kind: "commentary",
+        delegationId: this.#activeDelegationId,
+        content: "Claude is waiting for a permission answer in the terminal.",
+      });
+      return;
+    }
+    this.#deps.ui({
+      kind: "log",
+      level: "info",
+      message: `notification ${type}: ${truncate(message, 120)}`,
+    });
+  }
+
+  // ---------------------------------------------------------------- triggers
+
+  #handleAssistantSentence(sentence: string): void {
+    const trigger = detectTrigger(
+      sentence,
+      this.#pending ? { codeword: this.#pending.codeword } : null,
+    );
+    if (trigger === null) return;
+    switch (trigger.kind) {
+      case "approve":
+        this.#resolvePending({ behavior: "allow" });
+        return;
+      case "deny":
+        this.#resolvePending({ behavior: "deny", message: "Mike declined this action by voice." });
+        return;
+      case "stop":
+        void this.#stopClaude();
+        return;
+    }
+  }
+
+  #resolvePending(decision: PermissionDecision): void {
+    const pending = this.#pending;
+    if (pending === null) return;
+    pending.cancelTimer();
+    pending.resolve(decision);
+    this.#pending = null;
+    this.#statusChanged();
+    this.#log("info", `permission ${pending.requestId}: ${decision.behavior} by voice`);
+    this.#voice({
+      kind: "thinking",
+      delegationId: pending.delegationId,
+      content:
+        decision.behavior === "allow"
+          ? "Permission granted; Claude is continuing."
+          : "Permission denied; Claude will work around it or stop.",
+    });
+  }
+
+  async #stopClaude(): Promise<void> {
+    const delegationId = this.#activeDelegationId;
+    let interrupted = false;
+    try {
+      interrupted = await this.#deps.interruptClaude();
+    } catch (err) {
+      this.#log("warn", `interrupt failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (interrupted) {
+      this.#voice({
+        kind: "thinking",
+        delegationId,
+        content: "Claude was interrupted and is now idle, waiting for instructions.",
+      });
+      this.#activeDelegationId = null;
+      this.#saidThisTurn = false;
+      this.#statusChanged();
+      return;
+    }
+    try {
+      await this.#deps.postToClaude(QUEUED_STOP_MESSAGE);
+      this.#voice({
+        kind: "thinking",
+        delegationId,
+        content:
+          "Claude could not be interrupted immediately; a stop message is queued and it will stop at its next tool boundary.",
+      });
+    } catch (err) {
+      this.#voice({
+        kind: "commentary",
+        delegationId,
+        content: `Stopping Claude failed: ${truncate(err instanceof Error ? err.message : String(err), 120)}.`,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  #voice(command: VoiceCommand): void {
+    if (!this.#deps.sendVoice(command)) {
+      this.#log("warn", `voice offline; dropped ${command.kind}: ${truncate(command.content, 80)}`);
+    }
+  }
+
+  #statusChanged(): void {
+    this.#deps.onStatusChanged?.();
+  }
+
+  #log(level: "info" | "warn" | "error", message: string): void {
+    this.#deps.log?.(level, message);
+  }
+
+  #now(): number {
+    return this.#deps.now?.() ?? Date.now();
+  }
+
+  #setTimer(fn: () => void, ms: number): () => void {
+    return (this.#deps.setTimer ?? defaultSetTimer)(fn, ms);
+  }
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
