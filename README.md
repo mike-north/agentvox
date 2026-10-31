@@ -14,27 +14,39 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    pnpm build
    ```
 
-2. Add the local plugin marketplace and install the plugin (hooks, the voice command, and the
-   `voice-etiquette` skill) in Claude Code:
+2. Put `voice-claude` on your `PATH`. Claude Code copies installed plugins into its cache, so the
+   `/voice-claude:voice` command cannot find the server relative to the plugin; it looks for
+   `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`. A symlink into pnpm's global bin
+   directory works:
 
-   ```text
-   /plugin marketplace add /Users/mnorth/Development/voice-claude
-   /plugin install voice-claude@voice-claude-local
+   ```bash
+   ln -sfn "$PWD/packages/server/dist/cli.js" "$(dirname "$(which pnpm)")/voice-claude"
    ```
 
-3. Register the `say` / `present` tools with Claude Code:
+3. Add the local plugin marketplace and install the plugin (hooks, the voice command, and the
+   `voice-etiquette` skill) at user scope:
+
+   ```bash
+   claude plugin marketplace add /Users/mnorth/Development/voice-claude
+   ```
+
+   ```bash
+   claude plugin install voice-claude@voice-claude-local -s user
+   ```
+
+4. Register the `say` / `present` tools with Claude Code:
 
    ```bash
    claude mcp add -s user voice-tools -- node /Users/mnorth/Development/voice-claude/packages/server/dist/mcp/voice-tools.js
    ```
 
-4. Put your OpenAI API key in a `.env` file in the repository root:
+5. Put your OpenAI API key in a `.env` file in the repository root:
 
    ```bash
    OPENAI_API_KEY=sk-...
    ```
 
-5. In the Claude Code session you want to talk to, run `/voice-claude:voice`. Claude Code already
+6. In the Claude Code session you want to talk to, run `/voice-claude:voice`. Claude Code already
    has a built-in `/voice` (dictation), which takes the bare name, so the plugin command is
    namespaced. It starts the server in the background (logging to `~/.voice-claude/server.log`),
    or re-binds a running server to the current session, and opens http://127.0.0.1:7331. Press
