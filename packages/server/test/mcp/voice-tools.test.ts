@@ -1,0 +1,192 @@
+/**
+ * UAT for the `say` / `present` MCP server, acting as the host: the real server process is
+ * spawned over stdio (via tsx) and driven with the MCP SDK client, with a fake HTTP server
+ * standing in for the voice-claude bridge.
+ *
+ * @see https://modelcontextprotocol.io/docs/concepts/tools
+ * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
+ */
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { readPackageVersion } from "../../src/package-version.js";
+
+const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
+
+interface RecordedRequest {
+  readonly method: string | undefined;
+  readonly url: string | undefined;
+  readonly body: unknown;
+}
+
+interface FakeBridge {
+  readonly port: number;
+  readonly requests: RecordedRequest[];
+  readonly close: () => Promise<void>;
+}
+
+/** Starts a fake bridge that records requests and answers with `status`. */
+async function startFakeBridge(status = 200): Promise<FakeBridge> {
+  const requests: RecordedRequest[] = [];
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown });
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(status === 200 ? { ok: true } : { error: "nope" }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => {
+          resolve();
+        });
+      }),
+  };
+}
+
+/** A port with nothing listening on it. */
+async function closedPort(): Promise<number> {
+  const bridge = await startFakeBridge();
+  await bridge.close();
+  return bridge.port;
+}
+
+const clients: Client[] = [];
+const bridges: FakeBridge[] = [];
+
+async function connectHost(env: Record<string, string>): Promise<Client> {
+  const client = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--import", "tsx", ENTRY],
+    cwd: SERVER_ROOT,
+    env,
+    stderr: "pipe",
+  });
+  await client.connect(transport);
+  clients.push(client);
+  return client;
+}
+
+async function withBridge(status = 200): Promise<FakeBridge> {
+  const bridge = await startFakeBridge(status);
+  bridges.push(bridge);
+  return bridge;
+}
+
+function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  const content = result.content as { type: string; text: string }[];
+  return content.map((c) => c.text).join("\n");
+}
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((c) => c.close()));
+  await Promise.all(bridges.splice(0).map((b) => b.close()));
+});
+
+describe("voice-tools MCP server", () => {
+  it("identifies itself with the package.json version and lists say and present", async () => {
+    const client = await connectHost({ VOICE_CLAUDE_PORT: "1" });
+
+    expect(client.getServerVersion()).toEqual({ name: "voice-claude-tools", version: readPackageVersion() });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(["present", "say"]);
+    const say = tools.find((t) => t.name === "say");
+    expect(say?.description).toContain("never for code, JSON, lists or long text");
+    expect(client.getServerCapabilities()?.experimental).toBeUndefined();
+  });
+
+  it("say POSTs the text and the Claude session id to /api/tools/say", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "Tests pass." } });
+
+    expect(result.isError).toBe(false);
+    expect(bridge.requests).toEqual([
+      { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", sessionId: "sess-42" } },
+    ]);
+  });
+
+  it("present POSTs the board fields to /api/tools/present", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+
+    const result = await client.callTool({
+      name: "present",
+      arguments: { title: "Modules", summary: "Three modules.", mermaid: "graph LR; A-->B" },
+    });
+
+    expect(result.isError).toBe(false);
+    expect(bridge.requests).toEqual([
+      {
+        method: "POST",
+        url: "/api/tools/present",
+        body: { title: "Modules", summary: "Three modules.", mermaid: "graph LR; A-->B", sessionId: "sess-42" },
+      },
+    ]);
+  });
+
+  it("sends a null sessionId when Claude Code did not provide one", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+
+    await client.callTool({ name: "say", arguments: { text: "Hello." } });
+
+    expect(bridge.requests[0]?.body).toEqual({ text: "Hello.", sessionId: null });
+  });
+
+  it("returns the not-running message (not an error) when the bridge is down", async () => {
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(await closedPort()) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "Anyone there?" } });
+
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe("voice bridge is not running; start it with /voice");
+  });
+
+  it("reports an error result when the bridge rejects the call", async () => {
+    const bridge = await withBridge(400);
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("400");
+  });
+
+  it("rejects say text over 400 characters without calling the bridge", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "x".repeat(401) } }).catch((e: unknown) => e);
+
+    const failed = result instanceof Error || (result as { isError?: boolean }).isError === true;
+    expect(failed).toBe(true);
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("rejects present with neither markdown nor mermaid", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+
+    const result = await client
+      .callTool({ name: "present", arguments: { title: "T", summary: "S" } })
+      .catch((e: unknown) => e);
+
+    const failed = result instanceof Error || (result as { isError?: boolean }).isError === true;
+    expect(failed).toBe(true);
+    expect(bridge.requests).toEqual([]);
+  });
+});

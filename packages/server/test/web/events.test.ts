@@ -1,0 +1,100 @@
+/**
+ * Tests for the browser's runtime parsing of data-channel events and server UI events.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-conversations (event shapes)
+ * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
+ */
+import { describe, expect, it } from "vitest";
+import { parseUiEvent } from "../../src/web/ui-events.js";
+import { parseVoiceChannelEvent } from "../../src/web/voice-events.js";
+
+describe("parseVoiceChannelEvent", () => {
+  it("parses an input transcript delta with its timeline interval", () => {
+    const raw = JSON.stringify({
+      type: "session.input_transcript.delta",
+      event_id: "event_transcript_1",
+      delta: "What is",
+      start_ms: 1000,
+      end_ms: 1200,
+    });
+
+    expect(parseVoiceChannelEvent(raw)).toEqual({
+      type: "session.input_transcript.delta",
+      delta: "What is",
+      start_ms: 1000,
+      end_ms: 1200,
+    });
+  });
+
+  it("parses session.started with and without a session object", () => {
+    expect(parseVoiceChannelEvent('{"type":"session.started","session":{"id":"live_1"}}')).toEqual({
+      type: "session.started",
+      session: { id: "live_1" },
+    });
+    expect(parseVoiceChannelEvent('{"type":"session.started"}')).toEqual({ type: "session.started" });
+  });
+
+  it.each(["session.closed", "session.input_audio.muted", "session.input_audio.unmuted"])("parses %s", (type) => {
+    expect(parseVoiceChannelEvent(JSON.stringify({ type, event_id: "x" }))).toEqual({ type });
+  });
+
+  it("parses an error event", () => {
+    const raw = '{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}';
+
+    expect(parseVoiceChannelEvent(raw)).toEqual({ type: "error", error: { message: "bad" } });
+  });
+
+  it.each([
+    ["unknown event type", '{"type":"response.event","x":1}'],
+    ["malformed JSON", "{nope"],
+    ["transcript delta missing timing", '{"type":"session.input_transcript.delta","delta":"hi"}'],
+    ["non-object JSON", "42"],
+    ["binary (non-string) message", new ArrayBuffer(4)],
+  ])("ignores %s", (_name, raw) => {
+    expect(parseVoiceChannelEvent(raw)).toBeNull();
+  });
+});
+
+describe("parseUiEvent", () => {
+  it("parses a whiteboard event with a board and with null", () => {
+    const board = { title: "T", summary: "S", markdown: "# hi", mermaid: null, updatedAt: "2024-01-15T10:30:00.000Z" };
+
+    expect(parseUiEvent(JSON.stringify({ kind: "whiteboard", board }))).toEqual({ kind: "whiteboard", board });
+    expect(parseUiEvent('{"kind":"whiteboard","board":null}')).toEqual({ kind: "whiteboard", board: null });
+  });
+
+  it("parses a status event including a pending permission", () => {
+    const status = {
+      boundSession: { label: "demo", cwd: null, sessionId: "s-1" },
+      voiceConnected: true,
+      activeDelegationId: "d_1",
+      pendingPermission: { requestId: "r1", toolName: "Bash", description: "run tests" },
+      hooksSeen: true,
+    };
+
+    expect(parseUiEvent(JSON.stringify({ kind: "status", status }))).toEqual({ kind: "status", status });
+  });
+
+  it("parses caption and log events", () => {
+    expect(parseUiEvent('{"kind":"caption","role":"user","text":"hi","final":false}')).toEqual({
+      kind: "caption",
+      role: "user",
+      text: "hi",
+      final: false,
+    });
+    expect(parseUiEvent('{"kind":"log","level":"warn","message":"m"}')).toEqual({
+      kind: "log",
+      level: "warn",
+      message: "m",
+    });
+  });
+
+  it.each([
+    ["unknown kind", '{"kind":"nope"}'],
+    ["bad caption role", '{"kind":"caption","role":"robot","text":"x","final":true}'],
+    ["status missing fields", '{"kind":"status","status":{}}'],
+    ["malformed JSON", "not json"],
+  ])("rejects %s", (_name, raw) => {
+    expect(parseUiEvent(raw)).toBeNull();
+  });
+});

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>voice-claude</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>voice-claude</h1>
+      <ul class="chips" aria-label="Status">
+        <li id="chip-session" class="chip" data-state="off">No Claude session</li>
+        <li id="chip-voice" class="chip" data-state="off">Voice off</li>
+        <li id="chip-delegation" class="chip" data-state="off">Claude idle</li>
+        <li id="chip-permission" class="chip" data-state="warn" hidden>Permission pending</li>
+        <li id="chip-hooks" class="chip" data-state="warn">No hooks seen yet</li>
+      </ul>
+    </header>
+
+    <main class="layout">
+      <section class="panel voice" aria-labelledby="voice-heading">
+        <h2 id="voice-heading">Voice</h2>
+        <div class="controls">
+          <button id="start" type="button" class="primary">Start voice</button>
+          <button id="mute" type="button" aria-pressed="false" disabled>Mute</button>
+          <button id="end" type="button" disabled>End</button>
+        </div>
+        <p id="voice-note" class="note" role="status">Voice is off.</p>
+        <div class="captions" aria-live="polite">
+          <p class="caption user"><span class="who">You</span><span id="caption-user" class="text empty"></span></p>
+          <p class="caption assistant">
+            <span class="who">Voice</span><span id="caption-assistant" class="text empty"></span>
+          </p>
+        </div>
+        <audio id="remote-audio" autoplay></audio>
+      </section>
+
+      <section class="panel board" aria-labelledby="board-title">
+        <header class="panel-head">
+          <h2 id="board-title">Whiteboard</h2>
+          <span id="board-updated" class="note"></span>
+        </header>
+        <div id="board-body" class="board-body"></div>
+      </section>
+
+      <section class="panel log-panel" aria-labelledby="log-heading">
+        <h2 id="log-heading">Log</h2>
+        <ul id="log" class="log"></ul>
+      </section>
+    </main>
+
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

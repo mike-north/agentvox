@@ -1,0 +1,241 @@
+/**
+ * Tests for the `/api/*` routes, exercised over real HTTP against a {@link Router} with fake deps.
+ *
+ * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
+ */
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
+import { registerApiRoutes, VoiceUnavailableError, type ApiDeps, type BindRequest } from "../../src/http/api.js";
+import { Router } from "../../src/http/router.js";
+import { listen, postJson, type RunningServer } from "./helpers.js";
+
+const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
+const STATUS: ServerStatus = {
+  boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
+  voiceConnected: true,
+  activeDelegationId: "d_1",
+  pendingPermission: null,
+  hooksSeen: true,
+};
+
+interface Harness {
+  readonly server: RunningServer;
+  readonly events: ClaudeEvent[];
+  readonly binds: BindRequest[];
+  readonly offers: string[];
+  readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
+}
+
+let h: Harness;
+
+beforeEach(async () => {
+  const events: ClaudeEvent[] = [];
+  const binds: BindRequest[] = [];
+  const offers: string[] = [];
+  const overrides: Harness["overrides"] = {};
+  const router = new Router();
+  registerApiRoutes(router, {
+    createVoiceSession: (sdp) => {
+      offers.push(sdp);
+      return overrides.createVoiceSession
+        ? overrides.createVoiceSession(sdp)
+        : Promise.resolve({ sdpAnswer: "answer-sdp", sessionId: "live_123" });
+    },
+    getStatus: () => STATUS,
+    onEvent: (e) => events.push(e),
+    bind: (req) => {
+      binds.push(req);
+      return overrides.bind ? overrides.bind(req) : Promise.resolve(STATUS);
+    },
+    now: () => FIXED_NOW,
+  });
+  h = { server: await listen(router), events, binds, offers, overrides };
+});
+
+afterEach(async () => {
+  await h.server.close();
+});
+
+const url = (path: string): string => `${h.server.baseUrl}${path}`;
+
+describe("GET /api/health", () => {
+  it("reports ok and the version from package.json (never a hardcoded literal)", async () => {
+    const res = await fetch(url("/api/health"));
+    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, version: pkg.version });
+  });
+});
+
+describe("GET /api/state", () => {
+  it("returns the current server status", async () => {
+    const res = await fetch(url("/api/state"));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(STATUS);
+  });
+});
+
+describe("POST /api/session", () => {
+  it("returns the SDP answer and session id for an offer", async () => {
+    const res = await postJson(url("/api/session"), { sdp: "offer-sdp" });
+
+    expect(res).toEqual({ status: 200, body: { sdp: "answer-sdp", sessionId: "live_123" } });
+    expect(h.offers).toEqual(["offer-sdp"]);
+  });
+
+  it.each([{}, { sdp: "" }, { sdp: "   " }, { sdp: 5 }])("rejects a missing or invalid sdp: %j", async (body) => {
+    const res = await postJson(url("/api/session"), body);
+
+    expect(res.status).toBe(400);
+    expect(h.offers).toEqual([]);
+  });
+
+  it("rejects a body that is not JSON", async () => {
+    const res = await postJson(url("/api/session"), "{nope");
+
+    expect(res.status).toBe(400);
+  });
+
+  it("answers 503 with a clear message when voice is unavailable (no API key)", async () => {
+    h.overrides.createVoiceSession = () => Promise.reject(new VoiceUnavailableError("OPENAI_API_KEY is not set"));
+
+    const res = await postJson(url("/api/session"), { sdp: "offer-sdp" });
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: "voice is unavailable: OPENAI_API_KEY is not set" });
+  });
+
+  it("answers 502 when session creation fails upstream", async () => {
+    h.overrides.createVoiceSession = () => Promise.reject(new Error("boom"));
+
+    const res = await postJson(url("/api/session"), { sdp: "offer-sdp" });
+
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({ error: "could not create the voice session: boom" });
+  });
+
+  it("refuses cross-site browser origins but accepts localhost pages", async () => {
+    const evil = await postJson(url("/api/session"), { sdp: "x" }, { origin: "https://evil.example" });
+    const local = await postJson(url("/api/session"), { sdp: "x" }, { origin: "http://localhost:7331" });
+
+    expect(evil.status).toBe(403);
+    expect(local.status).toBe(200);
+    expect(h.offers).toEqual(["x"]);
+  });
+});
+
+describe("POST /api/bind", () => {
+  it("binds with normalized values and returns the new status", async () => {
+    const res = await postJson(url("/api/bind"), {
+      socketPath: "/tmp/cc-socks/1.sock",
+      token: "",
+      sessionId: "s-9",
+      cwd: "/work/demo",
+    });
+
+    expect(res).toEqual({ status: 200, body: STATUS });
+    expect(h.binds).toEqual([{ socketPath: "/tmp/cc-socks/1.sock", token: null, sessionId: "s-9", cwd: "/work/demo" }]);
+  });
+
+  it("defaults omitted optional fields to null", async () => {
+    await postJson(url("/api/bind"), { socketPath: "/tmp/cc-socks/1.sock" });
+
+    expect(h.binds).toEqual([{ socketPath: "/tmp/cc-socks/1.sock", token: null, sessionId: null, cwd: null }]);
+  });
+
+  it("rejects a missing socketPath", async () => {
+    const res = await postJson(url("/api/bind"), { token: "t" });
+
+    expect(res.status).toBe(400);
+    expect(h.binds).toEqual([]);
+  });
+
+  it("answers 422 when binding fails", async () => {
+    h.overrides.bind = () => Promise.reject(new Error("socket not found"));
+
+    const res = await postJson(url("/api/bind"), { socketPath: "/nope" });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toEqual({ error: "could not bind to the session: socket not found" });
+  });
+});
+
+describe("POST /api/tools/say", () => {
+  it("emits a say event carrying the session id", async () => {
+    const res = await postJson(url("/api/tools/say"), { text: "All done.", sessionId: "s-1" });
+
+    expect(res).toEqual({ status: 200, body: { ok: true } });
+    expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text: "All done." }]);
+  });
+
+  it("uses a null session id when none is given", async () => {
+    await postJson(url("/api/tools/say"), { text: "Hi." });
+
+    expect(h.events).toEqual([{ kind: "say", sessionId: null, text: "Hi." }]);
+  });
+
+  it("accepts exactly 400 characters and rejects 401", async () => {
+    const ok = await postJson(url("/api/tools/say"), { text: "a".repeat(400) });
+    const tooLong = await postJson(url("/api/tools/say"), { text: "a".repeat(401) });
+
+    expect(ok.status).toBe(200);
+    expect(tooLong.status).toBe(400);
+    expect(h.events).toHaveLength(1);
+  });
+
+  it.each([{}, { text: "" }, { text: "   " }, { text: 3 }])("rejects missing or empty text: %j", async (body) => {
+    const res = await postJson(url("/api/tools/say"), body);
+
+    expect(res.status).toBe(400);
+    expect(h.events).toEqual([]);
+  });
+});
+
+describe("POST /api/tools/present", () => {
+  it("emits a present event with a timestamped board", async () => {
+    const res = await postJson(url("/api/tools/present"), {
+      title: "Architecture",
+      summary: "Three boxes in a row.",
+      mermaid: "graph LR; A-->B",
+      sessionId: "s-1",
+    });
+
+    expect(res.status).toBe(200);
+    expect(h.events).toEqual([
+      {
+        kind: "present",
+        sessionId: "s-1",
+        board: {
+          title: "Architecture",
+          summary: "Three boxes in a row.",
+          markdown: null,
+          mermaid: "graph LR; A-->B",
+          updatedAt: "2024-01-15T10:30:00.000Z",
+        },
+      },
+    ]);
+  });
+
+  it("accepts markdown alone and both together", async () => {
+    await postJson(url("/api/tools/present"), { title: "T", summary: "S", markdown: "# Hi" });
+    await postJson(url("/api/tools/present"), { title: "T", summary: "S", markdown: "# Hi", mermaid: "graph TD; A-->B" });
+
+    expect(h.events).toHaveLength(2);
+  });
+
+  it.each([
+    ["neither markdown nor mermaid", { title: "T", summary: "S" }],
+    ["blank markdown and mermaid", { title: "T", summary: "S", markdown: " ", mermaid: "" }],
+    ["missing title", { summary: "S", markdown: "x" }],
+    ["empty summary", { title: "T", summary: "", markdown: "x" }],
+    ["summary over 400 chars", { title: "T", summary: "s".repeat(401), markdown: "x" }],
+  ])("rejects %s", async (_name, body) => {
+    const res = await postJson(url("/api/tools/present"), body);
+
+    expect(res.status).toBe(400);
+    expect(h.events).toEqual([]);
+  });
+});

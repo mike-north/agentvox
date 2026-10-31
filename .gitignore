@@ -6,3 +6,8 @@ scratch/
 *.local.*
 .DS_Store
 *.log
+packages/server/public/main.js
+packages/server/public/main.js.map
+
+# Claude Code local configuration (auto-added)
+.claude/*.local.*

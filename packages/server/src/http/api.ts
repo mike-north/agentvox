@@ -1,0 +1,195 @@
+/**
+ * The server's JSON API under `/api/*`: health and state for the companion page and the
+ * `/voice` command, voice-session creation (SDP exchange), session (re)binding, and the
+ * `say` / `present` tool endpoints that the stdio MCP server proxies to.
+ *
+ * This module is transport glue only. It validates requests at the trust boundary and hands
+ * typed values to injected dependencies; it owns no session or delegation state.
+ *
+ * Requests that carry a browser `Origin` header from anywhere other than localhost are
+ * rejected, so a web page on another site cannot drive the local bridge (CSRF / DNS rebinding).
+ * Non-browser callers (curl, the MCP server) send no `Origin` and are unaffected.
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { z } from "zod";
+import type { ClaudeEvent, ServerStatus } from "../core/contracts.js";
+import {
+  BOARD_CONTENT_MESSAGE,
+  hasBoardContent,
+  presentShape,
+  sayShape,
+} from "../mcp/tool-schemas.js";
+import { readPackageVersion } from "../package-version.js";
+import { sendJson, type RequestContext, type Router } from "./router.js";
+
+/** Thrown by `createVoiceSession` when voice is unavailable by configuration (e.g. no API key). */
+export class VoiceUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VoiceUnavailableError";
+  }
+}
+
+/** Target the server should (re)bind to, as posted by the `/voice` command. */
+export interface BindRequest {
+  readonly socketPath: string;
+  readonly token: string | null;
+  readonly sessionId: string | null;
+  readonly cwd: string | null;
+}
+
+/** Everything the API needs from the rest of the server. */
+export interface ApiDeps {
+  /**
+   * Exchanges the browser's SDP offer for an answer. Throw {@link VoiceUnavailableError} when
+   * voice cannot be started by configuration; any other error is reported as an upstream failure.
+   */
+  readonly createVoiceSession: (sdpOffer: string) => Promise<{ sdpAnswer: string; sessionId: string }>;
+  readonly getStatus: () => ServerStatus;
+  /** Receives `say` / `present` events produced by Claude's MCP tools. */
+  readonly onEvent: (event: ClaudeEvent) => void;
+  readonly bind: (request: BindRequest) => Promise<ServerStatus>;
+  /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
+  readonly now?: () => Date;
+}
+
+const sessionRequestSchema = z.object({ sdp: z.string().trim().min(1) });
+
+/** Empty strings from shell scripts (unset env vars) are treated as "not provided". */
+const optionalString = z
+  .string()
+  .nullish()
+  .transform((v) => (v === undefined || v === null || v.trim() === "" ? null : v));
+
+const bindRequestSchema = z.object({
+  socketPath: z.string().trim().min(1),
+  token: optionalString,
+  sessionId: optionalString,
+  cwd: optionalString,
+});
+
+const sessionIdField = z.string().nullish();
+
+const sayRequestSchema = z.object({ ...sayShape, sessionId: sessionIdField });
+
+const presentRequestSchema = z
+  .object({ ...presentShape, sessionId: sessionIdField })
+  .refine(hasBoardContent, { message: BOARD_CONTENT_MESSAGE });
+
+const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** True when the request has no browser `Origin`, or the origin is a localhost page. */
+function isLocalOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return LOCAL_HOSTNAMES.has(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Result of reading and validating a JSON request body. */
+type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
+
+/** Reads and validates the body; on failure sends the 400 response itself and returns `ok: false`. */
+async function parseBody<S extends z.ZodType>(
+  schema: S,
+  res: ServerResponse,
+  ctx: RequestContext,
+): Promise<Parsed<z.output<S>>> {
+  let raw: unknown;
+  try {
+    raw = await ctx.json();
+  } catch {
+    sendJson(res, 400, { error: "request body is not valid JSON" });
+    return { ok: false };
+  }
+  const result = schema.safeParse(raw);
+  if (!result.success) {
+    sendJson(res, 400, {
+      error: result.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "),
+    });
+    return { ok: false };
+  }
+  return { ok: true, value: result.data };
+}
+
+/** Registers a POST route that first rejects non-local browser origins. */
+function onPost(
+  router: Router,
+  path: string,
+  handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
+): void {
+  router.on("POST", path, async (req, res, ctx) => {
+    if (!isLocalOrigin(req)) {
+      sendJson(res, 403, { error: "cross-origin requests are not allowed" });
+      return;
+    }
+    await handler(res, ctx);
+  });
+}
+
+/** Mounts all `/api/*` routes except the event stream (see `UiStream`). */
+export function registerApiRoutes(router: Router, deps: ApiDeps): void {
+  const now = deps.now ?? ((): Date => new Date());
+
+  router.on("GET", "/api/health", (_req, res) => {
+    sendJson(res, 200, { ok: true, version: readPackageVersion() });
+  });
+
+  router.on("GET", "/api/state", (_req, res) => {
+    sendJson(res, 200, deps.getStatus());
+  });
+
+  onPost(router, "/api/session", async (res, ctx) => {
+    const parsed = await parseBody(sessionRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    try {
+      const { sdpAnswer, sessionId } = await deps.createVoiceSession(parsed.value.sdp);
+      sendJson(res, 200, { sdp: sdpAnswer, sessionId });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof VoiceUnavailableError) {
+        sendJson(res, 503, { error: `voice is unavailable: ${message}` });
+      } else {
+        sendJson(res, 502, { error: `could not create the voice session: ${message}` });
+      }
+    }
+  });
+
+  onPost(router, "/api/bind", async (res, ctx) => {
+    const parsed = await parseBody(bindRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    try {
+      sendJson(res, 200, await deps.bind(parsed.value));
+    } catch (err) {
+      sendJson(res, 422, { error: `could not bind to the session: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  });
+
+  onPost(router, "/api/tools/say", async (res, ctx) => {
+    const parsed = await parseBody(sayRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    deps.onEvent({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
+    sendJson(res, 200, { ok: true });
+  });
+
+  onPost(router, "/api/tools/present", async (res, ctx) => {
+    const parsed = await parseBody(presentRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    const { sessionId, title, summary, markdown, mermaid } = parsed.value;
+    deps.onEvent({
+      kind: "present",
+      sessionId: sessionId ?? null,
+      board: {
+        title,
+        summary,
+        markdown: markdown?.trim() ? markdown : null,
+        mermaid: mermaid?.trim() ? mermaid : null,
+        updatedAt: now().toISOString(),
+      },
+    });
+    sendJson(res, 200, { ok: true });
+  });
+}

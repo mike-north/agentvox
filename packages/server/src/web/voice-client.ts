@@ -1,0 +1,248 @@
+/**
+ * Browser side of the GPT-Live WebRTC connection.
+ *
+ * Owns the microphone, the `RTCPeerConnection`, and the `oai-events` data channel, following
+ * OpenAI's recommended sequence: get the mic, add its track, create the data channel and register
+ * listeners BEFORE creating the offer, wait for ICE gathering, exchange the SDP through our own
+ * server (`POST /api/session`, which keeps the API key server-side), apply the answer, and treat
+ * the session as live only once `session.started` arrives. The HTTP exchange starts the session,
+ * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
+ * `session.closed` so pending usage is finalized.
+ *
+ * The class reports through {@link VoiceClientEvents} and has no knowledge of page markup.
+ *
+ * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
+ */
+import { z } from "zod";
+import type { CaptionRole } from "./captions.js";
+import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
+
+/** Lifecycle of the voice connection as the UI sees it. */
+export type VoiceState = "idle" | "connecting" | "live" | "closing";
+
+/** Callbacks through which the client reports to the page. */
+export interface VoiceClientEvents {
+  readonly onState: (state: VoiceState) => void;
+  readonly onTranscript: (role: CaptionRole, delta: string, startMs: number, endMs: number) => void;
+  /** The server acknowledged that microphone input is now muted (`true`) or live (`false`). */
+  readonly onMuteChanged: (muted: boolean) => void;
+  /** A human-readable problem; the client has already cleaned up if the problem was fatal. */
+  readonly onError: (message: string) => void;
+}
+
+/** Longest we wait for ICE candidate gathering before giving up. */
+const ICE_GATHER_TIMEOUT_MS = 10_000;
+/** Longest we wait for `session.started` after applying the SDP answer. */
+const START_TIMEOUT_MS = 20_000;
+/** Longest we wait for `session.closed` after sending `session.close`. */
+const CLOSE_TIMEOUT_MS = 15_000;
+
+const sessionResponseSchema = z.object({ sdp: z.string().min(1), sessionId: z.string() });
+const errorResponseSchema = z.object({ error: z.string() });
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Resolves once ICE gathering is complete, or rejects after {@link ICE_GATHER_TIMEOUT_MS}. */
+function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
+  if (connection.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onChange = (): void => {
+      if (connection.iceGatheringState !== "complete") return;
+      clearTimeout(timer);
+      connection.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      connection.removeEventListener("icegatheringstatechange", onChange);
+      reject(new Error("Timed out while gathering network candidates"));
+    }, ICE_GATHER_TIMEOUT_MS);
+    connection.addEventListener("icegatheringstatechange", onChange);
+  });
+}
+
+/** One voice conversation at a time; reusable across conversations after it returns to idle. */
+export class VoiceClient {
+  readonly #audio: HTMLAudioElement;
+  readonly #events: VoiceClientEvents;
+  #state: VoiceState = "idle";
+  #peer: RTCPeerConnection | null = null;
+  #channel: RTCDataChannel | null = null;
+  #microphone: MediaStream | null = null;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #commandCounter = 0;
+
+  constructor(audio: HTMLAudioElement, events: VoiceClientEvents) {
+    this.#audio = audio;
+    this.#events = events;
+  }
+
+  get state(): VoiceState {
+    return this.#state;
+  }
+
+  /** Begins a conversation. Must be called from a user gesture (microphone permission, autoplay). */
+  async start(): Promise<void> {
+    if (this.#state !== "idle") return;
+    this.#setState("connecting");
+    try {
+      const connection = new RTCPeerConnection();
+      this.#peer = connection;
+      connection.addEventListener("track", (event) => {
+        this.#audio.srcObject = new MediaStream([event.track]);
+        this.#audio.play().catch(() => {
+          this.#events.onError("The browser blocked audio playback; press play on the audio control.");
+        });
+      });
+      connection.addEventListener("connectionstatechange", () => {
+        if (connection !== this.#peer) return;
+        if (connection.connectionState === "failed") {
+          this.#events.onError("The voice connection failed.");
+          this.#cleanup();
+        }
+      });
+
+      const microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      this.#microphone = microphone;
+      for (const track of microphone.getAudioTracks()) connection.addTrack(track, microphone);
+
+      // The data channel and its listeners must exist before the offer is created.
+      const channel = connection.createDataChannel("oai-events");
+      this.#channel = channel;
+      this.#listen(channel);
+
+      await connection.setLocalDescription(await connection.createOffer());
+      await waitForIceGathering(connection);
+      const sdp = connection.localDescription?.sdp;
+      if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
+
+      const answer = await this.#exchange(sdp);
+      if (connection !== this.#peer) return; // ended while negotiating
+      await connection.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      // Session creation was started by the HTTP request; wait for `session.started`.
+      this.#armTimer(START_TIMEOUT_MS, "The voice session did not start in time.");
+    } catch (err) {
+      this.#events.onError(describeError(err));
+      this.#cleanup();
+    }
+  }
+
+  /** Asks the server to mute or unmute microphone input; the UI updates on acknowledgement. */
+  setMuted(muted: boolean): void {
+    this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
+  }
+
+  /** Gracefully ends the conversation, or abandons a connection attempt that is still in flight. */
+  end(): void {
+    if (this.#state === "connecting" || this.#state === "idle") {
+      this.#cleanup();
+      return;
+    }
+    if (this.#state !== "live") return;
+    this.#setState("closing");
+    if (!this.#send({ type: "session.close" })) {
+      this.#cleanup();
+      return;
+    }
+    this.#armTimer(CLOSE_TIMEOUT_MS, "No final `session.closed` event; usage may be unconfirmed.");
+  }
+
+  async #exchange(sdp: string): Promise<{ sdp: string; sessionId: string }> {
+    const response = await fetch("/api/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sdp }),
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+      const parsedError = errorResponseSchema.safeParse(body);
+      throw new Error(parsedError.success ? parsedError.data.error : `Session request failed (${String(response.status)}).`);
+    }
+    return sessionResponseSchema.parse(body);
+  }
+
+  #listen(channel: RTCDataChannel): void {
+    channel.addEventListener("message", (message: MessageEvent<unknown>) => {
+      const event = parseVoiceChannelEvent(message.data);
+      if (event === null) return;
+      switch (event.type) {
+        case "session.started":
+          this.#clearTimer();
+          this.#setState("live");
+          break;
+        case "session.closed":
+          this.#cleanup();
+          break;
+        case "session.input_transcript.delta":
+          this.#events.onTranscript("user", event.delta, event.start_ms, event.end_ms);
+          break;
+        case "session.output_transcript.delta":
+          this.#events.onTranscript("assistant", event.delta, event.start_ms, event.end_ms);
+          break;
+        case "session.input_audio.muted":
+          this.#events.onMuteChanged(true);
+          break;
+        case "session.input_audio.unmuted":
+          this.#events.onMuteChanged(false);
+          break;
+        case "error":
+          this.#events.onError(event.error.message);
+          break;
+      }
+    });
+    channel.addEventListener("close", () => {
+      if (channel !== this.#channel) return; // already cleaned up (normal close)
+      this.#events.onError("Disconnected from the voice session.");
+      this.#cleanup();
+    });
+  }
+
+  /** Sends a command on the data channel; returns false when the channel is not open. */
+  #send(command: VoiceChannelCommand): boolean {
+    const channel = this.#channel;
+    if (channel?.readyState !== "open") return false;
+    this.#commandCounter += 1;
+    channel.send(JSON.stringify({ ...command, event_id: `ui_${String(this.#commandCounter)}` }));
+    return true;
+  }
+
+  #armTimer(ms: number, message: string): void {
+    this.#clearTimer();
+    this.#timer = setTimeout(() => {
+      this.#events.onError(message);
+      this.#cleanup();
+    }, ms);
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer);
+    this.#timer = null;
+  }
+
+  #setState(state: VoiceState): void {
+    this.#state = state;
+    this.#events.onState(state);
+  }
+
+  /** Releases the microphone, channel and peer connection and returns to idle. */
+  #cleanup(): void {
+    this.#clearTimer();
+    this.#microphone?.getTracks().forEach((track) => {
+      track.stop();
+    });
+    const channel = this.#channel;
+    const peer = this.#peer;
+    this.#channel = null;
+    this.#peer = null;
+    this.#microphone = null;
+    channel?.close();
+    peer?.close();
+    this.#audio.srcObject = null;
+    this.#events.onMuteChanged(false);
+    this.#setState("idle");
+  }
+}
