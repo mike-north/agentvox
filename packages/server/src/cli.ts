@@ -21,6 +21,7 @@ import { boundSessionFromEnv, resolveSession } from "./claude/sessions.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import type { BoundSession } from "./core/contracts.js";
 import { VoiceClaudeServer } from "./server.js";
+import { formatSessionCode } from "@voice-claude/relay";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -81,6 +82,7 @@ Options:
   --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)})
   --voice <name>    GPT-Live voice (default ${DEFAULT_CONFIG.voice})
   --user <name>     how the voice agent addresses you (default ${DEFAULT_USER_NAME})
+  --relay <url>     also connect to a hosted relay (wss://host/bridge) and print a session code
   --no-open         do not open the browser
   --version, -v     print the version
   --help, -h        this help
@@ -98,6 +100,7 @@ interface ParsedCli {
   readonly voice: string;
   readonly user: string;
   readonly open: boolean;
+  readonly relay: string | undefined;
 }
 
 function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
@@ -114,6 +117,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
+      relay: { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -137,6 +141,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user ?? process.env.VOICE_CLAUDE_USER_NAME ?? DEFAULT_USER_NAME,
     open: values["no-open"] !== true,
+    relay: values.relay,
   };
 }
 
@@ -193,6 +198,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       openBrowser: cli.open,
       openaiApiKey: process.env.OPENAI_API_KEY ?? null,
       openaiProjectId: process.env.OPENAI_PROJECT_ID ?? null,
+      relayUrl: cli.relay ?? null,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     userName: cli.user,
@@ -203,6 +209,10 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const port = await server.listen();
   const url = `http://127.0.0.1:${String(port)}/`;
   log("info", `voice-claude ${readVersion()} listening at ${url}`);
+  const relay = server.relay;
+  if (relay !== null) {
+    log("info", `relay session code: ${formatSessionCode(relay.code)} (enter it on the relay page; expires with this process)`);
+  }
   if (process.env.OPENAI_API_KEY === undefined || process.env.OPENAI_API_KEY === "") {
     log("warn", "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start");
   } else if (process.env.OPENAI_PROJECT_ID === undefined || process.env.OPENAI_PROJECT_ID === "") {

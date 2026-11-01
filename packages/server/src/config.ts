@@ -24,6 +24,11 @@ export interface ServerConfig {
   readonly voice: string;
   /** Open the companion page in the default browser on start. */
   readonly openBrowser: boolean;
+  /**
+   * Bridge endpoint of a hosted relay (`wss://host/bridge`), or null to stay local-only. With a
+   * relay, the companion page can be opened from any device using the printed session code.
+   */
+  readonly relayUrl: string | null;
 }
 
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
@@ -31,4 +36,5 @@ export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectI
   liveModel: "gpt-live-1",
   voice: "marin",
   openBrowser: true,
+  relayUrl: null,
 };

@@ -16,14 +16,16 @@ import { postToSession } from "./claude/inbox.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
-import type { BoundSession, ClaudeEvent, ServerStatus, VoiceCommand } from "./core/contracts.js";
+import type { BoundSession, ClaudeEvent, RelayStatus, ServerStatus, UiEvent, VoiceCommand } from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest } from "./http/api.js";
-import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
+import { VoiceUnavailableError, handleRelayRequest, registerApiRoutes } from "./http/api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession } from "./openai/live-session.js";
 import { buildInstructions } from "./openai/prompt.js";
+import { RelayClient } from "./relay/client.js";
+import { formatSessionCode } from "@voice-claude/relay";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
@@ -42,6 +44,8 @@ export class VoiceClaudeServer {
   readonly #router = new Router();
   readonly #ui = new UiStream();
   readonly #delegation: DelegationRouter;
+  /** Present only when started with a relay URL; mirrors every UI event to remote pages. */
+  readonly #relay: RelayClient | null;
   #http: HttpServer | null = null;
   #bound: BoundSession | null = null;
   #live: LiveVoiceSession | null = null;
@@ -66,7 +70,7 @@ export class VoiceClaudeServer {
         return sendEscape(bound.interrupt);
       },
       ui: (event) => {
-        this.#ui.broadcast(event);
+        this.#broadcast(event);
       },
       onStatusChanged: () => {
         this.#publishStatus();
@@ -92,6 +96,29 @@ export class VoiceClaudeServer {
       bind: (request) => this.bind(request),
     });
     this.#router.serveStatic(opts.publicDir);
+    const relayUrl = opts.config.relayUrl;
+    this.#relay =
+      relayUrl === null
+        ? null
+        : new RelayClient({
+            url: relayUrl,
+            handle: (request) =>
+              handleRelayRequest(
+                { createVoiceSession: (sdp) => this.createVoiceSession(sdp), getStatus: () => this.status() },
+                request,
+              ),
+            onInfoChanged: () => {
+              this.#publishStatus();
+            },
+            log: (level, message) => {
+              this.#log(level, message);
+            },
+          });
+  }
+
+  /** The relay link, when configured. The CLI prints its code. */
+  get relay(): RelayClient | null {
+    return this.#relay;
   }
 
   /** Current merged status snapshot. */
@@ -101,6 +128,7 @@ export class VoiceClaudeServer {
       boundSession: bound ? { label: bound.label, cwd: bound.cwd, sessionId: bound.sessionId } : null,
       voiceConnected: this.#live !== null,
       hooksSeen: this.#hooksSeen,
+      relay: this.#relayStatus(),
       ...this.#delegation.status(),
     };
   }
@@ -176,7 +204,7 @@ export class VoiceClaudeServer {
           ? `${error.event.error.code}: ${error.event.error.message}`
           : error.error.message;
       this.#log("error", `voice: ${message}`);
-      this.#ui.broadcast({ kind: "log", level: "error", message: `voice: ${message}` });
+      this.#broadcast({ kind: "log", level: "error", message: `voice: ${message}` });
     });
     const ended = (why: string) => {
       if (this.#live !== live) return;
@@ -196,8 +224,17 @@ export class VoiceClaudeServer {
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
 
-  /** Starts listening on 127.0.0.1 and resolves with the bound port. */
+  /**
+   * Starts listening on 127.0.0.1 and resolves with the bound port. When a relay is configured
+   * the outbound link is started too; it keeps retrying on its own, so a relay that is down at
+   * start only logs a warning instead of failing the local bridge.
+   */
   listen(): Promise<number> {
+    if (this.#relay !== null) {
+      this.#relay.start().catch((err: unknown) => {
+        this.#log("warn", `relay: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
     return new Promise((resolve, reject) => {
       const server = this.#router.createServer();
       this.#http = server;
@@ -210,6 +247,7 @@ export class VoiceClaudeServer {
   }
 
   async close(): Promise<void> {
+    this.#relay?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#ui.close();
     const http = this.#http;
@@ -254,7 +292,21 @@ export class VoiceClaudeServer {
   }
 
   #publishStatus(): void {
-    this.#ui.broadcast({ kind: "status", status: this.status() });
+    this.#broadcast({ kind: "status", status: this.status() });
+  }
+
+  /** Sends a UI event to local pages and, through the relay, to remote ones. */
+  #broadcast(event: UiEvent): void {
+    this.#ui.broadcast(event);
+    if (this.#relay === null) return;
+    const retain = event.kind === "status" || event.kind === "whiteboard" ? event.kind : undefined;
+    this.#relay.publish(event, retain);
+  }
+
+  #relayStatus(): RelayStatus | null {
+    if (this.#relay === null) return null;
+    const info = this.#relay.info();
+    return { code: formatSessionCode(info.code), pageUrl: info.pageUrl, connected: info.connected };
   }
 
   #log(level: LogLevel, message: string): void {

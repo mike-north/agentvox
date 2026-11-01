@@ -70,6 +70,7 @@ describe("parseUiEvent", () => {
       activeDelegationId: "d_1",
       pendingPermission: { requestId: "r1", toolName: "Bash", description: "run tests" },
       hooksSeen: true,
+      relay: null,
     };
 
     expect(parseUiEvent(JSON.stringify({ kind: "status", status }))).toEqual({ kind: "status", status });

@@ -17,6 +17,7 @@ const STATUS: ServerStatus = {
   activeDelegationId: "d_1",
   pendingPermission: null,
   hooksSeen: true,
+  relay: null,
 };
 
 interface Harness {

@@ -4,7 +4,8 @@
  * Owns the microphone, the `RTCPeerConnection`, and the `oai-events` data channel, following
  * OpenAI's recommended sequence: get the mic, add its track, create the data channel and register
  * listeners BEFORE creating the offer, wait for ICE gathering, exchange the SDP through our own
- * server (`POST /api/session`, which keeps the API key server-side), apply the answer, and treat
+ * server (`POST /api/session`, which keeps the API key server-side; through the relay when the
+ * page was opened remotely), apply the answer, and treat
  * the session as live only once `session.started` arrives. The HTTP exchange starts the session,
  * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
  * `session.closed` so pending usage is finalized.
@@ -16,6 +17,7 @@
  */
 import { z } from "zod";
 import type { CaptionRole } from "./captions.js";
+import type { Transport } from "./relay-transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 
 /** Lifecycle of the voice connection as the UI sees it. */
@@ -67,6 +69,7 @@ function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
 export class VoiceClient {
   readonly #audio: HTMLAudioElement;
   readonly #events: VoiceClientEvents;
+  readonly #transport: Transport;
   #state: VoiceState = "idle";
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
@@ -74,9 +77,10 @@ export class VoiceClient {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #commandCounter = 0;
 
-  constructor(audio: HTMLAudioElement, events: VoiceClientEvents) {
+  constructor(audio: HTMLAudioElement, events: VoiceClientEvents, transport: Transport) {
     this.#audio = audio;
     this.#events = events;
+    this.#transport = transport;
   }
 
   get state(): VoiceState {
@@ -152,7 +156,7 @@ export class VoiceClient {
   }
 
   async #exchange(sdp: string): Promise<{ sdp: string; sessionId: string }> {
-    const response = await fetch("/api/session", {
+    const response = await this.#transport.fetch("/api/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sdp }),

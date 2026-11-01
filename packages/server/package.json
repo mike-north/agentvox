@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
+    "@voice-claude/relay": "workspace:*",
     "openai": "^7.45.1",
     "ws": "^8.19.0",
     "zod": "^4.1.0"

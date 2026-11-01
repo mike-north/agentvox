@@ -272,6 +272,21 @@ details.
 - Permission hook holds ≤ 60 s then falls through to the terminal dialog (set after Spike 3).
 - Language/toolchain: TypeScript strict, Node 24, pnpm workspaces, vitest, vanilla TS web page.
 
+## Addendum (2026-11-01): optional hosted relay
+
+The "localhost only" non-goal is relaxed by one optional component, `packages/relay`, so the
+companion page can be opened from a phone while the bridge and all Claude Code integration stay
+on the laptop. The bridge, started with `--relay wss://host/bridge`, keeps its `127.0.0.1`
+listener and additionally dials one outbound WebSocket to the relay, authenticating with a
+generated session code that it prints and shows on the local page. The relay serves the static
+page over HTTPS, maps live codes to bridge sockets, forwards only `POST /api/session` and
+`GET /api/state` to the bridge, and fans the bridge's UI events out to pages as SSE (replaying
+the latest status and whiteboard to late pages). The page probes `GET /api/relay` at load to
+learn it is remote and asks for the code. The relay never holds the OpenAI key, never sees audio
+(WebRTC remains browser ⇄ OpenAI), and expires codes with the bridge socket or after a TTL.
+Hooks, binding and the MCP tool routes are not forwardable. See the README's "Hosted relay"
+section for deployment and the security model.
+
 ## Sources
 
 - https://developers.openai.com/api/docs/models/gpt-live-1

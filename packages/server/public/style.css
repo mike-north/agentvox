@@ -316,3 +316,17 @@ button[aria-pressed="true"] {
 .log-error {
   color: var(--error);
 }
+
+/* Relay session code shown on the local page when the bridge was started with --relay. */
+.relay {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.relay .code {
+  margin: 0.25rem 0;
+  font: 1.6rem var(--mono);
+  letter-spacing: 0.12em;
+}

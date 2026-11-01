@@ -25,6 +25,7 @@ const serverStatusSchema = z.object({
     .object({ requestId: z.string(), toolName: z.string(), description: z.string() })
     .nullable(),
   hooksSeen: z.boolean(),
+  relay: z.object({ code: z.string(), pageUrl: z.string().nullable(), connected: z.boolean() }).nullable(),
 });
 
 const uiEventSchema = z.discriminatedUnion("kind", [

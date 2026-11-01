@@ -17,6 +17,7 @@
         <li id="chip-delegation" class="chip" data-state="off">Claude idle</li>
         <li id="chip-permission" class="chip" data-state="warn" hidden>Permission pending</li>
         <li id="chip-hooks" class="chip" data-state="warn">No hooks seen yet</li>
+        <li id="chip-relay" class="chip" data-state="off" hidden>Relay</li>
       </ul>
     </header>
 
@@ -29,6 +30,11 @@
           <button id="end" type="button" disabled>End</button>
         </div>
         <p id="voice-note" class="note" role="status">Voice is off.</p>
+        <aside id="relay-panel" class="relay" hidden>
+          <p class="note">Open this page on another device and enter the session code:</p>
+          <p id="relay-code" class="code"></p>
+          <a id="relay-link" class="note" target="_blank" rel="noopener" hidden></a>
+        </aside>
         <div class="captions" aria-live="polite">
           <p class="caption user"><span class="who">You</span><span id="caption-user" class="text empty"></span></p>
           <p class="caption assistant">

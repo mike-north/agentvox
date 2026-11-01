@@ -122,6 +122,49 @@ async function parseBody<S extends z.ZodType>(
   return { ok: true, value: result.data };
 }
 
+/** Outcome of a session exchange, as HTTP status plus JSON body, shared by the local route and the relay. */
+export interface ApiResult {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/**
+ * Validates a `POST /api/session` body and performs the SDP exchange. Transport-neutral so the
+ * relay client answers forwarded requests with exactly the local route's semantics.
+ */
+export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSession">, raw: unknown): Promise<ApiResult> {
+  const result = sessionRequestSchema.safeParse(raw);
+  if (!result.success) {
+    return {
+      status: 400,
+      body: { error: result.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") },
+    };
+  }
+  try {
+    const { sdpAnswer, sessionId } = await deps.createVoiceSession(result.data.sdp);
+    return { status: 200, body: { sdp: sdpAnswer, sessionId } };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof VoiceUnavailableError) {
+      return { status: 503, body: { error: `voice is unavailable: ${message}` } };
+    }
+    return { status: 502, body: { error: `could not create the voice session: ${message}` } };
+  }
+}
+
+/**
+ * Answers a request forwarded by the hosted relay. Only the page's own surface is reachable this
+ * way; hooks, binding and the MCP tool endpoints stay local-only by construction.
+ */
+export async function handleRelayRequest(
+  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus">,
+  request: { readonly method: "GET" | "POST"; readonly path: string; readonly body: unknown },
+): Promise<ApiResult> {
+  if (request.method === "GET" && request.path === "/api/state") return { status: 200, body: deps.getStatus() };
+  if (request.method === "POST" && request.path === "/api/session") return handleSessionRequest(deps, request.body);
+  return { status: 404, body: { error: "not found" } };
+}
+
 /** Registers a POST route that first rejects non-local browser origins. */
 function onPost(
   router: Router,
@@ -150,19 +193,15 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   });
 
   onPost(router, "/api/session", async (res, ctx) => {
-    const parsed = await parseBody(sessionRequestSchema, res, ctx);
-    if (!parsed.ok) return;
+    let raw: unknown;
     try {
-      const { sdpAnswer, sessionId } = await deps.createVoiceSession(parsed.value.sdp);
-      sendJson(res, 200, { sdp: sdpAnswer, sessionId });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof VoiceUnavailableError) {
-        sendJson(res, 503, { error: `voice is unavailable: ${message}` });
-      } else {
-        sendJson(res, 502, { error: `could not create the voice session: ${message}` });
-      }
+      raw = await ctx.json();
+    } catch {
+      sendJson(res, 400, { error: "request body is not valid JSON" });
+      return;
     }
+    const result = await handleSessionRequest(deps, raw);
+    sendJson(res, result.status, result.body);
   });
 
   onPost(router, "/api/bind", async (res, ctx) => {

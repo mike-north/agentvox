@@ -2,7 +2,9 @@
  * Entry point of the companion page: wires the static markup in `public/index.html` to
  *
  *  - the server's event stream (`/api/events`) for status chips, the whiteboard and the log,
- *  - the {@link VoiceClient} for the microphone/WebRTC conversation and live captions.
+ *  - the {@link VoiceClient} for the microphone/WebRTC conversation and live captions,
+ *  - a {@link Transport} chosen at load time: same-origin on the local bridge, or the hosted
+ *    relay (with a session code) when the page was opened from another device.
  *
  * All state shown here is either pushed by the server or reported by the voice client; this
  * module keeps no model of its own beyond what the DOM needs.
@@ -10,6 +12,7 @@
 import type { ServerStatus, UiEvent } from "../core/contracts.js";
 import { CaptionTracker, type CaptionRole } from "./captions.js";
 import { createElement, requireElement } from "./dom.js";
+import { forgetSessionCode, resolveTransport, type Transport } from "./relay-transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { WhiteboardView } from "./whiteboard.js";
@@ -35,7 +38,11 @@ const chips = {
   delegation: requireElement("chip-delegation", HTMLElement),
   permission: requireElement("chip-permission", HTMLElement),
   hooks: requireElement("chip-hooks", HTMLElement),
+  relay: requireElement("chip-relay", HTMLElement),
 };
+const relayPanel = requireElement("relay-panel", HTMLElement);
+const relayCode = requireElement("relay-code", HTMLElement);
+const relayLink = requireElement("relay-link", HTMLAnchorElement);
 
 const whiteboard = new WhiteboardView(
   requireElement("board-title", HTMLElement),
@@ -76,6 +83,23 @@ function renderStatus(status: ServerStatus): void {
   chips.permission.hidden = pending === null;
   if (pending) setChip(chips.permission, `Permission pending: ${pending.toolName}`, "warn");
   setChip(chips.hooks, status.hooksSeen ? "Hooks live" : "No hooks seen yet", status.hooksSeen ? "on" : "warn");
+  renderRelay(status.relay);
+}
+
+/** Shows the session code on the local page so it can be typed on another device. */
+function renderRelay(relay: ServerStatus["relay"]): void {
+  chips.relay.hidden = relay === null;
+  relayPanel.hidden = relay === null || transport.mode === "relay";
+  if (relay === null) return;
+  setChip(chips.relay, relay.connected ? "Relay connected" : "Relay unreachable", relay.connected ? "on" : "warn");
+  relayCode.textContent = relay.code;
+  if (relay.pageUrl !== null) {
+    relayLink.href = relay.pageUrl;
+    relayLink.textContent = relay.pageUrl;
+    relayLink.hidden = false;
+  } else {
+    relayLink.hidden = true;
+  }
 }
 
 function handleUiEvent(event: UiEvent): void {
@@ -119,6 +143,23 @@ function renderMuted(): void {
   muteButton.setAttribute("aria-pressed", String(muted));
 }
 
+const transport: Transport = await resolveTransport({
+  search: location.search,
+  storage: safeSessionStorage(),
+  ask: (message) => prompt(message),
+  stripQuery: () => {
+    history.replaceState(null, "", location.pathname);
+  },
+});
+
+function safeSessionStorage(): Storage | null {
+  try {
+    return sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
 const voice = new VoiceClient(remoteAudio, {
   onState: renderVoiceState,
   onTranscript: (role, delta, startMs, endMs) => {
@@ -132,7 +173,7 @@ const voice = new VoiceClient(remoteAudio, {
     addLog("error", message);
     voiceNote.textContent = message;
   },
-});
+}, transport);
 
 startButton.addEventListener("click", () => {
   void voice.start();
@@ -145,7 +186,7 @@ muteButton.addEventListener("click", () => {
 });
 
 function connectEventStream(): void {
-  const source = new EventSource("/api/events");
+  const source = new EventSource(transport.eventsUrl);
   source.addEventListener("message", (message: MessageEvent<unknown>) => {
     if (typeof message.data !== "string") return;
     const event = parseUiEvent(message.data);
@@ -153,7 +194,7 @@ function connectEventStream(): void {
   });
   source.addEventListener("error", () => {
     // EventSource reconnects on its own; just reflect the interruption.
-    setChip(chips.session, "Server unreachable", "warn");
+    setChip(chips.session, transport.mode === "relay" ? "Bridge unreachable via relay" : "Server unreachable", "warn");
   });
 }
 
@@ -161,6 +202,16 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
   whiteboard.refresh();
 });
 
+if (transport.mode === "relay") {
+  addLog("info", `Connected through the relay with session code ${transport.code ?? ""}.`);
+  // A code the relay no longer knows should not be reused silently on the next load.
+  void transport.fetch("/api/state").then((res) => {
+    if (res.status === 404) {
+      forgetSessionCode(safeSessionStorage());
+      addLog("error", "The relay does not know this session code; reload and enter a new one.");
+    }
+  });
+}
 renderVoiceState("idle");
 renderMuted();
 setCaption("user", "");

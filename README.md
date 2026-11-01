@@ -62,3 +62,62 @@ The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on
 tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool and draws on the
 shared whiteboard with `present`. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
+
+## Hosted relay (optional): open the page from a phone or another machine
+
+The bridge only listens on `127.0.0.1`. To use the companion page from another device without
+exposing that port, run the small relay in `packages/relay` somewhere public (Fly, a VPS behind
+Caddy, anything that terminates HTTPS) and start the bridge with `--relay`:
+
+```bash
+voice-claude --relay wss://voice.example.com/bridge
+```
+
+The bridge prints a session code such as `ABCD-EFGH` and shows it on the local page. Open the
+relay URL on the other device and enter the code (the bridge also logs a link with `?code=`
+pre-filled). Everything else works as before: the page negotiates WebRTC with OpenAI directly,
+so audio never touches the relay; only the SDP offer/answer and the status/whiteboard event
+stream pass through it. The local page keeps working at the same time.
+
+### Deploying the relay
+
+The relay is configured by environment variables: `PORT` (default 8080), `RELAY_PUBLIC_ORIGIN`
+(required, the `https://` origin users open), `RELAY_STATIC_DIR` (the built companion page;
+defaults to `public/` next to `dist/`) and `RELAY_SESSION_TTL_MS` (default 8 hours).
+
+On Fly, from the repository root:
+
+```bash
+fly launch --config packages/relay/fly.toml --dockerfile packages/relay/Dockerfile --no-deploy
+```
+
+Edit `app` and `RELAY_PUBLIC_ORIGIN` in `packages/relay/fly.toml` to match, then:
+
+```bash
+fly deploy --config packages/relay/fly.toml --dockerfile packages/relay/Dockerfile
+```
+
+Anywhere else: `pnpm build`, copy `packages/relay/dist`, its production `node_modules` and
+`packages/server/public`, set the variables above and run `node dist/cli.js` behind a TLS
+terminator that forwards WebSocket upgrades on `/bridge`. `GET /healthz` reports liveness and the
+number of registered sessions.
+
+### Security model
+
+- **No secrets on the relay.** The OpenAI key and project id stay in the laptop's `.env`; the
+  bridge performs the OpenAI call itself when the relay forwards `POST /api/session`. The relay
+  has nothing worth stealing and needs no accounts.
+- **Audio is never relayed.** The relay forwards exactly two page requests (`/api/session`,
+  `/api/state`) and one event stream (`/api/events`); the media path is browser ⇄ OpenAI over
+  WebRTC. Hook endpoints, `/api/bind` and the `say`/`present` tool routes are unreachable
+  through the relay by construction.
+- **Session codes are the only credential.** Eight characters from a 32-glyph alphabet
+  (40 bits), generated on the laptop, valid only while that bridge process is connected and at
+  most `RELAY_SESSION_TTL_MS`. A code is bound to one bridge socket; a second bridge presenting
+  the same code is refused. Unknown, expired and malformed codes all answer 404 so nothing leaks.
+- **The bridge dials out.** Only an outbound WebSocket leaves the laptop; no inbound port is
+  opened or forwarded. If the relay is down the bridge keeps retrying with backoff and the local
+  page is unaffected.
+- **Treat the relay as semi-trusted.** It sees SDP offers (which include local network
+  candidates) and whiteboard content. Run your own instance; do not point `--relay` at one you
+  do not control.
