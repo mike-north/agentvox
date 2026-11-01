@@ -97,6 +97,18 @@ export class TranscriptAssembler {
     return this.#lastDelegationOffsetMs;
   }
 
+  /**
+   * Forgets every fragment and the delegation marker. Must be called whenever a voice session
+   * ends: each GPT-Live session has its own timeline starting at 0 ms, so fragments from a
+   * previous session would otherwise be merge-sorted into the next one's turns word by word.
+   */
+  reset(): void {
+    this.#input.length = 0;
+    this.#output.length = 0;
+    this.#newestMs = 0;
+    this.#lastDelegationOffsetMs = null;
+  }
+
   /** User turns currently retained, oldest first. */
   turns(): UserTurn[] {
     return this.#group(this.#input);

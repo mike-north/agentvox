@@ -130,6 +130,19 @@ describe("DelegationRouter", () => {
     expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "second thing"));
   });
 
+  it("does not mix a previous voice session's words into the next session's request", async () => {
+    // Regression: timelines restart at 0 ms per session, so stale fragments interleaved.
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("you're sending tiny", 1000, 1500));
+    h.router.onInputTranscript(inputDelta(" HTTP requests", 1600, 2400));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    h.router.onVoiceEnded();
+    h.router.onInputTranscript(inputDelta("I am talking", 1050, 1550));
+    h.router.onInputTranscript(inputDelta(" to you normally", 1650, 2450));
+    await h.router.onDelegation(delegation("d_2", 2600));
+    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "I am talking to you normally"));
+  });
+
   it("ignores non-client delegations", async () => {
     const h = harness();
     await h.router.onDelegation({ ...delegation("d_r", 100), delegation: { id: "d_r", target: "responses", type: "delegation" } });

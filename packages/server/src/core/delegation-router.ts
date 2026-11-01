@@ -185,11 +185,16 @@ export class DelegationRouter {
     }
   }
 
-  /** The voice session ended; drop voice-specific state but keep the whiteboard. */
+  /**
+   * The voice session ended; drop voice-specific state but keep the whiteboard. The transcript
+   * assembler is reset because the next session's timeline restarts at 0 ms.
+   */
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = null;
     this.#activeDelegationId = null;
+    this.#assembler.reset();
+    this.#splitter.flush();
     this.#statusChanged();
   }
 

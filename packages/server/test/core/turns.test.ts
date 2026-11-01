@@ -208,3 +208,29 @@ describe("bounded memory", () => {
     expect(a.turns().map((t) => t.text)).toEqual(["edge", "later"]);
   });
 });
+
+describe("reset between voice sessions", () => {
+  // Regression: the bridge outlives GPT-Live sessions and every session's timeline starts at
+  // 0 ms, so without a reset the fragments of two conversations were merge-sorted word by word
+  // ("I you're am sending talking to you tiny little normally HTTP requests").
+  it("forgets the previous session's fragments and delegation marker", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [
+      ["you're sending", 1000, 1500],
+      [" tiny HTTP requests", 1600, 2400],
+    ]);
+    a.markDelegation(2500);
+    a.feedOutput(output("Yes, over the socket.", 2600, 3500));
+
+    a.reset();
+    expect(a.turns()).toEqual([]);
+    expect(a.lastDelegationOffsetMs).toBeNull();
+    expect(a.recentAssistantText(100)).toBe("");
+
+    feedUser(a, [
+      ["I am talking", 1050, 1550],
+      [" to you normally", 1650, 2450],
+    ]);
+    expect(a.requestTextSince(a.lastDelegationOffsetMs)).toBe("I am talking to you normally");
+  });
+});
