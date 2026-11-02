@@ -304,7 +304,7 @@ body.sheet-open .bars {
 }
 
 /* The ring inside the waveform is a reel read like a disk: while Claude works on a spoken request
-   it twitches between positions like a drive head seeking (see seek.ts), and its three small
+   it twitches between positions like a drive head seeking (see seek.ts), and its four small
    triangles turn red. When Claude finishes it rests wherever it stopped, the triangles grey. */
 .reel {
   transform-box: fill-box;
