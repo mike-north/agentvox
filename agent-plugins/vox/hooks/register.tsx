@@ -97,9 +97,23 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
  * Claude session sent a message:") and the app's own peer-message trailer. Only the speaker
  * and the quoted words are kept; the request id, the instruction line and anything after
  * the transcript are noise in the chat.
+ *
+ * The speaker is the call's user name, which may itself contain a colon, so it runs to the last
+ * colon before the line break. A call without a name says "the user" (see {@link speakerLabel}).
  */
 const DELEGATION_RE =
-  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^:\n]+):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
+  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^\n]+?):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
+
+/** What the bridge's envelope calls a user it has no name for. */
+const UNNAMED_SPEAKER = "the user";
+
+/**
+ * Who the spoken line says spoke: the call's user by name, or "You" when the call carried no
+ * name, since the person reading the terminal is the person on the call.
+ */
+function speakerLabel(who: string | undefined): string {
+  return who === undefined || who === UNNAMED_SPEAKER ? "You" : who;
+}
 /** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
 const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
@@ -118,7 +132,7 @@ export const register: Register = (on) => {
     const { Box, Text } = $.ui.resolve(e);
     if (spoken?.groups !== undefined) {
       const said = spoken.groups["said"] ?? "";
-      const who = spoken.groups["who"] ?? "Voice";
+      const who = speakerLabel(spoken.groups["who"]);
       return (
         <Box>
           <Text color="magenta">🎙 {who} said: </Text>

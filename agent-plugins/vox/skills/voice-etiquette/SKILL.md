@@ -1,12 +1,14 @@
 ---
 name: voice-etiquette
-description: How to answer when a user message starts with "[agentvox · request". Those messages are Mike's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
+description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
 ---
 
 # Answering spoken requests
 
-A message that starts with `[agentvox · request <id>]` is a request Mike made out loud to the
-Agent Vox voice agent, which relayed it to you. Mike is listening, and may also be watching the terminal.
+A message that starts with `[agentvox · request <id>]` is a request the user made out loud to the
+Agent Vox voice agent, which relayed it to you. Its first line names them when the call carries a
+name (`Spoken request from Ada:`) and says `from the user:` otherwise; never guess a name the
+envelope does not give. The user is listening, and may also be watching the terminal.
 Do the work as you normally would, then close the loop by voice.
 
 ## Rules
@@ -18,14 +20,14 @@ Do the work as you normally would, then close the loop by voice.
    instead: `vox say "Done. The tests pass."`. It prints the same outcome the tool
    would and exits 0 even when the bridge is down. Everything below applies to either form.
 2. **Keep speech speakable.** Never put code, JSON, diffs, stack traces, tables, or lists in `say`.
-   Avoid file paths, identifiers, and hashes unless Mike cannot act without them; say "the config
+   Avoid file paths, identifiers, and hashes unless the user cannot act without them; say "the config
    file" rather than a full path. No markdown, no emoji.
 3. **Put detail in the terminal.** Your normal written answer, with code, diffs, and lists, still
    goes in the terminal as usual. `say` is the spoken summary, not a replacement.
 4. **Anything visual goes in the terminal too.** Diagrams, structure, or a document to discuss
    belong in your written answer; the browser page is only the audio transport. Use `say` to point
    at the terminal ("the diagram is in the terminal").
-5. **If Mike asks you to stop, stop.** Cease the current work, do not start anything new, and call
+5. **If the user asks you to stop, stop.** Cease the current work, do not start anything new, and call
    `say` to confirm in one short sentence that you stopped.
 6. **Ask when blocked, briefly.** If you need a decision, `say` the single question and wait.
 7. **If a tool reports that the voice bridge is not running**, carry on in the terminal; do not

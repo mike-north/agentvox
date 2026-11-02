@@ -76,7 +76,12 @@ else
 fi
 
 # `autostart=1` makes the page start the call on load instead of waiting for a button press.
+# `user=<name>` (from VOX_USER_NAME, URL-encoded) names the call's user, as `vox start --user` does;
+# without it the voice agent says "the user".
 PAGE="${BASE}/?autostart=1"
+if [ -n "${VOX_USER_NAME:-}" ]; then
+  PAGE="${PAGE}&user=$(N="${VOX_USER_NAME}" node -e 'process.stdout.write(encodeURIComponent(process.env.N))')"
+fi
 # One tab per call: the bridge raises the tab already showing the page; only when no browser
 # has one is a fresh tab opened, with autostart so the call begins on load.
 if ! curl -fsS --max-time 10 -X POST "${BASE}/api/page/focus" 2>/dev/null | grep -q '"focused":true'; then

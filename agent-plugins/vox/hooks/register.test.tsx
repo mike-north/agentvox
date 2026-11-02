@@ -5,7 +5,9 @@
  * engine untouched. The AbovePrompt band says what the call and any remote link are doing, and
  * offers Disconnect only when there is a call (or a connecting one) to end.
  *
- * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts.
+ * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts: the
+ * request is from the call's user by name, or from "the user" when the call carries no name,
+ * which the line shows as "You".
  */
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
@@ -15,10 +17,13 @@ import type { VoiceStatus } from "../types";
 const SURFACES = ["terminal", "desktop"] as const;
 
 const ENVELOPE = [
-  "[agentvox · request d-42] Spoken request from Mike:",
+  "[agentvox · request d-42] Spoken request from Ada:",
   '"Open the pull request and summarise the review."',
   "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
 ].join("\n");
+
+/** The envelope of a call that carried no user name. */
+const UNNAMED_ENVELOPE = ENVELOPE.replace("Spoken request from Ada:", "Spoken request from the user:");
 
 const RELAYED = [
   "Another Claude session sent a message:",
@@ -55,7 +60,7 @@ for (const surface of SURFACES) {
   test(`an envelope at the start of the row draws as the spoken line (${surface})`, async ($, on) => {
     engineDraws(on);
     const ui = await $.ui.mount({ ...ROW, surface, props: props(ENVELOPE) });
-    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Mike said: ");
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Ada said: ");
     expect((await ui.find({ type: "Text", text: /summarise/ }))?.text).toBe(
       "Open the pull request and summarise the review.",
     );
@@ -63,10 +68,29 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
+  test(`an envelope from a call with no user name says "You said" (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(UNNAMED_ENVELOPE) });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 You said: ");
+    expect((await ui.find({ type: "Text", text: /summarise/ }))?.text).toBe(
+      "Open the pull request and summarise the review.",
+    );
+    expect(await ui.find({ type: "Text", text: /the user|d-42|engine/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a user name containing a colon is kept whole (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const text = ENVELOPE.replace("Spoken request from Ada:", "Spoken request from Dr: Ada:");
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(text) });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Dr: Ada said: ");
+    await ui.unmount();
+  });
+
   test(`an envelope relayed by another session draws as the same line, trailer dropped (${surface})`, async ($, on) => {
     engineDraws(on);
     const ui = await $.ui.mount({ ...ROW, surface, props: props(RELAYED) });
-    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Mike said: ");
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Ada said: ");
     expect((await ui.find({ type: "Text", text: /summarise/ }))?.text).toBe(
       "Open the pull request and summarise the review.",
     );
@@ -102,7 +126,7 @@ for (const surface of SURFACES) {
     test(`a peer row reported expanded still draws the spoken line: ${shape} (${surface})`, async ($, on) => {
       engineDraws(on);
       const ui = await $.ui.mount({ ...ROW, surface, props: peerProps(text) });
-      expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Mike said: ");
+      expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Ada said: ");
       expect(
         await ui.find({ type: "Text", text: /Another Claude|delegation|d-42|not typed|engine/ }),
       ).toBeUndefined();
