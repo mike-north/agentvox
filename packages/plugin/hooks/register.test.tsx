@@ -7,7 +7,7 @@
  *
  * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts.
  */
-import { expect, test } from "claude-code/testing";
+import { expect, mock, test } from "claude-code/testing";
 
 import type { VoiceStatus } from "../types";
 
@@ -178,15 +178,14 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
-  // Regression: the band said "remote link ready" during a live call, yet a phone opening that
-  // link is answered busy.
-  test(`a link pending during a live call says the phone would be told busy (${surface})`, async ($, on) => {
+  // A phone opening a link minted during a live call takes that call over.
+  test(`a link pending during a live call says opening it moves the call (${surface})`, async ($, on) => {
     seed(on, bridge({ voiceConnected: true, remoteLink: "pending" }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe(
-      "listening · remote link pending (busy until this call ends)",
+      "listening · remote link ready (opening it moves this call to the phone)",
     );
-    expect(await ui.find({ type: "Text", text: /remote link ready/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /busy/ })).toBeUndefined();
     expect(await ui.find({ key: "disconnect" })).toBeDefined();
     await ui.unmount();
   });
@@ -196,5 +195,60 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening · remote page joined");
     await ui.unmount();
+  });
+}
+
+/** The bridge's `/api/state` answer for a bridge bound to `sessionId`. */
+function bridgeState(sessionId: string, voiceConnected: boolean): string {
+  return JSON.stringify({
+    boundSession: { label: "voice-claude", cwd: "/repo", sessionId },
+    voiceConnected,
+    voiceMuted: false,
+    activeDelegationId: null,
+    pendingPermission: null,
+    hooksSeen: true,
+    mailbox: { pending: null, remoteLive: false },
+  });
+}
+
+for (const surface of SURFACES) {
+  // Regression: the poll read the session id once, at session.start. After the conversation was
+  // resumed under a new id (no session.start fires for that), the bridge bound to the new id never
+  // matched, the arming from the voice command never cleared, and the band stayed up after the
+  // call ended until Disconnect was pressed.
+  test(`the band clears after a call on a session resumed under a new id (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    let sessionId = "old-id";
+    let live = true;
+    const kept = new Map<string, { value: unknown; version: number }>();
+    on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
+    on("state.set", (_, e) => {
+      const version = (kept.get(e.key)?.version ?? 0) + 1;
+      kept.set(e.key, { value: e.value, version });
+      return { value: { isSet: true as const, version } };
+    });
+    on("session.start", () => ({ cwd: "/repo" }));
+    on("command.run", () => ({}));
+    // What the engine draws when the band passes: its own prompt chrome, here an empty box.
+    on("ui.render", { component: "AbovePrompt" }, ($, e) => {
+      const { Box } = $.ui.resolve(e);
+      return <Box />;
+    });
+    on("session.id", () => ({ value: sessionId }));
+    on("http.fetch", () => ({ value: { status: 200, ok: true, headers: {}, text: bridgeState("new-id", live) } }));
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    sessionId = "new-id";
+    await $.command.run({ command: "voice-claude:voice", args: "", origin: "user", presentation: "full" } as never);
+    await clock.advance(3000);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening");
+    await ui.unmount();
+    live = false;
+    await clock.advance(3000);
+    // The state stand-in does not redraw a mounted band, so the band is drawn afresh.
+    const after = await $.ui.mount({ ...BAND, surface });
+    expect(await after.find({ key: "disconnect" })).toBeUndefined();
+    expect(await after.find({ type: "Text", text: /connecting|listening/ })).toBeUndefined();
+    await after.unmount();
   });
 }

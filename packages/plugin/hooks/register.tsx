@@ -72,13 +72,12 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
       ? { text: "opening the page and connecting…", color: "yellow" }
       : { text: "voice off", color: undefined };
   }
-  // A link minted before this call started is still waiting, but a phone opening it now is told the
-  // laptop is busy; say so rather than calling it ready.
+  // A phone opening a link that waits during this call takes the call over; say so.
   const remote =
     s.remoteLink === "joined"
       ? " · remote page joined"
       : s.remoteLink === "pending"
-        ? " · remote link pending (busy until this call ends)"
+        ? " · remote link ready (opening it moves this call to the phone)"
         : "";
   if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}${remote}`, color: "yellow" };
   if (s.muted) return { text: `muted${remote}`, color: "yellow" };
@@ -135,11 +134,12 @@ export const register: Register = (on) => {
   });
 
   on("session.start", async ($, e, next) => {
-    const sessionId = await $.session.id();
-
+    // The id is read on every poll, not once here: a resume or /clear carries the session on
+    // under a new id without another session.start, and a stale id would never match the bind.
     const poll = async (): Promise<void> => {
       let fresh: VoiceStatus;
       try {
+        const sessionId = await $.session.id();
         const res = await $.http.fetch(STATE_URL);
         const state = res.ok ? parseState(res.text) : null;
         fresh =
