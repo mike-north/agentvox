@@ -150,8 +150,9 @@ body.sheet-open .stage {
   gap: 12px;
 }
 
-/* Visualiser: bars while you are heard, rings while the model speaks, dots otherwise. Corner
-   brackets frame it like a subject under watch, and close in while someone is speaking. */
+/* Visualiser: one frame holding both voices. The microphone's bars run through the model's
+   rings; whichever voice is speaking is drawn in full ink and the other recedes. Corner brackets
+   frame it like a subject under watch, and close in while someone is speaking. */
 .viz {
   position: relative;
   display: grid;
@@ -192,8 +193,16 @@ body.sheet-open .stage {
   inset: 10px;
 }
 
+.viz > .bars,
+.viz > .rings {
+  grid-area: 1 / 1;
+}
+
 .bars {
-  height: 200px;
+  position: relative;
+  z-index: 1;
+  height: calc(var(--ring) * 0.5);
+  transition: opacity 300ms ease;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -223,16 +232,23 @@ body.sheet-open .bars {
   position: relative;
   width: var(--ring);
   height: var(--ring);
-  display: none;
-  place-items: center;
-}
-
-.viz[data-mode="replying"]:not(.compact) .rings {
   display: grid;
+  place-items: center;
+  transition: opacity 300ms ease;
 }
 
-.viz[data-mode="replying"]:not(.compact) .bars {
+.viz.compact .rings {
   display: none;
+}
+
+/* The bars cross the centre, so the core ring carries no icon of its own. */
+.ring-core .icon {
+  display: none;
+}
+
+.viz[data-mode="hearing"] .rings,
+.viz[data-mode="replying"]:not(.compact) .bars {
+  opacity: 0.3;
 }
 
 .band,

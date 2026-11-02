@@ -231,22 +231,32 @@ function tick(now: number): void {
 
   const compact = document.body.classList.contains("sheet-open");
   viz.classList.toggle("compact", compact);
-  const maxHeight = compact ? 48 : 200;
-  if (view.visual === "hearing") {
-    const bars = meter.micBars();
-    barEls.forEach((bar, i) => {
-      bar.style.height = `${String(Math.max(5, Math.round((bars[i] ?? 0) * maxHeight)))}px`;
-    });
-  } else if (view.visual === "replying") {
+  if (compact) {
+    // The compact layout has room for one row of bars, which carries whichever voice is heard.
+    const maxHeight = 48;
+    if (view.visual === "hearing") drawMicBars(maxHeight);
+    else if (view.visual === "replying") {
+      const middle = (BAR_COUNT - 1) / 2;
+      barEls.forEach((bar, i) => {
+        const envelope = 1 - Math.abs(i - middle) / middle;
+        bar.style.height = `${String(Math.max(5, Math.round(output * envelope * maxHeight * 1.4)))}px`;
+      });
+    }
+  } else {
+    // Both voices share one frame: the microphone's bars run through the model's rings, each
+    // drawn from its own level every frame, so neither replaces the other when the turn changes.
+    drawMicBars(barsEl.clientHeight);
     ringsEl?.style.setProperty("--level", output.toFixed(3));
-    // In the compact layout the model's voice shows on the bars instead of the rings.
-    const middle = (BAR_COUNT - 1) / 2;
-    barEls.forEach((bar, i) => {
-      const envelope = 1 - Math.abs(i - middle) / middle;
-      bar.style.height = `${String(Math.max(5, Math.round(output * envelope * maxHeight * 1.4)))}px`;
-    });
   }
   frame = requestAnimationFrame(tick);
+}
+
+/** Sets the bars from the microphone's spectrum, scaled to `maxHeight` pixels. */
+function drawMicBars(maxHeight: number): void {
+  const bars = facts.muted ? [] : meter.micBars();
+  barEls.forEach((bar, i) => {
+    bar.style.height = `${String(Math.max(5, Math.round((bars[i] ?? 0) * maxHeight)))}px`;
+  });
 }
 
 function startLoop(): void {
