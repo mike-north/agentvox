@@ -162,7 +162,6 @@ export class MailboxService {
     pending.expiry = setTimeout(() => {
       this.#log("info", `Mailbox ${id} expired without an offer`);
       this.#close(pending);
-      this.#changed();
     }, ttlMs);
     pending.expiry.unref();
     this.#pending = pending;
@@ -280,13 +279,20 @@ export class MailboxService {
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
   }
 
-  /** Stops a mailbox's timers and, if it is the pending one, clears it. Idempotent. */
+  /**
+   * Stops a mailbox's timers and, if it is the pending one, clears it and notifies `onChanged` so
+   * the UI never keeps showing a link nothing polls any more (e.g. when a re-mint then fails).
+   * Idempotent.
+   */
   #close(p: PendingMailbox | null): void {
     if (!p) return;
     p.closed = true;
     clearInterval(p.poll);
     clearTimeout(p.expiry);
-    if (this.#pending === p) this.#pending = null;
+    if (this.#pending === p) {
+      this.#pending = null;
+      this.#changed();
+    }
   }
 
   #changed(): void {

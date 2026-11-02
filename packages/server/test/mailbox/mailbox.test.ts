@@ -33,6 +33,8 @@ interface Harness {
   readonly logs: { level: string; message: string }[];
   /** Mutable flag the service sees through `isCallLive`. */
   readonly call: { live: boolean };
+  /** Spy passed as `onChanged`. */
+  readonly onChanged: ReturnType<typeof vi.fn<() => void>>;
 }
 
 /** Builds a service over the fake store (or a store derived from it) whose `answerOffer` returns "answer". */
@@ -41,14 +43,16 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   const answerOffer = vi.fn<(sdp: string, clientId: string) => Promise<string>>(() => Promise.resolve("answer"));
   const logs: { level: string; message: string }[] = [];
   const call = { live: false };
+  const onChanged = vi.fn<() => void>();
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
     answerOffer,
     isCallLive: () => call.live,
     log: (level, message) => logs.push({ level, message }),
+    onChanged,
   };
-  return { fake, service: new MailboxService(opts), answerOffer, logs, call };
+  return { fake, service: new MailboxService(opts), answerOffer, logs, call, onChanged };
 }
 
 function linkOf(link: string): MailboxLink {
@@ -104,6 +108,7 @@ describe("MailboxService.mint", () => {
   it("shortens the TTL to the credential expiry and warns", async () => {
     const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T10:05:00.000Z") }) });
     const minted = await h.service.mint();
+    expect(minted.link.startsWith(`https://fake.s3/calls/${minted.id}/index.html?m=GET&ttl=300000#`)).toBe(true);
     expect(linkOf(minted.link).offerPutUrl).toBe(`https://fake.s3/calls/${minted.id}/offer?m=PUT&ttl=300000`);
     expect(minted.expiresAt).toBe("2026-11-01T10:05:00.000Z");
     expect(h.logs.some((l) => l.level === "warn")).toBe(true);
@@ -124,17 +129,36 @@ describe("MailboxService.mint", () => {
   });
 
   it("a second mint replaces the first, whose offer is never read", async () => {
-    const h = harness();
+    const fake = fakeStore();
+    const getObject = vi.fn<MailboxStore["getObject"]>((key) => fake.store.getObject(key));
+    const h = harness({ fake, store: { ...fake.store, getObject } });
     const first = await h.service.mint();
     const second = await h.service.mint();
     expect(second.id).not.toBe(first.id);
     expect(h.service.status().pending?.id).toBe(second.id);
-    await putOffer(h.fake, linkOf(first.link), JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await putOffer(fake, linkOf(first.link), JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await tick();
-    expect(h.answerOffer).not.toHaveBeenCalled();
-    expect(h.fake.objects.has(`calls/${first.id}/answer`)).toBe(false);
+    // getObject is called synchronously at the start of a tick, so this cannot pass by racing WebCrypto.
+    expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`);
+    expect(getObject).not.toHaveBeenCalledWith(`calls/${first.id}/offer`);
     h.service.stop();
+  });
+
+  it("notifies and clears the pending link when a re-mint fails (regression: UI kept a dead link)", async () => {
+    const fake = fakeStore();
+    let failPut = false;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
+      failPut ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    await h.service.mint();
+    h.onChanged.mockClear();
+    failPut = true;
+    await expect(h.service.mint()).rejects.toThrow("S3 down");
+    expect(h.onChanged).toHaveBeenCalled();
+    expect(h.service.status().pending).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -191,16 +215,21 @@ describe("MailboxService polling", () => {
   });
 
   it("ignores a second offer after answering", async () => {
-    const h = harness();
+    const fake = fakeStore();
+    const getObject = vi.fn<MailboxStore["getObject"]>((key) => fake.store.getObject(key));
+    const h = harness({ fake, store: { ...fake.store, getObject } });
     const link = linkOf((await h.service.mint()).link);
-    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+      expect(fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
-    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=1\r\n", clientId: "client-2" }));
+    const reads = getObject.mock.calls.length;
+    await putOffer(fake, link, JSON.stringify({ sdp: "v=1\r\n", clientId: "client-2" }));
     await tick();
     await tick();
+    // No further synchronous reads: the poll stopped, so the second offer can never be opened.
+    expect(getObject).toHaveBeenCalledTimes(reads);
     expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
