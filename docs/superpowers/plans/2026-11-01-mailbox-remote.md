@@ -33,10 +33,12 @@
 ### Task 1: Isomorphic sealing primitives
 
 **Files:**
+
 - Create: `packages/server/src/mailbox/crypto.ts`
 - Test: `packages/server/test/mailbox/crypto.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `export function toBase64Url(bytes: Uint8Array): string`
   - `export function fromBase64Url(text: string): Uint8Array` (throws on non-base64url input)
@@ -80,10 +82,12 @@ Expected: FAIL, module not found.
 ### Task 2: Mailbox link format
 
 **Files:**
+
 - Create: `packages/server/src/mailbox/link.ts`
 - Test: `packages/server/test/mailbox/link.test.ts`
 
 **Interfaces:**
+
 - Produces:
   - `export const FRAGMENT_PARAM = "m"`, `export const LINK_VERSION = 1`
   - `export interface MailboxLink { readonly v: 1; readonly id: string; readonly key: Uint8Array; readonly offerPutUrl: string; readonly answerGetUrl: string }`
@@ -104,11 +108,13 @@ Expected: FAIL, module not found.
 ### Task 3: S3 store boundary
 
 **Files:**
+
 - Create: `packages/server/src/mailbox/s3-store.ts`
 - Modify: `packages/server/package.json` (add `@aws-sdk/client-s3@^3.1161.0`, `@aws-sdk/s3-request-presigner@^3.1161.0`), run `pnpm install`
 - Test: `packages/server/test/mailbox/s3-store.test.ts` (the `fakeStore` helper lives in `packages/server/test/mailbox/fake-store.ts`, exported for Task 4)
 
 **Interfaces:**
+
 - Produces:
   - `export interface MailboxStore { putObject(key: string, body: Uint8Array, contentType: string): Promise<void>; getObject(key: string): Promise<Uint8Array | null>; presign(method: "GET" | "PUT", key: string, ttlMs: number, contentType?: string): Promise<string>; credentialExpiry(): Promise<Date | null> }`
   - `export interface S3StoreOptions { readonly bucket: string; readonly region: string }`
@@ -127,10 +133,12 @@ Expected: FAIL, module not found.
 ### Task 4: MailboxService (laptop side)
 
 **Files:**
+
 - Create: `packages/server/src/mailbox/mailbox.ts`
 - Test: `packages/server/test/mailbox/mailbox.test.ts` (uses `fake-store.ts`, `vi.useFakeTimers()` with `vi.setSystemTime(new Date("2026-11-01T10:00:00.000Z"))`)
 
 **Interfaces:**
+
 - Consumes: Tasks 1–3.
 - Produces:
   - `export const MAILBOX_URL_TTL_MS = 15 * 60_000; export const OFFER_POLL_MS = 1000;`
@@ -152,6 +160,7 @@ Expected: FAIL, module not found.
 ### Task 5: Bridge integration and relay removal
 
 **Files:**
+
 - Modify: `packages/server/src/core/contracts.ts` (replace `relay: RelayStatus | null` with `mailbox: MailboxStatus | null`; delete `RelayStatus`)
 - Modify: `packages/server/src/config.ts` (`relayUrl` → `mailbox: S3StoreOptions | null`)
 - Modify: `packages/server/src/cli.ts` (drop `--relay`; `mailbox: storeFromEnv(process.env)`; log "remote links: enabled (bucket <name>)" or "remote links: off (set VOICE_CLAUDE_MAILBOX_BUCKET and AWS_REGION)")
@@ -161,6 +170,7 @@ Expected: FAIL, module not found.
 - Test: `packages/server/test/http/api.test.ts` (new route; `relay` → `mailbox: null` in `STATUS`)
 
 **Interfaces:**
+
 - Consumes: Task 4's `MailboxService`, `MintedLink`, `MailboxStatus`, `MailboxBusyError`; Task 3's `storeFromEnv`.
 - Produces: `ServerStatus.mailbox: MailboxStatus | null`; route `POST /api/mailbox/link` → `200 { id, link, expiresAt }`.
 
@@ -175,12 +185,14 @@ Expected: FAIL, module not found.
 ### Task 6: Page-side mailbox transport
 
 **Files:**
+
 - Rename: `packages/server/src/web/relay-transport.ts` → `packages/server/src/web/transport.ts`; test `test/web/relay-transport.test.ts` → `test/web/transport.test.ts`
 - Create: `packages/server/src/web/mailbox-transport.ts`
 - Modify: `packages/server/src/web/voice-client.ts` (constructor takes `exchange: SdpExchange` instead of `Transport`)
 - Test: `packages/server/test/web/mailbox-transport.test.ts`
 
 **Interfaces:**
+
 - Consumes: Tasks 1–2 (`seal`, `open`, `decodeLink`, `offerAad`, `answerAad`, `OFFER_SCHEMA`, `ANSWER_SCHEMA`).
 - Produces:
   - `export type SdpExchange = (sdp: string, clientId: string) => Promise<{ sdp: string }>` (in `transport.ts`)
@@ -203,6 +215,7 @@ Expected: FAIL, module not found.
 ### Task 7: Page behaviour and the self-contained remote page
 
 **Files:**
+
 - Modify: `packages/server/src/web/main.ts`
 - Modify: `packages/server/public/index.html` (relay panel → `#remote-panel` with `<p id="remote-note">`, `<a id="remote-link">`, `<button id="remote-copy">Copy link</button>`, `<button id="remote-new">New remote link</button>`; chip `chip-relay` → `chip-remote` text "Remote link")
 - Modify: `packages/server/public/style.css` (`.relay` → `.remote`; `body.mailbox` hides `#chip-session, #chip-delegation, #chip-permission, #chip-hooks, #chip-remote, section.board, #duplicate-panel, #remote-panel`)
@@ -210,6 +223,7 @@ Expected: FAIL, module not found.
 - Test: `packages/server/test/web/remote-page.test.ts` (runs the script against a temp copy and asserts the output has no `<link rel="stylesheet"` and no `src="/main.js"`, contains the CSS and JS text)
 
 **Interfaces:**
+
 - Consumes: Task 6's `resolveTransport`, `Transport`, error classes; Task 5's `ServerStatus.mailbox`, `MAILBOX_LINK_PATH`.
 
 - [ ] **Step 1: Failing test for `build-remote.mjs`** as above.
@@ -223,6 +237,7 @@ Expected: FAIL, module not found.
 ### Task 8: Terminal bar, docs, and setup
 
 **Files:**
+
 - Modify: `packages/plugin/types/index.d.ts` (`relayCode` → `remoteLink: "none" | "pending" | "joined"`)
 - Modify: `packages/plugin/hooks/register.tsx` (`BridgeState.relay` → `mailbox: { pending: { link: string } | null; remoteLive: boolean } | null`; bar text ` · remote link ready` when pending, ` · remote page joined` when `remoteLive`; delete `formatCode`)
 - Modify: `README.md` (replace "Hosted relay (optional)" through "Security model" with "Remote link through an S3 mailbox": env vars, IAM policy JSON limited to `s3:PutObject`/`s3:GetObject` on `arn:aws:s3:::<bucket>/calls/*`, CORS JSON allowing `GET`,`PUT`,`HEAD` from `*` with `AllowedHeaders: ["content-type"]`, lifecycle JSON expiring prefix `calls/` after 1 day, Block Public Access on, how to mint a link (local page button or `curl -X POST http://127.0.0.1:7331/api/mailbox/link`), and the security model bullets from the spec's threat model; fix the "exactly three page requests" sentence by deleting it)
