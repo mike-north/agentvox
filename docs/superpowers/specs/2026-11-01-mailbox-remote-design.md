@@ -77,17 +77,20 @@ browser, S3, OpenAI.
 1. **Mint.** The local page (or the terminal bar) asks the bridge for a remote link. The bridge:
    - picks a random mailbox id (128 bits, base64url);
    - generates a 256-bit AES-GCM key;
-   - uploads the self-contained companion page to `calls/<id>/index.html`
-     (`Content-Type: text/html`);
    - signs five URLs, each valid for `MAILBOX_URL_TTL_MS` (15 minutes): GET `index.html`,
      PUT `offer`, GET `offer`, PUT `answer`, GET `answer` (the laptop keeps GET offer and
      PUT answer; the phone gets the other three). When the resolved AWS credential carries an
      expiry earlier than that, the TTL is shortened to it and a warning is logged, since a
      presigned URL dies with the credential that signed it. No credential at all fails the mint
      with a clear error;
+   - seals the phone's two exchange URLs, JSON `{ "offer": <PUT url>, "answer": <GET url> }`,
+     under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
+     `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
+     `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
+     routes can live there instead of in the link;
    - builds the link: the signed GET of `index.html` with a fragment
-     `#m=<base64url(JSON)>` where the JSON is
-     `{ "v": 1, "key": <base64url 32 bytes>, "offer": <PUT url>, "answer": <GET url> }`;
+     `#m=2.<id>.<base64url 32-byte key>`. Keeping the URLs out of the fragment shrinks the link
+     from about 1,800 to about 500 characters, so its QR code can be scanned off a screen;
    - starts polling GET `offer` once a second until the link expires;
    - returns the link to the caller, which shows it (text + copy button on the local page, a
      line in the log, the terminal bar's relay slot). There is at most one pending mailbox: a
@@ -95,7 +98,9 @@ browser, S3, OpenAI.
      since the laptop carries one call at a time.
 2. **Open.** The phone opens the link. The HTML is a single object with scripts and styles
    inlined; the browser never sends the fragment to S3. The page reads `#m`, clears the fragment
-   from the address bar (`history.replaceState`) and keeps the values in memory only.
+   from the address bar (`history.replaceState`) and keeps the values in memory only. It opens
+   the sealed routes from its `<meta>` tag with the key; routes that do not open under this
+   mailbox's key fail the attempt ("This link could not be read").
 3. **Offer.** The page captures the microphone, builds the WebRTC offer, encrypts
    `{ sdp, clientId }` under the key with AAD `"<id>/offer"`, and PUTs the ciphertext to the
    offer URL with `Content-Type: application/octet-stream`.

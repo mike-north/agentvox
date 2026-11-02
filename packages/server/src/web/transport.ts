@@ -65,10 +65,11 @@ export function localTransport(clientId: string = newClientId()): Transport {
 
 /**
  * Chooses the transport from `location.hash`: the mailbox when the fragment decodes to a remote
- * link, the local bridge otherwise. Synchronous and offline; the caller strips the fragment from
- * the address bar afterwards so the key does not linger in history.
+ * link, the local bridge otherwise. `sealedRoutes` is the page copy's sealed routes `<meta>`
+ * content, opened later by the mailbox exchange. Synchronous and offline; the caller strips the
+ * fragment from the address bar afterwards so the key does not linger in history.
  */
-export function resolveTransport(hash: string): Transport {
-  const link = decodeLink(hash);
-  return link === null ? localTransport() : mailboxTransport(link);
+export function resolveTransport(hash: string, sealedRoutes: string | null): Transport {
+  const ticket = decodeLink(hash);
+  return ticket === null ? localTransport() : mailboxTransport(ticket, sealedRoutes);
 }

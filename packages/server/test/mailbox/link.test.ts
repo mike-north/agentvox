@@ -1,73 +1,73 @@
 /**
- * Tests for the mailbox link fragment (`#m=<base64url JSON>`) and the sealed offer/answer schemas.
+ * Tests for the mailbox link fragment (`#m=<version>.<id>.<base64url key>`), the sealed routes a
+ * minted page copy carries, and the sealed offer/answer schemas.
  *
- * Expected strings are written by hand from the format: the fragment is base64url of the UTF-8 JSON
- * `{v, id, key (base64url), offer, answer}`.
+ * Expected strings are written by hand from the format: the fragment is the decimal version, the
+ * mailbox id and the base64url key, joined by dots; the routes are the JSON `{offer, answer}`
+ * sealed under the key with AAD `<id>/routes`, as base64url in a `<meta>` tag before `</head>`.
  *
  * @see https://datatracker.ietf.org/doc/html/rfc4648#section-5 (base64url)
  * @see https://url.spec.whatwg.org/#fragment-state (fragment handling)
  */
 import { describe, expect, it } from "vitest";
-import { fromBase64Url, toBase64Url } from "../../src/mailbox/crypto.js";
+import { fromBase64Url, open, seal, toBase64Url } from "../../src/mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
   FRAGMENT_PARAM,
   LINK_VERSION,
   OFFER_SCHEMA,
+  ROUTES_META_NAME,
   answerAad,
   decodeLink,
+  embedRoutes,
   encodeLink,
   offerAad,
-  type MailboxLink,
+  openRoutes,
+  routesAad,
+  sealRoutes,
+  type LinkTicket,
+  type MailboxRoutes,
 } from "../../src/mailbox/link.js";
 
+/** Bytes 0..31; base64url "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" (RFC 4648 §5, no padding). */
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
-const LINK: MailboxLink = {
-  v: 1,
-  id: "abcdefghijklmnopqrstuv",
-  key: KEY,
+const KEY_TEXT = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+const TICKET: LinkTicket = { v: 2, id: "abcdefghijklmnopqrstuv", key: KEY };
+const ROUTES: MailboxRoutes = {
   offerPutUrl: "https://bucket.s3.amazonaws.com/abc/offer?X-Amz-Signature=1",
   answerGetUrl: "https://bucket.s3.amazonaws.com/abc/answer?X-Amz-Signature=2",
 };
 
-function hashFor(payload: unknown): string {
-  return `#m=${toBase64Url(new TextEncoder().encode(JSON.stringify(payload)))}`;
-}
-
-function payloadFor(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    v: 1,
-    id: LINK.id,
-    key: toBase64Url(KEY),
-    offer: LINK.offerPutUrl,
-    answer: LINK.answerGetUrl,
-    ...overrides,
-  };
+async function sealedJson(payload: unknown, ticket: LinkTicket = TICKET): Promise<string> {
+  return toBase64Url(await seal(ticket.key, routesAad(ticket.id), JSON.stringify(payload)));
 }
 
 describe("constants", () => {
-  it("uses fragment parameter m and version 1", () => {
+  it("uses fragment parameter m, version 2 and the routes meta name", () => {
     expect(FRAGMENT_PARAM).toBe("m");
-    expect(LINK_VERSION).toBe(1);
+    expect(LINK_VERSION).toBe(2);
+    expect(ROUTES_META_NAME).toBe("voice-mailbox-routes");
   });
 });
 
 describe("encodeLink/decodeLink", () => {
-  it("round-trips a link through the fragment", () => {
-    const url = encodeLink("https://phone.example/call", LINK);
-    const hash = url.slice(url.indexOf("#"));
-    expect(decodeLink(hash)).toEqual(LINK);
+  it("writes version, id and key joined by dots", () => {
+    expect(encodeLink("https://phone.example/call", TICKET)).toBe(
+      `https://phone.example/call#m=2.abcdefghijklmnopqrstuv.${KEY_TEXT}`,
+    );
   });
 
-  it("emits the documented JSON shape inside the fragment", () => {
-    const url = encodeLink("https://phone.example/call", LINK);
-    const encoded = url.slice(url.indexOf("#m=") + 3);
-    const json = JSON.parse(new TextDecoder().decode(fromBase64Url(encoded))) as unknown;
-    expect(json).toEqual(payloadFor());
+  it("round-trips a ticket through the fragment", () => {
+    expect(decodeLink(`#m=2.abcdefghijklmnopqrstuv.${KEY_TEXT}`)).toEqual(TICKET);
+  });
+
+  it("keeps the fragment short enough for a small QR code", () => {
+    const url = encodeLink("https://phone.example/call", { ...TICKET, id: "A".repeat(22) });
+    expect(url.length - "https://phone.example/call".length).toBeLessThanOrEqual(72);
   });
 
   it("keeps an existing query intact and emits exactly one #", () => {
-    const url = encodeLink("https://phone.example/call?theme=dark", LINK);
+    const url = encodeLink("https://phone.example/call?theme=dark#old", TICKET);
     expect(url.startsWith("https://phone.example/call?theme=dark#m=")).toBe(true);
     expect(url.split("#")).toHaveLength(2);
   });
@@ -80,38 +80,72 @@ describe("encodeLink/decodeLink", () => {
     expect(decodeLink("#other=abc")).toBeNull();
   });
 
-  it("returns null for a non-JSON payload", () => {
-    expect(decodeLink("#m=notjson")).toBeNull();
+  it("returns null for the wrong number of parts", () => {
+    expect(decodeLink(`#m=2.${KEY_TEXT}`)).toBeNull();
+    expect(decodeLink(`#m=2.a.b.${KEY_TEXT}`)).toBeNull();
   });
 
-  it("returns null for characters outside base64url", () => {
-    expect(decodeLink("#m=%%%")).toBeNull();
+  it("returns null for a version-1 link or any other version", () => {
+    expect(decodeLink(`#m=1.abcdefghijklmnopqrstuv.${KEY_TEXT}`)).toBeNull();
+    expect(decodeLink(`#m=3.abcdefghijklmnopqrstuv.${KEY_TEXT}`)).toBeNull();
   });
 
-  it("returns null for a wrong version", () => {
-    expect(decodeLink(hashFor(payloadFor({ v: 2 })))).toBeNull();
+  it("returns null for an id or key outside base64url", () => {
+    expect(decodeLink(`#m=2.abc/def.${KEY_TEXT}`)).toBeNull();
+    expect(decodeLink("#m=2.abcdefghijklmnopqrstuv.%%%")).toBeNull();
+    expect(decodeLink(`#m=2..${KEY_TEXT}`)).toBeNull();
   });
 
   it("returns null for a 16-byte key", () => {
-    expect(decodeLink(hashFor(payloadFor({ key: toBase64Url(KEY.slice(0, 16)) })))).toBeNull();
+    expect(decodeLink(`#m=2.abcdefghijklmnopqrstuv.${toBase64Url(KEY.slice(0, 16))}`)).toBeNull();
+  });
+});
+
+describe("sealRoutes/openRoutes", () => {
+  it("round-trips the routes and joins them with the ticket", async () => {
+    const sealed = await sealRoutes(TICKET, ROUTES);
+    expect(await openRoutes(TICKET, sealed)).toEqual({ ...TICKET, ...ROUTES });
   });
 
-  it("returns null for an undecodable key", () => {
-    expect(decodeLink(hashFor(payloadFor({ key: "!!" })))).toBeNull();
+  it("seals the documented JSON under AAD <id>/routes", async () => {
+    const sealed = await sealRoutes(TICKET, ROUTES);
+    const json = await open(KEY, "abcdefghijklmnopqrstuv/routes", fromBase64Url(sealed));
+    expect(JSON.parse(json)).toEqual({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl });
   });
 
-  it("returns null for a non-https offer URL", () => {
-    expect(decodeLink(hashFor(payloadFor({ offer: "http://bucket.example/abc/offer" })))).toBeNull();
+  it("rejects routes sealed for another mailbox", async () => {
+    const sealed = await sealRoutes({ ...TICKET, id: "zzzzzzzzzzzzzzzzzzzzzz" }, ROUTES);
+    await expect(openRoutes(TICKET, sealed)).rejects.toThrow();
   });
 
-  it("returns null for a non-https answer URL", () => {
-    expect(decodeLink(hashFor(payloadFor({ answer: "javascript:alert(1)" })))).toBeNull();
+  it("rejects routes sealed under another key", async () => {
+    const sealed = await sealRoutes({ ...TICKET, key: new Uint8Array(32).fill(7) }, ROUTES);
+    await expect(openRoutes(TICKET, sealed)).rejects.toThrow();
   });
 
-  it("returns null when a field is missing", () => {
-    const payload = payloadFor();
-    delete payload.id;
-    expect(decodeLink(hashFor(payload))).toBeNull();
+  it("rejects a non-https offer or answer URL", async () => {
+    await expect(
+      openRoutes(TICKET, await sealedJson({ offer: "http://bucket.example/abc/offer", answer: ROUTES.answerGetUrl })),
+    ).rejects.toThrow();
+    await expect(
+      openRoutes(TICKET, await sealedJson({ offer: ROUTES.offerPutUrl, answer: "javascript:alert(1)" })),
+    ).rejects.toThrow();
+  });
+
+  it("rejects routes with a field missing", async () => {
+    await expect(openRoutes(TICKET, await sealedJson({ offer: ROUTES.offerPutUrl }))).rejects.toThrow();
+  });
+});
+
+describe("embedRoutes", () => {
+  it("adds the meta tag just before </head>", () => {
+    expect(embedRoutes("<html><head><title>t</title></head><body></body></html>", "abc_-1")).toBe(
+      '<html><head><title>t</title><meta name="voice-mailbox-routes" content="abc_-1" />\n</head><body></body></html>',
+    );
+  });
+
+  it("throws for a page without </head>", () => {
+    expect(() => embedRoutes("<title>t</title>", "abc")).toThrow("no </head>");
   });
 });
 

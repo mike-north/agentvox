@@ -1,8 +1,9 @@
 /**
  * Laptop side of the S3 dead-drop mailbox.
  *
- * {@link MailboxService} mints one disposable pairing link at a time: it uploads the companion page
- * into a fresh `calls/<id>/` prefix, presigns the URLs the phone needs, and polls for the phone's
+ * {@link MailboxService} mints one disposable pairing link at a time: it presigns the URLs the phone
+ * needs, uploads a copy of the companion page carrying the offer and answer URLs sealed inside it
+ * into a fresh `calls/<id>/` prefix, and polls for the phone's
  * sealed offer. When a valid offer arrives it opens the OpenAI session itself (via `answerOffer`)
  * and drops the sealed SDP answer back, or a sealed busy refusal when a call is already live. Each
  * mailbox answers at most one offer; the poll stops once it has answered, or one poll interval
@@ -13,7 +14,7 @@
  */
 import type { MailboxStatus } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
-import { OFFER_SCHEMA, answerAad, encodeLink, offerAad } from "./link.js";
+import { LINK_VERSION, OFFER_SCHEMA, answerAad, embedRoutes, encodeLink, offerAad, sealRoutes } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
@@ -57,7 +58,7 @@ export interface MailboxServiceOptions {
 export interface MintedLink {
   /** Mailbox identifier, also the `calls/<id>/` object prefix. */
   readonly id: string;
-  /** Shareable URL: the presigned page plus the `#m=` fragment carrying key and mailbox URLs. */
+  /** Shareable URL: the presigned page plus the `#m=` fragment carrying the mailbox id and key. */
   readonly link: string;
   /** ISO-8601 instant at which the link's URLs expire and the poll stops. */
   readonly expiresAt: string;
@@ -147,17 +148,22 @@ export class MailboxService {
     const ttlMs = await this.#effectiveTtl();
     const id = newMailboxId();
     const key = newKey();
-    await store.putObject(pageKey(id), await this.#opts.pageHtml(), "text/html; charset=utf-8");
+    const ticket = { v: LINK_VERSION, id, key } as const;
+    // Presigning needs no object to exist, so the URLs come first: this mailbox's copy of the page
+    // carries the offer and answer URLs sealed inside it, which keeps the link itself short.
     const [pageUrl, offerPutUrl, answerGetUrl] = await Promise.all([
       store.presign("GET", pageKey(id), ttlMs),
       store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
       store.presign("GET", answerKey(id), ttlMs),
     ]);
+    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
+    const page = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
+    await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
     if (generation !== this.#generation) {
       throw new Error("Mailbox mint was superseded by a newer mint");
     }
 
-    const link = encodeLink(pageUrl, { v: 1, id, key, offerPutUrl, answerGetUrl });
+    const link = encodeLink(pageUrl, ticket);
     const expiresAt = new Date(this.#now() + ttlMs).toISOString();
     const pending: PendingMailbox = {
       id,

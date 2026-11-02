@@ -11,7 +11,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { open, seal } from "../../src/mailbox/crypto.js";
-import { answerAad, decodeLink, offerAad, type MailboxLink } from "../../src/mailbox/link.js";
+import {
+  ROUTES_META_NAME,
+  answerAad,
+  decodeLink,
+  embedRoutes,
+  offerAad,
+  openRoutes,
+  type LinkTicket,
+  type MailboxLink,
+} from "../../src/mailbox/link.js";
 import {
   MAILBOX_URL_TTL_MS,
   MAX_OFFER_BYTES,
@@ -24,7 +33,8 @@ import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
-const PAGE = new TextEncoder().encode("<!doctype html><title>call</title>");
+const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";
+const PAGE = new TextEncoder().encode(PAGE_HTML);
 
 /** A service under test plus the knobs and recorders the tests drive it through. */
 interface Harness {
@@ -60,13 +70,30 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   return { fake, service: new MailboxService(opts), answerOffer, logs, call, onChanged, abortCall };
 }
 
-function linkOf(link: string): MailboxLink {
+function linkOf(link: string): LinkTicket {
   const decoded = decodeLink(new URL(link).hash);
   if (!decoded) throw new Error("link did not decode");
   return decoded;
 }
 
-async function putOffer(fake: FakeStore, link: MailboxLink, plaintext: string): Promise<void> {
+/** The sealed routes `<meta>` content of the page copy uploaded for `ticket`. */
+function sealedRoutesIn(fake: FakeStore, ticket: LinkTicket): string {
+  const page = fake.objects.get(`calls/${ticket.id}/index.html`);
+  if (!page) throw new Error("no page uploaded");
+  const match = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(
+    new TextDecoder().decode(page),
+  );
+  if (!match?.[1]) throw new Error("page carries no routes");
+  return match[1];
+}
+
+/** Resolves a minted link the way the phone does: ticket from the fragment, routes from the page. */
+async function resolvedLink(fake: FakeStore, link: string): Promise<MailboxLink> {
+  const ticket = linkOf(link);
+  return openRoutes(ticket, sealedRoutesIn(fake, ticket));
+}
+
+async function putOffer(fake: FakeStore, link: LinkTicket, plaintext: string): Promise<void> {
   fake.objects.set(`calls/${link.id}/offer`, await seal(link.key, offerAad(link.id), plaintext));
 }
 
@@ -84,21 +111,27 @@ afterEach(() => {
 });
 
 describe("MailboxService.mint", () => {
-  it("uploads the page to calls/<id>/index.html as UTF-8 HTML", async () => {
+  it("uploads the page to calls/<id>/index.html as UTF-8 HTML carrying the sealed routes", async () => {
     const putObject = vi.fn<MailboxStore["putObject"]>(() => Promise.resolve());
     const fake = fakeStore();
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const minted = await h.service.mint();
-    expect(putObject).toHaveBeenCalledWith(`calls/${minted.id}/index.html`, PAGE, "text/html; charset=utf-8");
+    const [key, body, contentType] = putObject.mock.calls[0] ?? [];
+    expect(key).toBe(`calls/${minted.id}/index.html`);
+    expect(contentType).toBe("text/html; charset=utf-8");
+    const html = new TextDecoder().decode(body);
+    const sealed = /content="([A-Za-z0-9_-]+)"/.exec(html)?.[1] ?? "";
+    // The page is the bundled page with only the routes tag added before </head>.
+    expect(html).toBe(embedRoutes(PAGE_HTML, sealed));
     h.service.stop();
   });
 
-  it("encodes a link to the presigned page whose fragment carries the offer PUT and answer GET URLs at the full TTL", async () => {
+  it("links to the presigned page, whose sealed routes carry the offer PUT and answer GET URLs at the full TTL", async () => {
     const h = harness();
     const minted = await h.service.mint();
     const { id } = minted;
-    expect(minted.link.startsWith(`https://fake.s3/calls/${id}/index.html?m=GET&ttl=900000#m=`)).toBe(true);
-    const link = linkOf(minted.link);
+    expect(minted.link.startsWith(`https://fake.s3/calls/${id}/index.html?m=GET&ttl=900000#m=2.${id}.`)).toBe(true);
+    const link = await resolvedLink(h.fake, minted.link);
     expect(link.id).toBe(id);
     expect(link.offerPutUrl).toBe(`https://fake.s3/calls/${id}/offer?m=PUT&ttl=900000`);
     expect(link.answerGetUrl).toBe(`https://fake.s3/calls/${id}/answer?m=GET&ttl=900000`);
@@ -114,7 +147,7 @@ describe("MailboxService.mint", () => {
     const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T10:05:00.000Z") }) });
     const minted = await h.service.mint();
     expect(minted.link.startsWith(`https://fake.s3/calls/${minted.id}/index.html?m=GET&ttl=300000#`)).toBe(true);
-    expect(linkOf(minted.link).offerPutUrl).toBe(`https://fake.s3/calls/${minted.id}/offer?m=PUT&ttl=300000`);
+    expect((await resolvedLink(h.fake, minted.link)).offerPutUrl).toBe(`https://fake.s3/calls/${minted.id}/offer?m=PUT&ttl=300000`);
     expect(minted.expiresAt).toBe("2026-11-01T10:05:00.000Z");
     expect(h.logs.some((l) => l.level === "warn")).toBe(true);
     h.service.stop();

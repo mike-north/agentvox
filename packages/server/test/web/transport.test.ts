@@ -19,11 +19,9 @@ import {
 
 const VALID_HASH = `#${
   encodeLink("https://bucket.example/calls/abc/index.html", {
-    v: 1,
+    v: 2,
     id: "mailbox-1",
     key: new Uint8Array(32).fill(7),
-    offerPutUrl: "https://bucket.example/calls/abc/offer?sig=1",
-    answerGetUrl: "https://bucket.example/calls/abc/answer?sig=2",
   }).split("#")[1] ?? ""
 }`;
 
@@ -73,12 +71,12 @@ describe("localTransport", () => {
 
 describe("resolveTransport", () => {
   it("is local without a remote-link fragment", () => {
-    expect(resolveTransport("").mode).toBe("local");
-    expect(resolveTransport("#other").mode).toBe("local");
+    expect(resolveTransport("", null).mode).toBe("local");
+    expect(resolveTransport("#other", null).mode).toBe("local");
   });
 
   it("is mailbox for a valid remote-link fragment, with no bridge to fetch from", () => {
-    const t = resolveTransport(VALID_HASH);
+    const t = resolveTransport(VALID_HASH, "sealed-routes");
     expect(t.mode).toBe("mailbox");
     expect(t.fetch).toBeNull();
     expect(t.eventsUrl).toBeNull();
@@ -86,6 +84,6 @@ describe("resolveTransport", () => {
   });
 
   it("falls back to local for a malformed remote-link fragment", () => {
-    expect(resolveTransport("#m=not-a-link").mode).toBe("local");
+    expect(resolveTransport("#m=not-a-link", "sealed-routes").mode).toBe("local");
   });
 });

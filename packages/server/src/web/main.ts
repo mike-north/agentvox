@@ -18,6 +18,7 @@
  * snapshot that this module keeps current; rendering never decides anything on its own.
  */
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
+import { ROUTES_META_NAME } from "../mailbox/link.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
@@ -85,7 +86,10 @@ const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
 
 // Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
 // and history before anything else runs.
-const resolvedTransport = resolveTransport(location.hash);
+const resolvedTransport = resolveTransport(
+  location.hash,
+  document.querySelector<HTMLMetaElement>(`meta[name="${ROUTES_META_NAME}"]`)?.content ?? null,
+);
 /**
  * The remote page loaded without a usable link: a reload after the fragment was stripped, or a
  * mangled link. It is not on the bridge's origin, so falling back to local mode would only send

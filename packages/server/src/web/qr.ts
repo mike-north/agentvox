@@ -6,9 +6,9 @@
  * the page. The code is always drawn dark on light whatever the page theme, because many phone
  * scanners cannot read an inverted code.
  *
- * Remote links are long (their fragment carries two presigned URLs), so the encoder uses the
- * lowest error correction level to keep the code as small as the data allows; it is read off a
- * clean screen, where damage recovery is not needed.
+ * The encoder picks the smallest code that holds the link at error correction L, then raises the
+ * correction level as far as that same size allows, so the code is no denser than it must be and
+ * as forgiving of glare or blur as its size permits.
  */
 import { encode } from "uqr";
 
@@ -21,9 +21,9 @@ export interface QrModules {
   readonly dark: readonly (readonly boolean[])[];
 }
 
-/** Encodes `text` as a QR code (byte mode, error correction L) with its quiet zone. */
+/** Encodes `text` as a QR code (byte mode, at least error correction L) with its quiet zone. */
 export function qrModules(text: string): QrModules {
-  const { size, data } = encode(text, { ecc: "L", border: QR_QUIET_ZONE });
+  const { size, data } = encode(text, { ecc: "L", boostEcc: true, border: QR_QUIET_ZONE });
   return { size, dark: data };
 }
 

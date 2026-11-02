@@ -2,33 +2,50 @@
  * The pairing link a laptop bridge hands to a phone, and the schemas of the sealed messages exchanged
  * through the mailbox.
  *
- * A link is the companion page URL plus a fragment `#m=<base64url(JSON)>`. The fragment carries the
- * mailbox id, the AES key, and two presigned S3 URLs; because it is a fragment, browsers never send
- * it to the page host, so the key stays between the two endpoints. Like `crypto.ts` this module is
- * isomorphic: no `node:` imports and no `Buffer`.
+ * A link is the presigned companion page URL plus a fragment `#m=<version>.<id>.<key>`: the mailbox
+ * id and the AES key, both base64url. Because it is a fragment, browsers never send it to the page
+ * host, so the key stays between the two endpoints. The link is kept this short so it fits a QR
+ * code a phone can scan off a laptop screen.
+ *
+ * The two presigned URLs the phone needs for the exchange (PUT the offer, GET the answer) are not in
+ * the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
+ * link's key and embeds them in that copy as a `<meta>` tag ({@link ROUTES_META_NAME}); the page
+ * opens them with the key from its fragment. The bucket therefore still holds only ciphertext.
+ *
+ * Like `crypto.ts` this module is isomorphic: no `node:` imports and no `Buffer`.
  */
 import { z } from "zod";
-import { KEY_BYTES, fromBase64Url, toBase64Url } from "./crypto.js";
+import { KEY_BYTES, fromBase64Url, open, seal, toBase64Url } from "./crypto.js";
 
 /** Name of the fragment parameter that carries the encoded link. */
 export const FRAGMENT_PARAM = "m";
 
 /** Current link format version; decoding rejects any other value so format changes fail closed. */
-export const LINK_VERSION = 1;
+export const LINK_VERSION = 2;
 
-/** Everything a phone needs to take part in one call's mailbox exchange. */
-export interface MailboxLink {
+/** `name` of the `<meta>` tag in a minted page copy that carries the sealed {@link MailboxRoutes}. */
+export const ROUTES_META_NAME = "voice-mailbox-routes";
+
+/** What the link's fragment carries: enough to find and open this mailbox, nothing more. */
+export interface LinkTicket {
   /** Link format version, always {@link LINK_VERSION}. */
-  readonly v: 1;
+  readonly v: typeof LINK_VERSION;
   /** Unguessable mailbox identifier; also scopes the AAD of every sealed body. */
   readonly id: string;
-  /** AES-256 key (`KEY_BYTES` bytes) that seals the offer and answer. */
+  /** AES-256 key (`KEY_BYTES` bytes) that seals the routes, the offer and the answer. */
   readonly key: Uint8Array;
+}
+
+/** The presigned URLs a phone uses for the exchange, sealed into its copy of the page. */
+export interface MailboxRoutes {
   /** Presigned HTTPS URL the phone PUTs its sealed offer to. */
   readonly offerPutUrl: string;
   /** Presigned HTTPS URL the phone GETs the sealed answer from. */
   readonly answerGetUrl: string;
 }
+
+/** Everything a phone needs to take part in one call's mailbox exchange. */
+export type MailboxLink = LinkTicket & MailboxRoutes;
 
 function isHttpsUrl(value: string): boolean {
   try {
@@ -40,60 +57,72 @@ function isHttpsUrl(value: string): boolean {
 
 const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
 
-const base64UrlKeySchema = z.string().transform((text, ctx) => {
-  try {
-    const key = fromBase64Url(text);
-    if (key.length === KEY_BYTES) return key;
-    ctx.addIssue({ code: "custom", message: `key must be ${String(KEY_BYTES)} bytes` });
-  } catch {
-    ctx.addIssue({ code: "custom", message: "key is not valid base64url" });
-  }
-  return z.NEVER;
-});
+/** Wire shape of the sealed routes JSON; `offer`/`answer` are the short on-the-wire names. */
+const routesPayloadSchema = z.object({ offer: httpsUrlSchema, answer: httpsUrlSchema });
 
-/** Wire shape of the fragment JSON; `offer`/`answer` are the short on-the-wire names. */
-const linkPayloadSchema = z.object({
-  v: z.literal(LINK_VERSION),
-  id: z.string().min(1),
-  key: base64UrlKeySchema,
-  offer: httpsUrlSchema,
-  answer: httpsUrlSchema,
-});
+const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
 /**
  * Builds the shareable URL: `pageUrl` (any existing query is preserved) followed by exactly one
- * `#m=<base64url(UTF-8 JSON)>` fragment.
+ * `#m=<version>.<id>.<base64url key>` fragment.
  */
-export function encodeLink(pageUrl: string, link: MailboxLink): string {
-  const json = JSON.stringify({
-    v: link.v,
-    id: link.id,
-    key: toBase64Url(link.key),
-    offer: link.offerPutUrl,
-    answer: link.answerGetUrl,
-  });
+export function encodeLink(pageUrl: string, ticket: LinkTicket): string {
   const base = pageUrl.split("#")[0] ?? pageUrl;
-  return `${base}#${FRAGMENT_PARAM}=${toBase64Url(new TextEncoder().encode(json))}`;
+  return `${base}#${FRAGMENT_PARAM}=${String(ticket.v)}.${ticket.id}.${toBase64Url(ticket.key)}`;
 }
 
 /**
- * Parses `location.hash` (including the leading `#`) into a link. Returns null, never throws, when the
- * parameter is absent, the payload is malformed, the version differs, the key is not exactly
- * `KEY_BYTES` bytes, or either URL is not https.
+ * Parses `location.hash` (including the leading `#`) into a ticket. Returns null, never throws, when
+ * the parameter is absent or malformed, the version differs, the id is not base64url, or the key is
+ * not exactly `KEY_BYTES` bytes of base64url.
  */
-export function decodeLink(hash: string): MailboxLink | null {
+export function decodeLink(hash: string): LinkTicket | null {
   const prefix = `#${FRAGMENT_PARAM}=`;
   if (!hash.startsWith(prefix)) return null;
-  let json: unknown;
+  const parts = hash.slice(prefix.length).split(".");
+  if (parts.length !== 3) return null;
+  const [version, id, keyText] = parts as [string, string, string];
+  if (version !== String(LINK_VERSION) || !BASE64URL.test(id) || !BASE64URL.test(keyText)) return null;
+  let key: Uint8Array;
   try {
-    json = JSON.parse(new TextDecoder().decode(fromBase64Url(hash.slice(prefix.length)))) as unknown;
+    key = fromBase64Url(keyText);
   } catch {
     return null;
   }
-  const parsed = linkPayloadSchema.safeParse(json);
-  if (!parsed.success) return null;
-  const { v, id, key, offer, answer } = parsed.data;
-  return { v, id, key, offerPutUrl: offer, answerGetUrl: answer };
+  if (key.length !== KEY_BYTES) return null;
+  return { v: LINK_VERSION, id, key };
+}
+
+/** AAD binding the sealed routes to mailbox `id`, so they cannot be swapped in from another mailbox. */
+export function routesAad(id: string): string {
+  return `${id}/routes`;
+}
+
+/** Seals `routes` under the ticket's key, as base64url text for the page's `<meta>` tag. */
+export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Promise<string> {
+  const json = JSON.stringify({ offer: routes.offerPutUrl, answer: routes.answerGetUrl });
+  return toBase64Url(await seal(ticket.key, routesAad(ticket.id), json));
+}
+
+/**
+ * Opens sealed routes and joins them with the ticket. Throws when they do not open under the
+ * ticket's key for this mailbox, or either URL is not https.
+ */
+export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<MailboxLink> {
+  const json = await open(ticket.key, routesAad(ticket.id), fromBase64Url(sealed));
+  const { offer, answer } = routesPayloadSchema.parse(JSON.parse(json));
+  return { ...ticket, offerPutUrl: offer, answerGetUrl: answer };
+}
+
+/**
+ * Inserts the sealed routes into a page copy as `<meta name="{@link ROUTES_META_NAME}">` just
+ * before its first `</head>`. Base64url needs no attribute escaping. Throws if there is no
+ * `</head>`, since a page without the routes could never place a call.
+ */
+export function embedRoutes(html: string, sealed: string): string {
+  const at = html.indexOf("</head>");
+  if (at === -1) throw new Error("The remote page has no </head> to carry the mailbox routes");
+  return `${html.slice(0, at)}<meta name="${ROUTES_META_NAME}" content="${sealed}" />\n${html.slice(at)}`;
 }
 
 /** AAD binding a sealed body to the offer role of mailbox `id`, so it cannot be replayed as an answer. */

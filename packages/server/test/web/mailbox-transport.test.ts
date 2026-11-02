@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { open, seal } from "../../src/mailbox/crypto.js";
-import { OFFER_SCHEMA, answerAad, offerAad, type MailboxLink } from "../../src/mailbox/link.js";
+import { OFFER_SCHEMA, answerAad, offerAad, sealRoutes, type MailboxLink } from "../../src/mailbox/link.js";
 import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
@@ -15,6 +15,7 @@ import {
   LaptopBusyError,
   LinkExpiredError,
   LinkSpentError,
+  LinkUnreadableError,
   NoAnswerError,
   mailboxExchange,
   mailboxTransport,
@@ -22,7 +23,7 @@ import {
 } from "../../src/web/mailbox-transport.js";
 
 const LINK: MailboxLink = {
-  v: 1,
+  v: 2,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
@@ -344,12 +345,48 @@ describe("spentLinkTransport", () => {
 });
 
 describe("mailboxTransport", () => {
+  const TICKET = { v: LINK.v, id: LINK.id, key: LINK.key };
+
   it("has no bridge to fetch from or stream events from", () => {
-    const t = mailboxTransport(LINK, "phone-1");
+    const t = mailboxTransport(TICKET, null, "phone-1");
     expect(t.mode).toBe("mailbox");
     expect(t.clientId).toBe("phone-1");
     expect(t.fetch).toBeNull();
     expect(t.eventsUrl).toBeNull();
+  });
+
+  it("uploads the offer to the URL sealed in the page, not one from the link", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(403, []);
+    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
+    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl]);
+  });
+
+  it("fails as unreadable when the page carries no routes, without touching the network", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, []);
+    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkUnreadableError);
+    expect(calls).toEqual([]);
+  });
+
+  it("fails as unreadable when the routes were sealed for another mailbox", async () => {
+    const sealed = await sealRoutes({ ...TICKET, id: "mailbox-2" }, LINK);
+    const { fetchFn, calls } = scriptedFetch(200, []);
+    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const err = await t.exchange("offer-sdp", "phone-1", live()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LinkUnreadableError);
+    expect((err as Error).message).toBe("This link could not be read; ask the laptop for a fresh one.");
+    expect(calls).toEqual([]);
+  });
+
+  it("stays one-shot across attempts: a second attempt does not upload again", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(403, []);
+    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
+    expect(calls).toHaveLength(1);
   });
 });
 

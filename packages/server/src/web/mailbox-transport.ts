@@ -12,7 +12,14 @@
  */
 import type { z } from "zod";
 import { open, seal } from "../mailbox/crypto.js";
-import { ANSWER_SCHEMA, answerAad, offerAad, type MailboxLink } from "../mailbox/link.js";
+import {
+  ANSWER_SCHEMA,
+  answerAad,
+  offerAad,
+  openRoutes,
+  type LinkTicket,
+  type MailboxLink,
+} from "../mailbox/link.js";
 import { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** Interval between GETs of the answer object. */
@@ -57,6 +64,18 @@ export class AnswerUnreadableError extends Error {
   constructor(cause: unknown) {
     super("The laptop's answer could not be read; ask for a fresh link.", { cause });
     this.name = "AnswerUnreadableError";
+  }
+}
+
+/**
+ * The page's sealed routes are missing or do not open under the link's key: the link and the page
+ * copy do not belong together (mangled link, or a page reached some other way). The underlying
+ * error is kept as `cause`.
+ */
+export class LinkUnreadableError extends Error {
+  constructor(cause?: unknown) {
+    super("This link could not be read; ask the laptop for a fresh one.", { cause });
+    this.name = "LinkUnreadableError";
   }
 }
 
@@ -167,9 +186,33 @@ function sleep(ms: number, signal: AbortSignal, timers: PollTimers): Promise<voi
   });
 }
 
-/** Transport for a page opened from a remote link: the mailbox is its only channel to the laptop. */
-export function mailboxTransport(link: MailboxLink, clientId: string = newClientId()): Transport {
-  return { mode: "mailbox", clientId, exchange: mailboxExchange(link), fetch: null, eventsUrl: null };
+/**
+ * Transport for a page opened from a remote link: the mailbox is its only channel to the laptop.
+ * `sealedRoutes` is the content of the page copy's routes `<meta>` tag (null when absent). The
+ * routes are opened on the first exchange, once, so concurrent attempts share one one-shot
+ * exchange; if they cannot be opened every attempt fails with {@link LinkUnreadableError}.
+ */
+export function mailboxTransport(
+  ticket: LinkTicket,
+  sealedRoutes: string | null,
+  clientId: string = newClientId(),
+  fetchFn?: typeof fetch,
+): Transport {
+  let inner: Promise<SdpExchange> | null = null;
+  const exchange: SdpExchange = async (sdp, cid, signal) => {
+    inner ??= openPageRoutes(ticket, sealedRoutes).then((link) => mailboxExchange(link, fetchFn));
+    return (await inner)(sdp, cid, signal);
+  };
+  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null };
+}
+
+async function openPageRoutes(ticket: LinkTicket, sealedRoutes: string | null): Promise<MailboxLink> {
+  if (sealedRoutes === null) throw new LinkUnreadableError();
+  try {
+    return await openRoutes(ticket, sealedRoutes);
+  } catch (err) {
+    throw new LinkUnreadableError(err);
+  }
 }
 
 /**
