@@ -1,0 +1,11 @@
+{
+  // Repo-root TypeScript: the aipm marketplace configs (aipm.repo.ts, aipm.workspace.ts and each
+  // plugin's aipm.config.ts). Typechecked by `pnpm check:plugins` and the project ESLint uses to lint
+  // them type-aware. Packages keep their own tsconfig.json, which is nearer to their files.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": []
+  },
+  "include": ["aipm.repo.ts", "aipm.workspace.ts", "agent-plugins/*/aipm.config.ts"]
+}

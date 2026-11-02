@@ -47,7 +47,22 @@ if (manifest) {
       `plugin.json version (${manifest.version}) must match package.json (${packageJson.version})`,
     );
   }
+  // The aipm support envelope carries the release version too; `aipm validate` does not compare
+  // it with the Claude manifest, so drift is caught here.
+  const aipmConfig = readFileSync(join(pluginRoot, "aipm.config.ts"), "utf8");
+  const aipmVersion = /^\s*version:\s*["']([^"']+)["']/m.exec(aipmConfig)?.[1];
+  if (aipmVersion !== manifest.version) {
+    fail(`aipm.config.ts version (${aipmVersion}) must match plugin.json (${manifest.version})`);
+  }
 }
+
+// --- types contract ------------------------------------------------------------------------
+// plugin.json omits `types` (the aipm Claude manifest schema does not know the field), so Claude
+// Code reads the hooks module's state contract from its default location, which must exist.
+if (manifest && manifest.types !== undefined)
+  fail("plugin.json: omit `types`; the contract lives at the default ./types/index.d.ts");
+if (!existsSync(join(pluginRoot, "types", "index.d.ts")))
+  fail("types/index.d.ts is missing (the hooks module's state contract)");
 
 // --- hooks/hooks.json ----------------------------------------------------------------------
 const EXPECTED_HOOKS = {
@@ -99,8 +114,7 @@ if (!existsSync(join(pluginRoot, "scripts", "voice-start.sh")))
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
 if (marketplace) {
-  if (marketplace.name !== "agentvox")
-    fail("marketplace.json: name must be agentvox");
+  if (marketplace.name !== "agentvox") fail("marketplace.json: name must be agentvox");
   if (typeof marketplace.owner?.name !== "string") fail("marketplace.json: owner.name is required");
   const entry = (marketplace.plugins ?? []).find((p) => p.name === manifest?.name);
   if (!entry) {

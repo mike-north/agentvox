@@ -1,7 +1,11 @@
 {
   "name": "agentvox",
-  "description": "Local marketplace for the vox plugin",
-  "owner": { "name": "Mike North" },
+  "owner": {
+    "name": "Mike North"
+  },
+  "metadata": {
+    "description": "Agent Vox: a voice front door for a running coding-agent session"
+  },
   "plugins": [
     {
       "name": "vox",

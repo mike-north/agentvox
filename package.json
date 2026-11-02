@@ -10,15 +10,19 @@
   "packageManager": "pnpm@11.28.10",
   "scripts": {
     "build": "pnpm -r build",
-    "check": "concurrently --success all --names packages,workspace --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:workspace\"",
+    "build:plugins": "aipm build",
+    "check": "concurrently --success all --names packages,plugins,workspace --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\"",
     "check:packages": "pnpm -r --parallel --aggregate-output check",
-    "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" .",
+    "check:plugins": "tsc -p tsconfig.json && aipm validate",
+    "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" .",
     "fix": "pnpm -r fix && pnpm fix:workspace",
-    "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --fix .",
+    "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" --fix .",
     "test": "pnpm -r --parallel --aggregate-output test",
     "clean": "pnpm -r --if-present run clean && rm -rf node_modules"
   },
   "devDependencies": {
+    "@ai-plugin-marketplace/cli": "0.7.0",
+    "@ai-plugin-marketplace/core": "0.10.0",
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@eslint/js": "^9.39.0",
     "@types/node": "^24.10.0",
