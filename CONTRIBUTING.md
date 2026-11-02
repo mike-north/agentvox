@@ -23,10 +23,16 @@ OPENAI_API_KEY=...
 OPENAI_PROJECT_ID=...
 ```
 
-Then follow steps 2 to 4 of the README's setup to put `vox` on your `PATH` (a symlink to your
-checkout's `bin/vox`), install the plugin from the local marketplace, and register the MCP server.
-Because `vox` follows its symlink back to your checkout, a rebuild is picked up without
-reinstalling.
+Then run your checkout rather than the published package. Put `vox` on your `PATH` with a symlink
+to your checkout's `bin/vox` (it follows the link back to your build, so a rebuild is picked up
+without reinstalling), install the plugin from the local marketplace, and register the MCP server:
+
+```bash
+ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
+claude plugin marketplace add "$PWD"
+claude plugin install vox@agentvox -s user
+claude mcp add -s user vox -- vox mcp
+```
 
 ## The dev loop
 

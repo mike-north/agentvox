@@ -1,0 +1,133 @@
+<!-- Setup and security notes for the optional phone link. The README summarises it. -->
+
+# Phone link through an S3 mailbox
+
+This feature is optional: without a bucket the bridge stays local-only and everything else works
+unchanged. The bridge only listens on `127.0.0.1`. To join a call from a phone, it can mint a disposable
+link: it uploads a self-contained copy of the companion page to a private S3 bucket and passes one
+sealed WebRTC offer and answer through the same bucket, then audio flows phone ⇄ OpenAI directly.
+No server of yours runs anywhere, and the bucket never holds a secret or any audio.
+
+## Bucket setup
+
+Create a private bucket once (Block Public Access stays on, which is the default). Pick a bucket
+name without dots: the link uses the bucket's virtual-hosted HTTPS address
+(`<bucket>.s3.<region>.amazonaws.com`), and a dotted name breaks that address's certificate
+match, so the phone cannot load the page.
+
+Then give the AWS identity the bridge uses this policy; there is no delete permission. The
+`ListBucket` statement may let S3 answer 404 rather than 403 for an object that does not exist
+yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It does
+not matter which: the bridge and the phone both treat either answer as "not there yet".
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::<bucket>/calls/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<bucket>",
+      "Condition": { "StringLike": { "s3:prefix": ["calls/*"] } }
+    }
+  ]
+}
+```
+
+Save this CORS rule as `cors.json` and apply it. Today it is not exercised: the page and the
+offer and answer URLs all live on the bucket's own origin, so the page's requests are
+same-origin. It is kept so a CDN or custom domain can later front the page without breaking the
+mailbox requests.
+
+```json
+{
+  "CORSRules": [
+    {
+      "AllowedMethods": ["GET", "PUT", "HEAD"],
+      "AllowedOrigins": ["*"],
+      "AllowedHeaders": ["content-type"],
+      "MaxAgeSeconds": 300
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://cors.json
+```
+
+Save this lifecycle rule as `lifecycle.json` and apply it, so leftover call objects disappear
+after a day:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "expire-calls",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "calls/" },
+      "Expiration": { "Days": 1 }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
+```
+
+## Bridge configuration
+
+Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
+(for example in the same `.env` as the OpenAI key). The `.env` is read even when the shell
+already exports some of these; a variable set in the shell wins over the file. Without them the
+bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
+SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
+them. On start it logs which `.env` it read and whether remote links are enabled.
+
+## Using it
+
+Press **New remote link** on the local page, or run
+`curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
+the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
+mint another for the next call. The phone page tries the link once: after that attempt, whether
+it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
+for a fresh link.
+
+The terminal bar shows `remote link ready` (even before any call is live) until a phone takes the
+link and `remote page joined` once one has. A link minted before a local call started shows as
+`remote link pending (busy until this call ends)`, since a phone opening it then is told the
+laptop is busy. A pending link cannot be cancelled; it simply expires, so while only a link is
+pending the bar offers no **Disconnect**. On the local page the link is shown as text to copy,
+not as a link to follow, so a stray click cannot use it up.
+
+The phone page only sees what the call's data channel carries (the live transcript and the call's
+own state); it shows no session, permission or hooks chips, and cannot use the hook,
+bind or tool routes.
+
+## Security model
+
+- **No secrets on any server.** The OpenAI key, project id and AWS credentials stay on the
+  laptop. The offer and answer are encrypted under a key that lives only in the link's `#`
+  fragment, which browsers never send anywhere.
+- **No server-side code.** The bucket holds static objects; nothing of yours executes in the
+  cloud, so there is nothing to patch or to compromise there.
+- **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries
+  only one sealed offer and one sealed answer per call.
+- **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
+  and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
+  at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
+- **A compromised bucket is bounded.** An attacker with the AWS credential can withhold or delete
+  objects (denial of service) and swap the page for a future call, the same ceiling as any
+  static host, narrowed because the page is uploaded fresh per call. They cannot read audio, read
+  the offer or answer, or make the laptop do more than attempt one session with an offer they
+  cannot forge.
+- **A leaked link is a taken call.** Whoever opens it first takes the call; the bar then shows
+  `remote page joined` and **Disconnect** ends it. Share links deliberately.
+- **Loopback only locally.** The local API rejects requests whose `Host` is not a loopback name,
+  so a hostile web page cannot reach it through DNS rebinding.

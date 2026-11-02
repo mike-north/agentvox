@@ -21,8 +21,8 @@ Link the checkout's script; it follows the link back to this build:
 ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
 ```
 
-Check with `vox --version`. The plugin and MCP server installs are in the README's setup
-(steps 3 and 4); skip them if `claude plugin list` already shows `vox` and `claude mcp list` shows
+Check with `vox --version`. The plugin and MCP server installs are in CONTRIBUTING.md's
+setup; skip them if `claude plugin list` already shows `vox` and `claude mcp list` shows
 `vox`.
 
 ## 2. Keys

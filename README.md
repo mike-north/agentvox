@@ -1,220 +1,233 @@
-# Agent Vox
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg" />
+    <img src="docs/brand/logo.svg" alt="Agent Vox" width="240" />
+  </picture>
+</p>
 
-Talk to a running Claude Code session through OpenAI's GPT-Live-1 voice model: full-duplex,
-interruptible speech on the front; Claude Code (visible in your terminal) doing the work behind it.
+<p align="center"><strong>Talk to your Claude Code session. It talks back, and keeps working while you do.</strong></p>
 
-See [the original design](docs/superpowers/specs/2026-10-30-voice-claude-design.md) (written under the project's earlier name).
+Agent Vox puts a full-duplex voice conversation in front of a Claude Code session you can see and
+type into. You speak; a realtime voice model ([OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation),
+`gpt-live-1`) holds the conversation and hands anything that needs real work to your Claude Code
+session. Claude does the work in your terminal, as it always does, and tells you the result out
+loud in a sentence or two. The diffs, JSON and file lists stay on screen where they belong.
 
-## Setup
+## What it feels like
 
-1. Build the server and the companion page:
+You run one command in a Claude Code session, and a browser tab opens with a small visualiser and
+starts listening. Then you just talk.
 
-   ```bash
-   pnpm install
-   pnpm build
-   ```
+> **You:** The parser tests are failing on CI. Can you take a look?
+>
+> **Agent Vox:** On it.
+>
+> _The visualiser's thinking wheel turns. In the terminal, Claude Code reads the failing tests
+> and runs them._
+>
+> **Agent Vox:** Two tests fail in the parser. Both expect a trailing newline that the formatter
+> stopped emitting. The details are in the terminal.
+>
+> **You:** Okay, put the newline back.
+>
+> _Claude Code wants to run the test suite and asks for permission._
+>
+> **Agent Vox:** I'd like to run the parser tests. Okay to go ahead?
+>
+> **You:** Yes, go ahead.
+>
+> **Agent Vox:** Approving maple. _(the permission prompt in the terminal resolves)_
 
-2. Put `vox` on your `PATH`. It is the project's one command: `vox start` runs the bridge,
-   `vox mcp` runs the MCP server, and `vox say` speaks from the shell (`vox --help` lists them).
-   Claude Code copies installed plugins into its cache, so the `/vox:voice` command cannot find
-   the server relative to the plugin; it looks for `$VOX_BIN`, then `vox` on `PATH`. A symlink
-   into pnpm's global bin directory works (`vox` follows the link back to its build):
+A few things that make this work as a conversation rather than a command line with a microphone:
 
-   ```bash
-   ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
-   ```
+- **Interruptible.** Talk over it and it stops speaking and listens. It backchannels while you
+  explain something, so it does not sit in silence until you finish.
+- **The terminal stays the source of truth.** Claude Code is the same visible session you were
+  already using. You can type into it at any time, and everything it did is in its scrollback.
+- **Short answers by voice, detail on screen.** Claude replies aloud with `vox say`, limited to 400
+  characters. Code, diffs and lists stay in the terminal, and the spoken reply points you there.
+- **Permissions by voice.** When Claude asks to run a tool, the voice model describes the action
+  and asks you. Your spoken yes or no resolves the prompt in the terminal (see [Privacy and safety](#privacy-and-safety)).
+- **Stop and hang up.** Ask it to stop and the work in the terminal is interrupted. Ask it to hang
+  up and the call ends, while any work in the terminal carries on.
+- **See what is happening.** The companion page draws your voice as bars, Claude's work as a
+  turning wheel, and the model's speech as rings. It can also show a live transcript, and status
+  indicators for the microphone, the voice connection, the bridge and the session.
+- **A status bar in the terminal.** While a call is up, Claude Code shows a one-line bar above the
+  prompt with the call's state, an **Open page** button, **Mute**, and **Disconnect**.
+- **Join from your phone (optional).** The bridge can mint a one-call link, shown as a QR code,
+  so you can talk to your laptop's session from your phone. See [Phone link](#phone-link-optional).
 
-3. Add this repo's `agentvox` plugin marketplace and install the `vox` plugin (hooks, the voice
-   command, and the `voice-etiquette` skill) at user scope. From a local checkout:
+## Install
 
-   ```bash
-   claude plugin marketplace add "$PWD"
-   ```
+Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
+`/vox:voice` command, the hooks and the status bar).
 
-   or straight from GitHub (needs read access to the repo while it is private):
+> Agent Vox is not publicly released yet. Installing from npm or GitHub requires access to the
+> `mike-north/agentvox` repository.
 
-   ```bash
-   claude plugin marketplace add mike-north/agentvox
-   ```
-
-   then:
-
-   ```bash
-   claude plugin install vox@agentvox -s user
-   ```
-
-4. Register the `say` tool with Claude Code:
-
-   ```bash
-   claude mcp add -s user vox -- vox mcp
-   ```
-
-   Where installing an MCP server is not allowed, `vox say` does the same thing from Claude's
-   Bash tool, with bash and curl only, so a call costs no Node startup. Claude falls back to it
-   when the `say` tool is missing (`vox say "Done."`). Allow it once in your permission rules,
-   for example `Bash(vox say:*)`, so each spoken reply does not ask for approval.
-
-5. Put your OpenAI API key in a `.env` file in the repository root:
-
-   ```bash
-   OPENAI_API_KEY=sk-proj-...
-   OPENAI_PROJECT_ID=proj_...
-   ```
-
-   Both are required. GPT-Live session creation returns `403 Voice session access denied`
-   unless the request carries an explicit `OpenAI-Project` header, even when the key is already
-   scoped to that project. The key must also allow `Live (/v1/live)` if it is a restricted key.
-
-6. In the Claude Code session you want to talk to, run `/vox:voice`. Claude Code already
-   has a built-in `/voice` (dictation), which takes the bare name, so the plugin command is
-   namespaced. It starts the server in the background (logging to `~/.agentvox/server.log`),
-   or re-binds a running server to the current session, and opens http://127.0.0.1:7331. Press
-   **Start voice** on that page.
-
-From the moment the command runs until the call ends, the plugin draws a one-line bar above the
-prompt: an **Open page** button that raises or opens the companion page, the call's state
-(connecting, listening, working on a request, waiting for a permission answer, plus the remote
-link's state when one is in play), a **Mute** toggle, and a **Disconnect** button that hangs up
-from the terminal and leaves the tab
-visibly finished. The page starts the call on load, so the whole journey is the one command.
-Spoken requests show in the transcript as a single "said" line rather than the envelope the
-bridge posts; `ctrl+o` still shows the full text.
-
-The command finds the server through `$VOX_BIN`, then `vox` on `PATH` (run as `vox start`),
-then `packages/server/dist/cli.js` in the same checkout as the plugin (when Claude Code loads it
-straight from `agent-plugins/vox` rather than its plugin cache). Spoken requests arrive in the session as messages
-tagged `[agentvox · request …]`; Claude answers aloud with the `say` tool (or the
-`vox say` shell command) and keeps anything
-long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
-fast and never block the session.
-
-## Remote link through an S3 mailbox (optional)
-
-The bridge only listens on `127.0.0.1`. To join a call from a phone, it can mint a disposable
-link: it uploads a self-contained copy of the companion page to a private S3 bucket and passes one
-sealed WebRTC offer and answer through the same bucket, then audio flows phone ⇄ OpenAI directly.
-No server of yours runs anywhere, and the bucket never holds a secret or any audio.
-
-### Bucket setup
-
-Create a private bucket once (Block Public Access stays on, which is the default). Pick a bucket
-name without dots: the link uses the bucket's virtual-hosted HTTPS address
-(`<bucket>.s3.<region>.amazonaws.com`), and a dotted name breaks that address's certificate
-match, so the phone cannot load the page.
-
-Then give the AWS identity the bridge uses this policy; there is no delete permission. The
-`ListBucket` statement may let S3 answer 404 rather than 403 for an object that does not exist
-yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It does
-not matter which: the bridge and the phone both treat either answer as "not there yet".
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject"],
-      "Resource": "arn:aws:s3:::<bucket>/calls/*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::<bucket>",
-      "Condition": { "StringLike": { "s3:prefix": ["calls/*"] } }
-    }
-  ]
-}
-```
-
-Save this CORS rule as `cors.json` and apply it. Today it is not exercised: the page and the
-offer and answer URLs all live on the bucket's own origin, so the page's requests are
-same-origin. It is kept so a CDN or custom domain can later front the page without breaking the
-mailbox requests.
-
-```json
-{
-  "CORSRules": [
-    {
-      "AllowedMethods": ["GET", "PUT", "HEAD"],
-      "AllowedOrigins": ["*"],
-      "AllowedHeaders": ["content-type"],
-      "MaxAgeSeconds": 300
-    }
-  ]
-}
+```bash
+npm install -g agentvox
 ```
 
 ```bash
-aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://cors.json
-```
-
-Save this lifecycle rule as `lifecycle.json` and apply it, so leftover call objects disappear
-after a day:
-
-```json
-{
-  "Rules": [
-    {
-      "ID": "expire-calls",
-      "Status": "Enabled",
-      "Filter": { "Prefix": "calls/" },
-      "Expiration": { "Days": 1 }
-    }
-  ]
-}
+claude plugin marketplace add mike-north/agentvox
 ```
 
 ```bash
-aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
+claude plugin install vox@agentvox -s user
 ```
 
-### Bridge configuration
+Alternatively, `npx plugins add mike-north/agentvox` installs the plugin in one step.
 
-Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
-(for example in the same `.env` as the OpenAI key). The `.env` is read even when the shell
-already exports some of these; a variable set in the shell wins over the file. Without them the
-bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
-SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
-them. On start it logs which `.env` it read and whether remote links are enabled.
+Give Agent Vox your OpenAI credentials. Put them in a `.env` file in your project (any parent
+directory works too), or export them in the shell you start Claude Code from:
 
-### Using it
+```bash
+OPENAI_API_KEY=sk-proj-...
+OPENAI_PROJECT_ID=proj_...
+```
 
-Press **New remote link** on the local page, or run
-`curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
-the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The phone page tries the link once: after that attempt, whether
-it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
-for a fresh link.
+Both are required. GPT-Live refuses to create a session without an explicit project, and a
+restricted key must allow the `Live (/v1/live)` endpoint.
 
-The terminal bar shows `remote link ready` (even before any call is live) until a phone takes the
-link and `remote page joined` once one has. A link minted before a local call started shows as
-`remote link pending (busy until this call ends)`, since a phone opening it then is told the
-laptop is busy. A pending link cannot be cancelled; it simply expires, so while only a link is
-pending the bar offers no **Disconnect**. On the local page the link is shown as text to copy,
-not as a link to follow, so a stray click cannot use it up.
+Optionally, give Claude a native `say` tool. Without it Claude speaks by running `vox say`, which
+works the same way:
 
-The phone page only sees what the call's data channel carries (the live transcript and the call's
-own state); it shows no session, permission or hooks chips, and cannot use the hook,
-bind or tool routes.
+```bash
+claude mcp add -s user vox -- vox mcp
+```
 
-### Security model
+Whichever you use, add a permission rule such as `Bash(vox say:*)` (or allow the `say` tool) so
+each spoken reply does not ask for approval.
 
-- **No secrets on any server.** The OpenAI key, project id and AWS credentials stay on the
-  laptop. The offer and answer are encrypted under a key that lives only in the link's `#`
-  fragment, which browsers never send anywhere.
-- **No server-side code.** The bucket holds static objects; nothing of yours executes in the
-  cloud, so there is nothing to patch or to compromise there.
-- **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries
-  only one sealed offer and one sealed answer per call.
-- **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
-  and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
-  at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
-- **A compromised bucket is bounded.** An attacker with the AWS credential can withhold or delete
-  objects (denial of service) and swap the page for a future call, the same ceiling as any
-  static host, narrowed because the page is uploaded fresh per call. They cannot read audio, read
-  the offer or answer, or make the laptop do more than attempt one session with an offer they
-  cannot forge.
-- **A leaked link is a taken call.** Whoever opens it first takes the call; the bar then shows
-  `remote page joined` and **Disconnect** ends it. Share links deliberately.
-- **Loopback only locally.** The local API rejects requests whose `Host` is not a loopback name,
-  so a hostile web page cannot reach it through DNS rebinding.
+## Quick start
+
+In the Claude Code session you want to talk to, run:
+
+```text
+/vox:voice
+```
+
+This starts the bridge in the background (its log is `~/.agentvox/server.log`), or re-binds a
+running bridge to this session, and opens the companion page at <http://127.0.0.1:7331>. The page
+starts the call when it loads. Allow microphone access, wait for the greeting, and talk.
+
+Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang up. Calling
+`/vox:voice` again from another session moves the voice to that session.
+
+## How it works
+
+```text
+   Browser companion page                  OpenAI GPT-Live
+   (microphone and speaker)  <--WebRTC-->  (voice model, gpt-live-1)
+            |                                      ^
+            | session setup                        | control channel
+            v                                      v  (WebSocket)
+   +--------------------------------------------------------+
+   |  Agent Vox bridge          http://127.0.0.1:7331       |
+   |  (vox start; on your machine, loopback only)           |
+   +--------------------------------------------------------+
+        ^  hooks (HTTP)                      |  spoken requests
+        |  + vox say                         |  (session inbox socket)
+        |                                    v
+   +--------------------------------------------------------+
+   |  Claude Code session  (your visible terminal)          |
+   +--------------------------------------------------------+
+```
+
+- **Audio goes straight from the browser to OpenAI** over WebRTC. The bridge creates the voice
+  session on the browser's behalf, so the API key never reaches the page, and it keeps a separate
+  control channel open to that session.
+- **The voice model owns the conversation.** When a request needs the project, it delegates. The
+  bridge delivers the request into your Claude Code session as a message tagged
+  `[agentvox · request <id>]`, through the session's own messaging socket.
+- **Claude's progress flows back through hooks.** The plugin's hooks report when Claude stops,
+  finishes a tool, or asks for permission. The bridge turns these into context for the voice model
+  and into the indicators on the page.
+- **Claude answers aloud with `vox say`** (or the `say` tool), which asks the bridge to have the
+  voice model speak one or two short sentences. Nothing else Claude writes is ever spoken.
+- **The bridge never gets in the way.** If it is not running, the hooks and `vox say` fail fast
+  and Claude Code carries on as normal.
+
+## Requirements
+
+- **Claude Code** 2.1.224 or later, with messaging enabled. `/vox:voice` reports an error if the
+  session cannot receive spoken requests.
+- **Node.js 24** or later, for the `vox` command.
+- **An OpenAI API key and project with GPT-Live access.**
+- **A browser** that can use your microphone. Chrome, Arc, Brave, Edge and Chromium are tried
+  first when Agent Vox looks for an existing tab on macOS; any browser can open the page.
+- **macOS** is the tested platform. A few features depend on it or on the terminal you use:
+  - Raising the already-open companion tab instead of opening another is macOS-only (it uses
+    AppleScript). Elsewhere `/vox:voice` opens a new tab.
+  - Stopping Claude mid-turn sends it an Escape keystroke, which needs the session to run inside
+    **tmux** or **agterm**. In any other terminal a stop request is still queued for Claude, and
+    takes effect at its next tool boundary.
+
+## Configuration
+
+Agent Vox reads settings from the environment. The bridge also loads the nearest `.env` file,
+searching the current directory and up to six parent directories, then the installed package. A
+variable already set in your shell wins over the file.
+
+| Setting              | Purpose                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                            |
+| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                        |
+| `VOX_USER_NAME`      | How the voice model addresses you. The default is `Mike`, so set this to your own name.                         |
+| `VOX_PORT`           | Port of the bridge (default `7331`), for `/vox:voice`, `vox say` and the `say` tool.                            |
+| `VOX_BIN`            | Path to the `vox` command, for when `/vox:voice` cannot find it on your `PATH`.                                 |
+| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`. |
+| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                            |
+
+`vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
+`--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the
+bridge by hand, and `--no-open` to skip opening the browser.
+
+## Phone link (optional)
+
+With a private S3 bucket configured, the phone button on the companion page opens a panel where
+**New link** mints a link and QR code for one call. Open it on your phone and the call starts there, with audio flowing between the
+phone and OpenAI directly. Each link works for one call and expires after 15 minutes. The bucket
+only ever holds a sealed WebRTC offer and answer; it never holds a secret or any audio, and you
+run no server. Bucket setup, the access policy and the full security model are in
+[docs/phone-link.md](docs/phone-link.md).
+
+## Privacy and safety
+
+- **Local only.** The bridge listens on `127.0.0.1` and rejects any request whose `Host` is not a
+  loopback name, which blocks DNS-rebinding attacks from web pages you happen to visit.
+- **Your keys stay on your machine.** The bridge makes the OpenAI call that starts a session, so
+  the API key and project id are never sent to the browser page. AWS credentials, if you use the
+  phone link, stay local too and are never logged.
+- **Permissions need a spoken, explicit answer.** Each permission request gets a one-time
+  codeword. The bridge acts only when the voice model's own speech contains exactly
+  "Approving" or "Denying" followed by that codeword, as a sentence on its own. Your raw words are
+  never parsed to approve anything, a stale or mismatched codeword does nothing, and the model is
+  instructed never to approve on its own. If nobody answers within a minute, the request falls
+  through to the normal prompt in the terminal. The same rule governs "stop" and "hang up",
+  which are triggered only by the model saying "Stopping Claude now" and "Hanging up".
+- **What OpenAI sees.** Your microphone audio and the model's speech travel to OpenAI, and the
+  bridge gives the voice model short descriptions of what Claude is doing, the permission
+  requests it is waiting on, and, when Claude finishes without speaking, an excerpt of its answer.
+  The rest of Claude's output stays in your terminal.
+- **The browser can only do a little.** Over its connection the page can end the call and mute its
+  own microphone. Everything that steers the voice model goes through the bridge.
+- **Hooks are machine-wide, and harmless.** Once the plugin is installed its hooks fire for every
+  Claude Code session on the machine; the bridge ignores every session except the one it is bound to.
+
+## Project status
+
+Agent Vox is early software on a 0.x version line. While it stays on 0.x, breaking changes ship as
+minor releases and fixes as patch releases. See [RELEASING.md](RELEASING.md) for how releases are
+made.
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a checkout, the
+development loop, testing and changesets. [AGENTS.md](AGENTS.md) maps the code.
+
+## License
+
+[MIT](LICENSE)
