@@ -74,9 +74,13 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # Full history: `changeset version` looks up the commit that added each changeset for the
+      # changelog, and in a shallow clone it would try to fetch more history, which fails without
+      # persisted credentials.
       - name: Check out repo
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
