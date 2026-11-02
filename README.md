@@ -59,8 +59,8 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 
 From the moment the command runs until the call ends, the plugin draws a one-line bar above the
 prompt: a link to the companion page, an **Open page** button, the call's state (connecting,
-listening, working on a request, waiting for a permission answer, plus `remote link ready` or
-`remote page joined` when a remote link is in play), a **Mute** toggle, and a **Disconnect**
+listening, working on a request, waiting for a permission answer, plus the remote link's state
+when one is in play), a **Mute** toggle, and a **Disconnect**
 button that hangs up from the terminal and leaves the tab
 visibly finished. The page starts the call on load, so the whole journey is the one command.
 Spoken requests show in the transcript as a single "said" line rather than the envelope the
@@ -81,9 +81,15 @@ No server of yours runs anywhere, and the bucket never holds a secret or any aud
 
 ### Bucket setup
 
-Create a private bucket once (Block Public Access stays on, which is the default), then give the
-AWS identity the bridge uses this policy. `ListBucket` is needed so S3 answers 404, not 403, for
-an object that does not exist yet; there is no delete permission.
+Create a private bucket once (Block Public Access stays on, which is the default). Pick a bucket
+name without dots: the link uses the bucket's virtual-hosted HTTPS address
+(`<bucket>.s3.<region>.amazonaws.com`), and a dotted name breaks that address's certificate
+match, so the phone cannot load the page.
+
+Then give the AWS identity the bridge uses this policy; there is no delete permission. The
+`ListBucket` statement may let S3 answer 404 rather than 403 for an object that does not exist
+yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It does
+not matter which: the bridge and the phone both treat either answer as "not there yet".
 
 ```json
 {
@@ -104,7 +110,10 @@ an object that does not exist yet; there is no delete permission.
 }
 ```
 
-Save this CORS rule as `cors.json` and apply it:
+Save this CORS rule as `cors.json` and apply it. Today it is not exercised: the page and the
+offer and answer URLs all live on the bucket's own origin, so the page's requests are
+same-origin. It is kept so a CDN or custom domain can later front the page without breaking the
+mailbox requests.
 
 ```json
 {
@@ -146,19 +155,31 @@ aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-confi
 ### Bridge configuration
 
 Set `VOICE_CLAUDE_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
-(for example in the same `.env` as the OpenAI key). Without them the bridge stays local-only and
-the remote-link controls are hidden. AWS credentials come from the SDK's default chain
-(environment, shared config or profile, SSO); the bridge never prints or logs them. On start it
-logs whether remote links are enabled.
+(for example in the same `.env` as the OpenAI key). The `.env` is read even when the shell
+already exports some of these; a variable set in the shell wins over the file. Without them the
+bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
+SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
+them. On start it logs which `.env` it read and whether remote links are enabled.
 
 ### Using it
 
 Press **New remote link** on the local page, or run
 `curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
 the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The terminal bar shows `remote link ready` (even before any call
-is live) until a phone takes the link and `remote page joined` once one has. The phone page only sees what the call's data
-channel carries (status and whiteboard); it cannot use the hook, bind or tool routes.
+mint another for the next call. The phone page tries the link once: after that attempt, whether
+it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
+for a fresh link.
+
+The terminal bar shows `remote link ready` (even before any call is live) until a phone takes the
+link and `remote page joined` once one has. A link minted before a local call started shows as
+`remote link pending (busy until this call ends)`, since a phone opening it then is told the
+laptop is busy. A pending link cannot be cancelled; it simply expires, so while only a link is
+pending the bar offers no **Disconnect**. On the local page the link is shown as text to copy,
+not as a link to follow, so a stray click cannot use it up.
+
+The phone page only sees what the call's data channel carries (the live transcript and the call's
+own state); it shows no whiteboard, session, permission or hooks chips, and cannot use the hook,
+bind or tool routes.
 
 ### Security model
 
@@ -170,7 +191,8 @@ channel carries (status and whiteboard); it cannot use the hook, bind or tool ro
 - **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries
   only one sealed offer and one sealed answer per call.
 - **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
-  and ignores any later one, so a replayed or forged upload cannot start a second call.
+  and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
+  at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
 - **A compromised bucket is bounded.** An attacker with the AWS credential can withhold or delete
   objects (denial of service) and swap the page for a future call, the same ceiling as any
   static host, narrowed because the page is uploaded fresh per call. They cannot read audio, read

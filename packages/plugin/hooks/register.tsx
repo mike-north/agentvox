@@ -2,7 +2,9 @@
  * voice-claude status band: a one-line bar above the prompt that appears when the voice
  * command runs and stays while the call is live on this session. It links to the companion
  * page, opens it on request, says what the call is doing (connecting, listening, working on a
- * request, waiting for a permission answer) and hangs the call up from the terminal. The bridge
+ * request, waiting for a permission answer) and hangs the call up from the terminal. It also
+ * shows while a disposable remote link waits for a phone; that link cannot be cancelled from
+ * here, so with no call up and nothing connecting the band offers no Disconnect. The bridge
  * is polled over HTTP every few seconds; when it is down, unbound, bound elsewhere, or the
  * call is over, the band draws nothing and the prompt looks as it always does.
  *
@@ -70,8 +72,14 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
       ? { text: "opening the page and connecting…", color: "yellow" }
       : { text: "voice off", color: undefined };
   }
+  // A link minted before this call started is still waiting, but a phone opening it now is told the
+  // laptop is busy; say so rather than calling it ready.
   const remote =
-    s.remoteLink === "joined" ? " · remote page joined" : s.remoteLink === "pending" ? " · remote link ready" : "";
+    s.remoteLink === "joined"
+      ? " · remote page joined"
+      : s.remoteLink === "pending"
+        ? " · remote link pending (busy until this call ends)"
+        : "";
   if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}${remote}`, color: "yellow" };
   if (s.muted) return { text: `muted${remote}`, color: "yellow" };
   if (s.working) return { text: `listening · working on a request${remote}`, color: "green" };
@@ -217,6 +225,8 @@ export const register: Register = (on) => {
         $.ui.toast("The voice bridge did not answer; hang up from the page.");
       });
     };
+    // Disconnect ends a call or the wait for one; it does nothing to a pending remote link.
+    const canDisconnect = s.voiceConnected || isArmed;
     return (
       <Box>
         <Text dimColor>voice </Text>
@@ -228,7 +238,7 @@ export const register: Register = (on) => {
         <Text> </Text>
         {s.voiceConnected ? <Button key="mute" label={s.muted ? "Unmute" : "Mute"} onPress={toggleMute} /> : null}
         {s.voiceConnected ? <Text> </Text> : null}
-        <Button key="disconnect" label="Disconnect" onPress={disconnect} />
+        {canDisconnect ? <Button key="disconnect" label="Disconnect" onPress={disconnect} /> : null}
       </Box>
     );
   });

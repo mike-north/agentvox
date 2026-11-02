@@ -2,11 +2,14 @@
  * The UserMessage render hook: a spoken request the bridge posted draws as one styled line
  * (microphone cue, who spoke, the quoted words) whether the envelope opens the row or arrives
  * wrapped by another session's relay; everything else, and the expanded view, goes to the
- * engine untouched.
+ * engine untouched. The AbovePrompt band says what the call and any remote link are doing, and
+ * offers Disconnect only when there is a call (or a connecting one) to end.
  *
  * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts.
  */
 import { expect, test } from "claude-code/testing";
+
+import type { VoiceStatus } from "../types";
 
 const SURFACES = ["terminal", "desktop"] as const;
 
@@ -110,6 +113,88 @@ for (const surface of SURFACES) {
     engineDraws(on);
     const ui = await $.ui.mount({ ...ROW, surface, props: peerProps("can you rebase onto main?") });
     expect((await ui.find({ type: "Text" }))?.text).toBe("engine:can you rebase onto main?");
+    await ui.unmount();
+  });
+}
+
+/**
+ * The band above the prompt, drawn from the bridge state the session's poll stored. The state
+ * and the clock are answered by hooks standing for the engine.
+ */
+const BAND = {
+  plugin: "voice-claude",
+  component: "AbovePrompt",
+  requestId: "above-prompt",
+  props: {
+    hasSurvey: false,
+    isWorking: false,
+    maxRows: 10,
+    bodyColumns: 120,
+    scroll: { offset: 0, bodyRows: 10 },
+    view: {},
+  },
+} as const;
+
+/** What the poll stores for a bridge bound to this session; overridden per test. */
+function bridge(overrides: Partial<VoiceStatus>): VoiceStatus {
+  return {
+    reachable: true,
+    boundLabel: "voice-claude",
+    boundHere: true,
+    voiceConnected: false,
+    muted: false,
+    working: false,
+    pendingTool: null,
+    remoteLink: "none",
+    ...overrides,
+  };
+}
+
+/** Answers the band's reads: `status` as given, no arming, and a fixed clock. */
+function seed(on: Parameters<Parameters<typeof test>[1]>[1], status: VoiceStatus): void {
+  on("state.get", (_, e) => ({ value: { value: e.key === "status" ? status : null, version: 1 } }));
+  on("clock.now", () => ({ value: 1_700_000_000_000 }));
+}
+
+for (const surface of SURFACES) {
+  // Ruling: a pending link cannot be cancelled, and Disconnect (which posts the hang-up route)
+  // does nothing to it, so the band must not offer one when no call is up.
+  test(`a pending link with no call shows no Disconnect (${surface})`, async ($, on) => {
+    seed(on, bridge({ remoteLink: "pending" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /remote link ready/ }))?.text).toBe(
+      "remote link ready · waiting for the phone",
+    );
+    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
+    expect(await ui.find({ key: "open" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  test(`a live call keeps its Disconnect (${surface})`, async ($, on) => {
+    seed(on, bridge({ voiceConnected: true }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Disconnect");
+    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening");
+    await ui.unmount();
+  });
+
+  // Regression: the band said "remote link ready" during a live call, yet a phone opening that
+  // link is answered busy.
+  test(`a link pending during a live call says the phone would be told busy (${surface})`, async ($, on) => {
+    seed(on, bridge({ voiceConnected: true, remoteLink: "pending" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe(
+      "listening · remote link pending (busy until this call ends)",
+    );
+    expect(await ui.find({ type: "Text", text: /remote link ready/ })).toBeUndefined();
+    expect(await ui.find({ key: "disconnect" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  test(`a joined remote page shows as joined (${surface})`, async ($, on) => {
+    seed(on, bridge({ voiceConnected: true, remoteLink: "joined" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening · remote page joined");
     await ui.unmount();
   });
 }
