@@ -22,6 +22,7 @@ import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
 import { LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
+import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import {
   CONVERSATION_END_PATH,
@@ -57,7 +58,8 @@ const muteLabel = requireElement("mute-label", HTMLElement);
 const endButton = requireElement("end", HTMLButtonElement);
 const remoteCard = requireElement("remote", HTMLElement);
 const remoteNote = requireElement("remote-note", HTMLElement);
-const remoteLink = requireElement("remote-link", HTMLElement);
+const remoteQr = requireElement("remote-qr", SVGSVGElement);
+const remoteQrPath = remoteQr.querySelector("path");
 const remoteCopyButton = requireElement("remote-copy", HTMLButtonElement);
 const remoteNewButton = requireElement("remote-new", HTMLButtonElement);
 const remoteBusy = requireElement("remote-busy", HTMLElement);
@@ -363,6 +365,22 @@ function renderStatus(status: ServerStatus): void {
 /** The pending remote link, if any; what "Copy link" copies. */
 let pendingRemoteLink: string | null = null;
 
+/** The link the QR code currently shows, so a status push with the same link does not redraw it. */
+let qrLink: string | null = null;
+
+function renderRemoteQr(link: string | null): void {
+  remoteQr.toggleAttribute("hidden", link === null);
+  if (link === qrLink) return;
+  qrLink = link;
+  if (link === null) {
+    remoteQrPath?.setAttribute("d", "");
+    return;
+  }
+  const modules = qrModules(link);
+  remoteQr.setAttribute("viewBox", `0 0 ${String(modules.size)} ${String(modules.size)}`);
+  remoteQrPath?.setAttribute("d", qrPath(modules));
+}
+
 /** The remote-link card and its toggle exist only when remote links are configured. */
 function renderMailbox(mailbox: MailboxStatus | null): void {
   remoteToggle.hidden = mailbox === null;
@@ -378,10 +396,9 @@ function renderMailbox(mailbox: MailboxStatus | null): void {
   } else {
     remoteNote.textContent = mailbox.remoteLive ? "The phone has joined." : "No remote link yet.";
   }
-  // Shown as text to copy, never as a link to follow: opening it here would start a call through
-  // the mailbox from this browser and use up the one-shot link.
-  remoteLink.hidden = pending === null;
-  remoteLink.textContent = pending?.link ?? "";
+  // Shown as a code to scan (and copyable), never as a link to follow: opening it here would start
+  // a call through the mailbox from this browser and use up the one-shot link.
+  renderRemoteQr(pending?.link ?? null);
   remoteCopyButton.disabled = pending === null;
 }
 

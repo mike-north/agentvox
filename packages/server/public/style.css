@@ -623,7 +623,7 @@ body.sheet-open .status {
 /* Remote link for a phone (local page only, when remote links are configured). */
 .remote {
   align-self: center;
-  width: min(360px, 100%);
+  width: min(420px, 100%);
   padding: 16px;
   border-radius: 14px;
   border: 1.5px solid var(--line);
@@ -638,14 +638,14 @@ body.sheet-open .status {
   text-align: left;
 }
 
-.remote-link {
+/* Dark on light in both themes: many phone scanners cannot read an inverted code. The code
+   carries its own quiet zone, so it needs no padding. */
+.remote-qr {
   display: block;
-  padding: 8px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
   border-radius: 8px;
-  background: var(--fill);
-  font: 500 11px/16px var(--font-mono);
-  overflow-wrap: anywhere;
-  user-select: all;
 }
 
 .remote-actions {

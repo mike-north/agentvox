@@ -5,7 +5,7 @@
  */
 
 /** Looks up `#id` and verifies it is an instance of `ctor` (e.g. `HTMLButtonElement`). */
-export function requireElement<T extends HTMLElement>(id: string, ctor: new () => T): T {
+export function requireElement<T extends Element>(id: string, ctor: new () => T): T {
   const el = document.getElementById(id);
   if (!(el instanceof ctor)) {
     throw new Error(`companion page markup is missing #${id} (expected ${ctor.name})`);

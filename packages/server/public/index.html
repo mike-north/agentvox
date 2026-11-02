@@ -125,7 +125,10 @@
 
       <aside id="remote" class="remote" aria-label="Remote link" hidden>
         <p id="remote-note" class="hint">No remote link</p>
-        <code id="remote-link" class="remote-link" hidden></code>
+        <svg id="remote-qr" class="remote-qr" role="img" aria-label="QR code for the remote link" shape-rendering="crispEdges" hidden>
+          <rect width="100%" height="100%" fill="#fff" />
+          <path fill="#000" />
+        </svg>
         <p id="remote-busy" class="hint" hidden></p>
         <div class="remote-actions">
           <button id="remote-copy" type="button" class="pill" disabled>Copy link</button>
