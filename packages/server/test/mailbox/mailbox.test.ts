@@ -35,6 +35,8 @@ interface Harness {
   readonly call: { live: boolean };
   /** Spy passed as `onChanged`. */
   readonly onChanged: ReturnType<typeof vi.fn<() => void>>;
+  /** Spy passed as `abortCall`; resolves immediately. */
+  readonly abortCall: ReturnType<typeof vi.fn<() => Promise<void>>>;
 }
 
 /** Builds a service over the fake store (or a store derived from it) whose `answerOffer` returns "answer". */
@@ -44,15 +46,17 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   const logs: { level: string; message: string }[] = [];
   const call = { live: false };
   const onChanged = vi.fn<() => void>();
+  const abortCall = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
     answerOffer,
     isCallLive: () => call.live,
+    abortCall,
     log: (level, message) => logs.push({ level, message }),
     onChanged,
   };
-  return { fake, service: new MailboxService(opts), answerOffer, logs, call, onChanged };
+  return { fake, service: new MailboxService(opts), answerOffer, logs, call, onChanged, abortCall };
 }
 
 function linkOf(link: string): MailboxLink {
@@ -178,8 +182,56 @@ describe("MailboxService polling", () => {
     if (!body) throw new Error("no answer");
     expect(JSON.parse(await open(link.key, answerAad(link.id), body))).toEqual({ sdp: "answer" });
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    expect(h.abortCall).not.toHaveBeenCalled();
     h.service.noteCallEnded();
     expect(h.service.status().remoteLive).toBe(false);
+  });
+
+  it("ends the call it just opened when uploading the answer fails (regression: orphaned live call)", async () => {
+    const fake = fakeStore();
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
+      key.endsWith("/answer") ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.abortCall).toHaveBeenCalledOnce();
+    });
+    expect(h.answerOffer).toHaveBeenCalledOnce();
+    expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
+    expect(h.logs.some((l) => l.level === "error" && l.message.includes("S3 down"))).toBe(true);
+  });
+
+  it("logs rather than throws when aborting the orphaned call also fails", async () => {
+    const fake = fakeStore();
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
+      key.endsWith("/answer") ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    h.abortCall.mockImplementation(() => Promise.reject(new Error("close failed")));
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.logs.some((l) => l.level === "error" && l.message.includes("close failed"))).toBe(true);
+    });
+    expect(h.abortCall).toHaveBeenCalledOnce();
+    expect(h.service.status().remoteLive).toBe(false);
+  });
+
+  it("does not abort anything when opening the session itself fails", async () => {
+    const h = harness();
+    h.answerOffer.mockImplementation(() => Promise.reject(new Error("OpenAI 500")));
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.logs.some((l) => l.level === "error" && l.message.includes("OpenAI 500"))).toBe(true);
+    });
+    expect(h.abortCall).not.toHaveBeenCalled();
+    expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
   });
 
   it("keeps polling past a garbage offer and answers the valid one that replaces it", async () => {

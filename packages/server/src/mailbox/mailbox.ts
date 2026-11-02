@@ -31,6 +31,12 @@ export interface MailboxServiceOptions {
   readonly answerOffer: (sdp: string, clientId: string) => Promise<string>;
   /** Whether a call is already in progress, in which case minting and answering are refused. */
   readonly isCallLive: () => boolean;
+  /**
+   * Ends the live session `answerOffer` just opened. Called only when the sealed answer could not
+   * be delivered: the phone never learns the SDP, so the session would otherwise stay up, billed and
+   * blocking every later call, with nobody on the other end.
+   */
+  readonly abortCall: () => Promise<void>;
   /** Called whenever {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
   /** Diagnostic sink; silent when omitted. */
@@ -264,13 +270,30 @@ export class MailboxService {
         return;
       }
       const answerSdp = await this.#opts.answerOffer(sdp, clientId);
-      await this.#putAnswer(p, { sdp: answerSdp });
+      // The session is up from here on, whether or not the phone ever receives the answer.
       this.#remoteLive = true;
+      try {
+        await this.#putAnswer(p, { sdp: answerSdp });
+      } catch (err) {
+        this.#log("error", `Mailbox ${p.id}: uploading the answer failed; ending the call: ${describeError(err)}`);
+        await this.#abortCall(p);
+        this.#remoteLive = false;
+        return;
+      }
       this.#log("info", `Mailbox ${p.id}: answered offer from ${clientId}`);
     } catch (err) {
       this.#log("error", `Mailbox ${p.id}: answering the offer failed: ${describeError(err)}`);
     } finally {
       this.#changed();
+    }
+  }
+
+  /** Ends the orphaned session through `abortCall`; its failure is logged, never thrown. */
+  async #abortCall(p: PendingMailbox): Promise<void> {
+    try {
+      await this.#opts.abortCall();
+    } catch (err) {
+      this.#log("error", `Mailbox ${p.id}: ending the unanswered call failed: ${describeError(err)}`);
     }
   }
 

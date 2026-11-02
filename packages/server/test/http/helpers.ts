@@ -2,7 +2,7 @@
  * Shared helpers for HTTP-level tests: start a {@link Router} on an ephemeral port and read
  * Server-Sent Event streams with `fetch`.
  */
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Router } from "../../src/http/router.js";
 
@@ -83,4 +83,38 @@ export class SseReader {
   async cancel(): Promise<void> {
     await this.#reader.cancel();
   }
+}
+
+/**
+ * GETs `path` with an explicit `Host` header (or none, when `host` is null) and resolves to the
+ * status and body text. Uses `node:http` because `fetch` always derives `Host` from the URL. The
+ * body is read only for non-2xx responses, so a long-lived event stream is closed after its headers.
+ */
+export function getWithHost(
+  baseUrl: string,
+  path: string,
+  host: string | null,
+): Promise<{ status: number; body: string }> {
+  const { hostname, port } = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = request(
+      { hostname, port, path, method: "GET", setHost: false, headers: host === null ? {} : { host } },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (status >= 200 && status < 300) {
+          res.destroy();
+          resolve({ status, body: "" });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          resolve({ status, body: Buffer.concat(chunks).toString("utf8") });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }

@@ -123,6 +123,7 @@ export class VoiceClaudeServer {
             answerOffer: async (sdp, clientId) =>
               (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
             isCallLive: () => this.#live !== null,
+            abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
             },
