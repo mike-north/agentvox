@@ -2,35 +2,40 @@
  * voice-claude companion page. The page is the microphone and speaker for one call: a
  * visualiser, an optional transcript, the call pipeline and three controls. Plain CSS with no
  * external assets (the phone copy is a single file); light and dark follow the OS setting.
- * Colour, spacing and type values come from the Instrument design tokens.
+ *
+ * The look borrows from Samaritan, the watching AI of Person of Interest: paper and ink, one
+ * hairline weight, circles for what is being watched, upper-case monospace labels, and red kept
+ * for the single thing that needs attention (a fault, or the caret under the status line).
  */
 
 :root {
   color-scheme: light;
-  --bg: #f2f2f7;
-  --surface: #ffffff;
-  --fill: #f2f2f7;
-  --fill-strong: #e5e5ea;
-  --ink: #1c1c1e;
-  --ink-2: #6e6e73;
-  --ink-3: #8e8e93;
-  --line: #e5e5ea;
-  --border: #d1d1d6;
-  --emphasis: #1c1c1e;
-  --on-emphasis: #ffffff;
-  --accent: #635bff;
-  --accent-fill: #635bff;
-  --on-accent: #ffffff;
-  --accent-text: #4b44d6;
-  --accent-tint: rgba(99, 91, 255, 0.1);
-  --hearing: #00756b;
-  --danger: #d70015;
-  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.14);
-  --opacity-band-outer: 0.1;
-  --opacity-band-mid: 0.22;
-  --opacity-band-core: 0.4;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --bg: #f9f9f9;
+  --surface: #f9f9f9;
+  --fill: #efefef;
+  --fill-strong: #e2e2e2;
+  --ink: #060606;
+  --ink-2: #4a4a4a;
+  --ink-3: #8a8a8a;
+  --line: #c8c8c8;
+  --border: #060606;
+  --emphasis: #060606;
+  --on-emphasis: #f9f9f9;
+  /* The voice and the listening both draw in ink; tone shows in shape, not colour. */
+  --accent: #060606;
+  --accent-fill: #060606;
+  --on-accent: #f9f9f9;
+  --accent-text: #060606;
+  --accent-tint: transparent;
+  --hearing: #060606;
+  --danger: #cc0000;
+  --danger-dim: #330000;
+  --rule: 1px;
+  --opacity-band-outer: 0.35;
+  --opacity-band-mid: 0.6;
+  --opacity-band-core: 1;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --track: 0.14em;
   --ring: 280px;
   --pipeline-width: 300px;
 }
@@ -38,24 +43,24 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --bg: #111113;
-    --surface: #1c1c1e;
-    --fill: #2c2c2e;
-    --fill-strong: #3a3a3c;
-    --ink: #f5f5f7;
-    --ink-2: #a1a1a6;
-    --ink-3: #8e8e93;
-    --line: #38383a;
-    --border: #48484a;
-    --emphasis: #f5f5f7;
-    --on-emphasis: #1c1c1e;
-    --accent: #7a73ff;
-    --accent-fill: #635bff;
-    --accent-text: #a9a4ff;
-    --accent-tint: rgba(122, 115, 255, 0.18);
-    --hearing: #3cc2b4;
-    --danger: #ff6961;
-    --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.55);
+    --bg: #060606;
+    --surface: #060606;
+    --fill: #141414;
+    --fill-strong: #222222;
+    --ink: #f2f2f2;
+    --ink-2: #b4b4b4;
+    --ink-3: #7a7a7a;
+    --line: #3a3a3a;
+    --border: #f2f2f2;
+    --emphasis: #f2f2f2;
+    --on-emphasis: #060606;
+    --accent: #f2f2f2;
+    --accent-fill: #f2f2f2;
+    --on-accent: #060606;
+    --accent-text: #f2f2f2;
+    --hearing: #f2f2f2;
+    --danger: #ff3b30;
+    --danger-dim: #4d0000;
   }
 }
 
@@ -74,12 +79,25 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 400 13px/18px var(--font-sans);
+  font: 400 13px/18px var(--font-mono);
   -webkit-font-smoothing: antialiased;
 }
 
+/* Chrome speaks in capitals: labels, buttons, status. The transcript keeps its own case. */
+.status,
+.pill,
+.start,
+.hint,
+.tip,
+.turns .who,
+.link-button,
+.notice h1 {
+  text-transform: uppercase;
+  letter-spacing: var(--track);
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: var(--rule) solid var(--ink);
   outline-offset: 2px;
 }
 
@@ -99,7 +117,7 @@ button:disabled {
   flex-shrink: 0;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.4;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -132,17 +150,53 @@ body.sheet-open .stage {
   gap: 12px;
 }
 
-/* Visualiser: bars while you are heard, rings while the model speaks, dots otherwise. */
+/* Visualiser: bars while you are heard, rings while the model speaks, dots otherwise. Corner
+   brackets frame it like a subject under watch, and close in while someone is speaking. */
 .viz {
+  position: relative;
   display: grid;
   place-items: center;
+  padding: 28px;
+}
+
+.viz::before,
+.viz::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  --corner: 18px;
+  background:
+    linear-gradient(var(--ink-3), var(--ink-3)) top left / var(--corner) var(--rule),
+    linear-gradient(var(--ink-3), var(--ink-3)) top left / var(--rule) var(--corner),
+    linear-gradient(var(--ink-3), var(--ink-3)) top right / var(--corner) var(--rule),
+    linear-gradient(var(--ink-3), var(--ink-3)) top right / var(--rule) var(--corner),
+    linear-gradient(var(--ink-3), var(--ink-3)) bottom left / var(--corner) var(--rule),
+    linear-gradient(var(--ink-3), var(--ink-3)) bottom left / var(--rule) var(--corner),
+    linear-gradient(var(--ink-3), var(--ink-3)) bottom right / var(--corner) var(--rule),
+    linear-gradient(var(--ink-3), var(--ink-3)) bottom right / var(--rule) var(--corner);
+  background-repeat: no-repeat;
+  transition: inset 400ms ease;
+}
+
+/* A crosshair through the centre, faint enough to sit behind the bars. */
+.viz::after {
+  inset: 50% 0 auto;
+  height: var(--rule);
+  background: linear-gradient(90deg, var(--ink-3) 0 6px, transparent 6px calc(100% - 6px), var(--ink-3) 0);
+  opacity: 0.6;
+}
+
+.viz[data-mode="hearing"]::before,
+.viz[data-mode="replying"]::before {
+  inset: 10px;
 }
 
 .bars {
   height: 200px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 body.sheet-open .bars {
@@ -150,9 +204,8 @@ body.sheet-open .bars {
 }
 
 .bars span {
-  width: 5px;
+  width: 2px;
   height: 5px;
-  border-radius: 999px;
   background: var(--ink-3);
   transition: height 70ms linear, background-color 160ms ease;
 }
@@ -190,7 +243,11 @@ body.sheet-open .bars {
 
 .band {
   position: absolute;
-  background: var(--accent);
+  border: var(--rule) solid var(--ink);
+}
+
+.band-outer {
+  border-style: dashed;
 }
 
 .band-outer {
@@ -220,8 +277,8 @@ body.sheet-open .bars {
   height: 35.7%;
   display: grid;
   place-items: center;
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  border: var(--rule) solid var(--ink);
+  color: var(--ink);
 }
 
 /* Start / tap-to-start: one large button where the visualiser would be. */
@@ -229,17 +286,31 @@ body.sheet-open .bars {
   width: 200px;
   height: 200px;
   padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--emphasis);
-  color: var(--on-emphasis);
+  border: var(--rule) solid var(--ink);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  font: 600 15px/20px var(--font-sans);
-  box-shadow: var(--shadow-popover);
+  font: 500 14px/20px var(--font-mono);
+  outline: var(--rule) solid var(--line);
+  outline-offset: 10px;
+  animation: watch 2.4s ease-in-out infinite;
+}
+
+.start:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+@keyframes watch {
+  50% {
+    outline-offset: 18px;
+    outline-color: transparent;
+  }
 }
 
 .start[data-kind="audio"] #start-icon-call,
@@ -272,17 +343,47 @@ body.sheet-open .start {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font: 600 13px/18px var(--font-sans);
-  color: var(--ink-2);
+  position: relative;
+  padding-bottom: 6px;
+  border-bottom: var(--rule) solid var(--ink);
+  font: 500 13px/18px var(--font-mono);
+  color: var(--ink);
   text-align: center;
+}
+
+/* The red caret: the one coloured mark on a healthy page. It pulses while the model speaks. */
+.status::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -16px;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-top: 10px solid var(--danger);
+  border-bottom: 0;
+}
+
+.status[data-tone="replying"]::after {
+  animation: caret 1s ease-in-out infinite alternate;
+}
+
+@keyframes caret {
+  from {
+    border-top-color: var(--danger-dim);
+  }
+}
+
+.status[data-tone="problem"] {
+  color: var(--danger);
+  border-bottom-color: var(--danger);
 }
 
 .status-dot {
   width: 8px;
   height: 8px;
   flex-shrink: 0;
-  border-radius: 999px;
-  border: 1.5px solid var(--ink-3);
+  border-radius: 50%;
+  border: var(--rule) solid var(--ink-3);
 }
 
 .status[data-tone="hearing"] .status-dot {
@@ -326,8 +427,7 @@ body.sheet-open .status {
   flex: 1 1 auto;
   min-height: 0;
   padding: 16px;
-  border-radius: 14px;
-  border: 1.5px solid var(--line);
+  border: var(--rule) solid var(--ink);
   background: var(--surface);
   display: flex;
   flex-direction: column;
@@ -362,7 +462,7 @@ body.sheet-open .status {
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 600 11px/14px var(--font-sans);
+  font: 500 11px/14px var(--font-mono);
   color: var(--ink-2);
 }
 
@@ -370,12 +470,12 @@ body.sheet-open .status {
   content: "";
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--hearing);
+  border-radius: 50%;
+  border: var(--rule) solid var(--ink);
 }
 
 .turns .assistant .who::before {
-  background: var(--accent);
+  background: var(--ink);
 }
 
 .turns .text {
@@ -436,8 +536,8 @@ body.sheet-open .status {
   position: relative;
   width: 34px;
   height: 34px;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  border: var(--rule) solid var(--ink-3);
   background: var(--surface);
   color: var(--ink-3);
   display: grid;
@@ -453,9 +553,8 @@ body.sheet-open .status {
 
 .node[data-state="connecting"] .node-disc {
   border-style: dashed;
-  border-color: var(--accent);
-  background: var(--accent-tint);
-  color: var(--accent-text);
+  border-color: var(--ink);
+  color: var(--ink);
 }
 
 .node[data-state="warning"] .node-disc {
@@ -505,7 +604,7 @@ body.sheet-open .status {
 .link-line {
   flex: 1;
   height: 0;
-  border-top: 2px dotted var(--ink-3);
+  border-top: var(--rule) dotted var(--ink-3);
 }
 
 .link-x,
@@ -514,15 +613,15 @@ body.sheet-open .status {
 }
 
 .link[data-state="solid"] .link-line {
-  border-top: 2px solid var(--ink-2);
+  border-top: var(--rule) solid var(--ink);
 }
 
 .link[data-state="pending"] .link-line {
-  border-top: 2px dashed var(--accent);
+  border-top: var(--rule) dashed var(--ink);
 }
 
 .link[data-state="broken"] .link-line {
-  border-top: 2px solid var(--ink-2);
+  border-top: var(--rule) solid var(--ink);
 }
 
 .link[data-state="broken"] .link-x {
@@ -532,7 +631,7 @@ body.sheet-open .status {
 
 .link[data-state="broken"] .link-tail {
   display: block;
-  border-top: 2px dashed var(--danger);
+  border-top: var(--rule) dashed var(--danger);
 }
 
 /* One-line explanation for a node, shown on hover, focus or long-press. */
@@ -544,12 +643,11 @@ body.sheet-open .status {
   width: max-content;
   max-width: min(320px, calc(100vw - 32px));
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: 2px;
   background: var(--emphasis);
   color: var(--on-emphasis);
-  font: 500 12px/16px var(--font-sans);
+  font: 500 11px/16px var(--font-mono);
   text-align: center;
-  box-shadow: var(--shadow-popover);
   pointer-events: none;
 }
 
@@ -578,9 +676,9 @@ body.sheet-open .status {
   width: 44px;
   height: 44px;
   padding: 0;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
-  background: var(--surface);
+  border-radius: 50%;
+  border: var(--rule) solid var(--border);
+  background: transparent;
   color: var(--ink);
   display: grid;
   place-items: center;
@@ -588,21 +686,22 @@ body.sheet-open .status {
 
 .round[aria-pressed="true"],
 .round[aria-expanded="true"] {
-  background: var(--fill-strong);
+  background: var(--ink);
+  color: var(--bg);
 }
 
 .pill {
   height: 44px;
   padding: 0 20px;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
-  background: var(--surface);
+  border-radius: 0;
+  border: var(--rule) solid var(--border);
+  background: transparent;
   color: var(--ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  font: 600 13px/18px var(--font-sans);
+  font: 500 12px/18px var(--font-mono);
   white-space: nowrap;
 }
 
@@ -632,8 +731,7 @@ body.sheet-open .status {
   align-self: center;
   width: min(420px, 100%);
   padding: 16px;
-  border-radius: 14px;
-  border: 1.5px solid var(--line);
+  border: var(--rule) solid var(--ink);
   background: var(--surface);
   display: flex;
   flex-direction: column;
@@ -652,7 +750,6 @@ body.sheet-open .status {
   width: 100%;
   height: auto;
   aspect-ratio: 1;
-  border-radius: 8px;
 }
 
 .remote-actions {
@@ -687,9 +784,9 @@ body.sheet-open .status {
 .notice-icon {
   width: 64px;
   height: 64px;
-  border-radius: 999px;
-  background: var(--fill-strong);
-  color: var(--ink-2);
+  border-radius: 50%;
+  border: var(--rule) solid var(--ink);
+  color: var(--ink);
   display: grid;
   place-items: center;
 }
@@ -708,7 +805,7 @@ body.sheet-open .status {
 
 .notice h1 {
   margin: 0;
-  font: 600 18px/24px var(--font-sans);
+  font: 500 16px/24px var(--font-mono);
 }
 
 .notice p {
@@ -736,7 +833,13 @@ body.sheet-open .status {
 @media (prefers-reduced-motion: reduce) {
   .bars span,
   .band,
-  .ring-core {
+  .ring-core,
+  .viz::before {
     transition: none;
+  }
+
+  .start,
+  .status[data-tone="replying"]::after {
+    animation: none;
   }
 }
