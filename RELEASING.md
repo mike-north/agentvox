@@ -106,7 +106,18 @@ Pick one. Trusted publishing is preferred: there is no long-lived secret to leak
   repository, and set the `RELEASE_APP_CLIENT_ID` repository variable and the
   `RELEASE_APP_PRIVATE_KEY` secret; the release workflow then opens the pull request as the App
   and CI runs on it normally.
-- **Branch protection for `main`:** require the checks listed above.
+- **Branch protection for `main`:** apply the ruleset in `.github/rulesets/main.json`. It
+  requires a pull request and the three checks listed above, blocks force pushes and deletion of
+  `main`, and lets repository administrators bypass it (for pushing straight to `main` or merging
+  the Version Packages pull request). Rulesets on a private repository need a paid GitHub plan.
+  Apply it once with:
+
+  ```bash
+  gh api --method POST repos/mike-north/agentvox/rulesets --input .github/rulesets/main.json
+  ```
+
+  To change it later, edit the file and `PUT` it to `repos/mike-north/agentvox/rulesets/<id>`
+  (the id is in the output of `gh api repos/mike-north/agentvox/rulesets`).
 
 ## If something goes wrong
 
