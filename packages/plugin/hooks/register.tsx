@@ -78,13 +78,23 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
   return { text: "listening", color: "green" };
 }
 
-/** The envelope the bridge posts for a spoken request (see packages/server core/contracts.ts). */
-const DELEGATION_RE = /^\[voice-claude · delegation [^\]]+\] Spoken request from (?<who>[^:]+):\n"(?<said>[\s\S]*?)"\n/;
+/**
+ * The envelope the bridge posts for a spoken request (see packages/server core/contracts.ts).
+ *
+ * It is matched at the start of any line, not only of the row: the bridge's message may reach
+ * the working session relayed by another session, which wraps it in a preamble ("Another
+ * Claude session sent a message:") and the app's own peer-message trailer. Only the speaker
+ * and the quoted words are kept; the delegation id, the instruction line and anything after
+ * the transcript are noise in the chat.
+ */
+const DELEGATION_RE =
+  /^\[voice-claude · delegation [^\]]+\] Spoken request from (?<who>[^:\n]+):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
 /** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
-const ENVELOPE_RE = /^\[voice-claude · (?<kind>[^\]\s]+)[^\]]*\]/;
+const ENVELOPE_RE = /^\[voice-claude · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
 export const register: Register = (on) => {
-  // A spoken request shows as what was said, not as the envelope that carried it. The full
+  // A spoken request shows as what was said, not as the envelope that carried it, however the
+  // envelope reached this session (posted directly, or relayed by another session). The full
   // text stays in the transcript (ctrl+o), so nothing is lost.
   on("ui.render", { component: "UserMessage" }, ($, e, next) => {
     if (e.props.isExpanded) return next(e);
