@@ -274,3 +274,27 @@ describe("whoIsSpeaking", () => {
     expect(whoIsSpeaking(0.3, 0.2, false)).toBe("assistant");
   });
 });
+
+/**
+ * Regression: the redesigned page offered "New link" during a call, and pressing it failed with
+ * "a call is live" because the bridge refuses to mint while any call is up (`MailboxService.mint`).
+ */
+describe("deriveCallView remote link", () => {
+  it("allows minting on the local page when no call is up", () => {
+    const quiet: CallFacts = { ...IDLE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, voiceConnected: false } } };
+    expect(deriveCallView(quiet).remoteLink).toEqual({ canMint: true, hint: null });
+  });
+
+  it("refuses while this page's call is up, and says why", () => {
+    expect(deriveCallView(LIVE_LOCAL).remoteLink).toEqual({ canMint: false, hint: "End the call to make a new link." });
+    expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" }).remoteLink.canMint).toBe(false);
+  });
+
+  it("refuses while the bridge reports a call elsewhere, such as a phone already on the line", () => {
+    expect(deriveCallView(IDLE_LOCAL).remoteLink).toEqual({ canMint: false, hint: "End the call to make a new link." });
+  });
+
+  it("never offers minting on the phone copy", () => {
+    expect(deriveCallView({ ...IDLE_LOCAL, mode: "remote", bridge: null }).remoteLink).toEqual({ canMint: false, hint: null });
+  });
+});

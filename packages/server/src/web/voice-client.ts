@@ -206,9 +206,19 @@ export class VoiceClient {
     );
   }
 
-  /** Asks the server to mute or unmute microphone input; the UI updates on acknowledgement. */
+  /**
+   * Mutes or unmutes the microphone. The track is silenced here, so muting holds even if the
+   * server ignores the request, and the server is asked to stop consuming input as well. The UI
+   * is told at once: GPT-Live documents no acknowledgement for these commands, so waiting for
+   * one left the button unchanged.
+   */
   setMuted(muted: boolean): void {
+    if (this.#state !== "live") return;
+    this.#microphone?.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
     this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
+    this.#events.onMuteChanged(muted);
   }
 
   /** Gracefully ends the conversation, or abandons a connection attempt that is still in flight. */

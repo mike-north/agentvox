@@ -91,6 +91,12 @@ export interface CallView {
   /** Whether Mute and End can be pressed. */
   readonly canMute: boolean;
   readonly canEnd: boolean;
+  /**
+   * Whether the local page may mint a remote link now, and if not, a line saying why. The bridge
+   * refuses to mint while any call is live (a phone cannot join a call already in progress), so
+   * the page says so instead of offering a button that can only fail.
+   */
+  readonly remoteLink: { readonly canMint: boolean; readonly hint: string | null };
 }
 
 const UNKNOWN_FROM_PHONE = "unknown from this phone";
@@ -218,7 +224,16 @@ export function deriveCallView(f: CallFacts): CallView {
     ...visualAndStatus(f, nodes),
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",
+    remoteLink: remoteLinkFor(f),
   };
+}
+
+function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
+  // Only the local page mints links; the phone copy has no bridge to ask.
+  if (f.bridge === null) return { canMint: false, hint: null };
+  const callUp = f.voice !== "idle" || f.bridge.status?.voiceConnected === true;
+  if (callUp) return { canMint: false, hint: "End the call to make a new link." };
+  return { canMint: true, hint: null };
 }
 
 /** Level (0..1 RMS-like) above which a stream counts as someone speaking. */

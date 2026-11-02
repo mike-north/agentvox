@@ -60,6 +60,7 @@ const remoteNote = requireElement("remote-note", HTMLElement);
 const remoteLink = requireElement("remote-link", HTMLElement);
 const remoteCopyButton = requireElement("remote-copy", HTMLButtonElement);
 const remoteNewButton = requireElement("remote-new", HTMLButtonElement);
+const remoteBusy = requireElement("remote-busy", HTMLElement);
 const notice = requireElement("notice", HTMLElement);
 const noticeTitle = requireElement("notice-title", HTMLElement);
 const noticeDetail = requireElement("notice-detail", HTMLElement);
@@ -126,6 +127,9 @@ function update(patch: Partial<CallFacts>): void {
 
 // ---------- Rendering ----------
 
+/** A mint request is in flight; New link stays disabled until it settles. */
+let minting = false;
+
 function render(): void {
   const screen = view.screen;
   const onNotice = screen.kind === "ended" || screen.kind === "duplicate";
@@ -180,6 +184,9 @@ function render(): void {
   muteButton.setAttribute("aria-pressed", String(facts.muted));
   muteLabel.textContent = facts.muted ? "Muted" : "Mute";
   endButton.disabled = !view.canEnd;
+  remoteNewButton.disabled = minting || !view.remoteLink.canMint;
+  remoteBusy.hidden = view.remoteLink.hint === null;
+  remoteBusy.textContent = view.remoteLink.hint ?? "";
   if (view.visual === "quiet") restBars();
 }
 
@@ -402,7 +409,8 @@ remoteCopyButton.addEventListener("click", () => {
 
 remoteNewButton.addEventListener("click", () => {
   if (transport.fetch === null) return;
-  remoteNewButton.disabled = true;
+  minting = true;
+  render();
   transport
     .fetch(MAILBOX_LINK_PATH, { method: "POST" })
     .then(async (res) => {
@@ -415,7 +423,8 @@ remoteNewButton.addEventListener("click", () => {
       remoteNote.textContent = `New remote link failed: ${err instanceof Error ? err.message : String(err)}`;
     })
     .finally(() => {
-      remoteNewButton.disabled = false;
+      minting = false;
+      render();
     });
 });
 
