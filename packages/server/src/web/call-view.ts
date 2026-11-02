@@ -74,10 +74,14 @@ export interface CallFacts {
   readonly bridge: BridgeFacts | null;
   /** The page's own lifecycle: still useful, finished, or deferring to another tab. */
   readonly page: "active" | "ended" | "duplicate";
+  /** How the page ended, when it did: hung up, or its call moved to a phone. */
+  readonly endedHow: "ended" | "moved" | null;
   /** Why the page ended, when it did. */
   readonly endedDetail: string | null;
   /** A remote link carries one call: once used, there is nothing left to start. */
   readonly linkSpent: boolean;
+  /** The phone's offer was refused because another phone already holds the call. */
+  readonly linkRefused: boolean;
 }
 
 /** What the page renders. */
@@ -92,9 +96,10 @@ export interface CallView {
   readonly canMute: boolean;
   readonly canEnd: boolean;
   /**
-   * Whether the local page may mint a remote link now, and if not, a line saying why. The bridge
-   * refuses to mint while any call is live (a phone cannot join a call already in progress), so
-   * the page says so instead of offering a button that can only fail.
+   * Whether the local page may mint a remote link now, and a line about what the link will do.
+   * During the laptop's own call a link moves that call to the phone that opens it; while a
+   * phone holds the call the bridge refuses to mint, so the page says so instead of offering a
+   * button that can only fail.
    */
   readonly remoteLink: { readonly canMint: boolean; readonly hint: string | null };
 }
@@ -199,7 +204,15 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
 function screenFor(f: CallFacts): Screen {
   if (f.page === "duplicate") return { kind: "duplicate", canRaise: f.mode === "local" };
   if (f.page === "ended") {
-    return { kind: "ended", title: "Call ended", detail: f.endedDetail ?? "You can close this tab." };
+    const title = f.endedHow === "moved" ? "Call moved to your phone" : "Call ended";
+    return { kind: "ended", title, detail: f.endedDetail ?? "You can close this tab." };
+  }
+  if (f.linkRefused && f.voice === "idle") {
+    return {
+      kind: "ended",
+      title: "Another phone has this call",
+      detail: "Ask the laptop for a fresh link once that call ends.",
+    };
   }
   if (f.linkSpent && f.voice === "idle") {
     return {
@@ -231,8 +244,9 @@ export function deriveCallView(f: CallFacts): CallView {
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
   // Only the local page mints links; the phone copy has no bridge to ask.
   if (f.bridge === null) return { canMint: false, hint: null };
+  if (f.bridge.status?.mailbox?.remoteLive === true) return { canMint: false, hint: "The phone has the call." };
   const callUp = f.voice !== "idle" || f.bridge.status?.voiceConnected === true;
-  if (callUp) return { canMint: false, hint: "End the call to make a new link." };
+  if (callUp) return { canMint: true, hint: "Opening the link moves this call to the phone." };
   return { canMint: true, hint: null };
 }
 

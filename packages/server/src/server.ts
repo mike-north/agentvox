@@ -27,7 +27,7 @@ import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession } from "./openai/live-session.js";
-import { MailboxService } from "./mailbox/mailbox.js";
+import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 
@@ -122,7 +122,8 @@ export class VoiceClaudeServer {
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             answerOffer: async (sdp, clientId) =>
               (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
-            isCallLive: () => this.#live !== null,
+            liveCall: () => this.#liveCall(),
+            handOver: () => this.#moveCallToPhone(),
             abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
@@ -238,7 +239,25 @@ export class VoiceClaudeServer {
     return true;
   }
 
-  /** Exchanges the browser's SDP offer for a GPT-Live session and wires its events. */
+  /** Who holds the live call: nobody, a laptop page (or the terminal), or a phone via the mailbox. */
+  #liveCall(): LiveCall {
+    if (this.#live === null) return "none";
+    return this.#callOwner?.startsWith(MAILBOX_OWNER_PREFIX) === true ? "phone" : "laptop";
+  }
+
+  /**
+   * Ends the laptop's call because a phone is taking it over: the page is told the call moved,
+   * then the session is closed so the phone's session can start. A no-op unless the laptop holds
+   * the call.
+   */
+  async #moveCallToPhone(): Promise<void> {
+    const live = this.#live;
+    if (live === null || this.#liveCall() !== "laptop") return;
+    this.#broadcast({ kind: "call", state: "moved-to-phone" });
+    this.#log("info", "voice session moving to the phone");
+    await live.close();
+  }
+
   /**
    * The page owning the call lost its last event stream. A reload or a brief network blip
    * reconnects within moments, so the call is only hung up after a grace period.
@@ -266,6 +285,7 @@ export class VoiceClaudeServer {
     this.#ownerGoneTimer = null;
   }
 
+  /** Exchanges the browser's SDP offer for a GPT-Live session and wires its events. */
   async createVoiceSession(sdpOffer: string, clientId: string | null = null): Promise<{ sdpAnswer: string; sessionId: string }> {
     const apiKey = this.#opts.config.openaiApiKey;
     if (apiKey === null || apiKey === "") {

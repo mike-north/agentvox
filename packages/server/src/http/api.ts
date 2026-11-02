@@ -97,7 +97,7 @@ export interface ApiDeps {
   readonly focusPage: () => Promise<boolean>;
   /**
    * Mints a disposable remote link, replacing any pending one; null when remote links are not
-   * configured. Rejects with {@link MailboxBusyError} while a call is live.
+   * configured. Rejects with {@link MailboxBusyError} while a phone holds the call.
    */
   readonly mintMailboxLink: (() => Promise<MintedLink>) | null;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
@@ -218,14 +218,14 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
   }
 }
 
-/** Mints a remote link through `mint`, mapping "not configured" and "a call is live" to 503 / 409. */
+/** Mints a remote link through `mint`, mapping "not configured" and "a phone holds the call" to 503 / 409. */
 async function handleMailboxLinkRequest(mint: ApiDeps["mintMailboxLink"]): Promise<ApiResult> {
   if (mint === null) return { status: 503, body: { error: "remote links are not configured" } };
   try {
     const { id, link, expiresAt } = await mint();
     return { status: 200, body: { id, link, expiresAt } };
   } catch (err) {
-    if (err instanceof MailboxBusyError) return { status: 409, body: { error: "a call is live" } };
+    if (err instanceof MailboxBusyError) return { status: 409, body: { error: "a phone already holds the call" } };
     return { status: 500, body: { error: err instanceof Error ? err.message : String(err) } };
   }
 }

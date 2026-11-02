@@ -41,8 +41,10 @@ const LIVE_LOCAL: CallFacts = {
   error: null,
   bridge: { stream: "open", status: HEALTHY_STATUS },
   page: "active",
+  endedHow: null,
   endedDetail: null,
   linkSpent: false,
+  linkRefused: false,
 };
 
 const IDLE_LOCAL: CallFacts = { ...LIVE_LOCAL, voice: "idle", microphone: "off" };
@@ -83,6 +85,21 @@ describe("deriveCallView screens", () => {
     });
     expect(deriveCallView({ ...IDLE_LOCAL, page: "ended", endedDetail: "Ended from the terminal." }).screen).toMatchObject({
       detail: "Ended from the terminal.",
+    });
+  });
+
+  it("says the call moved to the phone when a phone took it over", () => {
+    expect(
+      deriveCallView({ ...IDLE_LOCAL, page: "ended", endedHow: "moved", endedDetail: "You can close this tab." }).screen,
+    ).toEqual({ kind: "ended", title: "Call moved to your phone", detail: "You can close this tab." });
+  });
+
+  it("tells the phone another phone holds the call when the bridge refused its offer", () => {
+    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: true };
+    expect(deriveCallView(refused).screen).toEqual({
+      kind: "ended",
+      title: "Another phone has this call",
+      detail: "Ask the laptop for a fresh link once that call ends.",
     });
   });
 
@@ -276,8 +293,9 @@ describe("whoIsSpeaking", () => {
 });
 
 /**
- * Regression: the redesigned page offered "New link" during a call, and pressing it failed with
- * "a call is live" because the bridge refuses to mint while any call is up (`MailboxService.mint`).
+ * Regression: the page offered "New link" during a call, and pressing it failed with "a call is
+ * live". The bridge now mints during a laptop call (opening the link moves the call to the phone)
+ * and refuses only while a phone holds the call.
  */
 describe("deriveCallView remote link", () => {
   it("allows minting on the local page when no call is up", () => {
@@ -285,13 +303,20 @@ describe("deriveCallView remote link", () => {
     expect(deriveCallView(quiet).remoteLink).toEqual({ canMint: true, hint: null });
   });
 
-  it("refuses while this page's call is up, and says why", () => {
-    expect(deriveCallView(LIVE_LOCAL).remoteLink).toEqual({ canMint: false, hint: "End the call to make a new link." });
-    expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" }).remoteLink.canMint).toBe(false);
+  it("allows minting during a laptop call, and says the link moves the call", () => {
+    const hint = "Opening the link moves this call to the phone.";
+    expect(deriveCallView(LIVE_LOCAL).remoteLink).toEqual({ canMint: true, hint });
+    expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" }).remoteLink).toEqual({ canMint: true, hint });
+    // Another laptop tab's call, seen only through the bridge's status.
+    expect(deriveCallView(IDLE_LOCAL).remoteLink).toEqual({ canMint: true, hint });
   });
 
-  it("refuses while the bridge reports a call elsewhere, such as a phone already on the line", () => {
-    expect(deriveCallView(IDLE_LOCAL).remoteLink).toEqual({ canMint: false, hint: "End the call to make a new link." });
+  it("refuses while a phone holds the call", () => {
+    const phoneLive: CallFacts = {
+      ...IDLE_LOCAL,
+      bridge: { stream: "open", status: { ...HEALTHY_STATUS, mailbox: { pending: null, remoteLive: true } } },
+    };
+    expect(deriveCallView(phoneLive).remoteLink).toEqual({ canMint: false, hint: "The phone has the call." });
   });
 
   it("never offers minting on the phone copy", () => {

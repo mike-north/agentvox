@@ -3,11 +3,12 @@
  *
  * {@link MailboxService} mints one disposable pairing link at a time: it presigns the URLs the phone
  * needs, uploads a copy of the companion page carrying the offer and answer URLs sealed inside it
- * into a fresh `calls/<id>/` prefix, and polls for the phone's
- * sealed offer. When a valid offer arrives it opens the OpenAI session itself (via `answerOffer`)
- * and drops the sealed SDP answer back, or a sealed busy refusal when a call is already live. Each
- * mailbox answers at most one offer; the poll stops once it has answered, or one poll interval
- * after its URLs expire (so an offer uploaded in the URLs' last second is still read).
+ * into a fresh `calls/<id>/` prefix, and polls for the phone's sealed offer. When a valid offer
+ * arrives it moves any laptop call over (the laptop page is told and its session closed), opens
+ * the OpenAI session itself (via `answerOffer`) and drops the sealed SDP answer back; a phone that
+ * finds another phone already on the call gets a sealed busy refusal. Each mailbox answers at
+ * most one offer; the poll stops once it has answered, or one poll interval after its URLs
+ * expire (so an offer uploaded in the URLs' last second is still read).
  *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
@@ -38,8 +39,17 @@ export interface MailboxServiceOptions {
   readonly pageHtml: () => Promise<Uint8Array>;
   /** Opens the voice session for the phone's SDP offer and resolves to the SDP answer. */
   readonly answerOffer: (sdp: string, clientId: string) => Promise<string>;
-  /** Whether a call is already in progress, in which case minting and answering are refused. */
-  readonly isCallLive: () => boolean;
+  /**
+   * Who holds the live call. A laptop call is handed to the phone whose offer arrives
+   * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
+   * and a second phone is answered busy.
+   */
+  readonly liveCall: () => LiveCall;
+  /**
+   * Ends the laptop's call so a phone can take it over, telling the laptop page the call moved.
+   * Resolves once the laptop's session is closed.
+   */
+  readonly handOver: () => Promise<void>;
   /**
    * Ends the live session `answerOffer` just opened. Called only when the sealed answer could not
    * be delivered: the phone never learns the SDP, so the session would otherwise stay up, billed and
@@ -64,10 +74,13 @@ export interface MintedLink {
   readonly expiresAt: string;
 }
 
-/** Thrown by {@link MailboxService.mint} because a call is already live; a second phone cannot join. */
+/** Who holds the bridge's live call, if anyone. */
+export type LiveCall = "none" | "laptop" | "phone";
+
+/** Thrown by {@link MailboxService.mint} because a phone already holds the call; a second phone cannot join. */
 export class MailboxBusyError extends Error {
   constructor() {
-    super("A call is already live; cannot mint a mailbox link");
+    super("A phone already holds the call; cannot mint a mailbox link");
     this.name = "MailboxBusyError";
   }
 }
@@ -136,11 +149,11 @@ export class MailboxService {
 
   /**
    * Creates a new mailbox, replacing any pending one, and starts polling it for an offer.
-   * Rejects with {@link MailboxBusyError} while a call is live, and with an Error when the AWS
+   * Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
    * credential has already expired (the presigned URLs would be dead on arrival).
    */
   async mint(): Promise<MintedLink> {
-    if (this.#opts.isCallLive()) throw new MailboxBusyError();
+    if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
     const generation = ++this.#generation;
     this.#close(this.#pending);
 
@@ -285,12 +298,21 @@ export class MailboxService {
     this.#log("warn", `Mailbox ${p.id}: ignoring offer because ${reason}`);
   }
 
-  /** Seals and uploads the answer: busy when a call is live, otherwise the session's SDP. */
+  /**
+   * Seals and uploads the answer: busy when a phone already holds the call, otherwise the
+   * session's SDP. A laptop call is handed over first, so the call moves to the phone.
+   */
   async #answer(p: PendingMailbox, sdp: string, clientId: string): Promise<void> {
     try {
-      if (this.#opts.isCallLive()) {
+      if (this.#opts.liveCall() === "laptop") {
+        this.#log("info", `Mailbox ${p.id}: moving the laptop's call to the phone`);
+        await this.#opts.handOver();
+      }
+      // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
+      // session still closing is fine, since opening the phone's session replaces it.
+      if (this.#opts.liveCall() === "phone") {
         await this.#putAnswer(p, { error: "busy" });
-        this.#log("info", `Mailbox ${p.id}: answered busy; a call is already live`);
+        this.#log("info", `Mailbox ${p.id}: answered busy; a phone already holds the call`);
         return;
       }
       const answerSdp = await this.#opts.answerOffer(sdp, clientId);

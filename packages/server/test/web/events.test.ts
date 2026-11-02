@@ -99,6 +99,10 @@ describe("parseUiEvent", () => {
     expect(parseUiEvent('{"kind":"call","state":"other"}')).toBeNull();
   });
 
+  it("parses the moved-to-phone event", () => {
+    expect(parseUiEvent('{"kind":"call","state":"moved-to-phone"}')).toEqual({ kind: "call", state: "moved-to-phone" });
+  });
+
   it("parses a heartbeat event and rejects a non-positive interval", () => {
     expect(parseUiEvent('{"kind":"heartbeat","at":1700000000000,"everyMs":15000}')).toEqual({
       kind: "heartbeat",

@@ -286,10 +286,10 @@ describe("POST /api/mailbox/link", () => {
     expect(h.mints).toHaveLength(1);
   });
 
-  it("answers 409 while a call is live", async () => {
+  it("answers 409 while a phone holds the call", async () => {
     h.overrides.mintMailboxLink = () => Promise.reject(new MailboxBusyError());
     const res = await postJson(url(MAILBOX_LINK_PATH), {});
-    expect(res).toEqual({ status: 409, body: { error: "a call is live" } });
+    expect(res).toEqual({ status: 409, body: { error: "a phone already holds the call" } });
   });
 
   it("answers 500 with the message when minting fails otherwise", async () => {

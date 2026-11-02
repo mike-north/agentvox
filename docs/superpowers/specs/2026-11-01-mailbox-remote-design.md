@@ -94,8 +94,9 @@ browser, S3, OpenAI.
    - starts polling GET `offer` once a second until the link expires;
    - returns the link to the caller, which shows it (text + copy button on the local page, a
      line in the log, the terminal bar's relay slot). There is at most one pending mailbox: a
-     new mint cancels the previous poll and link. Minting while a call is live is refused (409),
-     since the laptop carries one call at a time.
+     new mint cancels the previous poll and link. Minting during a laptop call is allowed: opening
+     the link moves that call to the phone (step 4). Minting while a phone holds the call is
+     refused (409), since the bridge carries one call at a time.
 2. **Open.** The phone opens the link. The HTML is a single object with scripts and styles
    inlined; the browser never sends the fragment to S3. The page reads `#m`, clears the fragment
    from the address bar (`history.replaceState`) and keeps the values in memory only. It opens
@@ -107,10 +108,13 @@ browser, S3, OpenAI.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
    page (`createVoiceSession(sdp, clientId)` with the owner recorded as the mailbox rather than an
    event-stream client), encrypts `{ sdp }` with AAD `"<id>/answer"`, PUTs it to the answer URL,
-   and stops polling. Any further offer object is ignored. If a call became live on the laptop
-   between the mint and the offer (a local page started one), the laptop answers
-   `{ error: "busy" }` instead and the phone says the laptop is on another call. The answer
-   plaintext is therefore `{ sdp } | { error }`.
+   and stops polling. Any further offer object is ignored. If a laptop page holds a call when the
+   offer arrives, the bridge hands it over first: it tells that page the call moved (the page
+   shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
+   then answers the phone, whose new session is briefed with the retained conversation like any
+   new session. If another phone holds the call instead, the laptop answers `{ error: "busy" }`
+   and the phone says another phone has this call. The answer plaintext is therefore
+   `{ sdp } | { error }`. Moving a call back from the phone to the laptop is not supported yet.
 5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,
    applies the answer, and the call proceeds exactly as a local call: audio over WebRTC, captions
    over the data channel, mute and hang-up over the data channel (`session.input_audio.mute`,

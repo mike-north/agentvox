@@ -111,7 +111,7 @@ describe("error wording", () => {
     expect(new LinkSpentError().message).toBe("This link has been used or has expired; ask the laptop for a fresh one.");
     expect(new LinkExpiredError().message).toBe("This link has expired; ask the laptop for a fresh one.");
     expect(new NoAnswerError().message).toBe("The laptop did not answer; it may be asleep, restarted, or the link is stale.");
-    expect(new LaptopBusyError().message).toBe("The laptop is on another call.");
+    expect(new LaptopBusyError().message).toBe("Another phone already has this call.");
     expect(new AnswerUnreadableError(new Error("x")).message).toBe(
       "The laptop's answer could not be read; ask for a fresh link.",
     );

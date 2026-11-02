@@ -27,6 +27,7 @@ import {
   MailboxBusyError,
   MailboxService,
   OFFER_POLL_MS,
+  type LiveCall,
   type MailboxServiceOptions,
 } from "../../src/mailbox/mailbox.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
@@ -42,8 +43,10 @@ interface Harness {
   readonly service: MailboxService;
   readonly answerOffer: ReturnType<typeof vi.fn<(sdp: string, clientId: string) => Promise<string>>>;
   readonly logs: { level: string; message: string }[];
-  /** Mutable flag the service sees through `isCallLive`. */
-  readonly call: { live: boolean };
+  /** Mutable call state the service sees through `liveCall`. */
+  readonly call: { live: LiveCall };
+  /** Spy passed as `handOver`; ends the laptop call (sets `call.live` to "none"). */
+  readonly handOver: ReturnType<typeof vi.fn<() => Promise<void>>>;
   /** Spy passed as `onChanged`. */
   readonly onChanged: ReturnType<typeof vi.fn<() => void>>;
   /** Spy passed as `abortCall`; resolves immediately. */
@@ -55,19 +58,24 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   const fake = overrides.fake ?? fakeStore();
   const answerOffer = vi.fn<(sdp: string, clientId: string) => Promise<string>>(() => Promise.resolve("answer"));
   const logs: { level: string; message: string }[] = [];
-  const call = { live: false };
+  const call: { live: LiveCall } = { live: "none" };
+  const handOver = vi.fn<() => Promise<void>>(() => {
+    call.live = "none";
+    return Promise.resolve();
+  });
   const onChanged = vi.fn<() => void>();
   const abortCall = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
     answerOffer,
-    isCallLive: () => call.live,
+    liveCall: () => call.live,
+    handOver,
     abortCall,
     log: (level, message) => logs.push({ level, message }),
     onChanged,
   };
-  return { fake, service: new MailboxService(opts), answerOffer, logs, call, onChanged, abortCall };
+  return { fake, service: new MailboxService(opts), answerOffer, logs, call, handOver, onChanged, abortCall };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -159,11 +167,20 @@ describe("MailboxService.mint", () => {
     expect(h.service.status().pending).toBeNull();
   });
 
-  it("rejects with MailboxBusyError while a call is live", async () => {
+  it("rejects with MailboxBusyError while a phone holds the call", async () => {
     const h = harness();
-    h.call.live = true;
+    h.call.live = "phone";
     await expect(h.service.mint()).rejects.toBeInstanceOf(MailboxBusyError);
     expect(h.service.status().pending).toBeNull();
+  });
+
+  it("mints during a laptop call, without touching that call", async () => {
+    const h = harness();
+    h.call.live = "laptop";
+    const minted = await h.service.mint();
+    expect(h.service.status().pending?.id).toBe(minted.id);
+    expect(h.handOver).not.toHaveBeenCalled();
+    h.service.stop();
   });
 
   it("a second mint replaces the first, whose offer is never read", async () => {
@@ -319,10 +336,29 @@ describe("MailboxService polling", () => {
     expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
-  it("answers busy when a call went live before the offer arrived", async () => {
+  it("hands a live laptop call over before answering the phone's offer", async () => {
     const h = harness();
     const link = linkOf((await h.service.mint()).link);
-    h.call.live = true;
+    h.call.live = "laptop";
+    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    const answerKey = `calls/${link.id}/answer`;
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(answerKey)).toBe(true);
+    });
+    expect(h.handOver).toHaveBeenCalledOnce();
+    expect(h.handOver.mock.invocationCallOrder[0]).toBeLessThan(h.answerOffer.mock.invocationCallOrder[0] ?? 0);
+    const body = h.fake.objects.get(answerKey);
+    if (!body) throw new Error("no answer");
+    expect(JSON.parse(await open(link.key, answerAad(link.id), body))).toEqual({ sdp: "answer" });
+    expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    h.service.noteCallEnded();
+  });
+
+  it("answers busy when another phone took the call before the offer arrived", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.call.live = "phone";
     await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     const answerKey = `calls/${link.id}/answer`;
@@ -333,6 +369,7 @@ describe("MailboxService polling", () => {
     if (!body) throw new Error("no answer");
     expect(JSON.parse(await open(link.key, answerAad(link.id), body))).toEqual({ error: "busy" });
     expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.handOver).not.toHaveBeenCalled();
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
   });
 

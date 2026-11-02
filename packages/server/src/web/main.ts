@@ -22,7 +22,7 @@ import { ROUTES_META_NAME } from "../mailbox/link.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import {
@@ -119,8 +119,10 @@ const facts: MutableFacts = {
   error: linkSpentOnLoad ? new LinkSpentError().message : null,
   bridge: isLocal ? { stream: "waiting", status: null } : null,
   page: "active",
+  endedHow: null,
   endedDetail: null,
   linkSpent: linkSpentOnLoad,
+  linkRefused: false,
 };
 
 let view: CallView = deriveCallView(facts);
@@ -466,7 +468,8 @@ function handleUiEvent(event: UiEvent): void {
       streamHealth.beat(event.everyMs);
       break;
     case "call":
-      endedByTerminal();
+      if (event.state === "moved-to-phone") movedToPhone();
+      else endedByTerminal();
       break;
     case "whiteboard":
       // The page has no whiteboard; the terminal and the chat carry anything visual.
@@ -528,8 +531,8 @@ function connectEventStream(eventsUrl: string): void {
  * itself. Browsers only honour that for a tab with no further history (which is what the start
  * command opens) or one a script opened, so the ended notice is left showing as the fallback.
  */
-function closeTab(detail: string): void {
-  update({ page: "ended", endedDetail: detail });
+function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
+  update({ page: "ended", endedHow: how, endedDetail: detail });
   window.close();
 }
 
@@ -537,6 +540,12 @@ function closeTab(detail: string): void {
 function endedByTerminal(): void {
   voice.end();
   closeTab("Disconnected from the terminal. You can close this tab.");
+}
+
+/** A phone opened a remote link and took this tab's call over: drop the call and close. */
+function movedToPhone(): void {
+  voice.end();
+  closeTab("You can close this tab.", "moved");
 }
 
 /**
@@ -662,7 +671,10 @@ const voice = new VoiceClient(
   },
   (sdp, clientId, signal) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
-    return transport.exchange(sdp, clientId, signal);
+    return transport.exchange(sdp, clientId, signal).catch((err: unknown) => {
+      if (err instanceof LaptopBusyError) update({ linkRefused: true });
+      throw err;
+    });
   },
   transport.clientId,
 );

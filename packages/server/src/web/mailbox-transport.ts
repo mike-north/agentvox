@@ -79,10 +79,10 @@ export class LinkUnreadableError extends Error {
   }
 }
 
-/** The laptop answered with a refusal because another call became live after it minted the link. */
+/** The laptop answered with a refusal because another phone already holds the call. */
 export class LaptopBusyError extends Error {
   constructor() {
-    super("The laptop is on another call.");
+    super("Another phone already has this call.");
     this.name = "LaptopBusyError";
   }
 }
