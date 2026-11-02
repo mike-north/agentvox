@@ -156,8 +156,8 @@ logs whether remote links are enabled.
 Press **New remote link** on the local page, or run
 `curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
 the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The terminal bar shows `remote link ready` (even before any call is live) until a phone takes
-the link and `remote page joined` once one has. The phone page only sees what the call's data
+mint another for the next call. The terminal bar shows `remote link ready` (even before any call
+is live) until a phone takes the link and `remote page joined` once one has. The phone page only sees what the call's data
 channel carries (status and whiteboard); it cannot use the hook, bind or tool routes.
 
 ### Security model
