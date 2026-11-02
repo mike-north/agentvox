@@ -4,8 +4,9 @@
 # Claude Code exports CLAUDE_CODE_MESSAGING_SOCKET / _TOKEN / CLAUDE_CODE_SESSION_ID there.
 #
 # Server resolution: $VOX_BIN (a path to the `vox` command), then `vox` on PATH, both run as
-# `vox start …`; then the sibling server package's build output, run with node (works when the
-# plugin is loaded straight from this repo).
+# `vox start …`; then the server package's build output in the same checkout
+# (agent-plugins/vox → packages/server), run with node (works when the plugin is loaded straight
+# from this repo rather than from Claude Code's plugin cache).
 set -euo pipefail
 
 PORT="${VOX_PORT:-7331}"
@@ -38,8 +39,8 @@ resolve_server_command() {
     SERVER_CMD=("${VOX_BIN}" start)
   elif command -v vox >/dev/null 2>&1; then
     SERVER_CMD=(vox start)
-  elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/../server/dist/cli.js" ]; then
-    SERVER_CMD=(node "${CLAUDE_PLUGIN_ROOT}/../server/dist/cli.js")
+  elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/../../packages/server/dist/cli.js" ]; then
+    SERVER_CMD=(node "${CLAUDE_PLUGIN_ROOT}/../../packages/server/dist/cli.js")
   else
     echo "vox: cannot find the server. Build it (pnpm build), then put \`vox\` on PATH or set VOX_BIN." >&2
     exit 1

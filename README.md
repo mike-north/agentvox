@@ -24,12 +24,20 @@ See [the original design](docs/superpowers/specs/2026-10-30-voice-claude-design.
    ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
    ```
 
-3. Add the local plugin marketplace and install the plugin (hooks, the voice command, and the
-   `voice-etiquette` skill) at user scope:
+3. Add this repo's `agentvox` plugin marketplace and install the `vox` plugin (hooks, the voice
+   command, and the `voice-etiquette` skill) at user scope. From a local checkout:
 
    ```bash
    claude plugin marketplace add "$PWD"
    ```
+
+   or straight from GitHub (needs read access to the repo while it is private):
+
+   ```bash
+   claude plugin marketplace add mike-north/agentvox
+   ```
+
+   then:
 
    ```bash
    claude plugin install vox@agentvox -s user
@@ -73,7 +81,8 @@ Spoken requests show in the transcript as a single "said" line rather than the e
 bridge posts; `ctrl+o` still shows the full text.
 
 The command finds the server through `$VOX_BIN`, then `vox` on `PATH` (run as `vox start`),
-then `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
+then `packages/server/dist/cli.js` in the same checkout as the plugin (when Claude Code loads it
+straight from `agent-plugins/vox` rather than its plugin cache). Spoken requests arrive in the session as messages
 tagged `[agentvox · request …]`; Claude answers aloud with the `say` tool (or the
 `vox say` shell command) and keeps anything
 long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail

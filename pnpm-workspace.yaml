@@ -1,4 +1,8 @@
 packages:
   - packages/*
+  # Agent plugins that carry a package.json (the vox Claude Code plugin does, for its check and
+  # test scripts) are workspace packages too. They live in the embedded marketplace's plugins
+  # root; see aipm.repo.ts.
+  - agent-plugins/*
 allowBuilds:
   esbuild: true

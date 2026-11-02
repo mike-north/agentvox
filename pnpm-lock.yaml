@@ -42,7 +42,7 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@24.19.2)(supports-color@8.1.1)(tsx@4.23.15)
 
-  packages/plugin: {}
+  agent-plugins/vox: {}
 
   packages/server:
     dependencies:

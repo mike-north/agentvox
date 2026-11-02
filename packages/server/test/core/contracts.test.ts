@@ -1,8 +1,8 @@
 /**
  * The spoken-request envelope is a cross-package contract: the plugin's status band
- * (packages/plugin/hooks/register.tsx) and the voice-etiquette skill both recognise a spoken
+ * (agent-plugins/vox/hooks/register.tsx) and the voice-etiquette skill both recognise a spoken
  * request by its `[agentvox · request <id>]` tag, so its exact wording is pinned here by hand.
- * The same text is the plugin's `ENVELOPE` fixture in packages/plugin/hooks/register.test.tsx.
+ * The same text is the plugin's `ENVELOPE` fixture in agent-plugins/vox/hooks/register.test.tsx.
  */
 import { describe, expect, it } from "vitest";
 import { renderDelegationEnvelope } from "../../src/core/contracts.js";

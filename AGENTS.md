@@ -14,7 +14,7 @@ with [CONTRIBUTING.md](CONTRIBUTING.md); users start with [README.md](README.md)
 Paths that may move are written here and nowhere else in the contributor docs. Other docs say
 "the plugin directory" and mean the path below.
 
-- **Plugin directory:** `packages/plugin`
+- **Plugin directory:** `agent-plugins/vox`
 - **Server package:** `packages/server`
 
 | Where                               | What                                                                                                                          |

@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "vox",
-      "source": "./packages/plugin",
+      "source": "./agent-plugins/vox",
       "description": "Voice front door for a running Claude Code session"
     }
   ]
