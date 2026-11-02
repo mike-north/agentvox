@@ -1,7 +1,7 @@
 /**
  * voice-claude status band: a one-line bar above the prompt that appears when the voice
- * command runs and stays while the call is live on this session. It links to the companion
- * page, opens it on request, says what the call is doing (connecting, listening, working on a
+ * command runs and stays while the call is live on this session. It opens the companion page
+ * on request, says what the call is doing (connecting, listening, working on a
  * request, waiting for a permission answer) and hangs the call up from the terminal. The bridge
  * is polled over HTTP every few seconds; when it is down, unbound, bound elsewhere, or the
  * call is over, the band draws nothing and the prompt looks as it always does.
@@ -183,7 +183,7 @@ export const register: Register = (on) => {
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
     if (!isLive && !isArmed) return next(e);
 
-    const { Box, Text, Link, Button } = $.ui.resolve(e);
+    const { Box, Text, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);
     // The bridge raises the tab that already shows the page (one tab per call); only when no
     // browser has it is a fresh one opened.
@@ -214,9 +214,7 @@ export const register: Register = (on) => {
     };
     return (
       <Box>
-        <Text dimColor>voice </Text>
-        <Link href={PAGE_URL}>{PAGE_URL}</Link>
-        <Text dimColor> · </Text>
+        <Text dimColor>voice · </Text>
         <Text color={color}>{text}</Text>
         {s.relayCode !== null ? <Text dimColor> · relay code {s.relayCode}</Text> : null}
         <Text> </Text>
