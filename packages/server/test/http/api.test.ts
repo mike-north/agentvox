@@ -401,7 +401,7 @@ describe("POST /api/tools/say", () => {
   });
 });
 
-describe("tool endpoints with form-encoded bodies (the voice-claude-tools shell command)", () => {
+describe("tool endpoints with form-encoded bodies (the vox shell command)", () => {
   /** POSTs a form body as `curl --data-urlencode` does and returns status plus parsed body. */
   async function postForm(path: string, fields: Record<string, string>, headers: Record<string, string> = {}) {
     const res = await fetch(url(path), {

@@ -2,7 +2,7 @@
  * The server's JSON API under `/api/*`: health and state for the companion page and the
  * `/voice` command, voice-session creation (SDP exchange), session (re)binding, and the
  * `say` / `present` tool endpoints that Claude reaches through the stdio MCP server or the
- * `voice-claude-tools` shell command, and minting the disposable remote link a phone uses to
+ * `vox` shell command, and minting the disposable remote link a phone uses to
  * join a call through the S3 mailbox.
  *
  * This module is transport glue only. It validates requests at the trust boundary and hands
@@ -157,7 +157,7 @@ type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false
 
 /**
  * The media type `curl --data-urlencode` sends. The tool endpoints accept it beside JSON so the
- * `voice-claude-tools` shell command needs no JSON encoder (and no Node startup) per call.
+ * `vox` shell command needs no JSON encoder (and no Node startup) per call.
  */
 const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
 

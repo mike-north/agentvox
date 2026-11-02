@@ -1,5 +1,5 @@
 /**
- * UAT for the `voice-claude-tools` shell command: the real script runs as a subprocess, as
+ * UAT for the `vox` shell command: the real script runs as a subprocess, as
  * Claude's Bash tool would run it, against the real `/api/*` routes with fake dependencies. It
  * checks what reaches the bridge (field decoding, the session tag) and what Claude sees (stdout,
  * stderr, exit status).
@@ -19,7 +19,7 @@ import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 
-const SCRIPT = fileURLToPath(new URL("../../bin/voice-claude-tools", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
 const STATUS: ServerStatus = {
   boundSession: null,
@@ -87,7 +87,7 @@ function run(args: readonly string[], opts: { input?: string; env?: Record<strin
   });
 }
 
-describe("voice-claude-tools say", () => {
+describe("vox say", () => {
   it("speaks the arguments as one text, tagged with the calling session", async () => {
     const res = await run(["say", "All", "done."]);
 
@@ -142,7 +142,7 @@ describe("voice-claude-tools say", () => {
   });
 });
 
-describe("voice-claude-tools present", () => {
+describe("vox present", () => {
   it("shows markdown from a file and a Mermaid diagram from stdin", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vct-"));
     const file = join(dir, "board.md");
@@ -190,7 +190,7 @@ describe("voice-claude-tools present", () => {
   });
 });
 
-describe("voice-claude-tools usage", () => {
+describe("vox usage", () => {
   it("is a usage error for an unknown command", async () => {
     const res = await run(["shout", "hi"]);
 
@@ -202,6 +202,6 @@ describe("voice-claude-tools usage", () => {
     const res = await run(["--help"]);
 
     expect(res.code).toBe(0);
-    expect(res.stdout).toContain("voice-claude-tools say <text...>");
+    expect(res.stdout).toContain("vox say <text...>");
   });
 });

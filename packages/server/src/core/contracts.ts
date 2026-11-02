@@ -160,6 +160,6 @@ export function renderDelegationEnvelope(delegationId: string, transcript: strin
   return [
     `[voice-claude · delegation ${delegationId}] Spoken request from Mike:`,
     `"${transcript.trim()}"`,
-    "Reply for voice with the `say` tool, or the `voice-claude-tools say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+    "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
   ].join("\n");
 }

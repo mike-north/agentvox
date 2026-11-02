@@ -16,7 +16,7 @@ const SURFACES = ["terminal", "desktop"] as const;
 const ENVELOPE = [
   "[voice-claude · delegation d-42] Spoken request from Mike:",
   '"Open the pull request and summarise the review."',
-  "Reply for voice with the `say` tool, or the `voice-claude-tools say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
 ].join("\n");
 
 const RELAYED = [
@@ -28,7 +28,7 @@ const RELAYED = [
 ].join("\n");
 
 const ROW = {
-  plugin: "voice-claude",
+  plugin: "vox",
   component: "UserMessage",
   requestId: "user-message",
 } as const;
@@ -122,7 +122,7 @@ for (const surface of SURFACES) {
  * and the clock are answered by hooks standing for the engine.
  */
 const BAND = {
-  plugin: "voice-claude",
+  plugin: "vox",
   component: "AbovePrompt",
   requestId: "above-prompt",
   props: {
@@ -238,7 +238,7 @@ for (const surface of SURFACES) {
     on("http.fetch", () => ({ value: { status: 200, ok: true, headers: {}, text: bridgeState("new-id", live) } }));
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     sessionId = "new-id";
-    await $.command.run({ command: "voice-claude:voice", args: "", origin: "user", presentation: "full" } as never);
+    await $.command.run({ command: "vox:voice", args: "", origin: "user", presentation: "full" } as never);
     await clock.advance(3000);
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening");

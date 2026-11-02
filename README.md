@@ -15,7 +15,7 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    ```
 
 2. Put `voice-claude` on your `PATH`. Claude Code copies installed plugins into its cache, so the
-   `/voice-claude:voice` command cannot find the server relative to the plugin; it looks for
+   `/vox:voice` command cannot find the server relative to the plugin; it looks for
    `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`. A symlink into pnpm's global bin
    directory works:
 
@@ -31,7 +31,7 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    ```
 
    ```bash
-   claude plugin install voice-claude@voice-claude-local -s user
+   claude plugin install vox@agentvox -s user
    ```
 
 4. Register the `say` / `present` tools with Claude Code:
@@ -40,17 +40,17 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    claude mcp add -s user voice-tools -- node /Users/mnorth/Development/voice-claude/packages/server/dist/mcp/voice-tools.js
    ```
 
-   Where installing an MCP server is not allowed, put the `voice-claude-tools` shell command on
+   Where installing an MCP server is not allowed, put the `vox` shell command on
    `PATH` instead. It does the same two things from Claude's Bash tool, with bash and curl only,
    so a call costs no Node startup:
 
    ```bash
-   ln -sfn "$PWD/packages/server/bin/voice-claude-tools" "$(dirname "$(which pnpm)")/voice-claude-tools"
+   ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
    ```
 
-   Claude falls back to it when the `say` tool is missing (`voice-claude-tools say "Done."`,
-   `voice-claude-tools present --title … --summary … --markdown-file notes.md`). Allow it once in
-   your permission rules, for example `Bash(voice-claude-tools:*)`, so each spoken reply does not
+   Claude falls back to it when the `say` tool is missing (`vox say "Done."`,
+   `vox present --title … --summary … --markdown-file notes.md`). Allow it once in
+   your permission rules, for example `Bash(vox:*)`, so each spoken reply does not
    ask for approval.
 
 5. Put your OpenAI API key in a `.env` file in the repository root:
@@ -64,7 +64,7 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    unless the request carries an explicit `OpenAI-Project` header, even when the key is already
    scoped to that project. The key must also allow `Live (/v1/live)` if it is a restricted key.
 
-6. In the Claude Code session you want to talk to, run `/voice-claude:voice`. Claude Code already
+6. In the Claude Code session you want to talk to, run `/vox:voice`. Claude Code already
    has a built-in `/voice` (dictation), which takes the bare name, so the plugin command is
    namespaced. It starts the server in the background (logging to `~/.voice-claude/server.log`),
    or re-binds a running server to the current session, and opens http://127.0.0.1:7331. Press
@@ -82,7 +82,7 @@ bridge posts; `ctrl+o` still shows the full text.
 The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`, then
 `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
 tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool (or the
-`voice-claude-tools` shell command) and keeps anything
+`vox` shell command) and keeps anything
 long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
 

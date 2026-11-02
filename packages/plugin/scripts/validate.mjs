@@ -99,8 +99,8 @@ if (!existsSync(join(pluginRoot, "scripts", "voice-start.sh")))
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
 if (marketplace) {
-  if (marketplace.name !== "voice-claude-local")
-    fail("marketplace.json: name must be voice-claude-local");
+  if (marketplace.name !== "agentvox")
+    fail("marketplace.json: name must be agentvox");
   if (typeof marketplace.owner?.name !== "string") fail("marketplace.json: owner.name is required");
   const entry = (marketplace.plugins ?? []).find((p) => p.name === manifest?.name);
   if (!entry) {

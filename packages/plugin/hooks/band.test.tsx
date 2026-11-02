@@ -21,7 +21,7 @@ const LIVE: VoiceStatus = {
 };
 
 const BAND = {
-  plugin: "voice-claude",
+  plugin: "vox",
   component: "AbovePrompt",
   props: {
     hasSurvey: false,

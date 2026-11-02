@@ -31,10 +31,10 @@ const ARM_MS = 90_000;
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
 /** Commands that open the companion page; the band shows as soon as one runs. */
-const VOICE_COMMANDS = new Set(["voice-claude:voice", "voice"]);
+const VOICE_COMMANDS = new Set(["vox:voice", "voice"]);
 
-const status = atom({ plugin: "voice-claude", key: "status" } as const, null);
-const armedUntil = atom({ plugin: "voice-claude", key: "armedUntil" } as const, null);
+const status = atom({ plugin: "vox", key: "status" } as const, null);
+const armedUntil = atom({ plugin: "vox", key: "armedUntil" } as const, null);
 
 /** Shape of the bridge's `/api/state` answer (only the fields the band reads). */
 type BridgeState = {

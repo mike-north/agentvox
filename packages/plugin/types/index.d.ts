@@ -23,7 +23,7 @@ export type VoiceStatus = {
 
 declare module "claude-code" {
   interface PluginState {
-    "voice-claude": {
+    vox: {
       status: VoiceStatus | null;
       /**
        * Wall-clock ms until which the band shows even before a call is up: set when the voice

@@ -1,10 +1,10 @@
 {
-  "name": "voice-claude-local",
-  "description": "Local marketplace for the voice-claude plugin",
+  "name": "agentvox",
+  "description": "Local marketplace for the vox plugin",
   "owner": { "name": "Mike North" },
   "plugins": [
     {
-      "name": "voice-claude",
+      "name": "vox",
       "source": "./packages/plugin",
       "description": "Voice front door for a running Claude Code session"
     }

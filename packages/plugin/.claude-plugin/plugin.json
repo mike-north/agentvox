@@ -1,7 +1,7 @@
 {
-  "name": "voice-claude",
+  "name": "vox",
   "version": "0.1.0",
-  "description": "Voice front door for this Claude Code session: /voice-claude:voice command, a status bar above the prompt, hooks that report progress to the voice bridge, and the voice-etiquette skill.",
+  "description": "Voice front door for this Claude Code session: /vox:voice command, a status bar above the prompt, hooks that report progress to the voice bridge, and the voice-etiquette skill.",
   "author": {
     "name": "Mike North"
   },
