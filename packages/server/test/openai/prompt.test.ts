@@ -51,8 +51,21 @@ describe("buildInstructions", () => {
 
   it("omits the cwd clause when the cwd is unknown", () => {
     const noCwd = buildInstructions({ ...CTX, cwd: null });
-    expect(noCwd).toContain("working in the project voice-claude, does");
+    expect(noCwd).toContain("working in the project voice-claude; you are its voice");
     expect(noCwd).not.toContain(" at null");
+  });
+
+  it("speaks as Claude Code in the first person and never as a separate liaison", () => {
+    expect(text).toContain("You are Claude Code, speaking with Mike out loud");
+    expect(text).toMatch(/Always speak as "I"/);
+    expect(text).not.toContain("Let me have Claude look");
+    expect(text).not.toContain("You are the voice of Claude Code");
+  });
+
+  it("discloses the separate speech model only when asked what it is", () => {
+    expect(text).toContain("# Identity");
+    expect(text).toMatch(/separate speech model/);
+    expect(text).toMatch(/only when Mike asks what you are, which model you are/);
   });
 
   it("addresses the user by name", () => {
@@ -82,6 +95,7 @@ describe("permissionInstructions", () => {
   });
 
   it("names the tool and action and forbids self-approval", () => {
+    expect(text).toContain("You need permission to use Bash");
     expect(text).toContain("Bash");
     expect(text).toContain("run `pnpm test`");
     expect(text).toMatch(/Never approve or deny on your own/);
