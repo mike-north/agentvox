@@ -31,6 +31,11 @@ declare module "claude-code" {
        * call is live, on Disconnect, or when it expires.
        */
       armedUntil: number | null;
+      /**
+       * Which frame of the band's thinking wheel to draw (an index into its glyphs). It advances
+       * on a timer only while a spoken request is being worked on, so the band redraws to turn it.
+       */
+      wheelFrame: number;
     };
   }
 }
