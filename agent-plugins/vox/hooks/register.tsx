@@ -11,6 +11,14 @@
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
+ *
+ * While the bridge is bound to this session, the module is also how spoken requests get in. It
+ * asks the bridge for the next request every second and submits each one as the user's turn,
+ * then reports whether the prompt entered. The engine starts a turn for a prompt submitted while
+ * the session is idle, and queues one submitted mid-turn. The bridge's own inbox post cannot
+ * start a turn in every host: an idle desktop session drops it. While this module polls, the
+ * bridge hands each request out here once and never posts it to the inbox too.
+ * See docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
  */
 import { atom, read, update } from "claude-code";
 import type { Register } from "claude-code";
@@ -23,8 +31,20 @@ const STATE_URL = `${PAGE_URL}/api/state`;
 const VOICE_END_URL = `${PAGE_URL}/api/voice/end`;
 const VOICE_MUTE_URL = `${PAGE_URL}/api/voice/mute`;
 const PAGE_FOCUS_URL = `${PAGE_URL}/api/page/focus`;
+/** Spoken-request handoff (packages/server src/http/requests-api.ts). */
+const REQUEST_CLAIM_URL = `${PAGE_URL}/api/requests/claim`;
+const REQUEST_DELIVERED_URL = `${PAGE_URL}/api/requests/delivered`;
+const REQUEST_DROPPED_URL = `${PAGE_URL}/api/requests/dropped`;
 /** How often the bridge is asked for its state. */
 const POLL_MS = 3000;
+/**
+ * How often a session the bridge is bound to asks for a spoken request. It is short so a request
+ * starts promptly. It must also stay well inside the bridge's attach window (four seconds), or
+ * the bridge decides nobody is polling and posts to the inbox instead.
+ */
+const CLAIM_MS = 1000;
+/** The bridge's limit on a dropped request's reason. */
+const DROP_REASON_MAX = 500;
 /** How long the band waits for the page to connect after the voice command before giving up. */
 const ARM_MS = 90_000;
 /** Microphone toggle faces: what the press does is the other one. */
@@ -57,6 +77,27 @@ const OFFLINE: VoiceStatus = {
   pendingTool: null,
   remoteLink: "none",
 };
+
+/** A spoken request the bridge handed this session: its delegation id and the envelope to submit. */
+interface SpokenRequest {
+  id: string;
+  text: string;
+}
+
+/** The request in a claim answer (`{ request: { id, text } | null }`), or null for none or a malformed answer. */
+function parseClaim(text: string): SpokenRequest | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null || !("request" in value)) return null;
+    const request: unknown = value.request;
+    if (typeof request !== "object" || request === null) return null;
+    if (!("id" in request) || !("text" in request)) return null;
+    const { id, text: envelope } = request;
+    return typeof id === "string" && typeof envelope === "string" ? { id, text: envelope } : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseState(text: string): BridgeState | null {
   try {
@@ -188,9 +229,65 @@ export const register: Register = (on) => {
       if (JSON.stringify(previous) !== JSON.stringify(fresh)) await update($, status, () => fresh);
     };
 
+    // Submits a claimed request as the user's turn and tells the bridge whether it entered. A
+    // request claimed mid-turn waits here for that turn to end, so the claim loop does not wait
+    // on it: polling must go on, or the bridge stops handing requests to this session.
+    const submit = async (sessionId: string, request: SpokenRequest): Promise<void> => {
+      let dropped: string | null;
+      try {
+        const result = await $.prompt.submit({ text: request.text, asUser: true });
+        dropped = result.drop ?? null;
+      } catch (err) {
+        dropped = err instanceof Error ? err.message : String(err);
+      }
+      const report =
+        dropped === null
+          ? { url: REQUEST_DELIVERED_URL, body: { sessionId, requestId: request.id } }
+          : {
+              url: REQUEST_DROPPED_URL,
+              body: { sessionId, requestId: request.id, reason: dropped.slice(0, DROP_REASON_MAX) },
+            };
+      try {
+        await $.http.fetch(report.url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(report.body),
+        });
+      } catch {
+        // The bridge went away; with no call left there is nobody to tell.
+      }
+    };
+
+    // Asks for the next spoken request while the bridge is bound here. One claim at a time,
+    // so a slow answer cannot stack requests.
+    let claiming = false;
+    const claim = async (): Promise<void> => {
+      if (claiming) return;
+      const s = await read($, status);
+      if (s === null || !s.reachable || !s.boundHere) return;
+      claiming = true;
+      try {
+        const sessionId = await $.session.id();
+        const res = await $.http.fetch(REQUEST_CLAIM_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sessionId }),
+        });
+        const request = res.ok ? parseClaim(res.text) : null;
+        if (request !== null) void submit(sessionId, request);
+      } catch {
+        // The bridge is down or restarting; the state poll notices and stops the claims.
+      } finally {
+        claiming = false;
+      }
+    };
+
     void poll();
     $.clock.every(POLL_MS, () => {
       void poll();
+    });
+    $.clock.every(CLAIM_MS, () => {
+      void claim();
     });
     return next(e);
   });
