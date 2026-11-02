@@ -75,9 +75,12 @@ fi
 
 # `autostart=1` makes the page start the call on load instead of waiting for a button press.
 PAGE="${BASE}/?autostart=1"
-if command -v open >/dev/null 2>&1; then
-  open "${PAGE}"
-elif command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "${PAGE}" >/dev/null 2>&1 || true
+# Focus an existing tab of the page when there is one, else open a fresh one.
+if ! bash "$(dirname "$0")/focus-page.sh" "${BASE}" >/dev/null 2>&1; then
+  if command -v open >/dev/null 2>&1; then
+    open "${PAGE}"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${PAGE}" >/dev/null 2>&1 || true
+  fi
 fi
 echo "voice-claude: companion page at ${BASE}"

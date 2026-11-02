@@ -169,8 +169,10 @@ export const register: Register = (on) => {
 
     const { Box, Text, Link, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);
+    // Raise the tab that already shows the page rather than opening another one; the script
+    // falls back to a fresh tab when no browser has it.
     const openPage = (): void => {
-      $.process.run(["open", PAGE_URL]).catch(() => {
+      $.process.run(["bash", `${$.plugin.root}/scripts/focus-page.sh`, PAGE_URL]).catch(() => {
         $.ui.toast(`Open ${PAGE_URL} in your browser`);
       });
     };
