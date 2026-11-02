@@ -11,6 +11,7 @@ import { listen, SseReader, type RunningServer } from "./helpers.js";
 
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
+  sessionReachable: true,
   voiceConnected: false,
   voiceMuted: false,
   activeDelegationId: null,

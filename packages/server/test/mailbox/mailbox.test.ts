@@ -69,6 +69,7 @@ interface Harness {
 /** A bridge bound to a session, idle, with a pending link the phone must never be sent. */
 const BRIDGE_STATUS: ServerStatus = {
   boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
+  sessionReachable: true,
   voiceConnected: true,
   voiceMuted: false,
   activeDelegationId: null,

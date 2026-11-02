@@ -22,6 +22,7 @@ import { listen, postJson, type RunningServer } from "./helpers.js";
 
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
+  sessionReachable: true,
   voiceConnected: true,
   voiceMuted: false,
   activeDelegationId: "d_1",
