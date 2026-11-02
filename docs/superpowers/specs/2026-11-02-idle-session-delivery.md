@@ -32,12 +32,12 @@ The engine also accepted a post with a wrong token, so authentication is not the
 
 The transcript of a real desktop session bound to the bridge showed:
 
-| What was posted                             | Count | Entered the transcript |
-| ------------------------------------------- | ----- | ---------------------- |
-| Bridge delegations, any time                | 7     | 0                      |
-| Bridge delegations posted mid-turn          | 2     | 0                      |
-| The session's own `vox probe`, mid-turn     | 2     | 2                      |
-| The session's own `vox probe`, while idle   | 1     | 0                      |
+| What was posted                           | Count | Entered the transcript |
+| ----------------------------------------- | ----- | ---------------------- |
+| Bridge delegations, any time              | 7     | 0                      |
+| Bridge delegations posted mid-turn        | 2     | 0                      |
+| The session's own `vox probe`, mid-turn   | 2     | 2                      |
+| The session's own `vox probe`, while idle | 1     | 0                      |
 
 The two in-shell probes that arrived did so as a queued message (`queue-operation` "remove"),
 consumed at the next tool boundary. The filtering happens in the desktop app host, above the
@@ -81,11 +81,11 @@ last polled. Binding another session clears it.
 The plugin's routes are their own concern, so they live under `/api/requests/*`, not `/hooks/*`.
 Each is a local-origin POST with a zod-validated body.
 
-| Route                          | Body                               | Answer                          |
-| ------------------------------ | ---------------------------------- | ------------------------------- |
+| Route                          | Body                               | Answer                              |
+| ------------------------------ | ---------------------------------- | ----------------------------------- |
 | `POST /api/requests/claim`     | `{ sessionId }`                    | `{ request: { id, text } \| null }` |
-| `POST /api/requests/delivered` | `{ sessionId, requestId }`         | `{ ok: true }`, 409 if unbound  |
-| `POST /api/requests/dropped`   | `{ sessionId, requestId, reason }` | `{ ok: true }`, 409 if unbound  |
+| `POST /api/requests/delivered` | `{ sessionId, requestId }`         | `{ ok: true }`, 409 if unbound      |
+| `POST /api/requests/dropped`   | `{ sessionId, requestId, reason }` | `{ ok: true }`, 409 if unbound      |
 
 A claim from a session other than the bound one gets `null` and does not mark it attached. The
 dropped reason is at most 500 characters.
