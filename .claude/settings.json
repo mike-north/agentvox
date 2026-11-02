@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(vox say:*)",
+      "Bash(vox --version)",
+      "Bash(pnpm build)",
+      "Bash(pnpm check)",
+      "Bash(pnpm test)",
+      "Bash(curl -s http://127.0.0.1:7331/api/health)",
+      "Bash(curl -s http://127.0.0.1:7331/api/state)"
+    ]
+  }
+}

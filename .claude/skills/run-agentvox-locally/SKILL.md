@@ -1,0 +1,71 @@
+---
+name: run-agentvox-locally
+description: Build Agent Vox from this checkout and run it end to end against a Claude Code session - put `vox` on PATH, start or rebind the bridge with /vox:voice or `vox start`, open the companion page, read the bridge log, and pick up changes (reload the page vs restart the bridge vs reinstall the plugin). Use when asked to run, try, smoke-test or debug Agent Vox locally, or when a change needs checking in the real app.
+---
+
+# Run Agent Vox locally
+
+Read `.claude/rules/live-bridge.md` first: a bridge already on port 7331 may be carrying a call.
+
+## 1. Build and put `vox` on PATH
+
+```bash
+pnpm install
+pnpm build
+```
+
+`vox` must be on `PATH` (the plugin command cannot find the server relative to its cached copy).
+Link the checkout's script; it follows the link back to this build:
+
+```bash
+ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
+```
+
+Check with `vox --version`. The plugin and MCP server installs are in the README's setup
+(steps 3 and 4); skip them if `claude plugin list` already shows `vox` and `claude mcp list` shows
+`vox`.
+
+## 2. Keys
+
+The bridge reads the repository-root `.env` (`OPENAI_API_KEY`, `OPENAI_PROJECT_ID`). Check that
+they are set without printing them (see `.claude/rules/secrets.md`). Without a key the bridge,
+hooks and page still run, but no call can start.
+
+## 3. Start or rebind
+
+- **From the session to be voiced:** the user runs `/vox:voice`. It starts the bridge in the
+  background or rebinds a running one to that session, then raises or opens the page. Agents
+  cannot run it for the user (it is not model-invocable).
+- **By hand, for a second bridge:** `vox start --port 7400 --no-open` binds to the single Claude
+  Code session in the current directory (`--session <name|id|pid>` picks another). Open
+  `http://127.0.0.1:7400/` yourself; `VOX_PORT=7400 vox say "…"` speaks through it.
+
+Health and state:
+
+```bash
+curl -s http://127.0.0.1:7331/api/health
+```
+
+```bash
+curl -s http://127.0.0.1:7331/api/state
+```
+
+## 4. Logs
+
+A bridge started by `/vox:voice` appends to `~/.agentvox/server.log`. Its first lines say which
+`.env` was read, whether remote links are on, and which keys are missing.
+
+```bash
+tail -n 50 ~/.agentvox/server.log
+```
+
+## 5. Pick up a change
+
+| Changed                 | Do                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `src/web/` or `public/` | `pnpm build`, reload the page (ends the call; ask first).                            |
+| Other server `src/`     | `pnpm build`, then, **with the user's go-ahead**, stop the bridge and `/vox:voice`.  |
+| `bin/vox`               | Nothing; the next run uses it.                                                       |
+| The plugin directory    | Reinstall the plugin from the local marketplace and start a new Claude Code session. |
+
+To stop a bridge (only once the user agreed): `lsof -ti tcp:7331` gives its pid; `kill` that pid.

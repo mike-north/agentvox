@@ -10,5 +10,7 @@ packages/server/public/main.js
 packages/server/public/main.js.map
 packages/server/public/remote.html
 
-# Claude Code local configuration (auto-added)
+# Claude Code local state: only .claude/settings.json, rules/ and skills/ are shared
 .claude/*.local.*
+.claude/worktrees/
+.claude/toolsmith/

@@ -1,0 +1,30 @@
+# Leave a running bridge alone
+
+## When to apply
+
+Before stopping, killing or restarting the bridge, freeing port 7331, starting a second bridge,
+running `/vox:voice`, or anything else that would rebind or replace the running bridge.
+
+## Why
+
+The bridge on port 7331 may be carrying someone's live call, possibly the very conversation that
+asked you to work. Killing it hangs up mid-sentence; re-binding it moves the call to another
+session. Either is disruptive and cannot be undone.
+
+## Rules
+
+1. **Check before touching it.** `curl -s http://127.0.0.1:7331/api/state` reports
+   `voiceConnected` and the bound session. If the request fails, no bridge is running.
+2. **Never stop, kill or restart a running bridge without asking**, even when a rebuild needs it.
+   Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
+3. **Do not re-bind** (`/vox:voice` or `POST /api/bind`) from a session other than the one the user
+   is talking to unless they asked for it.
+4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for
+   `vox say`) runs a second bridge without disturbing the first. The plugin's hooks still report
+   to 7331, so the second bridge sees no hook events.
+5. **Page-only changes need no restart.** Rebuild and reload the page instead (see the
+   `run-agentvox-locally` skill).
+
+## Verify
+
+You did not end a call you were not asked to end.
