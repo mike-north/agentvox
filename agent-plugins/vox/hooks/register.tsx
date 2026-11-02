@@ -1,10 +1,12 @@
 /**
  * Agent Vox status band: a one-line bar above the prompt that appears when the voice
  * command runs and stays while the call is live on this session. It opens the companion page
- * on request, says what the call is doing (connecting, listening, working on a request,
- * waiting for a permission answer) and hangs the call up from the terminal. It also shows
- * while a disposable remote link waits for a phone; that link cannot be cancelled from here,
- * so with no call up and nothing connecting the band offers no Disconnect. The bridge
+ * on request, shows what the call is doing (connecting; a green phone while the call is up; a
+ * turning wheel while Claude works on a request; words for a permission wait, mute or the
+ * remote link) and hangs the call up from the terminal. Its controls are glyphs (a globe, the
+ * microphone, a red phone) whose labels name them. It also shows while a disposable remote link
+ * waits for a phone; that link cannot be cancelled from here, so with no call up and nothing
+ * connecting the band offers no hang-up button. The bridge
  * is polled over HTTP every few seconds. While it runs with no call, the band is one dim line
  * saying so (and which session it is bound to, when that is another one), so a quiet bar still
  * tells whether the bridge is up; only when the bridge is down does the band draw nothing.
@@ -50,11 +52,27 @@ const ARM_MS = 90_000;
 /** Microphone toggle faces: what the press does is the other one. */
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
+/**
+ * A call in progress: a telephone, drawn green while listening and red on the hang-up button,
+ * as phone apps colour their call and end-call controls. A text glyph, not an emoji, so it takes
+ * the colour.
+ */
+const PHONE = "☎";
+/** The Open page button's face: a globe, for "open in the browser". */
+const BROWSER = "🌐";
+/**
+ * The band's thinking wheel: one triangle stepping clockwise through the four corners, echoing
+ * the companion page's wheel of four triangles, which also turns red while Claude works.
+ */
+const WHEEL_FRAMES = ["◥", "◢", "◣", "◤"] as const;
+/** How often the wheel steps while a request is being worked on. */
+const WHEEL_MS = 250;
 /** Commands that open the companion page; the band shows as soon as one runs. */
 const VOICE_COMMANDS = new Set(["vox:voice", "voice"]);
 
 const status = atom({ plugin: "vox", key: "status" } as const, null);
 const armedUntil = atom({ plugin: "vox", key: "armedUntil" } as const, null);
+const wheelFrame = atom({ plugin: "vox", key: "wheelFrame" } as const, 0);
 
 /** Shape of the bridge's `/api/state` answer (only the fields the band reads). */
 interface BridgeState {
@@ -64,7 +82,10 @@ interface BridgeState {
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
   /** Remote-link mailbox; null when the bridge has no bucket configured. */
-  mailbox: { pending: { id: string; link: string; expiresAt: string } | null; remoteLive: boolean } | null;
+  mailbox: {
+    pending: { id: string; link: string; expiresAt: string } | null;
+    remoteLive: boolean;
+  } | null;
 }
 
 const OFFLINE: VoiceStatus = {
@@ -109,25 +130,47 @@ function parseState(text: string): BridgeState | null {
   }
 }
 
-/** One-line description of the call, worded for a glance. */
-function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "green" | "yellow" | undefined } {
+/**
+ * The call's state, worded for a glance. A listening call is shown by the green phone (`inCall`)
+ * rather than a word, and a request being worked on by the turning wheel (`working`); `text`
+ * carries whatever still needs words (a permission wait, mute, the remote link), and may be empty.
+ */
+interface CallLine {
+  inCall: boolean;
+  working: boolean;
+  text: string;
+  color: "green" | "yellow" | undefined;
+}
+
+function describe(s: VoiceStatus, isArmed: boolean): CallLine {
   if (!s.voiceConnected) {
-    if (s.remoteLink === "pending") return { text: "remote link ready · waiting for the phone", color: "yellow" };
+    const base = { inCall: false, working: false };
+    if (s.remoteLink === "pending")
+      return { ...base, text: "remote link ready · waiting for the phone", color: "yellow" };
     return isArmed
-      ? { text: "opening the page and connecting…", color: "yellow" }
-      : { text: "voice off", color: undefined };
+      ? { ...base, text: "opening the page and connecting…", color: "yellow" }
+      : { ...base, text: "voice off", color: undefined };
   }
   // A phone opening a link that waits during this call takes the call over; say so.
   const remote =
     s.remoteLink === "joined"
-      ? " · remote page joined"
+      ? "remote page joined"
       : s.remoteLink === "pending"
-        ? " · remote link ready (opening it moves this call to the phone)"
+        ? "remote link ready (opening it moves this call to the phone)"
         : "";
-  if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}${remote}`, color: "yellow" };
-  if (s.muted) return { text: `muted${remote}`, color: "yellow" };
-  if (s.working) return { text: `listening · working on a request${remote}`, color: "green" };
-  return { text: `listening${remote}`, color: "green" };
+  const withRemote = (text: string): string =>
+    [text, remote].filter((part) => part !== "").join(" · ");
+  if (s.pendingTool !== null) {
+    return {
+      inCall: true,
+      working: false,
+      text: withRemote(`waiting for permission: ${s.pendingTool}`),
+      color: "yellow",
+    };
+  }
+  if (s.muted)
+    return { inCall: true, working: s.working, text: withRemote("muted"), color: "yellow" };
+  return { inCall: true, working: s.working, text: remote, color: "green" };
 }
 
 /**
@@ -185,7 +228,9 @@ export const register: Register = (on) => {
     if (other?.groups !== undefined) {
       return (
         <Box>
-          <Text color="magenta" dimColor>🎙 voice {other.groups["kind"] ?? "message"}</Text>
+          <Text color="magenta" dimColor>
+            🎙 voice {other.groups["kind"] ?? "message"}
+          </Text>
         </Box>
       );
     }
@@ -289,6 +334,16 @@ export const register: Register = (on) => {
     $.clock.every(CLAIM_MS, () => {
       void claim();
     });
+    // Turn the wheel only while a request is being worked on in a live call here, so an idle
+    // band never redraws on the timer.
+    $.clock.every(WHEEL_MS, () => {
+      void (async () => {
+        const s = await read($, status);
+        if (s?.voiceConnected === true && s.boundHere && s.working) {
+          await update($, wheelFrame, (frame) => (frame + 1) % WHEEL_FRAMES.length);
+        }
+      })();
+    });
     return next(e);
   });
 
@@ -312,13 +367,19 @@ export const register: Register = (on) => {
     if (!isLive && !isArmed && !hasRemoteLink && !s.reachable) return next(e);
 
     const { Box, Text, Button } = $.ui.resolve(e);
-    const { text, color } = describe(s, isArmed);
+    const line = describe(s, isArmed);
+    const frame =
+      WHEEL_FRAMES[(await read($, wheelFrame)) % WHEEL_FRAMES.length] ?? WHEEL_FRAMES[0];
     // The bridge raises the tab that already shows the page (one tab per call); only when no
     // browser has it is a fresh one opened.
     const openPage = (): void => {
       $.http
         .fetch(PAGE_FOCUS_URL, { method: "POST" })
-        .then((res) => (res.ok && res.text.includes('"focused":true') ? undefined : $.process.run(["open", PAGE_URL])))
+        .then((res) =>
+          res.ok && res.text.includes('"focused":true')
+            ? undefined
+            : $.process.run(["open", PAGE_URL]),
+        )
         .catch(() => {
           $.ui.toast(`Open ${PAGE_URL} in your browser`);
         });
@@ -340,6 +401,11 @@ export const register: Register = (on) => {
         $.ui.toast("The voice bridge did not answer; hang up from the page.");
       });
     };
+    const openButton = (
+      <Button key="open" label="Open page" onPress={openPage}>
+        {BROWSER}
+      </Button>
+    );
     if (!isLive && !isArmed && !hasRemoteLink) {
       // The bridge is up with no call for this session. Open page only where the bridge is bound
       // here: elsewhere the page would voice the other session.
@@ -354,26 +420,38 @@ export const register: Register = (on) => {
       return (
         <Box justifyContent="space-between" width="100%">
           <Text dimColor>voice · bridge on · no call</Text>
-          <Button key="open" label="Open page" onPress={openPage} />
+          {openButton}
         </Box>
       );
     }
-    // Disconnect ends a call or the wait for one; it does nothing to a pending remote link.
+    // Hanging up ends a call or the wait for one; it does nothing to a pending remote link.
     const canDisconnect = s.voiceConnected || isArmed;
-    // What the call is doing on the left, its controls on the right. The microphone toggle shows
-    // the call's mute state, which the band and the page holding the microphone share.
+    // What the call is doing on the left, its controls on the right: the green phone while the
+    // call is up, the wheel while Claude works on a request, and words only for what needs them.
+    // The buttons are glyphs; each keeps a spoken-word `label` that names the control. The
+    // microphone toggle shows the call's mute state, which the band and the page share.
     return (
       <Box justifyContent="space-between" width="100%">
         <Box>
-          <Text dimColor>voice · </Text>
-          {color === undefined ? <Text>{text}</Text> : <Text color={color}>{text}</Text>}
+          <Text dimColor>voice </Text>
+          {line.inCall ? <Text color="green">{PHONE}</Text> : null}
+          {line.working ? <Text color="red"> {frame}</Text> : null}
+          {line.text === "" ? null : (
+            <Text {...(line.color === undefined ? {} : { color: line.color })}>
+              {line.inCall ? ` · ${line.text}` : line.text}
+            </Text>
+          )}
         </Box>
         <Box gap={1}>
-          <Button key="open" label="Open page" onPress={openPage} />
+          {openButton}
           {s.voiceConnected ? (
             <Button key="mute" label={s.muted ? MIC_OFF : MIC_ON} onPress={toggleMute} />
           ) : null}
-          {canDisconnect ? <Button key="disconnect" label="Disconnect" onPress={disconnect} /> : null}
+          {canDisconnect ? (
+            <Button key="disconnect" label="Hang up" onPress={disconnect}>
+              <Text color="red">{PHONE}</Text>
+            </Button>
+          ) : null}
         </Box>
       </Box>
     );

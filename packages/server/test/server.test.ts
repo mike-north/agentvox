@@ -2,7 +2,8 @@
  * Integration of the assembled bridge: a real {@link AgentVoxServer} (router, `/api/*` routes,
  * delegation router) listening on loopback, with only OpenAI's network replaced. It checks that
  * the user name a page sends with its call reaches the voice model's instructions, and that a
- * call without one is addressed neutrally: the bridge itself holds no name.
+ * call without one is addressed neutrally: the bridge itself holds no name. It also checks that
+ * the bound session's presence (its process still running) reaches the status pages read.
  *
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
  * @see https://developers.openai.com/api/docs/guides/live-prompting
@@ -111,5 +112,70 @@ describe("a call's user name, from the page to the voice model", () => {
 
     expect(res.status).toBe(400);
     expect(created).toEqual([]);
+  });
+});
+
+describe("the bound session's presence, from the system to the page's status", () => {
+  /** What the scripted probe reports about the bound session's process. */
+  const session = { alive: true };
+  let presenceServer: AgentVoxServer;
+  let presenceUrl: string;
+
+  beforeEach(async () => {
+    session.alive = true;
+    presenceServer = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      presence: {
+        probe: { processAlive: () => session.alive, socketExists: () => Promise.resolve(true) },
+        intervalMs: 20,
+      },
+    });
+    presenceUrl = `http://127.0.0.1:${String(await presenceServer.listen())}`;
+  });
+
+  afterEach(async () => {
+    await presenceServer.close();
+  });
+
+  const bind = (): void => {
+    presenceServer.bindSession({
+      sessionId: "s-1",
+      socketPath: "/tmp/cc-socks/4242.sock",
+      token: null,
+      label: "demo",
+      cwd: "/work/demo",
+      interrupt: { kind: "none" },
+    });
+  };
+
+  /** `/api/state`'s `sessionReachable`, once it equals `expected` or after a second. */
+  async function reachableBecomes(expected: boolean): Promise<unknown> {
+    const deadline = Date.now() + 1000;
+    for (;;) {
+      const state = (await (await fetch(`${presenceUrl}/api/state`)).json()) as { sessionReachable?: unknown };
+      if (state.sessionReachable === expected || Date.now() > deadline) return state.sessionReachable;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  it("reports no reachable session before one is bound", async () => {
+    expect(await reachableBecomes(false)).toBe(false);
+  });
+
+  it("reports the bound session reachable while it runs, and not once its process has exited", async () => {
+    bind();
+    expect(await reachableBecomes(true)).toBe(true);
+    session.alive = false;
+    expect(await reachableBecomes(false)).toBe(false);
+  });
+
+  it("starts a fresh bind reachable again after the previous session went away", async () => {
+    bind();
+    session.alive = false;
+    expect(await reachableBecomes(false)).toBe(false);
+    session.alive = true;
+    bind();
+    expect(await reachableBecomes(true)).toBe(true);
   });
 });

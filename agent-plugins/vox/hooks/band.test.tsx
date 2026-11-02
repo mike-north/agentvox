@@ -39,9 +39,13 @@ for (const surface of SURFACES) {
       value: { value: e.key === "status" ? LIVE : null, version: 1 },
     }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^listening$/ }))?.text).toBe("listening");
-    expect(await ui.find({ key: "open" })).toBeDefined();
-    expect(await ui.find({ key: "disconnect" })).toBeDefined();
+    // A call in progress is a green phone, not a word; idle, the wheel is not drawn.
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
+    // The controls are glyphs whose labels name them.
+    expect((await ui.find({ key: "open" }))?.props["label"]).toBe("Open page");
+    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Hang up");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();
     expect(await ui.find({ type: "Link" })).toBeUndefined();
     await ui.unmount();
@@ -56,19 +60,24 @@ for (const surface of SURFACES) {
     }));
     const posted: unknown[] = [];
     on("http.fetch", (_, e) => {
-      posted.push({ url: e.url, body: e.init?.body === undefined ? null : JSON.parse(String(e.init.body)) });
+      posted.push({
+        url: e.url,
+        body: e.init?.body === undefined ? null : JSON.parse(String(e.init.body)),
+      });
       return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } };
     });
     const live = await $.ui.mount({ ...BAND, surface });
     expect((await live.find({ key: "mute" }))?.props["label"]).toBe("🎙");
     await live.press({ key: "mute" });
-    expect(posted).toEqual([{ url: "http://127.0.0.1:7331/api/voice/mute", body: { muted: true } }]);
+    expect(posted).toEqual([
+      { url: "http://127.0.0.1:7331/api/voice/mute", body: { muted: true } },
+    ]);
     await live.unmount();
 
     muted = true;
     const quiet = await $.ui.mount({ ...BAND, surface });
     expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe("🔇");
-    expect((await quiet.find({ type: "Text", text: /^muted$/ }))?.text).toBe("muted");
+    expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" · muted");
     await quiet.unmount();
   });
 }

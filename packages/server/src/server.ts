@@ -23,6 +23,7 @@ import { RequestHandoff } from "./claude/request-handoff.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
+import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
 import type {
@@ -54,6 +55,8 @@ export interface AgentVoxServerOptions {
   readonly log?: Logger;
   /** Network seams of the GPT-Live session; OpenAI's real API when omitted (tests replace it). */
   readonly liveSessionDeps?: LiveSessionDeps;
+  /** How the bound session's presence is checked; the real system calls when omitted. */
+  readonly presence?: WatchPresenceOptions;
 }
 
 /**
@@ -97,6 +100,10 @@ export class AgentVoxServer {
   #hooksSeen = false;
   /** Spoken requests held for the bound session's plugin to claim. */
   readonly #handoff = new RequestHandoff();
+  /** Whether the bound session is still running; see `claude/session-presence.ts`. */
+  #sessionReachable = false;
+  /** Stops watching the bound session's presence; set while a session is bound. */
+  #stopPresence: (() => void) | null = null;
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
@@ -205,6 +212,7 @@ export class AgentVoxServer {
     const bound = this.#bound;
     return {
       boundSession: bound ? { label: bound.label, cwd: bound.cwd, sessionId: bound.sessionId } : null,
+      sessionReachable: bound !== null && this.#sessionReachable,
       voiceConnected: this.#live !== null,
       voiceMuted: this.#live !== null && this.#muted,
       hooksSeen: this.#hooksSeen,
@@ -235,11 +243,27 @@ export class AgentVoxServer {
     this.#hooksSeen = false;
     // Requests held for the previous session's plugin must not reach the new one.
     this.#handoff.clear();
+    this.#watchPresence(session);
     this.#log(
       "info",
       `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
     );
     this.#publishStatus();
+  }
+
+  /**
+   * Keeps {@link ServerStatus.sessionReachable} current for `session` until another bind or
+   * {@link close}. A fresh bind starts reachable: binding has just found the session.
+   */
+  #watchPresence(session: BoundSession): void {
+    this.#stopPresence?.();
+    this.#sessionReachable = true;
+    this.#stopPresence = watchSessionPresence(session.socketPath, (reachable) => {
+      if (this.#bound?.socketPath !== session.socketPath) return;
+      this.#sessionReachable = reachable;
+      this.#log(reachable ? "info" : "warn", `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`);
+      this.#publishStatus();
+    }, this.#opts.presence ?? {});
   }
 
   get boundSession(): BoundSession | null {
@@ -437,6 +461,8 @@ export class AgentVoxServer {
   }
 
   async close(): Promise<void> {
+    this.#stopPresence?.();
+    this.#stopPresence = null;
     this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#ui.close();

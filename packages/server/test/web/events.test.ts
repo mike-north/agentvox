@@ -63,6 +63,7 @@ describe("parseUiEvent", () => {
   it("parses a status event including a pending permission and a pending remote link", () => {
     const status = {
       boundSession: { label: "demo", cwd: null, sessionId: "s-1" },
+      sessionReachable: true,
       voiceConnected: true,
       voiceMuted: false,
       activeDelegationId: "d_1",
@@ -75,6 +76,19 @@ describe("parseUiEvent", () => {
     };
 
     expect(parseUiEvent(JSON.stringify({ kind: "status", status }))).toEqual({ kind: "status", status });
+  });
+
+  it("rejects a status that does not say whether the session is reachable", () => {
+    const status = {
+      boundSession: { label: "demo", cwd: null, sessionId: "s-1" },
+      voiceConnected: true,
+      voiceMuted: false,
+      activeDelegationId: null,
+      pendingPermission: null,
+      hooksSeen: true,
+      mailbox: null,
+    };
+    expect(parseUiEvent(JSON.stringify({ kind: "status", status }))).toBeNull();
   });
 
   it("parses caption and log events", () => {

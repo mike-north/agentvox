@@ -441,6 +441,7 @@ describe("mailboxTransport", () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const status = {
       boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
+      sessionReachable: true,
       voiceConnected: true,
       voiceMuted: false,
       activeDelegationId: null,

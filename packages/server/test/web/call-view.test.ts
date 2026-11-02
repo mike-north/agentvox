@@ -21,6 +21,7 @@ import {
 
 const HEALTHY_STATUS: ServerStatus = {
   boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
+  sessionReachable: true,
   voiceConnected: true,
   voiceMuted: false,
   activeDelegationId: null,
@@ -187,6 +188,30 @@ describe("deriveCallView pipeline nodes", () => {
     expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: agentvox, no hooks seen yet" });
   });
 
+  it("warns that the session is disconnected once it is no longer reachable", () => {
+    const gone: CallFacts = {
+      ...LIVE_LOCAL,
+      bridge: { stream: "open", status: { ...HEALTHY_STATUS, sessionReachable: false } },
+    };
+    expect(node(gone, "session")).toEqual({
+      id: "session",
+      state: "warning",
+      muted: false,
+      description: "Claude session: agentvox, disconnected",
+    });
+    // The break sits between the bridge and the session, and the status line names it.
+    expect(deriveCallView(gone).links).toEqual(["solid", "solid", "broken"]);
+    expect(deriveCallView(gone).status).toEqual({ text: "Claude session: agentvox, disconnected", tone: "problem" });
+  });
+
+  it("says disconnected rather than no hooks seen when a session that never reported in has gone", () => {
+    const gone: CallFacts = {
+      ...LIVE_LOCAL,
+      bridge: { stream: "open", status: { ...HEALTHY_STATUS, sessionReachable: false, hooksSeen: false } },
+    };
+    expect(node(gone, "session").description).toBe("Claude session: agentvox, disconnected");
+  });
+
   it("reads the session as off when none is bound", () => {
     const unbound: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, boundSession: null } } };
     expect(node(unbound, "session").state).toBe("off");
@@ -242,6 +267,11 @@ describe("deriveCallView reel", () => {
   it("pauses while Claude waits for a permission", () => {
     const waiting = { ...working, pendingPermission: { requestId: "p-1", toolName: "Bash", description: "run tests" } };
     expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: waiting } }).claudeWorking).toBe(false);
+  });
+
+  it("stops when the session it was working in is gone", () => {
+    const gone = { ...working, sessionReachable: false };
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: gone } }).claudeWorking).toBe(false);
   });
 
   it("does not claim Claude is working when the bridge cannot be heard from", () => {

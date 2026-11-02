@@ -173,6 +173,11 @@ export type UiEvent =
 /** Snapshot of server state for the companion page and `/api/state`. */
 export interface ServerStatus {
   readonly boundSession: Pick<BoundSession, "label" | "cwd" | "sessionId"> | null;
+  /**
+   * Whether the bound session is still there to talk to: its Claude Code process runs and its
+   * inbox socket exists, rechecked every few seconds. False when no session is bound.
+   */
+  readonly sessionReachable: boolean;
   readonly voiceConnected: boolean;
   /** Whether the microphone is muted at the bridge's request (the terminal's Mute button). */
   readonly voiceMuted: boolean;
