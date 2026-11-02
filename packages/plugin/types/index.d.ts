@@ -8,6 +8,8 @@ export type VoiceStatus = {
   boundHere: boolean;
   /** Whether a GPT-Live voice call is up. */
   voiceConnected: boolean;
+  /** Whether the terminal has muted the microphone. */
+  muted: boolean;
   /** Whether a spoken request is being worked on. */
   working: boolean;
   /** Tool awaiting a permission answer, if any. */
@@ -18,6 +20,14 @@ export type VoiceStatus = {
 
 declare module "claude-code" {
   interface PluginState {
-    "voice-claude": { status: VoiceStatus | null };
+    "voice-claude": {
+      status: VoiceStatus | null;
+      /**
+       * Wall-clock ms until which the band shows even before a call is up: set when the voice
+       * command runs so the bar appears while the page opens and connects; cleared once the
+       * call is live, on Disconnect, or when it expires.
+       */
+      armedUntil: number | null;
+    };
   }
 }

@@ -20,6 +20,7 @@ const serverStatusSchema = z.object({
     .object({ label: z.string(), cwd: z.string().nullable(), sessionId: z.string().nullable() })
     .nullable(),
   voiceConnected: z.boolean(),
+  voiceMuted: z.boolean(),
   activeDelegationId: z.string().nullable(),
   pendingPermission: z
     .object({ requestId: z.string(), toolName: z.string(), description: z.string() })
@@ -39,6 +40,7 @@ const uiEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("whiteboard"), board: whiteboardSchema.nullable() }),
   z.object({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
   z.object({ kind: z.literal("heartbeat"), at: z.number(), everyMs: z.number().positive() }),
+  z.object({ kind: z.literal("call"), state: z.literal("ended-by-terminal") }),
 ]);
 
 /** Parses one SSE `data:` payload; `null` when it is not a valid {@link UiEvent}. */

@@ -116,12 +116,19 @@ export type UiEvent =
    * Liveness beat sent to each subscriber every `everyMs` while the stream is otherwise idle,
    * so the page can tell a healthy quiet stream from a dead one. `at` is wall-clock ms.
    */
-  | { readonly kind: "heartbeat"; readonly at: number; readonly everyMs: number };
+  | { readonly kind: "heartbeat"; readonly at: number; readonly everyMs: number }
+  /**
+   * The call was ended from the terminal side (the status bar's Disconnect). The page drops
+   * its media and shows itself as finished; the tab has nothing further to do.
+   */
+  | { readonly kind: "call"; readonly state: "ended-by-terminal" };
 
 /** Snapshot of server state for the companion page and `/api/state`. */
 export interface ServerStatus {
   readonly boundSession: Pick<BoundSession, "label" | "cwd" | "sessionId"> | null;
   readonly voiceConnected: boolean;
+  /** Whether the microphone is muted at the bridge's request (the terminal's Mute button). */
+  readonly voiceMuted: boolean;
   readonly activeDelegationId: string | null;
   readonly pendingPermission: { readonly requestId: string; readonly toolName: string; readonly description: string } | null;
   readonly hooksSeen: boolean;

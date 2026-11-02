@@ -143,7 +143,23 @@ function handleUiEvent(event: UiEvent): void {
     case "heartbeat":
       streamHealth.beat(event.everyMs);
       break;
+    case "call":
+      endedByTerminal();
+      break;
   }
+}
+
+/**
+ * The terminal hung up: drop the call, make the page unmistakably finished, and try to close
+ * the tab (browsers allow that only for script-opened windows, so the dead state is the
+ * fallback).
+ */
+function endedByTerminal(): void {
+  voice.end();
+  document.body.classList.add("ended");
+  voiceNote.textContent = "Disconnected from the terminal. You can close this tab.";
+  addLog("info", "The call was ended from the terminal.");
+  window.close();
 }
 
 /**
@@ -203,6 +219,10 @@ function renderMuted(): void {
   muteButton.setAttribute("aria-pressed", String(muted));
 }
 
+// Read before the transport strips the query: `?autostart=1` (set by the /voice command's
+// opener) starts the call as soon as the page loads, so the user need not press anything.
+const autostart = new URLSearchParams(location.search).get("autostart") === "1";
+
 const transport: Transport = await resolveTransport({
   search: location.search,
   storage: safeSessionStorage(),
@@ -236,6 +256,7 @@ const voice = new VoiceClient(remoteAudio, {
 }, transport);
 
 startButton.addEventListener("click", () => {
+  document.body.classList.remove("ended");
   void voice.start();
 });
 endButton.addEventListener("click", () => {
@@ -296,3 +317,8 @@ renderVoiceState("idle");
 renderMuted();
 chips.permission.hidden = true;
 connectEventStream();
+
+if (autostart) {
+  history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
+  void voice.start();
+}

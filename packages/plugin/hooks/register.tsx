@@ -1,9 +1,13 @@
 /**
- * voice-claude status band: a one-line bar above the prompt, shown only while a voice call is
- * live on this session, that links to the companion page and says what the call is doing
- * (listening, working on a request, waiting for a permission answer). The bridge is polled over
- * HTTP every few seconds; when it is down, unbound, bound elsewhere, or the call is off, the
- * band draws nothing and the prompt looks as it always does.
+ * voice-claude status band: a one-line bar above the prompt that appears when the voice
+ * command runs and stays while the call is live on this session. It links to the companion
+ * page, opens it on request, says what the call is doing (connecting, listening, working on a
+ * request, waiting for a permission answer) and hangs the call up from the terminal. The bridge
+ * is polled over HTTP every few seconds; when it is down, unbound, bound elsewhere, or the
+ * call is over, the band draws nothing and the prompt looks as it always does.
+ *
+ * It also redraws the user-message rows the bridge posts (spoken requests and resume
+ * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
  */
 import { atom, read, update } from "claude-code";
 import type { Register } from "claude-code";
@@ -13,18 +17,37 @@ import type { VoiceStatus } from "../types";
 /** Where the local bridge listens; matches packages/server's default port. */
 const PAGE_URL = "http://127.0.0.1:7331";
 const STATE_URL = `${PAGE_URL}/api/state`;
+const VOICE_END_URL = `${PAGE_URL}/api/voice/end`;
+const VOICE_MUTE_URL = `${PAGE_URL}/api/voice/mute`;
 /** How often the bridge is asked for its state. */
-const POLL_MS = 5000;
+const POLL_MS = 3000;
+/** How long the band waits for the page to connect after the voice command before giving up. */
+const ARM_MS = 90_000;
+/** Commands that open the companion page; the band shows as soon as one runs. */
+const VOICE_COMMANDS = new Set(["voice-claude:voice", "voice"]);
 
 const status = atom({ plugin: "voice-claude", key: "status" } as const, null);
+const armedUntil = atom({ plugin: "voice-claude", key: "armedUntil" } as const, null);
 
 /** Shape of the bridge's `/api/state` answer (only the fields the band reads). */
 type BridgeState = {
   boundSession: { label: string; sessionId: string | null } | null;
   voiceConnected: boolean;
+  voiceMuted: boolean;
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
   relay: { code: string } | null;
+};
+
+const OFFLINE: VoiceStatus = {
+  reachable: false,
+  boundLabel: null,
+  boundHere: false,
+  voiceConnected: false,
+  muted: false,
+  working: false,
+  pendingTool: null,
+  relayCode: null,
 };
 
 function parseState(text: string): BridgeState | null {
@@ -41,19 +64,52 @@ function formatCode(code: string): string {
   return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
-/** Whether a call is live on this very session: the only time the band is drawn. */
-function isLiveHere(s: VoiceStatus): boolean {
-  return s.reachable && s.boundHere && s.voiceConnected;
-}
-
-/** One-line description of the live call, worded for a glance. */
-function describe(s: VoiceStatus): { text: string; color: "green" | "yellow" } {
+/** One-line description of the call, worded for a glance. */
+function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "green" | "yellow" | undefined } {
+  if (!s.voiceConnected) {
+    return isArmed
+      ? { text: "opening the page and connecting…", color: "yellow" }
+      : { text: "voice off", color: undefined };
+  }
   if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}`, color: "yellow" };
+  if (s.muted) return { text: "muted", color: "yellow" };
   if (s.working) return { text: "listening · working on a request", color: "green" };
   return { text: "listening", color: "green" };
 }
 
+/** The envelope the bridge posts for a spoken request (see packages/server core/contracts.ts). */
+const DELEGATION_RE = /^\[voice-claude · delegation [^\]]+\] Spoken request from (?<who>[^:]+):\n"(?<said>[\s\S]*?)"\n/;
+/** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
+const ENVELOPE_RE = /^\[voice-claude · (?<kind>[^\]\s]+)[^\]]*\]/;
+
 export const register: Register = (on) => {
+  // A spoken request shows as what was said, not as the envelope that carried it. The full
+  // text stays in the transcript (ctrl+o), so nothing is lost.
+  on("ui.render", { component: "UserMessage" }, ($, e, next) => {
+    if (e.props.isExpanded) return next(e);
+    const spoken = DELEGATION_RE.exec(e.props.text);
+    const { Box, Text } = $.ui.resolve(e);
+    if (spoken?.groups !== undefined) {
+      const said = spoken.groups["said"] ?? "";
+      const who = spoken.groups["who"] ?? "Voice";
+      return (
+        <Box>
+          <Text color="magenta">🎙 {who} said: </Text>
+          <Text>{said}</Text>
+        </Box>
+      );
+    }
+    const other = ENVELOPE_RE.exec(e.props.text);
+    if (other?.groups !== undefined) {
+      return (
+        <Box>
+          <Text color="magenta" dimColor>🎙 voice {other.groups["kind"] ?? "message"}</Text>
+        </Box>
+      );
+    }
+    return next(e);
+  });
+
   on("session.start", async ($, e, next) => {
     const sessionId = await $.session.id();
 
@@ -64,18 +120,23 @@ export const register: Register = (on) => {
         const state = res.ok ? parseState(res.text) : null;
         fresh =
           state === null
-            ? { reachable: false, boundLabel: null, boundHere: false, voiceConnected: false, working: false, pendingTool: null, relayCode: null }
+            ? OFFLINE
             : {
                 reachable: true,
                 boundLabel: state.boundSession?.label ?? null,
                 boundHere: state.boundSession?.sessionId === sessionId,
                 voiceConnected: state.voiceConnected,
+                muted: state.voiceMuted,
                 working: state.activeDelegationId !== null,
                 pendingTool: state.pendingPermission?.toolName ?? null,
                 relayCode: state.relay === null ? null : formatCode(state.relay.code),
               };
       } catch {
-        fresh = { reachable: false, boundLabel: null, boundHere: false, voiceConnected: false, working: false, pendingTool: null, relayCode: null };
+        fresh = OFFLINE;
+      }
+      // Once the call is up the band no longer needs the arming from the command.
+      if (fresh.voiceConnected && fresh.boundHere && (await read($, armedUntil)) !== null) {
+        await update($, armedUntil, () => null);
       }
       const previous = await read($, status);
       if (JSON.stringify(previous) !== JSON.stringify(fresh)) await update($, status, () => fresh);
@@ -88,19 +149,48 @@ export const register: Register = (on) => {
     return next(e);
   });
 
+  // The voice command opens the page; show the band at once so the link is there while the
+  // page connects.
+  on("command.run", async ($, e, next) => {
+    if (VOICE_COMMANDS.has(e.command)) {
+      const until = (await $.clock.now()) + ARM_MS;
+      await update($, armedUntil, () => until);
+    }
+    return next(e);
+  });
+
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
-    if (e.props.hasSurvey || s === null || !isLiveHere(s)) return next(e);
+    if (e.props.hasSurvey || s === null) return next(e);
+    const armed = await read($, armedUntil);
+    const isArmed = armed !== null && armed > (await $.clock.now());
+    const isLive = s.reachable && s.boundHere && s.voiceConnected;
+    if (!isLive && !isArmed) return next(e);
 
     const { Box, Text, Link, Button } = $.ui.resolve(e);
-    // The Link is an OSC 8 span or an anchor where the surface honours one; the button opens
-    // the page through the host for surfaces that draw a plain http URL as text.
+    const { text, color } = describe(s, isArmed);
     const openPage = (): void => {
       $.process.run(["open", PAGE_URL]).catch(() => {
         $.ui.toast(`Open ${PAGE_URL} in your browser`);
       });
     };
-    const { text, color } = describe(s);
+    const toggleMute = (): void => {
+      $.http
+        .fetch(VOICE_MUTE_URL, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ muted: !s.muted }),
+        })
+        .catch(() => {
+          $.ui.toast("The voice bridge did not answer.");
+        });
+    };
+    const disconnect = (): void => {
+      void update($, armedUntil, () => null);
+      $.http.fetch(VOICE_END_URL, { method: "POST" }).catch(() => {
+        $.ui.toast("The voice bridge did not answer; hang up from the page.");
+      });
+    };
     return (
       <Box>
         <Text dimColor>voice </Text>
@@ -110,6 +200,10 @@ export const register: Register = (on) => {
         {s.relayCode !== null ? <Text dimColor> · relay code {s.relayCode}</Text> : null}
         <Text> </Text>
         <Button key="open" label="Open page" onPress={openPage} />
+        <Text> </Text>
+        {s.voiceConnected ? <Button key="mute" label={s.muted ? "Unmute" : "Mute"} onPress={toggleMute} /> : null}
+        {s.voiceConnected ? <Text> </Text> : null}
+        <Button key="disconnect" label="Disconnect" onPress={disconnect} />
       </Box>
     );
   });

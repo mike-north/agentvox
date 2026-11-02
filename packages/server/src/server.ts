@@ -48,6 +48,8 @@ export class VoiceClaudeServer {
   readonly #relay: RelayClient | null;
   #http: HttpServer | null = null;
   #bound: BoundSession | null = null;
+  /** Whether the terminal asked for the microphone to be muted; reset per call. */
+  #muted = false;
   #live: LiveVoiceSession | null = null;
   #hooksSeen = false;
 
@@ -97,6 +99,8 @@ export class VoiceClaudeServer {
       endConversation: () => {
         this.#delegation.endConversation();
       },
+      endVoice: () => this.endVoice(),
+      setMuted: (muted) => this.setMuted(muted),
     });
     this.#router.serveStatic(opts.publicDir);
     const relayUrl = opts.config.relayUrl;
@@ -136,6 +140,7 @@ export class VoiceClaudeServer {
     return {
       boundSession: bound ? { label: bound.label, cwd: bound.cwd, sessionId: bound.sessionId } : null,
       voiceConnected: this.#live !== null,
+      voiceMuted: this.#live !== null && this.#muted,
       hooksSeen: this.#hooksSeen,
       relay: this.#relayStatus(),
       ...this.#delegation.status(),
@@ -173,6 +178,33 @@ export class VoiceClaudeServer {
     return this.#bound;
   }
 
+  /**
+   * Mutes or unmutes the microphone on behalf of the terminal. Resolves false when no call is
+   * up. The page's own Mute button talks to OpenAI directly and is not reflected here.
+   */
+  setMuted(muted: boolean): boolean {
+    const live = this.#live;
+    if (live === null) return false;
+    if (muted) live.mute();
+    else live.unmute();
+    this.#muted = muted;
+    this.#publishStatus();
+    return true;
+  }
+
+  /**
+   * Hangs up the live call on behalf of the terminal: the page is told first so it can show
+   * itself as finished, then the GPT-Live session is closed. Resolves false when no call was up.
+   */
+  async endVoice(): Promise<boolean> {
+    const live = this.#live;
+    if (live === null) return false;
+    this.#broadcast({ kind: "call", state: "ended-by-terminal" });
+    this.#log("info", "voice session ended from the terminal");
+    await live.close();
+    return true;
+  }
+
   /** Exchanges the browser's SDP offer for a GPT-Live session and wires its events. */
   async createVoiceSession(sdpOffer: string): Promise<{ sdpAnswer: string; sessionId: string }> {
     const apiKey = this.#opts.config.openaiApiKey;
@@ -198,6 +230,7 @@ export class VoiceClaudeServer {
       sdpOffer,
     });
     this.#live = live;
+    this.#muted = false;
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now());
     live.on("started", () => {

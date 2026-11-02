@@ -125,6 +125,16 @@ h2 {
   }
 }
 
+/* The terminal hung up: everything but the note reads as finished. */
+body.ended .layout {
+  opacity: 0.45;
+}
+
+body.ended #voice-note {
+  opacity: 1;
+  font-weight: 600;
+}
+
 /* The whiteboard only takes space while a board is shown. */
 .board[hidden] {
   display: none;

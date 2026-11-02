@@ -15,6 +15,7 @@ const CODE = "ABCDEFGH";
 const STATUS: ServerStatus = {
   boundSession: null,
   voiceConnected: false,
+  voiceMuted: false,
   activeDelegationId: null,
   pendingPermission: null,
   hooksSeen: false,

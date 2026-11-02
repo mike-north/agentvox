@@ -67,6 +67,7 @@ describe("parseUiEvent", () => {
     const status = {
       boundSession: { label: "demo", cwd: null, sessionId: "s-1" },
       voiceConnected: true,
+      voiceMuted: false,
       activeDelegationId: "d_1",
       pendingPermission: { requestId: "r1", toolName: "Bash", description: "run tests" },
       hooksSeen: true,
@@ -88,6 +89,11 @@ describe("parseUiEvent", () => {
       level: "warn",
       message: "m",
     });
+  });
+
+  it("parses the terminal hang-up event", () => {
+    expect(parseUiEvent('{"kind":"call","state":"ended-by-terminal"}')).toEqual({ kind: "call", state: "ended-by-terminal" });
+    expect(parseUiEvent('{"kind":"call","state":"other"}')).toBeNull();
   });
 
   it("parses a heartbeat event and rejects a non-positive interval", () => {

@@ -73,9 +73,11 @@ else
   echo "voice-claude: server started (log: ${LOG_FILE})."
 fi
 
+# `autostart=1` makes the page start the call on load instead of waiting for a button press.
+PAGE="${BASE}/?autostart=1"
 if command -v open >/dev/null 2>&1; then
-  open "${BASE}"
+  open "${PAGE}"
 elif command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "${BASE}" >/dev/null 2>&1 || true
+  xdg-open "${PAGE}" >/dev/null 2>&1 || true
 fi
 echo "voice-claude: companion page at ${BASE}"

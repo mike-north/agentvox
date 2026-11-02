@@ -14,6 +14,7 @@ const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
   voiceConnected: true,
+  voiceMuted: false,
   activeDelegationId: "d_1",
   pendingPermission: null,
   hooksSeen: true,
@@ -26,6 +27,8 @@ interface Harness {
   readonly binds: BindRequest[];
   readonly offers: string[];
   readonly conversationEnds: number[];
+  readonly voiceEnds: number[];
+  readonly mutes: boolean[];
   readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
 }
 
@@ -36,6 +39,8 @@ beforeEach(async () => {
   const binds: BindRequest[] = [];
   const offers: string[] = [];
   const conversationEnds: number[] = [];
+  const voiceEnds: number[] = [];
+  const mutes: boolean[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
@@ -54,9 +59,17 @@ beforeEach(async () => {
     endConversation: () => {
       conversationEnds.push(1);
     },
+    endVoice: () => {
+      voiceEnds.push(1);
+      return Promise.resolve(voiceEnds.length === 1);
+    },
+    setMuted: (muted) => {
+      mutes.push(muted);
+      return true;
+    },
     now: () => FIXED_NOW,
   });
-  h = { server: await listen(router), events, binds, offers, conversationEnds, overrides };
+  h = { server: await listen(router), events, binds, offers, conversationEnds, voiceEnds, mutes, overrides };
 });
 
 afterEach(async () => {
@@ -149,6 +162,34 @@ describe("POST /api/conversation/end", () => {
     const evil = await postJson(url("/api/conversation/end"), {}, { origin: "https://evil.example" });
     expect(evil.status).toBe(403);
     expect(h.conversationEnds).toHaveLength(1);
+  });
+});
+
+describe("POST /api/voice/end", () => {
+  it("hangs up through the server and reports whether a call was live", async () => {
+    const first = await postJson(url("/api/voice/end"), {});
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ ok: true, wasLive: true });
+    const second = await postJson(url("/api/voice/end"), {});
+    expect(second.body).toEqual({ ok: true, wasLive: false });
+    expect(h.voiceEnds).toHaveLength(2);
+  });
+
+  it("refuses cross-site origins", async () => {
+    const evil = await postJson(url("/api/voice/end"), {}, { origin: "https://evil.example" });
+    expect(evil.status).toBe(403);
+  });
+});
+
+describe("POST /api/voice/mute", () => {
+  it("relays a boolean mute request and rejects a malformed body", async () => {
+    const res = await postJson(url("/api/voice/mute"), { muted: true });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, wasLive: true });
+    expect(h.mutes).toEqual([true]);
+    const bad = await postJson(url("/api/voice/mute"), { muted: "yes" });
+    expect(bad.status).toBe(400);
+    expect(h.mutes).toEqual([true]);
   });
 });
 

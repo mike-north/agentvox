@@ -30,6 +30,13 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
+/** Route the terminal side posts to hang up the live call; never forwarded through the relay. */
+export const VOICE_END_PATH = "/api/voice/end";
+/** Route the terminal side posts `{ muted }` to; never forwarded through the relay. */
+export const VOICE_MUTE_PATH = "/api/voice/mute";
+
+const muteRequestSchema = z.object({ muted: z.boolean() });
+
 /** Route the page posts to when the user ends the conversation (not merely hangs up). */
 export const CONVERSATION_END_PATH = "/api/conversation/end";
 
@@ -57,6 +64,13 @@ export interface ApiDeps {
    * is carried into the next voice session. A plain hang-up never calls this.
    */
   readonly endConversation: () => void;
+  /**
+   * Ends the live voice call from the terminal side (the prompt's status bar): closes the
+   * GPT-Live session and tells the page the call is over. Resolves whether a call was up.
+   */
+  readonly endVoice: () => Promise<boolean>;
+  /** Mutes or unmutes the microphone from the terminal side; false when no call is up. */
+  readonly setMuted: (muted: boolean) => boolean;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
   readonly now?: () => Date;
 }
@@ -220,6 +234,17 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     deps.endConversation();
     sendJson(res, 200, { ok: true });
     return Promise.resolve();
+  });
+
+  onPost(router, VOICE_END_PATH, async (res) => {
+    const wasLive = await deps.endVoice();
+    sendJson(res, 200, { ok: true, wasLive });
+  });
+
+  onPost(router, VOICE_MUTE_PATH, async (res, ctx) => {
+    const parsed = await parseBody(muteRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    sendJson(res, 200, { ok: true, wasLive: deps.setMuted(parsed.value.muted) });
   });
 
   onPost(router, "/api/bind", async (res, ctx) => {
