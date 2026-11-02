@@ -1,15 +1,18 @@
 /**
  * The server's JSON API under `/api/*`: health and state for the companion page and the
  * `/voice` command, voice-session creation (SDP exchange), session (re)binding, and the
- * `say` / `present` tool endpoints that the stdio MCP server proxies to, and minting the
- * disposable remote link a phone uses to join a call through the S3 mailbox.
+ * `say` / `present` tool endpoints that Claude reaches through the stdio MCP server or the
+ * `voice-claude-tools` shell command, and minting the disposable remote link a phone uses to
+ * join a call through the S3 mailbox.
  *
  * This module is transport glue only. It validates requests at the trust boundary and hands
  * typed values to injected dependencies; it owns no session or delegation state.
  *
  * Requests that carry a browser `Origin` header from anywhere other than localhost are
  * rejected, so a web page on another site cannot drive the local bridge (CSRF / DNS rebinding).
- * Non-browser callers (curl, the MCP server) send no `Origin` and are unaffected.
+ * Non-browser callers (curl, the MCP server) send no `Origin` and are unaffected. That check
+ * matters most for the tool endpoints, which also take form-encoded bodies: a browser may send a
+ * form post to another site without a CORS preflight, so the `Origin` check is what stops it.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
@@ -75,7 +78,7 @@ export interface ApiDeps {
    */
   readonly createVoiceSession: (sdpOffer: string, clientId: string | null) => Promise<{ sdpAnswer: string; sessionId: string }>;
   readonly getStatus: () => ServerStatus;
-  /** Receives `say` / `present` events produced by Claude's MCP tools. */
+  /** Receives `say` / `present` events produced by Claude's tools (MCP server or shell command). */
   readonly onEvent: (event: ClaudeEvent) => void;
   readonly bind: (request: BindRequest) => Promise<ServerStatus>;
   /**
@@ -149,15 +152,28 @@ function isLocalOrigin(req: IncomingMessage): boolean {
 /** Result of reading and validating a JSON request body. */
 type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
 
+/**
+ * The media type `curl --data-urlencode` sends. The tool endpoints accept it beside JSON so the
+ * `voice-claude-tools` shell command needs no JSON encoder (and no Node startup) per call.
+ */
+const FORM_MEDIA_TYPE = "application/x-www-form-urlencoded";
+
+/** Reads a tool call's fields from a form-encoded or JSON body; each form field is a string. */
+async function readToolCall(ctx: RequestContext): Promise<unknown> {
+  if (ctx.contentType === FORM_MEDIA_TYPE) return Object.fromEntries(new URLSearchParams(await ctx.text()));
+  return ctx.json();
+}
+
 /** Reads and validates the body; on failure sends the 400 response itself and returns `ok: false`. */
 async function parseBody<S extends z.ZodType>(
   schema: S,
   res: ServerResponse,
   ctx: RequestContext,
+  read: (ctx: RequestContext) => Promise<unknown> = (c) => c.json(),
 ): Promise<Parsed<z.output<S>>> {
   let raw: unknown;
   try {
-    raw = await ctx.json();
+    raw = await read(ctx);
   } catch {
     sendJson(res, 400, { error: "request body is not valid JSON" });
     return { ok: false };
@@ -302,14 +318,14 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   });
 
   onPost(router, "/api/tools/say", async (res, ctx) => {
-    const parsed = await parseBody(sayRequestSchema, res, ctx);
+    const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
     deps.onEvent({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
     sendJson(res, 200, { ok: true });
   });
 
   onPost(router, "/api/tools/present", async (res, ctx) => {
-    const parsed = await parseBody(presentRequestSchema, res, ctx);
+    const parsed = await parseBody(presentRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
     const { sessionId, title, summary, markdown, mermaid } = parsed.value;
     deps.onEvent({

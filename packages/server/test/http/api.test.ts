@@ -401,6 +401,58 @@ describe("POST /api/tools/say", () => {
   });
 });
 
+describe("tool endpoints with form-encoded bodies (the voice-claude-tools shell command)", () => {
+  /** POSTs a form body as `curl --data-urlencode` does and returns status plus parsed body. */
+  async function postForm(path: string, fields: Record<string, string>, headers: Record<string, string> = {}) {
+    const res = await fetch(url(path), {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+      body: new URLSearchParams(fields).toString(),
+    });
+    const body: unknown = await res.json();
+    return { status: res.status, body };
+  }
+
+  it("emits a say event from form fields, decoding reserved characters", async () => {
+    const text = 'Done: 2 + 2 = 4 & "quoted" 100% ✓';
+    const res = await postForm("/api/tools/say", { text, sessionId: "s-1" });
+
+    expect(res).toEqual({ status: 200, body: { ok: true } });
+    expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text }]);
+  });
+
+  it("emits a present event from form fields", async () => {
+    const res = await postForm("/api/tools/present", {
+      title: "Plan",
+      summary: "Two steps.",
+      markdown: "# Plan\n\n- one\n- two",
+    });
+
+    expect(res.status).toBe(200);
+    expect(h.events).toEqual([
+      {
+        kind: "present",
+        sessionId: null,
+        board: { title: "Plan", summary: "Two steps.", markdown: "# Plan\n\n- one\n- two", mermaid: null, updatedAt: FIXED_NOW.toISOString() },
+      },
+    ]);
+  });
+
+  it("validates form fields with the same rules as JSON", async () => {
+    const res = await postForm("/api/tools/say", { text: "a".repeat(401) });
+
+    expect(res.status).toBe(400);
+    expect(h.events).toEqual([]);
+  });
+
+  it("rejects a form post from a non-local browser origin, which needs no CORS preflight", async () => {
+    const res = await postForm("/api/tools/say", { text: "hi" }, { origin: "https://evil.example" });
+
+    expect(res.status).toBe(403);
+    expect(h.events).toEqual([]);
+  });
+});
+
 describe("POST /api/tools/present", () => {
   it("emits a present event with a timestamped board", async () => {
     const res = await postJson(url("/api/tools/present"), {

@@ -40,6 +40,19 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    claude mcp add -s user voice-tools -- node /Users/mnorth/Development/voice-claude/packages/server/dist/mcp/voice-tools.js
    ```
 
+   Where installing an MCP server is not allowed, put the `voice-claude-tools` shell command on
+   `PATH` instead. It does the same two things from Claude's Bash tool, with bash and curl only,
+   so a call costs no Node startup:
+
+   ```bash
+   ln -sfn "$PWD/packages/server/bin/voice-claude-tools" "$(dirname "$(which pnpm)")/voice-claude-tools"
+   ```
+
+   Claude falls back to it when the `say` tool is missing (`voice-claude-tools say "Done."`,
+   `voice-claude-tools present --title … --summary … --markdown-file notes.md`). Allow it once in
+   your permission rules, for example `Bash(voice-claude-tools:*)`, so each spoken reply does not
+   ask for approval.
+
 5. Put your OpenAI API key in a `.env` file in the repository root:
 
    ```bash
@@ -58,17 +71,18 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    **Start voice** on that page.
 
 From the moment the command runs until the call ends, the plugin draws a one-line bar above the
-prompt: a link to the companion page, an **Open page** button, the call's state (connecting,
-listening, working on a request, waiting for a permission answer, plus the remote link's state
-when one is in play), a **Mute** toggle, and a **Disconnect**
-button that hangs up from the terminal and leaves the tab
+prompt: an **Open page** button that raises or opens the companion page, the call's state
+(connecting, listening, working on a request, waiting for a permission answer, plus the remote
+link's state when one is in play), a **Mute** toggle, and a **Disconnect** button that hangs up
+from the terminal and leaves the tab
 visibly finished. The page starts the call on load, so the whole journey is the one command.
 Spoken requests show in the transcript as a single "said" line rather than the envelope the
 bridge posts; `ctrl+o` still shows the full text.
 
 The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`, then
 `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
-tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool and keeps anything
+tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool (or the
+`voice-claude-tools` shell command) and keeps anything
 long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
 

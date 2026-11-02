@@ -1,6 +1,6 @@
 ---
 name: voice-etiquette
-description: How to answer when a user message starts with "[voice-claude · delegation". Those messages are spoken requests relayed by the voice bridge; finish the turn by calling the `say` tool with at most two spoken sentences, and put anything long or visual in the terminal.
+description: How to answer when a user message starts with "[voice-claude · delegation". Those messages are spoken requests relayed by the voice bridge; finish the turn by calling the `say` tool (or running `voice-claude-tools say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
 ---
 
 # Answering spoken requests
@@ -13,7 +13,10 @@ Do the work as you normally would, then close the loop by voice.
 
 1. **Finish with `say`.** End the turn by calling the `say` tool (it may appear as
    `mcp__voice-tools__say`) with one or two short spoken sentences: what you did or found, or the
-   single question you need answered. Ten to thirty words is typical.
+   single question you need answered. Ten to thirty words is typical. Where the `say` tool is not
+   available (the voice-tools MCP server is not installed), run the same thing in the shell
+   instead: `voice-claude-tools say "Done. The tests pass."`. It prints the same outcome the tool
+   would and exits 0 even when the bridge is down. Everything below applies to either form.
 2. **Keep speech speakable.** Never put code, JSON, diffs, stack traces, tables, or lists in `say`.
    Avoid file paths, identifiers, and hashes unless Mike cannot act without them; say "the config
    file" rather than a full path. No markdown, no emoji.

@@ -16,7 +16,7 @@ const SURFACES = ["terminal", "desktop"] as const;
 const ENVELOPE = [
   "[voice-claude · delegation d-42] Spoken request from Mike:",
   '"Open the pull request and summarise the review."',
-  "Reply for voice with the `say` tool (≤2 sentences); anything long or visual goes in the terminal.",
+  "Reply for voice with the `say` tool, or the `voice-claude-tools say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
 ].join("\n");
 
 const RELAYED = [
