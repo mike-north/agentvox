@@ -18,9 +18,9 @@
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
+import type { VoiceState } from "./voice-state.js";
 
-/** Lifecycle of the voice connection as the UI sees it. */
-export type VoiceState = "idle" | "connecting" | "live" | "closing";
+export type { VoiceState } from "./voice-state.js";
 
 /** Callbacks through which the client reports to the page. */
 export interface VoiceClientEvents {
@@ -30,6 +30,17 @@ export interface VoiceClientEvents {
   readonly onMuteChanged: (muted: boolean) => void;
   /** A human-readable problem; the client has already cleaned up if the problem was fatal. */
   readonly onError: (message: string) => void;
+  /** The microphone was granted ("on"), refused ("denied"), or released ("off"). */
+  readonly onMicrophone: (state: "on" | "off" | "denied") => void;
+  /**
+   * Health of the WebRTC path while a call is up: "unstable" while the browser tries to recover
+   * a dropped connection (it may come back on its own), "ok" once it has.
+   */
+  readonly onPeer: (state: "ok" | "unstable") => void;
+  /** The audio streams of the call, for level metering; both null once the call is over. */
+  readonly onStreams: (microphone: MediaStream | null, output: MediaStream | null) => void;
+  /** The browser refused to play the model's audio without a gesture; see {@link VoiceClient.resumeAudio}. */
+  readonly onAudioBlocked: (blocked: boolean) => void;
 }
 
 /** Longest we wait for ICE candidate gathering before giving up. */
@@ -79,6 +90,8 @@ export class VoiceClient {
    */
   #attempt: AbortController | null = null;
   #commandCounter = 0;
+  /** Whether this attempt's microphone was granted, so cleanup knows to report it released. */
+  #microphoneGranted = false;
 
   /**
    * @param exchange trades the offer for the answer (see `transport.ts`).
@@ -105,22 +118,41 @@ export class VoiceClient {
       const connection = new RTCPeerConnection();
       this.#peer = connection;
       connection.addEventListener("track", (event) => {
-        this.#audio.srcObject = new MediaStream([event.track]);
-        this.#audio.play().catch(() => {
-          this.#events.onError("The browser blocked audio playback; press play on the audio control.");
-        });
+        const output = new MediaStream([event.track]);
+        this.#audio.srcObject = output;
+        this.#events.onStreams(this.#microphone, output);
+        this.resumeAudio();
       });
       connection.addEventListener("connectionstatechange", () => {
         if (connection !== this.#peer) return;
-        if (connection.connectionState === "failed") {
-          this.#events.onError("The voice connection failed.");
-          this.#cleanup();
+        switch (connection.connectionState) {
+          case "failed":
+            this.#events.onError("The voice connection failed.");
+            this.#cleanup();
+            break;
+          case "disconnected":
+            this.#events.onPeer("unstable");
+            break;
+          case "connected":
+            this.#events.onPeer("ok");
+            break;
+          default:
+            break;
         }
       });
 
-      const microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      let microphone: MediaStream;
+      try {
+        microphone = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true },
+        });
+      } catch (err) {
+        if (attempt === this.#attempt && err instanceof DOMException && err.name === "NotAllowedError") {
+          this.#events.onMicrophone("denied");
+          throw new Error("Microphone permission was refused.", { cause: err });
+        }
+        throw err;
+      }
       if (attempt !== this.#attempt) {
         // Ended while the permission prompt was up: this microphone belongs to no call.
         microphone.getTracks().forEach((track) => {
@@ -129,6 +161,9 @@ export class VoiceClient {
         return;
       }
       this.#microphone = microphone;
+      this.#microphoneGranted = true;
+      this.#events.onMicrophone("on");
+      this.#events.onStreams(microphone, null);
       for (const track of microphone.getAudioTracks()) connection.addTrack(track, microphone);
 
       // The data channel and its listeners must exist before the offer is created.
@@ -153,6 +188,22 @@ export class VoiceClient {
       this.#events.onError(describeError(err));
       this.#cleanup();
     }
+  }
+
+  /**
+   * Starts (or retries) playing the model's audio. Called on every new output track and again
+   * from the page's "tap to start audio" gesture when the browser blocked the first attempt.
+   */
+  resumeAudio(): void {
+    if (this.#audio.srcObject === null) return;
+    this.#audio.play().then(
+      () => {
+        this.#events.onAudioBlocked(false);
+      },
+      () => {
+        this.#events.onAudioBlocked(true);
+      },
+    );
   }
 
   /** Asks the server to mute or unmute microphone input; the UI updates on acknowledgement. */
@@ -255,6 +306,12 @@ export class VoiceClient {
     peer?.close();
     this.#audio.srcObject = null;
     this.#events.onMuteChanged(false);
+    this.#events.onStreams(null, null);
+    this.#events.onAudioBlocked(false);
+    this.#events.onPeer("ok");
+    // A refusal stays visible after the attempt is cleaned up; only a released microphone resets.
+    if (this.#microphoneGranted) this.#events.onMicrophone("off");
+    this.#microphoneGranted = false;
     this.#setState("idle");
   }
 }

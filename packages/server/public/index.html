@@ -2,72 +2,158 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <title>voice-claude</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <header class="topbar">
-      <h1>voice-claude</h1>
-      <ul class="chips" aria-label="Status">
-        <li id="chip-stream" class="chip" data-state="warn">Connecting to bridge…</li>
-        <li id="chip-session" class="chip" data-state="off">No Claude session</li>
-        <li id="chip-voice" class="chip" data-state="off">Voice off</li>
-        <li id="chip-delegation" class="chip" data-state="off">Claude idle</li>
-        <li id="chip-permission" class="chip" data-state="warn" hidden>Permission pending</li>
-        <li id="chip-hooks" class="chip" data-state="warn">No hooks seen yet</li>
-        <li id="chip-remote" class="chip" data-state="off" hidden>Remote link</li>
-      </ul>
-    </header>
-
-    <main class="layout">
-      <section class="panel voice" aria-labelledby="voice-heading">
-        <h2 id="voice-heading">Voice</h2>
-        <div class="controls">
-          <button id="start" type="button" class="primary">Start voice</button>
-          <button id="mute" type="button" aria-pressed="false" disabled>Mute</button>
-          <button id="end" type="button" disabled title="Drop the call; what was said is kept for a resume">Hang up</button>
-          <button id="end-conversation" type="button" disabled title="Drop the call and forget what was said">End conversation</button>
-        </div>
-        <p id="voice-note" class="note" role="status">Voice is off.</p>
-        <aside id="duplicate-panel" class="duplicate" hidden>
-          <p class="note">Another tab already carries this voice chat.</p>
-          <button id="go-to-tab" type="button" class="primary">Go to that tab</button>
-        </aside>
-        <aside id="remote-panel" class="remote" hidden>
-          <p id="remote-note" class="note">No remote link</p>
-          <code id="remote-link" class="remote-link" hidden></code>
-          <div class="controls">
-            <button id="remote-copy" type="button" disabled>Copy link</button>
-            <button id="remote-new" type="button">New remote link</button>
+    <!-- The call: visualiser (or a start button), optional transcript, pipeline, controls. -->
+    <main id="call" class="call">
+      <section class="stage" aria-label="Call">
+        <div id="viz" class="viz" data-mode="quiet" aria-hidden="true">
+          <div id="bars" class="bars"></div>
+          <div class="rings">
+            <span class="band band-outer"></span>
+            <span class="band band-mid"></span>
+            <span class="band band-core"></span>
+            <span class="ring-core">
+              <svg class="icon" width="32" height="32" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" /></svg>
+            </span>
           </div>
-        </aside>
-        <audio id="remote-audio" autoplay></audio>
+        </div>
+        <button id="start" type="button" class="start" hidden>
+          <svg id="start-icon-audio" class="icon" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+          </svg>
+          <svg id="start-icon-call" class="icon" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          </svg>
+          <span id="start-label">Start call</span>
+        </button>
+        <p id="start-hint" class="hint" hidden></p>
+        <p id="status" class="status" data-tone="pending" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <svg class="icon status-muted" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16" />
+          </svg>
+          <span id="status-text">Not in a call</span>
+        </p>
       </section>
 
-      <section class="panel transcript" aria-labelledby="transcript-heading">
-        <h2 id="transcript-heading">Transcript</h2>
-        <ol id="transcript" class="transcript-list" aria-live="polite">
+      <section id="sheet" class="sheet" aria-label="Transcript" hidden>
+        <ol id="transcript" class="turns" aria-live="polite">
           <li class="empty">Nothing said yet.</li>
         </ol>
+        <button id="forget" type="button" class="link-button" hidden title="Hang up and forget what was said, so the next call starts fresh">
+          End and forget this conversation
+        </button>
       </section>
 
-      <section class="panel board" aria-labelledby="board-title" hidden>
-        <header class="panel-head">
-          <h2 id="board-title">Whiteboard</h2>
-          <span id="board-updated" class="note"></span>
-        </header>
-        <div id="board-body" class="board-body"></div>
-      </section>
+      <div id="pipeline" class="pipeline" role="group" aria-label="Call pipeline">
+        <button type="button" class="node" data-node="mic" data-state="off" aria-describedby="node-tip">
+          <span class="node-disc">
+            <svg class="icon icon-mic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
+            <svg class="icon icon-mic-off" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16" />
+            </svg>
+            <span class="node-badge" aria-hidden="true"></span>
+          </span>
+        </button>
+        <span class="link" data-link="0" data-state="idle" aria-hidden="true">
+          <span class="link-line"></span>
+          <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          <span class="link-line link-tail"></span>
+        </span>
+        <button type="button" class="node" data-node="voice" data-state="off" aria-describedby="node-tip">
+          <span class="node-disc">
+            <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" /></svg>
+            <span class="node-badge" aria-hidden="true"></span>
+          </span>
+        </button>
+        <span class="link" data-link="1" data-state="idle" aria-hidden="true">
+          <span class="link-line"></span>
+          <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          <span class="link-line link-tail"></span>
+        </span>
+        <button type="button" class="node" data-node="bridge" data-state="unknown" aria-describedby="node-tip">
+          <span class="node-disc">
+            <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2" /><path d="M2 19h20" /></svg>
+            <span class="node-badge" aria-hidden="true"></span>
+          </span>
+        </button>
+        <span class="link" data-link="2" data-state="idle" aria-hidden="true">
+          <span class="link-line"></span>
+          <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          <span class="link-line link-tail"></span>
+        </span>
+        <button type="button" class="node" data-node="session" data-state="unknown" aria-describedby="node-tip">
+          <span class="node-disc">
+            <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9l3 3-3 3M13 15h4" /></svg>
+            <span class="node-badge" aria-hidden="true"></span>
+          </span>
+        </button>
+        <span id="node-tip" class="tip" role="tooltip" hidden></span>
+      </div>
 
-      <section class="panel log-panel" aria-labelledby="log-heading">
-        <h2 id="log-heading">Log</h2>
-        <ul id="log" class="log"></ul>
-      </section>
+      <div class="controls">
+        <button id="remote-toggle" type="button" class="round" aria-label="Remote link for a phone" aria-expanded="false" aria-controls="remote" hidden>
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M11 18.5h2" /></svg>
+        </button>
+        <button id="transcript-toggle" type="button" class="round" aria-label="Show transcript" aria-pressed="false" aria-controls="sheet">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 10h14M5 14h9M5 18h6" /></svg>
+        </button>
+        <button id="mute" type="button" class="pill" aria-pressed="false" disabled>
+          <svg class="icon icon-mic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          </svg>
+          <svg class="icon icon-mic-off" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16" />
+          </svg>
+          <span id="mute-label">Mute</span>
+        </button>
+        <button id="end" type="button" class="pill" disabled title="Hang up; what was said is kept for a resume">
+          <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2.5 13.5c5.2-4.6 13.8-4.6 19 0 .5.5.5 1.2 0 1.7l-1.8 1.8c-.4.4-1.1.5-1.6.1l-2.2-1.6c-.4-.3-.6-.7-.6-1.2v-1.6c-2.2-.8-4.4-.8-6.6 0v1.6c0 .5-.2.9-.6 1.2l-2.2 1.6c-.5.4-1.2.3-1.6-.1l-1.8-1.8c-.5-.5-.5-1.2 0-1.7z" />
+          </svg>
+          <span>End</span>
+        </button>
+      </div>
+
+      <aside id="remote" class="remote" aria-label="Remote link" hidden>
+        <p id="remote-note" class="hint">No remote link</p>
+        <code id="remote-link" class="remote-link" hidden></code>
+        <div class="remote-actions">
+          <button id="remote-copy" type="button" class="pill" disabled>Copy link</button>
+          <button id="remote-new" type="button" class="pill">New link</button>
+        </div>
+      </aside>
     </main>
 
+    <!-- Replaces the call when there is nothing left to do here. -->
+    <section id="notice" class="notice" hidden>
+      <span class="notice-icon" aria-hidden="true">
+        <svg id="notice-icon-ended" class="icon" width="24" height="24" viewBox="0 0 24 24">
+          <path d="M2.5 13.5c5.2-4.6 13.8-4.6 19 0 .5.5.5 1.2 0 1.7l-1.8 1.8c-.4.4-1.1.5-1.6.1l-2.2-1.6c-.4-.3-.6-.7-.6-1.2v-1.6c-2.2-.8-4.4-.8-6.6 0v1.6c0 .5-.2.9-.6 1.2l-2.2 1.6c-.5.4-1.2.3-1.6-.1l-1.8-1.8c-.5-.5-.5-1.2 0-1.7z" />
+        </svg>
+        <svg id="notice-icon-duplicate" class="icon" width="24" height="24" viewBox="0 0 24 24">
+          <rect x="7" y="7" width="13" height="12" rx="2" /><path d="M4 15V7a3 3 0 0 1 3-3h8" />
+        </svg>
+      </span>
+      <div class="notice-text">
+        <h1 id="notice-title">Call ended</h1>
+        <p id="notice-detail">You can close this tab.</p>
+      </div>
+      <button id="go-to-tab" type="button" class="pill emphasis" hidden>
+        <span>Go to that tab</span>
+        <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+      </button>
+    </section>
+
+    <audio id="remote-audio" autoplay></audio>
     <script type="module" src="/main.js"></script>
   </body>
 </html>

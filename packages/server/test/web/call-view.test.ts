@@ -1,0 +1,276 @@
+/**
+ * Tests for the companion page's view derivation: which screen shows, how each pipeline node and
+ * link reads, what the visualiser and status line show, and who counts as speaking. Expected
+ * values follow the companion page brief (pipeline of four nodes read like a network diagnostic,
+ * visualiser as the main surface, ended and duplicate states, "unknown" for what the phone copy
+ * cannot observe).
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md
+ */
+import { describe, expect, it } from "vitest";
+import type { ServerStatus } from "../../src/core/contracts.js";
+import {
+  type CallFacts,
+  type NodeId,
+  type PipelineNode,
+  SPEAKING_LEVEL,
+  deriveCallView,
+  linkBetween,
+  whoIsSpeaking,
+} from "../../src/web/call-view.js";
+
+const HEALTHY_STATUS: ServerStatus = {
+  boundSession: { label: "voice-claude", cwd: "/repo", sessionId: "s-1" },
+  voiceConnected: true,
+  voiceMuted: false,
+  activeDelegationId: null,
+  pendingPermission: null,
+  hooksSeen: true,
+  mailbox: null,
+};
+
+/** A live local call with everything healthy and nobody speaking. */
+const LIVE_LOCAL: CallFacts = {
+  mode: "local",
+  voice: "live",
+  microphone: "on",
+  peer: "ok",
+  muted: false,
+  speaking: null,
+  needsAudioTap: false,
+  error: null,
+  bridge: { stream: "open", status: HEALTHY_STATUS },
+  page: "active",
+  endedDetail: null,
+  linkSpent: false,
+};
+
+const IDLE_LOCAL: CallFacts = { ...LIVE_LOCAL, voice: "idle", microphone: "off" };
+
+function node(facts: CallFacts, id: NodeId): PipelineNode {
+  const found = deriveCallView(facts).nodes.find((n) => n.id === id);
+  if (found === undefined) throw new Error(`no ${id} node`);
+  return found;
+}
+
+describe("deriveCallView screens", () => {
+  it("shows the call view while a call is live", () => {
+    expect(deriveCallView(LIVE_LOCAL).screen).toEqual({ kind: "call" });
+  });
+
+  it("offers Start call when idle, with the last error as the hint", () => {
+    expect(deriveCallView(IDLE_LOCAL).screen).toEqual({ kind: "start", label: "Start call", hint: null });
+    expect(deriveCallView({ ...IDLE_LOCAL, error: "Microphone permission was refused." }).screen).toEqual({
+      kind: "start",
+      label: "Start call",
+      hint: "Microphone permission was refused.",
+    });
+  });
+
+  it("asks for one tap when the browser blocks audio, even mid-call", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, needsAudioTap: true }).screen).toEqual({
+      kind: "start",
+      label: "Tap to start audio",
+      hint: "The browser needs one tap first",
+    });
+  });
+
+  it("shows Call ended once the page has ended", () => {
+    expect(deriveCallView({ ...IDLE_LOCAL, page: "ended" }).screen).toEqual({
+      kind: "ended",
+      title: "Call ended",
+      detail: "You can close this tab.",
+    });
+    expect(deriveCallView({ ...IDLE_LOCAL, page: "ended", endedDetail: "Ended from the terminal." }).screen).toMatchObject({
+      detail: "Ended from the terminal.",
+    });
+  });
+
+  it("says a spent remote link is used up instead of offering a start", () => {
+    const spent: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true };
+    expect(deriveCallView(spent).screen).toEqual({
+      kind: "ended",
+      title: "This link is used up",
+      detail: "Ask the laptop for a fresh remote link.",
+    });
+  });
+
+  it("puts the duplicate-tab notice above everything, raisable only from the local page", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, page: "duplicate" }).screen).toEqual({ kind: "duplicate", canRaise: true });
+    expect(
+      deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null, page: "duplicate", linkSpent: true }).screen,
+    ).toEqual({ kind: "duplicate", canRaise: false });
+  });
+});
+
+describe("deriveCallView pipeline nodes", () => {
+  it("orders the nodes mic, voice model, bridge, session", () => {
+    expect(deriveCallView(LIVE_LOCAL).nodes.map((n) => n.id)).toEqual(["mic", "voice", "bridge", "session"]);
+  });
+
+  it("reads all four nodes as on for a healthy live call", () => {
+    expect(deriveCallView(LIVE_LOCAL).nodes.map((n) => n.state)).toEqual(["on", "on", "on", "on"]);
+  });
+
+  it("marks the microphone muted without turning it off", () => {
+    expect(node({ ...LIVE_LOCAL, muted: true }, "mic")).toEqual({
+      id: "mic",
+      state: "on",
+      muted: true,
+      description: "Microphone: on, muted",
+    });
+  });
+
+  it("warns when microphone permission was refused", () => {
+    expect(node({ ...IDLE_LOCAL, microphone: "denied" }, "mic").state).toBe("warning");
+  });
+
+  it("warns on the voice model while the peer connection is unstable", () => {
+    expect(node({ ...LIVE_LOCAL, peer: "unstable" }, "voice")).toMatchObject({
+      state: "warning",
+      description: "Voice model: connection lost, retrying",
+    });
+  });
+
+  it("shows connecting for the mic and voice model while a call starts", () => {
+    const connecting: CallFacts = { ...IDLE_LOCAL, voice: "connecting" };
+    expect(node(connecting, "mic").state).toBe("connecting");
+    expect(node(connecting, "voice").state).toBe("connecting");
+  });
+
+  it("reads the bridge and session as unknown on the phone copy, never down", () => {
+    const remote: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: null };
+    expect(node(remote, "bridge")).toMatchObject({ state: "unknown", description: "Laptop bridge: unknown from this phone" });
+    expect(node(remote, "session")).toMatchObject({ state: "unknown", description: "Claude session: unknown from this phone" });
+  });
+
+  it("warns when the bridge's event stream is lost and stops claiming the session", () => {
+    const lost: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "lost", status: HEALTHY_STATUS } };
+    expect(node(lost, "bridge").state).toBe("warning");
+    expect(node(lost, "session").state).toBe("unknown");
+  });
+
+  it("warns on the session until its hooks have been seen", () => {
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: voice-claude, no hooks seen yet" });
+  });
+
+  it("reads the session as off when none is bound", () => {
+    const unbound: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, boundSession: null } } };
+    expect(node(unbound, "session").state).toBe("off");
+  });
+
+  it("describes what the session is doing", () => {
+    const working: CallFacts = {
+      ...LIVE_LOCAL,
+      bridge: { stream: "open", status: { ...HEALTHY_STATUS, activeDelegationId: "d_1" } },
+    };
+    expect(node(working, "session").description).toBe("Claude session: voice-claude, working on a request");
+    const asking: CallFacts = {
+      ...LIVE_LOCAL,
+      bridge: {
+        stream: "open",
+        status: { ...HEALTHY_STATUS, pendingPermission: { requestId: "r", toolName: "Bash", description: "ls" } },
+      },
+    };
+    expect(node(asking, "session").description).toBe("Claude session: voice-claude, waiting for permission: Bash");
+  });
+});
+
+describe("linkBetween", () => {
+  it("is solid between two working nodes", () => {
+    expect(linkBetween("on", "on")).toBe("solid");
+  });
+
+  it("breaks where a working node meets a failing one, locating the fault", () => {
+    expect(linkBetween("on", "warning")).toBe("broken");
+  });
+
+  it("does not repeat a break downstream of a node that already failed", () => {
+    expect(linkBetween("warning", "warning")).toBe("idle");
+  });
+
+  it("is pending while either end is connecting", () => {
+    expect(linkBetween("on", "connecting")).toBe("pending");
+    expect(linkBetween("connecting", "off")).toBe("pending");
+  });
+
+  it("is idle when either end is unknown", () => {
+    expect(linkBetween("on", "unknown")).toBe("idle");
+    expect(linkBetween("unknown", "unknown")).toBe("idle");
+  });
+
+  it("joins each adjacent pair in the derived view", () => {
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    expect(deriveCallView(noHooks).links).toEqual(["solid", "solid", "broken"]);
+  });
+});
+
+describe("deriveCallView visualiser and status", () => {
+  it("shows bars and Hearing you while the user speaks", () => {
+    const v = deriveCallView({ ...LIVE_LOCAL, speaking: "user" });
+    expect(v.visual).toBe("hearing");
+    expect(v.status).toEqual({ text: "Hearing you", tone: "hearing" });
+  });
+
+  it("says Listening when live and quiet", () => {
+    expect(deriveCallView(LIVE_LOCAL).status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("shows rings while the model replies, even when muted", () => {
+    const v = deriveCallView({ ...LIVE_LOCAL, muted: true, speaking: "assistant" });
+    expect(v.visual).toBe("replying");
+    expect(v.status).toEqual({ text: "Replying", tone: "replying" });
+  });
+
+  it("goes quiet and says Muted while muted and the model is silent", () => {
+    const v = deriveCallView({ ...LIVE_LOCAL, muted: true });
+    expect(v.visual).toBe("quiet");
+    expect(v.status).toEqual({ text: "Muted", tone: "muted" });
+  });
+
+  it("surfaces a failing node's description as a problem", () => {
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    expect(deriveCallView(noHooks).status).toEqual({
+      text: "Claude session: voice-claude, no hooks seen yet",
+      tone: "problem",
+    });
+  });
+
+  it("says Reconnecting while the peer is unstable", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, peer: "unstable" }).status).toEqual({ text: "Reconnecting", tone: "pending" });
+  });
+
+  it("reports connecting, closing, idle and errors", () => {
+    expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" }).status.text).toBe("Connecting");
+    expect(deriveCallView({ ...LIVE_LOCAL, voice: "closing" }).status.text).toBe("Ending the call");
+    expect(deriveCallView(IDLE_LOCAL).status).toEqual({ text: "Not in a call", tone: "pending" });
+    expect(deriveCallView({ ...IDLE_LOCAL, error: "No key" }).status).toEqual({ text: "No key", tone: "problem" });
+  });
+});
+
+describe("deriveCallView controls", () => {
+  it("enables Mute only while live and End while live or connecting", () => {
+    expect(deriveCallView(LIVE_LOCAL)).toMatchObject({ canMute: true, canEnd: true });
+    expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" })).toMatchObject({ canMute: false, canEnd: true });
+    expect(deriveCallView(IDLE_LOCAL)).toMatchObject({ canMute: false, canEnd: false });
+  });
+});
+
+describe("whoIsSpeaking", () => {
+  it("is nobody below the speaking level", () => {
+    expect(whoIsSpeaking(SPEAKING_LEVEL / 2, SPEAKING_LEVEL / 2, false)).toBeNull();
+  });
+
+  it("is the user when only the microphone is loud", () => {
+    expect(whoIsSpeaking(0.3, 0, false)).toBe("user");
+  });
+
+  it("ignores the microphone while muted", () => {
+    expect(whoIsSpeaking(0.3, 0, true)).toBeNull();
+  });
+
+  it("credits the model when its output is loud, since its voice leaks into the microphone", () => {
+    expect(whoIsSpeaking(0.3, 0.2, false)).toBe("assistant");
+  });
+});

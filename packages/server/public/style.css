@@ -1,401 +1,735 @@
-/* voice-claude companion page. Plain CSS; light and dark follow the OS setting. */
+/*
+ * voice-claude companion page. The page is the microphone and speaker for one call: a
+ * visualiser, an optional transcript, the call pipeline and three controls. Plain CSS with no
+ * external assets (the phone copy is a single file); light and dark follow the OS setting.
+ * Colour, spacing and type values come from the Instrument design tokens.
+ */
 
 :root {
-  color-scheme: light dark;
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --text: #1c2026;
-  --muted: #667085;
-  --border: #dde1e7;
-  --accent: #5b5bd6;
-  --accent-text: #ffffff;
-  --on: #1a7f4b;
-  --warn: #b25e09;
-  --off: #667085;
-  --error: #c0362c;
-  --radius: 10px;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+  --bg: #f2f2f7;
+  --surface: #ffffff;
+  --fill: #f2f2f7;
+  --fill-strong: #e5e5ea;
+  --ink: #1c1c1e;
+  --ink-2: #6e6e73;
+  --ink-3: #8e8e93;
+  --line: #e5e5ea;
+  --border: #d1d1d6;
+  --emphasis: #1c1c1e;
+  --on-emphasis: #ffffff;
+  --accent: #635bff;
+  --accent-fill: #635bff;
+  --on-accent: #ffffff;
+  --accent-text: #4b44d6;
+  --accent-tint: rgba(99, 91, 255, 0.1);
+  --hearing: #00756b;
+  --danger: #d70015;
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.14);
+  --opacity-band-outer: 0.1;
+  --opacity-band-mid: 0.22;
+  --opacity-band-core: 0.4;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --ring: 280px;
+  --pipeline-width: 300px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #14161a;
-    --panel: #1c1f25;
-    --text: #e6e8ec;
-    --muted: #9aa3b2;
-    --border: #2d323b;
-    --accent: #8b8bf0;
-    --accent-text: #11131a;
-    --on: #4cc38a;
-    --warn: #f0a24b;
-    --off: #8a93a3;
-    --error: #ff7b72;
+    color-scheme: dark;
+    --bg: #111113;
+    --surface: #1c1c1e;
+    --fill: #2c2c2e;
+    --fill-strong: #3a3a3c;
+    --ink: #f5f5f7;
+    --ink-2: #a1a1a6;
+    --ink-3: #8e8e93;
+    --line: #38383a;
+    --border: #48484a;
+    --emphasis: #f5f5f7;
+    --on-emphasis: #1c1c1e;
+    --accent: #7a73ff;
+    --accent-fill: #635bff;
+    --accent-text: #a9a4ff;
+    --accent-tint: rgba(122, 115, 255, 0.18);
+    --hearing: #3cc2b4;
+    --danger: #ff6961;
+    --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.55);
   }
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
+html,
 body {
   margin: 0;
   background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  font: 400 13px/18px var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
-h1,
-h2 {
-  margin: 0;
-  font-weight: 600;
-}
-
-h1 {
-  font-size: 1.1rem;
-}
-
-h2 {
-  font-size: 0.8rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.topbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1.5rem;
-  padding: 0.75rem 1.25rem;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-}
-
-.chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.chip {
-  padding: 0.15rem 0.7rem;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font-size: 0.8rem;
-  color: var(--off);
-}
-
-.chip[data-state="on"] {
-  color: var(--on);
-}
-
-.chip[data-state="warn"] {
-  color: var(--warn);
-}
-
-.chip[hidden] {
-  display: none;
-}
-
-.layout {
-  display: grid;
-  grid-template-columns: minmax(280px, 380px) 1fr;
-  grid-template-areas:
-    "voice transcript"
-    "board transcript"
-    "log transcript";
-  gap: 1rem;
-  align-items: start;
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 1rem 1.25rem 2rem;
-}
-
-@media (max-width: 800px) {
-  .layout {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "voice"
-      "transcript"
-      "board"
-      "log";
-  }
-}
-
-/* The terminal hung up: everything but the note reads as finished. */
-body.ended .layout {
-  opacity: 0.45;
-}
-
-body.ended #voice-note {
-  opacity: 1;
-  font-weight: 600;
-}
-
-/* A second tab for a call that lives elsewhere: only the pointer to the live tab is usable. */
-body.duplicate .controls,
-body.duplicate #voice-note {
-  display: none;
-}
-
-.duplicate[hidden] {
-  display: none;
-}
-
-/* The whiteboard only takes space while a board is shown. */
-.board[hidden] {
-  display: none;
-}
-
-.panel {
-  padding: 1rem;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.voice {
-  grid-area: voice;
-}
-
-.board {
-  grid-area: board;
-}
-
-.transcript {
-  grid-area: transcript;
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100vh - 7rem);
-}
-
-.transcript-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  display: grid;
-  gap: 0.6rem;
-  align-content: start;
-}
-
-.transcript-list li {
-  display: grid;
-  grid-template-columns: 3.5rem 1fr;
-  gap: 0.5rem;
-}
-
-.transcript-list .who {
-  color: var(--muted);
-  font-size: 0.75rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  padding-top: 0.2rem;
-}
-
-.transcript-list .assistant .text {
-  color: var(--accent);
-}
-
-.transcript-list .empty {
-  display: block;
-  color: var(--muted);
-}
-
-.log-panel {
-  grid-area: log;
-}
-
-.panel-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.75rem;
-}
-
-.panel-head h2 {
-  font-size: 1rem;
-  letter-spacing: normal;
-  text-transform: none;
-  color: var(--text);
-}
-
-.note {
-  margin: 0.5rem 0 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.panel-head .note {
-  margin: 0;
-}
-
-.controls {
-  display: flex;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-}
-
-button {
-  padding: 0.45rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-
-button:hover:not(:disabled) {
-  border-color: var(--accent);
-}
-
-button:focus-visible {
+:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
-button.primary {
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.icon {
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- The call ---------- */
+
+.call {
+  height: 100vh;
+  height: 100dvh;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: max(48px, env(safe-area-inset-top)) 20px max(32px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+}
+
+body.sheet-open .stage {
+  flex: 0 0 auto;
+  gap: 12px;
+}
+
+/* Visualiser: bars while you are heard, rings while the model speaks, dots otherwise. */
+.viz {
+  display: grid;
+  place-items: center;
+}
+
+.bars {
+  height: 200px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+body.sheet-open .bars {
+  height: 48px;
+}
+
+.bars span {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  transition: height 70ms linear, background-color 160ms ease;
+}
+
+.viz[data-mode="hearing"] .bars span {
+  background: var(--hearing);
+}
+
+.viz[data-mode="replying"] .bars span {
   background: var(--accent);
+}
+
+.rings {
+  --level: 0;
+  position: relative;
+  width: var(--ring);
+  height: var(--ring);
+  display: none;
+  place-items: center;
+}
+
+.viz[data-mode="replying"]:not(.compact) .rings {
+  display: grid;
+}
+
+.viz[data-mode="replying"]:not(.compact) .bars {
+  display: none;
+}
+
+.band,
+.ring-core {
+  border-radius: 999px;
+  transition: transform 90ms linear;
+}
+
+.band {
+  position: absolute;
+  background: var(--accent);
+}
+
+.band-outer {
+  width: 100%;
+  height: 100%;
+  opacity: var(--opacity-band-outer);
+  transform: scale(calc(0.86 + var(--level) * 0.14));
+}
+
+.band-mid {
+  width: 76.4%;
+  height: 76.4%;
+  opacity: var(--opacity-band-mid);
+  transform: scale(calc(0.9 + var(--level) * 0.1));
+}
+
+.band-core {
+  width: 54.3%;
+  height: 54.3%;
+  opacity: var(--opacity-band-core);
+  transform: scale(calc(0.94 + var(--level) * 0.06));
+}
+
+.ring-core {
+  position: relative;
+  width: 35.7%;
+  height: 35.7%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+/* Start / tap-to-start: one large button where the visualiser would be. */
+.start {
+  width: 200px;
+  height: 200px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--emphasis);
+  color: var(--on-emphasis);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  font: 600 15px/20px var(--font-sans);
+  box-shadow: var(--shadow-popover);
+}
+
+.start[data-kind="audio"] #start-icon-call,
+.start[data-kind="call"] #start-icon-audio {
+  display: none;
+}
+
+body.sheet-open .start {
+  width: 120px;
+  height: 120px;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.hint {
+  margin: 0;
+  max-width: 320px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+}
+
+/* Status line under the visualiser. */
+.status {
+  margin: 0;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: 600 13px/18px var(--font-sans);
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink-3);
+}
+
+.status[data-tone="hearing"] .status-dot {
+  border: 0;
+  background: var(--hearing);
+}
+
+.status[data-tone="replying"] .status-dot {
+  border: 0;
+  background: var(--accent);
+}
+
+.status[data-tone="problem"] .status-dot {
+  border: 0;
+  background: var(--danger);
+}
+
+.status-muted {
+  display: none;
+}
+
+.status[data-tone="muted"] {
+  gap: 6px;
+  color: var(--ink);
+}
+
+.status[data-tone="muted"] .status-dot {
+  display: none;
+}
+
+.status[data-tone="muted"] .status-muted {
+  display: block;
+}
+
+body.sheet-open .status {
+  color: var(--ink);
+}
+
+/* Transcript sheet. */
+.sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.turns {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Turns sit at the bottom, newest last, like a chat. */
+.turns > :first-child {
+  margin-top: auto;
+}
+
+.turns li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.turns .who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 11px/14px var(--font-sans);
+  color: var(--ink-2);
+}
+
+.turns .who::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--hearing);
+}
+
+.turns .assistant .who::before {
+  background: var(--accent);
+}
+
+.turns .text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.turns .empty {
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.link-button {
+  align-self: center;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---------- Pipeline ---------- */
+
+.pipeline {
+  position: relative;
+  align-self: center;
+  width: var(--pipeline-width);
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.node {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.node-disc {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-3);
+  display: grid;
+  place-items: center;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.node[data-state="on"] .node-disc {
+  border-color: var(--emphasis);
+  background: var(--emphasis);
+  color: var(--on-emphasis);
+}
+
+.node[data-state="connecting"] .node-disc {
+  border-style: dashed;
   border-color: var(--accent);
+  background: var(--accent-tint);
   color: var(--accent-text);
 }
 
-button[aria-pressed="true"] {
-  border-color: var(--warn);
-  color: var(--warn);
+.node[data-state="warning"] .node-disc {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
-.board-body .empty {
-  color: var(--muted);
+.node[data-state="unknown"] .node-disc {
+  border-style: dashed;
+  border-color: var(--ink-3);
+  background: transparent;
 }
 
-.markdown {
-  overflow-wrap: anywhere;
+.node-badge {
+  display: none;
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid var(--bg);
+  background: var(--danger);
 }
 
-.markdown pre,
-.markdown code {
-  font-family: var(--mono);
-  font-size: 0.85em;
+.node[data-state="warning"] .node-badge {
+  display: block;
 }
 
-.markdown pre {
-  padding: 0.75rem;
-  overflow-x: auto;
-  background: var(--bg);
-  border-radius: 8px;
+.node .icon-mic-off,
+.node[data-muted="true"] .icon-mic {
+  display: none;
 }
 
-.markdown table {
-  border-collapse: collapse;
+.node[data-muted="true"] .icon-mic-off {
+  display: block;
 }
 
-.markdown th,
-.markdown td {
-  padding: 0.25rem 0.6rem;
-  border: 1px solid var(--border);
-}
-
-.diagram {
-  margin-top: 1rem;
-  overflow-x: auto;
-}
-
-.diagram svg {
-  max-width: 100%;
-  height: auto;
-}
-
-.diagram.error {
-  color: var(--error);
-  font-family: var(--mono);
-  font-size: 0.85rem;
-  white-space: pre-wrap;
-}
-
-.log {
-  margin: 0.5rem 0 0;
-  padding: 0;
-  max-height: 14rem;
-  overflow-y: auto;
-  list-style: none;
-  font-size: 0.8rem;
-}
-
-.log li {
+.link {
+  flex: 1;
+  min-width: 8px;
   display: flex;
-  gap: 0.6rem;
-  padding: 0.15rem 0;
+  align-items: center;
+  gap: 3px;
 }
 
-.log time {
-  flex: none;
-  color: var(--muted);
-  font-family: var(--mono);
+.link-line {
+  flex: 1;
+  height: 0;
+  border-top: 2px dotted var(--ink-3);
 }
 
-.log-warn {
-  color: var(--warn);
+.link-x,
+.link-tail {
+  display: none;
 }
 
-.log-error {
-  color: var(--error);
+.link[data-state="solid"] .link-line {
+  border-top: 2px solid var(--ink-2);
 }
 
-/* Remote-link panel on the local page: the disposable link a phone opens to join the call. */
+.link[data-state="pending"] .link-line {
+  border-top: 2px dashed var(--accent);
+}
+
+.link[data-state="broken"] .link-line {
+  border-top: 2px solid var(--ink-2);
+}
+
+.link[data-state="broken"] .link-x {
+  display: block;
+  color: var(--danger);
+}
+
+.link[data-state="broken"] .link-tail {
+  display: block;
+  border-top: 2px dashed var(--danger);
+}
+
+/* One-line explanation for a node, shown on hover, focus or long-press. */
+.tip {
+  position: absolute;
+  bottom: 50px;
+  left: var(--tip-left, 0);
+  z-index: 2;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--emphasis);
+  color: var(--on-emphasis);
+  font: 500 12px/16px var(--font-sans);
+  text-align: center;
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+}
+
+.tip::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: var(--arrow-x, 50%);
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  transform: rotate(45deg);
+  background: var(--emphasis);
+}
+
+/* ---------- Controls ---------- */
+
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.round {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+}
+
+.round[aria-pressed="true"],
+.round[aria-expanded="true"] {
+  background: var(--fill-strong);
+}
+
+.pill {
+  height: 44px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: 600 13px/18px var(--font-sans);
+  white-space: nowrap;
+}
+
+.pill.emphasis,
+#mute[aria-pressed="true"] {
+  border-color: var(--emphasis);
+  background: var(--emphasis);
+  color: var(--on-emphasis);
+}
+
+.pill.emphasis {
+  padding: 0 24px;
+  border: 0;
+}
+
+#mute .icon-mic-off,
+#mute[aria-pressed="true"] .icon-mic {
+  display: none;
+}
+
+#mute[aria-pressed="true"] .icon-mic-off {
+  display: block;
+}
+
+/* Remote link for a phone (local page only, when remote links are configured). */
 .remote {
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
+  align-self: center;
+  width: min(360px, 100%);
+  padding: 16px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.remote .note {
-  margin: 0 0 0.25rem;
+.remote .hint {
+  max-width: none;
+  text-align: left;
 }
 
-/* The link carries a long fragment; let it break anywhere and cap it at a few lines. */
 .remote-link {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
+  display: block;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--fill);
+  font: 500 11px/16px var(--font-mono);
   overflow-wrap: anywhere;
-  word-break: break-all;
-  font: 0.8rem var(--mono);
+  user-select: all;
 }
 
-.remote-link[hidden] {
+.remote-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.remote-actions .pill {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+/* ---------- Full-page notices: call ended, link used up, another tab holds the call ---------- */
+
+.notice {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 48px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}
+
+.notice.duplicate {
+  gap: 24px;
+}
+
+.notice-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 999px;
+  background: var(--fill-strong);
+  color: var(--ink-2);
+  display: grid;
+  place-items: center;
+}
+
+.notice:not(.duplicate) #notice-icon-duplicate,
+.notice.duplicate #notice-icon-ended {
   display: none;
 }
 
-.remote .controls {
-  margin-top: 0.5rem;
+.notice-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
-/*
- * A page opened from a remote link has no bridge: it shows only the call itself. "End
- * conversation" goes too, since only the bridge can forget what was said; Hang up remains.
- */
-body.mailbox #end-conversation,
-body.mailbox #chip-session,
-body.mailbox #chip-delegation,
-body.mailbox #chip-permission,
-body.mailbox #chip-hooks,
-body.mailbox #chip-remote,
-body.mailbox section.board,
-body.mailbox #duplicate-panel,
-body.mailbox #remote-panel {
-  display: none;
+.notice h1 {
+  margin: 0;
+  font: 600 18px/24px var(--font-sans);
+}
+
+.notice p {
+  margin: 0;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-2);
+}
+
+/* ---------- Laptop: the same layout with more room ---------- */
+
+@media (min-width: 768px) and (min-height: 600px) {
+  :root {
+    --ring: 360px;
+    --pipeline-width: 440px;
+  }
+
+  .call {
+    padding: 64px 48px 48px;
+    gap: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bars span,
+  .band,
+  .ring-core {
+    transition: none;
+  }
 }

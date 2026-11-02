@@ -1,24 +1,28 @@
 /**
- * Entry point of the companion page: wires the static markup in `public/index.html` to
+ * Entry point of the companion page: the microphone and speaker for one voice call to a Claude
+ * Code session. It wires the static markup in `public/index.html` to
  *
- *  - the server's event stream (`/api/events`) for status chips, the whiteboard, the remote-link
- *    panel and the log,
- *  - the {@link VoiceClient} for the microphone/WebRTC conversation and the live transcript,
+ *  - the {@link VoiceClient} for the microphone/WebRTC call and the live transcript,
+ *  - an {@link AudioMeter} that drives the visualiser and judges who is speaking,
+ *  - the bridge's event stream (`/api/events`, local page only) for the pipeline's bridge and
+ *    session nodes, the remote-link card, and hang-ups from the terminal,
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
  * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
  * to reach: it strips the link from the address bar, starts the call at once through the
- * mailbox, and shows only the call itself (voice panel, transcript, log), driven by the WebRTC
- * data channel. The link is one-shot: once an attempt has gone through the mailbox, Start stays
- * disabled and the page says to ask for a fresh link.
+ * mailbox, and shows the bridge and session as unknown. The link is one-shot: once an attempt
+ * has gone through the mailbox, the page says to ask for a fresh link.
  *
- * All state shown here is either pushed by the server or reported by the voice client; this
- * module keeps no model of its own beyond what the DOM needs.
+ * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
+ * snapshot that this module keeps current; rendering never decides anything on its own.
  */
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
-import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
+import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
+import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
+import { LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
+import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import {
   CONVERSATION_END_PATH,
   MAILBOX_LINK_PATH,
@@ -27,41 +31,50 @@ import {
   resolveTransport,
   type Transport,
 } from "./transport.js";
-import { LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
-import { WhiteboardView } from "./whiteboard.js";
 
-/** Most log entries kept in the list. */
-const MAX_LOG_ENTRIES = 60;
+// ---------- Elements ----------
 
-type ChipState = "on" | "off" | "warn";
-
+const callView = requireElement("call", HTMLElement);
+const viz = requireElement("viz", HTMLElement);
+const barsEl = requireElement("bars", HTMLElement);
+const ringsEl = viz.querySelector<HTMLElement>(".rings");
 const startButton = requireElement("start", HTMLButtonElement);
+const startLabel = requireElement("start-label", HTMLElement);
+const startHint = requireElement("start-hint", HTMLElement);
+const statusEl = requireElement("status", HTMLElement);
+const statusText = requireElement("status-text", HTMLElement);
+const sheet = requireElement("sheet", HTMLElement);
+const transcriptList = requireElement("transcript", HTMLElement);
+const forgetButton = requireElement("forget", HTMLButtonElement);
+const pipeline = requireElement("pipeline", HTMLElement);
+const nodeTip = requireElement("node-tip", HTMLElement);
+const remoteToggle = requireElement("remote-toggle", HTMLButtonElement);
+const transcriptToggle = requireElement("transcript-toggle", HTMLButtonElement);
 const muteButton = requireElement("mute", HTMLButtonElement);
+const muteLabel = requireElement("mute-label", HTMLElement);
 const endButton = requireElement("end", HTMLButtonElement);
-const endConversationButton = requireElement("end-conversation", HTMLButtonElement);
-const voiceNote = requireElement("voice-note", HTMLElement);
-const duplicatePanel = requireElement("duplicate-panel", HTMLElement);
-const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
-const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
-const remotePanel = requireElement("remote-panel", HTMLElement);
+const remoteCard = requireElement("remote", HTMLElement);
 const remoteNote = requireElement("remote-note", HTMLElement);
 const remoteLink = requireElement("remote-link", HTMLElement);
 const remoteCopyButton = requireElement("remote-copy", HTMLButtonElement);
 const remoteNewButton = requireElement("remote-new", HTMLButtonElement);
-const transcriptList = requireElement("transcript", HTMLElement);
-const boardPanel = document.querySelector<HTMLElement>("section.board");
-const logList = requireElement("log", HTMLElement);
-const chips = {
-  stream: requireElement("chip-stream", HTMLElement),
-  session: requireElement("chip-session", HTMLElement),
-  voice: requireElement("chip-voice", HTMLElement),
-  delegation: requireElement("chip-delegation", HTMLElement),
-  permission: requireElement("chip-permission", HTMLElement),
-  hooks: requireElement("chip-hooks", HTMLElement),
-  remote: requireElement("chip-remote", HTMLElement),
-};
+const notice = requireElement("notice", HTMLElement);
+const noticeTitle = requireElement("notice-title", HTMLElement);
+const noticeDetail = requireElement("notice-detail", HTMLElement);
+const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
+const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
+
+const nodeButtons = new Map<NodeId, HTMLButtonElement>();
+for (const el of pipeline.querySelectorAll<HTMLButtonElement>("button.node")) {
+  nodeButtons.set(el.dataset.node as NodeId, el);
+}
+const linkEls = [...pipeline.querySelectorAll<HTMLElement>(".link")];
+const barEls = Array.from({ length: BAR_COUNT }, () => createElement("span"));
+barsEl.append(...barEls);
+
+// ---------- Transport ----------
 
 /** Marks the copy of the page uploaded for remote links; mirrors `scripts/build-remote.mjs`. */
 const REMOTE_PAGE_META = 'meta[name="voice-claude-page"][content="remote"]';
@@ -75,27 +88,151 @@ const resolvedTransport = resolveTransport(location.hash);
  * mangled link. It is not on the bridge's origin, so falling back to local mode would only send
  * requests to the storage host; the page instead shows that the link is spent and does nothing.
  */
-const linkSpent = servedAsRemotePage && resolvedTransport.mode === "local";
-const transport: Transport = linkSpent ? spentLinkTransport(resolvedTransport.clientId) : resolvedTransport;
+const linkSpentOnLoad = servedAsRemotePage && resolvedTransport.mode === "local";
+const transport: Transport = linkSpentOnLoad ? spentLinkTransport(resolvedTransport.clientId) : resolvedTransport;
 if (transport.mode === "mailbox") {
   history.replaceState(null, "", location.pathname + location.search);
   document.body.classList.add("mailbox");
 }
+const isLocal = transport.fetch !== null && !linkSpentOnLoad;
 
-const whiteboard = new WhiteboardView(
-  requireElement("board-title", HTMLElement),
-  requireElement("board-body", HTMLElement),
-  requireElement("board-updated", HTMLElement),
-);
-const transcript = new TranscriptLog();
-let muted = false;
-let voiceState: VoiceState = "idle";
+// ---------- Facts ----------
 
-function setChip(chip: HTMLElement, text: string, state: ChipState): void {
-  chip.textContent = text;
-  chip.dataset.state = state;
+/** {@link CallFacts} as this module edits it. */
+type MutableFacts = { -readonly [K in keyof CallFacts]: CallFacts[K] };
+
+const facts: MutableFacts = {
+  mode: isLocal ? "local" : "remote",
+  voice: "idle",
+  microphone: "off",
+  peer: "ok",
+  muted: false,
+  speaking: null,
+  needsAudioTap: false,
+  error: linkSpentOnLoad ? new LinkSpentError().message : null,
+  bridge: isLocal ? { stream: "waiting", status: null } : null,
+  page: "active",
+  endedDetail: null,
+  linkSpent: linkSpentOnLoad,
+};
+
+let view: CallView = deriveCallView(facts);
+
+function update(patch: Partial<CallFacts>): void {
+  Object.assign(facts, patch);
+  view = deriveCallView(facts);
+  render();
 }
 
+// ---------- Rendering ----------
+
+function render(): void {
+  const screen = view.screen;
+  const onNotice = screen.kind === "ended" || screen.kind === "duplicate";
+  callView.hidden = onNotice;
+  notice.hidden = !onNotice;
+  notice.classList.toggle("duplicate", screen.kind === "duplicate");
+  if (screen.kind === "ended") {
+    noticeTitle.textContent = screen.title;
+    noticeDetail.textContent = screen.detail;
+    goToTabButton.hidden = true;
+  } else if (screen.kind === "duplicate") {
+    noticeTitle.textContent = "Another tab holds this call";
+    noticeDetail.textContent = "Only one tab carries the audio.";
+    goToTabButton.hidden = !screen.canRaise;
+  }
+
+  const starting = screen.kind === "start";
+  startButton.hidden = !starting;
+  viz.hidden = starting;
+  if (starting) {
+    startButton.dataset.kind = screen.label === "Start call" ? "call" : "audio";
+    startLabel.textContent = screen.label;
+    startHint.hidden = screen.hint === null;
+    startHint.textContent = screen.hint ?? "";
+  } else {
+    startHint.hidden = true;
+  }
+  // While the start button stands in for the visualiser its hint says what the status would.
+  statusEl.hidden = starting && screen.hint !== null;
+
+  viz.dataset.mode = view.visual;
+  statusEl.dataset.tone = view.status.tone;
+  statusText.textContent = view.status.text;
+
+  for (const node of view.nodes) {
+    const el = nodeButtons.get(node.id);
+    if (el === undefined) continue;
+    el.dataset.state = node.state;
+    el.dataset.muted = String(node.muted);
+    el.setAttribute("aria-label", node.description);
+    if (tipFor === node.id) {
+      nodeTip.textContent = node.description;
+      placeTip(el);
+    }
+  }
+  view.links.forEach((state, i) => {
+    const el = linkEls[i];
+    if (el !== undefined) el.dataset.state = state;
+  });
+
+  muteButton.disabled = !view.canMute;
+  muteButton.setAttribute("aria-pressed", String(facts.muted));
+  muteLabel.textContent = facts.muted ? "Muted" : "Mute";
+  endButton.disabled = !view.canEnd;
+  if (view.visual === "quiet") restBars();
+}
+
+/** Draws the resting row of dots. */
+function restBars(): void {
+  for (const bar of barEls) bar.style.height = "";
+  ringsEl?.style.setProperty("--level", "0");
+}
+
+// ---------- Visualiser loop ----------
+
+const meter = new AudioMeter();
+/** How long a speaker stays "speaking" after their level drops, so the view does not flicker. */
+const SPEAKING_HOLD_MS = 350;
+let lastHeard: { who: "user" | "assistant"; at: number } | null = null;
+let frame: number | null = null;
+
+function tick(now: number): void {
+  frame = null;
+  if (facts.voice !== "live") return;
+  const { mic, output } = meter.levels();
+  const heard = whoIsSpeaking(mic, output, facts.muted);
+  if (heard !== null) lastHeard = { who: heard, at: now };
+  const speaking = lastHeard !== null && now - lastHeard.at < SPEAKING_HOLD_MS ? lastHeard.who : null;
+  if (speaking !== facts.speaking) update({ speaking });
+
+  const compact = document.body.classList.contains("sheet-open");
+  viz.classList.toggle("compact", compact);
+  const maxHeight = compact ? 48 : 200;
+  if (view.visual === "hearing") {
+    const bars = meter.micBars();
+    barEls.forEach((bar, i) => {
+      bar.style.height = `${String(Math.max(5, Math.round((bars[i] ?? 0) * maxHeight)))}px`;
+    });
+  } else if (view.visual === "replying") {
+    ringsEl?.style.setProperty("--level", output.toFixed(3));
+    // In the compact layout the model's voice shows on the bars instead of the rings.
+    const middle = (BAR_COUNT - 1) / 2;
+    barEls.forEach((bar, i) => {
+      const envelope = 1 - Math.abs(i - middle) / middle;
+      bar.style.height = `${String(Math.max(5, Math.round(output * envelope * maxHeight * 1.4)))}px`;
+    });
+  }
+  frame = requestAnimationFrame(tick);
+}
+
+function startLoop(): void {
+  frame ??= requestAnimationFrame(tick);
+}
+
+// ---------- Transcript ----------
+
+const transcript = new TranscriptLog();
 const ROLE_LABEL: Record<TranscriptRole, string> = { user: "You", assistant: "Voice" };
 
 /**
@@ -103,15 +240,14 @@ const ROLE_LABEL: Record<TranscriptRole, string> = { user: "You", assistant: "Vo
  * has scrolled up to read something earlier, in which case their position is left alone.
  */
 function renderTranscriptChange(change: TranscriptChange): void {
-  const nearBottom =
-    transcriptList.scrollHeight - transcriptList.scrollTop - transcriptList.clientHeight < 40;
+  const nearBottom = transcriptList.scrollHeight - transcriptList.scrollTop - transcriptList.clientHeight < 40;
   transcriptList.querySelector(".empty")?.remove();
   const id = `turn-${String(change.turn.id)}`;
   let item = document.getElementById(id);
   if (item === null) {
     item = createElement("li", change.turn.role);
     item.id = id;
-    item.append(createElement("span", "who", ROLE_LABEL[change.turn.role]), createElement("span", "text"));
+    item.append(createElement("span", "who", ROLE_LABEL[change.turn.role]), createElement("p", "text"));
     transcriptList.append(item);
     while (transcriptList.children.length > 200) transcriptList.firstElementChild?.remove();
   }
@@ -120,49 +256,120 @@ function renderTranscriptChange(change: TranscriptChange): void {
   if (nearBottom || change.created) transcriptList.scrollTop = transcriptList.scrollHeight;
 }
 
-function addLog(level: "info" | "warn" | "error", message: string): void {
-  const item = createElement("li", `log-${level}`);
-  const time = createElement("time", undefined, new Date().toLocaleTimeString());
-  item.append(time, createElement("span", undefined, message));
-  logList.prepend(item);
-  while (logList.children.length > MAX_LOG_ENTRIES) logList.lastElementChild?.remove();
+transcriptToggle.addEventListener("click", () => {
+  const open = sheet.hidden;
+  sheet.hidden = !open;
+  document.body.classList.toggle("sheet-open", open);
+  transcriptToggle.setAttribute("aria-pressed", String(open));
+  transcriptToggle.setAttribute("aria-label", open ? "Hide transcript" : "Show transcript");
+  if (open) transcriptList.scrollTop = transcriptList.scrollHeight;
+  if (view.visual !== "quiet") viz.classList.toggle("compact", open);
+});
+
+// ---------- Pipeline tooltips ----------
+
+/** Which node's explanation is showing, if any. */
+let tipFor: NodeId | null = null;
+let tipTimer: ReturnType<typeof setTimeout> | null = null;
+/** Press-and-hold before a touch shows the explanation. */
+const LONG_PRESS_MS = 450;
+/** How long a tooltip opened by touch stays up. */
+const TOUCH_TIP_MS = 2500;
+
+function showTip(id: NodeId): void {
+  const el = nodeButtons.get(id);
+  const node = view.nodes.find((n) => n.id === id);
+  if (el === undefined || node === undefined) return;
+  tipFor = id;
+  nodeTip.textContent = node.description;
+  nodeTip.hidden = false;
+  placeTip(el);
 }
+
+/** Margin kept between the tooltip and the viewport edges. */
+const TIP_EDGE_PX = 16;
+
+/**
+ * Centres the tooltip over its node, then slides it back inside the viewport when the node is
+ * near an edge; the arrow keeps pointing at the node either way.
+ */
+function placeTip(el: HTMLElement): void {
+  const centre = el.offsetLeft + el.offsetWidth / 2;
+  const width = nodeTip.offsetWidth;
+  const pipelineLeft = pipeline.getBoundingClientRect().left;
+  const minLeft = TIP_EDGE_PX - pipelineLeft;
+  const maxLeft = document.documentElement.clientWidth - TIP_EDGE_PX - pipelineLeft - width;
+  const left = Math.min(Math.max(centre - width / 2, minLeft), maxLeft);
+  nodeTip.style.setProperty("--tip-left", `${String(left)}px`);
+  nodeTip.style.setProperty("--arrow-x", `${String(centre - left)}px`);
+}
+
+function hideTip(): void {
+  if (tipTimer !== null) clearTimeout(tipTimer);
+  tipTimer = null;
+  tipFor = null;
+  nodeTip.hidden = true;
+}
+
+for (const [id, el] of nodeButtons) {
+  el.addEventListener("pointerenter", (e) => {
+    if (e.pointerType === "mouse") showTip(id);
+  });
+  el.addEventListener("pointerleave", (e) => {
+    if (e.pointerType === "mouse") hideTip();
+  });
+  el.addEventListener("focus", () => {
+    showTip(id);
+  });
+  el.addEventListener("blur", hideTip);
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    if (tipTimer !== null) clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => {
+      showTip(id);
+      tipTimer = setTimeout(hideTip, TOUCH_TIP_MS);
+    }, LONG_PRESS_MS);
+  });
+  el.addEventListener("pointerup", (e) => {
+    // A short tap that never reached the long-press shows nothing.
+    if (e.pointerType !== "mouse" && tipFor !== id && tipTimer !== null) {
+      clearTimeout(tipTimer);
+      tipTimer = null;
+    }
+  });
+  el.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+  });
+}
+
+// ---------- Bridge status (local page) ----------
 
 let lastVoiceConnected: boolean | null = null;
 
 function renderStatus(status: ServerStatus): void {
   if (lastVoiceConnected === true && !status.voiceConnected) liveCallEndedElsewhere();
   lastVoiceConnected = status.voiceConnected;
-  const session = status.boundSession;
-  setChip(chips.session, session ? `Session: ${session.label}` : "No Claude session", session ? "on" : "off");
-  setChip(chips.voice, status.voiceConnected ? "Voice connected" : "Voice off", status.voiceConnected ? "on" : "off");
-  setChip(
-    chips.delegation,
-    status.activeDelegationId ? "Claude is working" : "Claude idle",
-    status.activeDelegationId ? "on" : "off",
-  );
-  const pending = status.pendingPermission;
-  chips.permission.hidden = pending === null;
-  if (pending) setChip(chips.permission, `Permission pending: ${pending.toolName}`, "warn");
-  setChip(chips.hooks, status.hooksSeen ? "Hooks live" : "No hooks seen yet", status.hooksSeen ? "on" : "warn");
+  update({ bridge: { stream: "open", status } });
   renderMailbox(status.mailbox);
 }
 
 /** The pending remote link, if any; what "Copy link" copies. */
 let pendingRemoteLink: string | null = null;
 
-/** Shows the remote-link state; the panel and chip exist only when remote links are configured. */
+/** The remote-link card and its toggle exist only when remote links are configured. */
 function renderMailbox(mailbox: MailboxStatus | null): void {
-  remotePanel.hidden = mailbox === null;
-  chips.remote.hidden = mailbox === null;
-  const pending = mailbox?.pending ?? null;
+  remoteToggle.hidden = mailbox === null;
+  if (mailbox === null) {
+    remoteCard.hidden = true;
+    remoteToggle.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const pending = mailbox.pending;
   pendingRemoteLink = pending?.link ?? null;
-  if (mailbox === null) return;
-  setChip(chips.remote, "Remote link", pending !== null || mailbox.remoteLive ? "on" : "off");
   if (pending !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(pending.expiresAt).toLocaleTimeString()}`;
+    remoteNote.textContent = `Remote link ready until ${new Date(pending.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
   } else {
-    remoteNote.textContent = mailbox.remoteLive ? "Remote page joined" : "No remote link";
+    remoteNote.textContent = mailbox.remoteLive ? "The phone has joined." : "No remote link yet.";
   }
   // Shown as text to copy, never as a link to follow: opening it here would start a call through
   // the mailbox from this browser and use up the one-shot link.
@@ -171,15 +378,24 @@ function renderMailbox(mailbox: MailboxStatus | null): void {
   remoteCopyButton.disabled = pending === null;
 }
 
+remoteToggle.addEventListener("click", () => {
+  const open = remoteCard.hidden;
+  remoteCard.hidden = !open;
+  remoteToggle.setAttribute("aria-expanded", String(open));
+});
+
 remoteCopyButton.addEventListener("click", () => {
   const link = pendingRemoteLink;
   if (link === null) return;
   navigator.clipboard.writeText(link).then(
     () => {
-      addLog("info", "Remote link copied.");
+      remoteCopyButton.textContent = "Copied";
+      setTimeout(() => {
+        remoteCopyButton.textContent = "Copy link";
+      }, 1500);
     },
     (err: unknown) => {
-      addLog("warn", `Copying the remote link failed: ${err instanceof Error ? err.message : String(err)}`);
+      console.warn("Copying the remote link failed", err);
     },
   );
 });
@@ -193,11 +409,10 @@ remoteNewButton.addEventListener("click", () => {
       // On success the bridge publishes the new link in its status; only failures need a word here.
       if (res.ok) return;
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-      const reason = typeof body?.error === "string" ? body.error : `status ${String(res.status)}`;
-      addLog("error", `New remote link failed: ${reason}`);
+      remoteNote.textContent = `New remote link failed: ${typeof body?.error === "string" ? body.error : `status ${String(res.status)}`}`;
     })
     .catch((err: unknown) => {
-      addLog("error", `New remote link failed: ${err instanceof Error ? err.message : String(err)}`);
+      remoteNote.textContent = `New remote link failed: ${err instanceof Error ? err.message : String(err)}`;
     })
     .finally(() => {
       remoteNewButton.disabled = false;
@@ -209,18 +424,13 @@ function handleUiEvent(event: UiEvent): void {
     case "status":
       renderStatus(event.status);
       break;
-    case "whiteboard":
-      whiteboard.show(event.board);
-      // The board earns its space only while there is something on it.
-      if (boardPanel) boardPanel.hidden = event.board === null;
-      break;
     case "caption":
       // While this page holds the call it already receives timed fragments over the data
       // channel; the server's untimed copy is only for a page that is just watching.
-      if (voiceState === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
+      if (facts.voice === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
       break;
     case "log":
-      addLog(event.level, event.message);
+      if (event.level !== "info") console.warn(event.message);
       break;
     case "heartbeat":
       streamHealth.beat(event.everyMs);
@@ -228,86 +438,16 @@ function handleUiEvent(event: UiEvent): void {
     case "call":
       endedByTerminal();
       break;
+    case "whiteboard":
+      // The page has no whiteboard; the terminal and the chat carry anything visual.
+      break;
   }
 }
 
 /**
- * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
- * itself. Browsers only honour that for a tab with no further history (which is what the
- * start command opens) or one a script opened, so `note` is left showing as the fallback.
- */
-function closeTab(note: string): void {
-  document.body.classList.add("ended");
-  voiceNote.textContent = note;
-  window.close();
-}
-
-/** The terminal hung up: drop the call and close. */
-function endedByTerminal(): void {
-  voice.end();
-  addLog("info", "The call was ended from the terminal.");
-  closeTab("Disconnected from the terminal. You can close this tab.");
-}
-
-/**
- * A tab opened while another tab already holds the call. It must not start a second call; it
- * only offers to raise the live tab (local pages only, where the bridge can ask the browser).
- * The moment the live call ends this tab closes too, except in the first seconds after it
- * loaded: a reload lands here while the old page's hang-up is still in flight, and that is a
- * handover, so the tab takes the call instead.
- */
-const HANDOVER_MS = 3000;
-let duplicateSince: number | null = null;
-let wantsAutostart = false;
-
-/** Title suffix that marks a duplicate tab, so the bridge's focus request skips it. */
-const DUPLICATE_TITLE = "voice-claude · see other tab";
-
-function enterDuplicate(): void {
-  duplicateSince = Date.now();
-  document.title = DUPLICATE_TITLE;
-  document.body.classList.add("duplicate");
-  duplicatePanel.hidden = false;
-  goToTabButton.hidden = transport.fetch === null;
-  addLog("info", "Another tab already holds this voice chat.");
-}
-
-function leaveDuplicate(): void {
-  duplicateSince = null;
-  document.title = "voice-claude";
-  document.body.classList.remove("duplicate");
-  duplicatePanel.hidden = true;
-}
-
-function liveCallEndedElsewhere(): void {
-  if (duplicateSince === null) return;
-  const handover = Date.now() - duplicateSince < HANDOVER_MS;
-  leaveDuplicate();
-  if (handover) {
-    if (wantsAutostart) void voice.start();
-    return;
-  }
-  closeTab("The voice chat ended. You can close this tab.");
-}
-
-goToTabButton.addEventListener("click", () => {
-  if (transport.fetch === null) return;
-  transport
-    .fetch(PAGE_FOCUS_PATH, { method: "POST" })
-    .then(async (res) => {
-      const body = (await res.json()) as { focused?: boolean };
-      if (body.focused !== true) addLog("warn", "The bridge could not find the live tab in a browser.");
-    })
-    .catch((err: unknown) => {
-      addLog("warn", `Go to that tab failed: ${err instanceof Error ? err.message : String(err)}`);
-    });
-});
-
-/**
- * Health of the page's event stream, judged by the beats the bridge sends. A missed
- * beat means events such as whiteboard updates may be lost even though nothing errored, so the
- * chip turns stale after `STALE_BEATS` intervals without one; EventSource errors show as
- * reconnecting; any received event counts as life.
+ * Health of the page's event stream, judged by the beats the bridge sends. A missed beat means
+ * events may be lost even though nothing errored, so the bridge reads as lost after
+ * `STALE_BEATS` intervals without one; any received event counts as life.
  */
 const STALE_BEATS = 2.5;
 const DEFAULT_BEAT_MS = 15_000;
@@ -320,141 +460,15 @@ const streamHealth = {
   },
   alive(): void {
     this.lastAt = Date.now();
-    setChip(chips.stream, "Bridge stream live", "on");
+    if (facts.bridge !== null && facts.bridge.stream !== "open") update({ bridge: { ...facts.bridge, stream: "open" } });
   },
-  reconnecting(): void {
-    setChip(chips.stream, "Bridge stream reconnecting…", "warn");
+  lost(): void {
+    if (facts.bridge !== null && facts.bridge.stream !== "lost") update({ bridge: { ...facts.bridge, stream: "lost" } });
   },
   check(): void {
-    if (this.lastAt === 0) return;
-    if (Date.now() - this.lastAt > this.everyMs * STALE_BEATS) {
-      setChip(chips.stream, "Bridge stream stale; reload if this persists", "warn");
-    }
+    if (this.lastAt !== 0 && Date.now() - this.lastAt > this.everyMs * STALE_BEATS) this.lost();
   },
 };
-setInterval(() => {
-  streamHealth.check();
-}, 1000);
-
-/** Voice chip on a remote page, where no bridge status exists to drive it. */
-const VOICE_CHIP: Record<VoiceState, { readonly text: string; readonly state: ChipState }> = {
-  idle: { text: "Voice off", state: "off" },
-  connecting: { text: "Voice connecting…", state: "warn" },
-  live: { text: "Voice connected", state: "on" },
-  closing: { text: "Voice closing…", state: "warn" },
-};
-
-/**
- * The last problem the voice client reported for the current attempt. It stays in the note once
- * the client has fallen back to idle (a failed connect is followed by the idle state, which must
- * not wipe the reason, e.g. an expired remote link), and is cleared by the next attempt.
- */
-let voiceError: string | null = null;
-
-/**
- * Whether this remote page has already put an attempt through the mailbox. The link carries one
- * offer, so after that attempt settles there is nothing left to call: Start stays disabled. An
- * attempt that failed before reaching the exchange (the microphone was refused, or the browser
- * wanted a gesture first) does not count, so one tap can still start the call.
- */
-let mailboxAttempted = false;
-let linkUsed = false;
-
-/** Note for a used-up link; keeps the attempt's own error when it already says what to do. */
-function spentNote(): string {
-  const spent = new LinkSpentError().message;
-  if (voiceError === null || voiceError === spent) return spent;
-  // Expired and unreadable-answer errors already ask for a fresh link; the rest need the hint.
-  return /fresh (one|link)/.test(voiceError) ? voiceError : `${voiceError} ${spent}`;
-}
-
-const VOICE_NOTES: Record<VoiceState, string> = {
-  idle: "Voice is off.",
-  connecting: "Connecting…",
-  live: "Listening. Speak any time; you can interrupt.",
-  closing: "Finishing the conversation…",
-};
-
-function renderVoiceState(state: VoiceState): void {
-  const wasOnCall = voiceState === "live" || voiceState === "closing";
-  if (voiceState !== "idle" && state === "idle") transcript.endSession();
-  voiceState = state;
-  if (state === "idle" && mailboxAttempted) linkUsed = true;
-  startButton.disabled = linkSpent || linkUsed || state !== "idle";
-  endButton.disabled = state === "idle" || state === "closing";
-  // Ending the conversation is also meaningful after a dropped call, so only a close in flight
-  // disables it.
-  endConversationButton.disabled = state === "closing";
-  muteButton.disabled = state !== "live";
-  if (state === "connecting") voiceError = null;
-  if (state === "idle" && linkUsed) voiceNote.textContent = spentNote();
-  else voiceNote.textContent = state === "idle" && voiceError !== null ? voiceError : VOICE_NOTES[state];
-  if (transport.mode === "mailbox") setChip(chips.voice, VOICE_CHIP[state].text, VOICE_CHIP[state].state);
-  // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
-  // failure while connecting is not a finished call, so the page stays for its error.
-  if (wasOnCall && state === "idle" && !document.body.classList.contains("ended")) {
-    closeTab("The voice chat ended. You can close this tab.");
-  }
-}
-
-function renderMuted(): void {
-  muteButton.textContent = muted ? "Unmute" : "Mute";
-  muteButton.setAttribute("aria-pressed", String(muted));
-}
-
-// Read before the transport strips the query: `?autostart=1` (set by the /voice command's
-// opener) starts the call as soon as the page loads, so the user need not press anything.
-const autostart = new URLSearchParams(location.search).get("autostart") === "1";
-
-const voice = new VoiceClient(remoteAudio, {
-  onState: renderVoiceState,
-  onTranscript: (role, delta, startMs, endMs) => {
-    renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
-  },
-  onMuteChanged: (value) => {
-    muted = value;
-    renderMuted();
-  },
-  // Mailbox failures (expired link, no answer, busy laptop) arrive here already in the spec's
-  // wording, as the error's message.
-  onError: (message) => {
-    voiceError = message;
-    addLog("error", message);
-    voiceNote.textContent = message;
-  },
-}, (sdp, clientId, signal) => {
-  if (transport.mode === "mailbox") mailboxAttempted = true;
-  return transport.exchange(sdp, clientId, signal);
-}, transport.clientId);
-
-startButton.addEventListener("click", () => {
-  document.body.classList.remove("ended");
-  void voice.start();
-});
-endButton.addEventListener("click", () => {
-  voice.end();
-});
-endConversationButton.addEventListener("click", () => {
-  if (transport.fetch === null) {
-    voice.end();
-    return;
-  }
-  // Tell the bridge first so the transcript is forgotten whether or not a call is up.
-  transport
-    .fetch(CONVERSATION_END_PATH, { method: "POST" })
-    .then((res) => {
-      if (!res.ok) addLog("warn", `End conversation failed: ${String(res.status)}`);
-    })
-    .catch((err: unknown) => {
-      addLog("warn", `End conversation failed: ${err instanceof Error ? err.message : String(err)}`);
-    })
-    .finally(() => {
-      voice.end();
-    });
-});
-muteButton.addEventListener("click", () => {
-  voice.setMuted(!muted);
-});
 
 function connectEventStream(eventsUrl: string): void {
   const source = new EventSource(eventsUrl);
@@ -470,32 +484,206 @@ function connectEventStream(eventsUrl: string): void {
   });
   source.addEventListener("error", () => {
     // EventSource reconnects on its own; just reflect the interruption.
-    streamHealth.reconnecting();
-    setChip(chips.session, "Server unreachable", "warn");
+    streamHealth.lost();
   });
+  setInterval(() => {
+    streamHealth.check();
+  }, 1000);
 }
 
-window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  whiteboard.refresh();
+// ---------- Page lifecycle: ended, duplicate ----------
+
+/**
+ * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
+ * itself. Browsers only honour that for a tab with no further history (which is what the start
+ * command opens) or one a script opened, so the ended notice is left showing as the fallback.
+ */
+function closeTab(detail: string): void {
+  update({ page: "ended", endedDetail: detail });
+  window.close();
+}
+
+/** The terminal hung up: drop the call and close. */
+function endedByTerminal(): void {
+  voice.end();
+  closeTab("Disconnected from the terminal. You can close this tab.");
+}
+
+/**
+ * A tab opened while another tab already holds the call. It must not start a second call; it
+ * only offers to raise the live tab (local pages only, where the bridge can ask the browser).
+ * The moment the live call ends this tab closes too, except in the first seconds after it
+ * loaded: a reload lands here while the old page's hang-up is still in flight, and that is a
+ * handover, so the tab takes the call instead.
+ */
+const HANDOVER_MS = 3000;
+let duplicateSince: number | null = null;
+let wantsAutostart = false;
+
+/** Title that marks a duplicate tab, so the bridge's focus request skips it. */
+const DUPLICATE_TITLE = "voice-claude · see other tab";
+
+function enterDuplicate(): void {
+  duplicateSince = Date.now();
+  document.title = DUPLICATE_TITLE;
+  update({ page: "duplicate" });
+}
+
+function leaveDuplicate(): void {
+  duplicateSince = null;
+  document.title = "voice-claude";
+  update({ page: "active" });
+}
+
+function liveCallEndedElsewhere(): void {
+  if (duplicateSince === null) return;
+  const handover = Date.now() - duplicateSince < HANDOVER_MS;
+  leaveDuplicate();
+  if (handover) {
+    if (wantsAutostart) void voice.start();
+    return;
+  }
+  closeTab("The call ended in the other tab. You can close this tab.");
+}
+
+goToTabButton.addEventListener("click", () => {
+  if (transport.fetch === null) return;
+  transport
+    .fetch(PAGE_FOCUS_PATH, { method: "POST" })
+    .then(async (res) => {
+      const body = (await res.json()) as { focused?: boolean };
+      if (body.focused !== true) noticeDetail.textContent = "The bridge could not find the live tab in a browser.";
+    })
+    .catch((err: unknown) => {
+      noticeDetail.textContent = `Go to that tab failed: ${err instanceof Error ? err.message : String(err)}`;
+    });
 });
 
-renderVoiceState("idle");
-renderMuted();
-chips.permission.hidden = true;
-if (transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
-// A remote page has no event stream; its only link to the laptop is the call it is making.
-if (transport.mode === "mailbox") setChip(chips.stream, "Remote page", linkSpent ? "off" : "on");
-if (linkSpent) {
-  document.body.classList.add("ended");
-  voiceError = new LinkSpentError().message;
-  voiceNote.textContent = voiceError;
+// ---------- Voice ----------
+
+/**
+ * Whether this remote page has already put an attempt through the mailbox. The link carries one
+ * offer, so after that attempt settles there is nothing left to call. An attempt that failed
+ * before reaching the exchange (the microphone was refused, or the browser wanted a gesture
+ * first) does not count, so one tap can still start the call.
+ */
+let mailboxAttempted = false;
+
+/** Error for a used-up link; keeps the attempt's own error when it already says what to do. */
+function spentError(): string {
+  const spent = new LinkSpentError().message;
+  const error = facts.error;
+  if (error === null || error === spent) return spent;
+  // Expired and unreadable-answer errors already ask for a fresh link; the rest need the hint.
+  return /fresh (one|link)/.test(error) ? error : `${error} ${spent}`;
 }
+
+function onVoiceState(state: VoiceState): void {
+  const wasOnCall = facts.voice === "live" || facts.voice === "closing";
+  if (facts.voice !== "idle" && state === "idle") transcript.endSession();
+  const patch: Partial<MutableFacts> = { voice: state };
+  if (state === "connecting") patch.error = null;
+  if (state !== "live") patch.speaking = null;
+  if (state === "idle" && mailboxAttempted) {
+    patch.linkSpent = true;
+    patch.error = spentError();
+  }
+  update(patch);
+  if (state === "live") startLoop();
+  // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
+  // failure while connecting is not a finished call, so the page stays for its error.
+  if (wasOnCall && state === "idle" && facts.page === "active") {
+    closeTab("You can close this tab.");
+  }
+}
+
+// Read before the transport strips the query: `?autostart=1` (set by the /voice command's
+// opener) starts the call as soon as the page loads, so the user need not press anything.
+const autostart = new URLSearchParams(location.search).get("autostart") === "1";
+
+const voice = new VoiceClient(
+  remoteAudio,
+  {
+    onState: onVoiceState,
+    onTranscript: (role, delta, startMs, endMs) => {
+      renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
+    },
+    onMuteChanged: (muted) => {
+      update({ muted });
+    },
+    // Mailbox failures (expired link, no answer, busy laptop) arrive here already in the spec's
+    // wording, as the error's message.
+    onError: (message) => {
+      console.warn(message);
+      update({ error: message });
+    },
+    onMicrophone: (microphone) => {
+      update({ microphone });
+    },
+    onPeer: (peer) => {
+      update({ peer });
+    },
+    onStreams: (microphone, output) => {
+      meter.attach(microphone, output);
+    },
+    onAudioBlocked: (needsAudioTap) => {
+      update({ needsAudioTap });
+    },
+  },
+  (sdp, clientId, signal) => {
+    if (transport.mode === "mailbox") mailboxAttempted = true;
+    return transport.exchange(sdp, clientId, signal);
+  },
+  transport.clientId,
+);
+
+startButton.addEventListener("click", () => {
+  meter.resume();
+  if (facts.needsAudioTap) {
+    voice.resumeAudio();
+    return;
+  }
+  void voice.start();
+});
+endButton.addEventListener("click", () => {
+  voice.end();
+});
+muteButton.addEventListener("click", () => {
+  voice.setMuted(!facts.muted);
+});
+// The audio context starts suspended until a gesture; any tap on the page counts.
+document.addEventListener("pointerdown", () => {
+  meter.resume();
+});
+
+forgetButton.hidden = !isLocal;
+forgetButton.addEventListener("click", () => {
+  if (transport.fetch === null) return;
+  // Tell the bridge first so the transcript is forgotten whether or not a call is up.
+  transport
+    .fetch(CONVERSATION_END_PATH, { method: "POST" })
+    .then((res) => {
+      if (!res.ok) console.warn(`End conversation failed: ${String(res.status)}`);
+    })
+    .catch((err: unknown) => {
+      console.warn("End conversation failed", err);
+    })
+    .finally(() => {
+      transcriptList.replaceChildren(createElement("li", "empty", "Nothing said yet."));
+      voice.end();
+    });
+});
+
+// ---------- Start-up ----------
+
+render();
+if (isLocal && transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
 // lets the request outlive the page. The bridge also notices a vanished event stream on its
 // own, so a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
-  if (voiceState === "idle" || transport.fetch === null) return;
+  if (facts.voice === "idle" || transport.fetch === null) return;
   void transport
     .fetch(VOICE_END_PATH, {
       method: "POST",
@@ -511,11 +699,11 @@ if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
 }
 const bridgeFetch = transport.fetch;
-if (linkSpent) {
-  // Nothing to call and nobody to ask: the note says to get a fresh link.
+if (linkSpentOnLoad) {
+  // Nothing to call and nobody to ask: the notice says to get a fresh link.
 } else if (bridgeFetch === null) {
   // A remote link is opened to take the call, so the call starts on load. A browser that wants a
-  // gesture first leaves the page idle with Start enabled: one tap then starts it.
+  // gesture first leaves the page idle with the start button showing: one tap then starts it.
   void voice.start();
 } else {
   // One tab per call: if another tab already holds one, this tab defers to it instead of

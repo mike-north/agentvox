@@ -1,0 +1,236 @@
+/**
+ * What the companion page shows, derived from what it knows. The page is the microphone and
+ * speaker for one call; it shows that call as a pipeline of four nodes read left to right like a
+ * network diagnostic (microphone, voice model, laptop bridge, Claude session), a visualiser that
+ * makes "you are being heard" and "the model is speaking" visible, and one status line.
+ *
+ * This module is DOM-free so the derivation rules can be unit tested; `main.ts` renders the
+ * result. It owns no state: every call to {@link deriveCallView} starts from a full
+ * {@link CallFacts} snapshot.
+ *
+ * The phone copy of the page (opened from a remote link) has no link back to the laptop, so the
+ * bridge and session nodes read as "unknown" there, never "down".
+ */
+import type { ServerStatus } from "../core/contracts.js";
+import type { VoiceState } from "./voice-state.js";
+
+/** How one pipeline node reads. "unknown" means this page cannot observe it at all. */
+export type NodeState = "off" | "connecting" | "on" | "warning" | "unknown";
+
+/** The four stages of the call, left to right. */
+export type NodeId = "mic" | "voice" | "bridge" | "session";
+
+/** How the link between two adjacent nodes is drawn. A "broken" link is the diagnosis. */
+export type LinkState = "solid" | "pending" | "idle" | "broken";
+
+/** One node as rendered: its state, and the sentence a hover or long-press reveals. */
+export interface PipelineNode {
+  readonly id: NodeId;
+  readonly state: NodeState;
+  /** One line for the tooltip and for assistive tech, e.g. "Microphone: on, muted". */
+  readonly description: string;
+  /** Only the microphone has this: it is capturing but muted. */
+  readonly muted: boolean;
+}
+
+/** The main surface: bars while the user is heard, rings while the model speaks, dots otherwise. */
+export type VisualMode = "hearing" | "replying" | "quiet";
+
+/** Tone of the status line's dot. */
+export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem";
+
+/** Which full-page screen replaces the call view, if any. */
+export type Screen =
+  | { readonly kind: "call" }
+  | { readonly kind: "start"; readonly label: string; readonly hint: string | null }
+  | { readonly kind: "ended"; readonly title: string; readonly detail: string }
+  | { readonly kind: "duplicate"; readonly canRaise: boolean };
+
+/** The bridge as the local page sees it through its event stream. */
+export interface BridgeFacts {
+  /** "open": events arriving; "lost": errored or stale; "waiting": not yet heard from. */
+  readonly stream: "waiting" | "open" | "lost";
+  /** Last status the bridge pushed; null until the first one. */
+  readonly status: ServerStatus | null;
+}
+
+/** Everything the page knows at one moment. */
+export interface CallFacts {
+  /** "local": served by the bridge. "remote": the phone copy opened from a remote link. */
+  readonly mode: "local" | "remote";
+  readonly voice: VoiceState;
+  /** The microphone as the voice client reports it. */
+  readonly microphone: "off" | "on" | "denied";
+  /** WebRTC peer connection health while a call is up; "unstable" while it tries to recover. */
+  readonly peer: "ok" | "unstable";
+  readonly muted: boolean;
+  /** Who is audible right now, judged from the two audio streams' levels. */
+  readonly speaking: "user" | "assistant" | null;
+  /** The browser refused to play the model's audio until the user taps. */
+  readonly needsAudioTap: boolean;
+  /** The last problem reported for this attempt, already worded for the user. */
+  readonly error: string | null;
+  /** Local page only; null on the phone copy. */
+  readonly bridge: BridgeFacts | null;
+  /** The page's own lifecycle: still useful, finished, or deferring to another tab. */
+  readonly page: "active" | "ended" | "duplicate";
+  /** Why the page ended, when it did. */
+  readonly endedDetail: string | null;
+  /** A remote link carries one call: once used, there is nothing left to start. */
+  readonly linkSpent: boolean;
+}
+
+/** What the page renders. */
+export interface CallView {
+  readonly screen: Screen;
+  readonly nodes: readonly PipelineNode[];
+  /** `links[i]` joins `nodes[i]` and `nodes[i + 1]`. */
+  readonly links: readonly LinkState[];
+  readonly visual: VisualMode;
+  readonly status: { readonly text: string; readonly tone: StatusTone };
+  /** Whether Mute and End can be pressed. */
+  readonly canMute: boolean;
+  readonly canEnd: boolean;
+}
+
+const UNKNOWN_FROM_PHONE = "unknown from this phone";
+
+function micNode(f: CallFacts): PipelineNode {
+  const base = { id: "mic" as const, muted: false };
+  if (f.microphone === "denied") return { ...base, state: "warning", description: "Microphone: permission refused" };
+  if (f.microphone === "on") {
+    return f.muted
+      ? { ...base, state: "on", muted: true, description: "Microphone: on, muted" }
+      : { ...base, state: "on", description: "Microphone: on" };
+  }
+  if (f.voice === "connecting") return { ...base, state: "connecting", description: "Microphone: asking for permission" };
+  return { ...base, state: "off", description: "Microphone: off" };
+}
+
+function voiceNode(f: CallFacts): PipelineNode {
+  const base = { id: "voice" as const, muted: false };
+  switch (f.voice) {
+    case "live":
+      return f.peer === "unstable"
+        ? { ...base, state: "warning", description: "Voice model: connection lost, retrying" }
+        : { ...base, state: "on", description: "Voice model: on" };
+    case "connecting":
+      return { ...base, state: "connecting", description: "Voice model: connecting" };
+    case "closing":
+      return { ...base, state: "connecting", description: "Voice model: finishing the call" };
+    case "idle":
+      return f.error !== null
+        ? { ...base, state: "warning", description: `Voice model: ${f.error}` }
+        : { ...base, state: "off", description: "Voice model: off" };
+  }
+}
+
+function bridgeNode(f: CallFacts): PipelineNode {
+  const base = { id: "bridge" as const, muted: false };
+  if (f.bridge === null) return { ...base, state: "unknown", description: `Laptop bridge: ${UNKNOWN_FROM_PHONE}` };
+  switch (f.bridge.stream) {
+    case "open":
+      return { ...base, state: "on", description: "Laptop bridge: on" };
+    case "waiting":
+      return { ...base, state: "connecting", description: "Laptop bridge: connecting" };
+    case "lost":
+      return { ...base, state: "warning", description: "Laptop bridge: unreachable, retrying" };
+  }
+}
+
+function sessionNode(f: CallFacts): PipelineNode {
+  const base = { id: "session" as const, muted: false };
+  if (f.bridge === null) return { ...base, state: "unknown", description: `Claude session: ${UNKNOWN_FROM_PHONE}` };
+  const status = f.bridge.status;
+  // Without the bridge the last known session state is stale, so it is not claimed.
+  if (f.bridge.stream !== "open" || status === null) {
+    return { ...base, state: "unknown", description: "Claude session: unknown while the bridge is unreachable" };
+  }
+  const session = status.boundSession;
+  if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
+  if (!status.hooksSeen) {
+    return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
+  }
+  if (status.pendingPermission !== null) {
+    return {
+      ...base,
+      state: "on",
+      description: `Claude session: ${session.label}, waiting for permission: ${status.pendingPermission.toolName}`,
+    };
+  }
+  const doing = status.activeDelegationId !== null ? "working on a request" : "idle";
+  return { ...base, state: "on", description: `Claude session: ${session.label}, ${doing}` };
+}
+
+/**
+ * The link between two nodes reads as broken when the right-hand node has a problem the left
+ * one does not explain, pending while it is being established, solid when both ends are on, and
+ * idle (dotted) otherwise, including whenever either end is unknown.
+ */
+export function linkBetween(left: NodeState, right: NodeState): LinkState {
+  if (left === "on" && right === "warning") return "broken";
+  if (left === "on" && right === "on") return "solid";
+  if (left === "unknown" || right === "unknown") return "idle";
+  if (right === "connecting" || left === "connecting") return "pending";
+  return "idle";
+}
+
+function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<CallView, "visual" | "status"> {
+  if (f.voice === "connecting") return { visual: "quiet", status: { text: "Connecting", tone: "pending" } };
+  if (f.voice === "closing") return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
+  if (f.voice === "idle") {
+    return { visual: "quiet", status: { text: f.error ?? "Not in a call", tone: f.error !== null ? "problem" : "pending" } };
+  }
+  if (f.peer === "unstable") return { visual: "quiet", status: { text: "Reconnecting", tone: "pending" } };
+  // The model's voice wins: it plays even while the microphone is muted.
+  if (f.speaking === "assistant") return { visual: "replying", status: { text: "Replying", tone: "replying" } };
+  if (f.muted) return { visual: "quiet", status: { text: "Muted", tone: "muted" } };
+  const broken = nodes.find((n) => n.state === "warning");
+  if (broken !== undefined) return { visual: "hearing", status: { text: broken.description, tone: "problem" } };
+  return { visual: "hearing", status: { text: f.speaking === "user" ? "Hearing you" : "Listening", tone: "hearing" } };
+}
+
+function screenFor(f: CallFacts): Screen {
+  if (f.page === "duplicate") return { kind: "duplicate", canRaise: f.mode === "local" };
+  if (f.page === "ended") {
+    return { kind: "ended", title: "Call ended", detail: f.endedDetail ?? "You can close this tab." };
+  }
+  if (f.linkSpent && f.voice === "idle") {
+    return {
+      kind: "ended",
+      title: "This link is used up",
+      detail: f.error ?? "Ask the laptop for a fresh remote link.",
+    };
+  }
+  if (f.needsAudioTap) return { kind: "start", label: "Tap to start audio", hint: "The browser needs one tap first" };
+  if (f.voice === "idle") return { kind: "start", label: "Start call", hint: f.error };
+  return { kind: "call" };
+}
+
+/** Derives the whole view from one snapshot of facts. */
+export function deriveCallView(f: CallFacts): CallView {
+  const nodes = [micNode(f), voiceNode(f), bridgeNode(f), sessionNode(f)];
+  const links = nodes.slice(1).map((right, i) => linkBetween(nodes[i]?.state ?? "off", right.state));
+  return {
+    screen: screenFor(f),
+    nodes,
+    links,
+    ...visualAndStatus(f, nodes),
+    canMute: f.voice === "live",
+    canEnd: f.voice === "live" || f.voice === "connecting",
+  };
+}
+
+/** Level (0..1 RMS-like) above which a stream counts as someone speaking. */
+export const SPEAKING_LEVEL = 0.04;
+
+/**
+ * Who is audible, from the two streams' current levels. The model's output is checked first: its
+ * audio leaks into the microphone despite echo cancellation, so a loud microphone while the
+ * model talks is most likely the model itself.
+ */
+export function whoIsSpeaking(micLevel: number, outputLevel: number, muted: boolean): "user" | "assistant" | null {
+  if (outputLevel >= SPEAKING_LEVEL) return "assistant";
+  if (!muted && micLevel >= SPEAKING_LEVEL) return "user";
+  return null;
+}
