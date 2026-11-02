@@ -26,6 +26,7 @@
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
 import { ROUTES_META_NAME } from "../mailbox/link.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
+import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
@@ -51,6 +52,7 @@ const viz = requireElement("viz", HTMLElement);
 const barsEl = requireElement("bars", HTMLElement);
 const ringsEl = requireElement("rings", SVGSVGElement);
 const waveRing = requireElement("ring-wave", SVGPathElement);
+const reelEl = ringsEl.querySelector<SVGGElement>(".reel");
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
@@ -194,6 +196,7 @@ function render(): void {
   }
   pipeline.dataset.healthy = String(view.healthy);
   ringsEl.dataset.reel = view.claudeWorking ? "turning" : "still";
+  followReel(view.claudeWorking);
   view.links.forEach((state, i) => {
     const el = linkEls[i];
     if (el !== undefined) el.dataset.state = state;
@@ -253,6 +256,33 @@ themeButton.addEventListener("click", () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length] ?? "system";
   applyTheme(theme);
 });
+
+// ---------- Reel ----------
+
+/** Angle the reel last seeked to, in degrees; it rests there when Claude finishes. */
+let reelAngle = 0;
+let reelTimer: ReturnType<typeof setTimeout> | null = null;
+const reelReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+/** Snaps the reel to its next seek position, then schedules the one after its hold. */
+function seekReel(): void {
+  const seek = nextSeek(reelAngle);
+  reelAngle = seek.angle;
+  if (reelEl !== null) {
+    reelEl.style.transition = `transform ${String(seek.moveMs)}ms cubic-bezier(0.2, 0.9, 0.3, 1)`;
+    reelEl.style.transform = `rotate(${seek.angle.toFixed(1)}deg)`;
+  }
+  reelTimer = setTimeout(seekReel, seek.moveMs + seek.holdMs);
+}
+
+/** Seeks while Claude works and stops where it is when Claude finishes. */
+function followReel(working: boolean): void {
+  if (working && reelTimer === null && !reelReducedMotion.matches) seekReel();
+  else if (!working && reelTimer !== null) {
+    clearTimeout(reelTimer);
+    reelTimer = null;
+  }
+}
 
 // ---------- Visualiser loop ----------
 
