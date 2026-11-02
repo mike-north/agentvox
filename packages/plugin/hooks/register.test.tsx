@@ -34,6 +34,11 @@ function props(text: string, isExpanded = false) {
   return { text, origin: { kind: "composer" as const }, isExpanded };
 }
 
+/** A row another session sent, as the desktop's speaker label reports it: expanded. */
+function peerProps(text: string) {
+  return { text, origin: { kind: "peer" as const }, from: { name: "voice bridge" }, isExpanded: true };
+}
+
 /** Stands for the engine beneath the plugin: draws the row's text as given. */
 function engineDraws(on: Parameters<Parameters<typeof test>[1]>[1]): void {
   on("ui.render", ($, e) => {
@@ -76,11 +81,35 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
-  test(`the expanded view keeps the full text (${surface})`, async ($, on) => {
+  test(`the expanded view of a directly posted row keeps the full text (${surface})`, async ($, on) => {
     engineDraws(on);
-    const ui = await $.ui.mount({ ...ROW, surface, props: props(RELAYED, true) });
-    expect((await ui.find({ type: "Text" }))?.text).toBe(`engine:${RELAYED}`);
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(ENVELOPE, true) });
+    expect((await ui.find({ type: "Text" }))?.text).toBe(`engine:${ENVELOPE}`);
     expect(await ui.find({ type: "Text", text: /🎙/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  // Regression: the desktop draws another session's message under a speaker label and reports
+  // it expanded whenever the body fits, so the envelope and trailer showed in full.
+  for (const [shape, text] of [
+    ["envelope alone", ENVELOPE],
+    ["relay wrapping", RELAYED],
+  ] as const) {
+    test(`a peer row reported expanded still draws the spoken line: ${shape} (${surface})`, async ($, on) => {
+      engineDraws(on);
+      const ui = await $.ui.mount({ ...ROW, surface, props: peerProps(text) });
+      expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Mike said: ");
+      expect(
+        await ui.find({ type: "Text", text: /Another Claude|delegation|d-42|not typed|engine/ }),
+      ).toBeUndefined();
+      await ui.unmount();
+    });
+  }
+
+  test(`a peer row that is not a voice envelope goes to the engine (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const ui = await $.ui.mount({ ...ROW, surface, props: peerProps("can you rebase onto main?") });
+    expect((await ui.find({ type: "Text" }))?.text).toBe("engine:can you rebase onto main?");
     await ui.unmount();
   });
 }
