@@ -15,7 +15,7 @@ import type {
 } from "openai/resources/live/live";
 import { describe, expect, it } from "vitest";
 import type { ClaudeEvent, PermissionDecision, UiEvent, VoiceCommand } from "../../src/core/contracts.js";
-import { renderDelegationEnvelope } from "../../src/core/contracts.js";
+import { renderDelegationEnvelope, renderResumeEnvelope } from "../../src/core/contracts.js";
 import { DelegationRouter, QUEUED_STOP_MESSAGE } from "../../src/core/delegation-router.js";
 import { approvalPhrase, STOP_PHRASE } from "../../src/openai/prompt.js";
 
@@ -157,6 +157,38 @@ describe("DelegationRouter", () => {
     h.router.onInputTranscript(inputDelta("new request", 1000, 1500));
     await h.router.onDelegation(delegation("d_1", 1600));
     expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "new request")]);
+  });
+
+  it("briefs a resumed session with the retained conversation and asks Claude for a spoken recap", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(1_000_000);
+    h.router.onVoiceReady(); // first session: nothing to resume
+    expect(h.voice).toHaveLength(0);
+    expect(h.posted).toHaveLength(0);
+    h.router.onInputTranscript(inputDelta("fix the parser", 1000, 1500));
+    await h.router.onDelegation(delegation("d_1", 1600));
+    h.router.onOutputTranscript(outputDelta("On it.", 2000, 2500));
+    h.router.onVoiceEnded();
+    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceReady();
+    await flushMicrotasks();
+    const recap = h.voice.at(-1);
+    expect(recap).toMatchObject({ kind: "instructions" });
+    expect(recap?.content).toContain('- "fix the parser"');
+    expect(recap?.content).toContain('The last thing you said: "On it."');
+    expect(h.posted.at(-1)).toBe(renderResumeEnvelope());
+  });
+
+  it("does not brief a session after the conversation was ended", () => {
+    const h = harness();
+    h.router.onVoiceStarted(1_000_000);
+    h.router.onInputTranscript(inputDelta("old", 1000, 1500));
+    h.router.endConversation();
+    h.router.onVoiceEnded();
+    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceReady();
+    expect(h.voice).toHaveLength(0);
+    expect(h.posted).toHaveLength(0);
   });
 
   it("ignores non-client delegations", async () => {

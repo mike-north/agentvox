@@ -200,6 +200,9 @@ export class VoiceClaudeServer {
     this.#live = live;
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now());
+    live.on("started", () => {
+      this.#delegation.onVoiceReady();
+    });
     live.on("delegation", (event) => {
       void this.#delegation.onDelegation(event);
     });

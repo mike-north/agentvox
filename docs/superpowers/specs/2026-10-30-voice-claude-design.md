@@ -310,3 +310,14 @@ markers at `epoch + offset`. Two sessions never share a timeline, and speech aft
 delegation of a dropped call is still assembled into the next session's first request. The page
 offers **Hang up** (drop the call, keep the transcript for a resume) and **End conversation**
 (`POST /api/conversation/end`, which clears the transcript, then drops the call).
+
+### Addendum (2026-11-01): session continuity
+
+A GPT-Live session starts knowing only its fixed instructions. Because transcripts are now
+retained across sessions (wall-clock anchored), the bridge briefs every resumed session: when
+`session.started` arrives, `core/recap.ts` builds one instructions append (under the 500-token
+cap) from the recent user turns, the voice's last words, the current whiteboard, and any
+delegation still in flight, framed as "carry on as if you remember; don't recite this". At the
+same time the bridge posts a `[voice-claude · resume]` message to the bound Claude Code session
+asking for a one-or-two-sentence spoken "where we are" via `say`. Nothing is sent for a first
+session or after **End conversation**. Persisting a rolling summary across days is a follow-up.

@@ -31,7 +31,8 @@ import type {
   VoiceCommand,
   Whiteboard,
 } from "./contracts.js";
-import { renderDelegationEnvelope } from "./contracts.js";
+import { renderDelegationEnvelope, renderResumeEnvelope } from "./contracts.js";
+import { buildRecap } from "./recap.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
@@ -192,6 +193,27 @@ export class DelegationRouter {
    */
   onVoiceStarted(epochMs: number): void {
     this.#assembler.beginSession(epochMs);
+  }
+
+  /**
+   * The voice session is accepting appends (`session.started` arrived). If the bridge still
+   * holds conversation state, brief the session with it so the user is not greeted by a blank
+   * slate, and ask Claude Code for a spoken "where we are" so the resume comes from the side
+   * that did the work.
+   */
+  onVoiceReady(): void {
+    const recap = buildRecap({
+      turns: this.#assembler.turns(),
+      assistantTail: this.#assembler.recentAssistantText(400),
+      whiteboard: this.#whiteboard,
+      activeDelegationId: this.#activeDelegationId,
+    });
+    if (recap === null) return;
+    this.#voice({ kind: "instructions", delegationId: this.#activeDelegationId, content: recap });
+    this.#log("info", "resumed voice session briefed with the retained conversation");
+    this.#deps.postToClaude(renderResumeEnvelope()).catch((err: unknown) => {
+      this.#log("warn", `resume summary request failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
   }
 
   /**
