@@ -5,8 +5,9 @@
  * waiting for a permission answer) and hangs the call up from the terminal. It also shows
  * while a disposable remote link waits for a phone; that link cannot be cancelled from here,
  * so with no call up and nothing connecting the band offers no Disconnect. The bridge
- * is polled over HTTP every few seconds; when it is down, unbound, bound elsewhere, or the
- * call is over, the band draws nothing and the prompt looks as it always does.
+ * is polled over HTTP every few seconds. While it runs with no call, the band is one dim line
+ * saying so (and which session it is bound to, when that is another one), so a quiet bar still
+ * tells whether the bridge is up; only when the bridge is down does the band draw nothing.
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
@@ -194,7 +195,7 @@ export const register: Register = (on) => {
     const isArmed = armed !== null && armed > (await $.clock.now());
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
     const hasRemoteLink = s.reachable && s.boundHere && s.remoteLink !== "none";
-    if (!isLive && !isArmed && !hasRemoteLink) return next(e);
+    if (!isLive && !isArmed && !hasRemoteLink && !s.reachable) return next(e);
 
     const { Box, Text, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);
@@ -225,6 +226,24 @@ export const register: Register = (on) => {
         $.ui.toast("The voice bridge did not answer; hang up from the page.");
       });
     };
+    if (!isLive && !isArmed && !hasRemoteLink) {
+      // The bridge is up with no call for this session. Open page only where the bridge is bound
+      // here: elsewhere the page would voice the other session.
+      if (!s.boundHere) {
+        const where = s.boundLabel === null ? "not bound to a session" : `bound to ${s.boundLabel}`;
+        return (
+          <Box>
+            <Text dimColor>voice · bridge on · {where}</Text>
+          </Box>
+        );
+      }
+      return (
+        <Box>
+          <Text dimColor>voice · bridge on · no call </Text>
+          <Button key="open" label="Open page" onPress={openPage} />
+        </Box>
+      );
+    }
     // Disconnect ends a call or the wait for one; it does nothing to a pending remote link.
     const canDisconnect = s.voiceConnected || isArmed;
     return (

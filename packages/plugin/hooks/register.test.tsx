@@ -249,6 +249,56 @@ for (const surface of SURFACES) {
     const after = await $.ui.mount({ ...BAND, surface });
     expect(await after.find({ key: "disconnect" })).toBeUndefined();
     expect(await after.find({ type: "Text", text: /connecting|listening/ })).toBeUndefined();
+    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call ");
     await after.unmount();
+  });
+}
+
+for (const surface of SURFACES) {
+  // The band used to draw nothing while the bridge ran with no call, so a quiet bar could not
+  // tell a running bridge from a stopped one.
+  test(`an idle bridge bound here shows one dim line with Open page and no call buttons (${surface})`, async ($, on) => {
+    seed(on, bridge({}));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call ");
+    expect(await ui.find({ key: "open" })).toBeDefined();
+    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
+    expect(await ui.find({ key: "mute" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a bridge bound to another session says which, with no buttons (${surface})`, async ($, on) => {
+    seed(on, bridge({ boundHere: false, boundLabel: "other-project" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · bound to other-project");
+    expect(await ui.find({ key: "open" })).toBeUndefined();
+    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a call on another session's bridge reads as bound elsewhere here, not as live (${surface})`, async ($, on) => {
+    seed(on, bridge({ boundHere: false, boundLabel: "other-project", voiceConnected: true }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · bound to other-project");
+    expect(await ui.find({ key: "mute" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`an unbound bridge says so (${surface})`, async ($, on) => {
+    seed(on, bridge({ boundHere: false, boundLabel: null }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · not bound to a session");
+    await ui.unmount();
+  });
+
+  test(`a stopped bridge leaves the prompt as it is (${surface})`, async ($, on) => {
+    seed(on, bridge({ reachable: false, boundHere: false, boundLabel: null }));
+    on("ui.render", { component: "AbovePrompt" }, ($, e) => {
+      const { Box } = $.ui.resolve(e);
+      return <Box />;
+    });
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect(await ui.find({ type: "Text", text: /voice/ })).toBeUndefined();
+    await ui.unmount();
   });
 }
