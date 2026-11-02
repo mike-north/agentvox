@@ -10,7 +10,8 @@
  * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
  * to reach: it strips the link from the address bar, starts the call at once through the
  * mailbox, and shows only the call itself (voice panel, transcript, log), driven by the WebRTC
- * data channel.
+ * data channel. The link is one-shot: once an attempt has gone through the mailbox, Start stays
+ * disabled and the page says to ask for a fresh link.
  *
  * All state shown here is either pushed by the server or reported by the voice client; this
  * module keeps no model of its own beyond what the DOM needs.
@@ -46,7 +47,7 @@ const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
 const remotePanel = requireElement("remote-panel", HTMLElement);
 const remoteNote = requireElement("remote-note", HTMLElement);
-const remoteLink = requireElement("remote-link", HTMLAnchorElement);
+const remoteLink = requireElement("remote-link", HTMLElement);
 const remoteCopyButton = requireElement("remote-copy", HTMLButtonElement);
 const remoteNewButton = requireElement("remote-new", HTMLButtonElement);
 const transcriptList = requireElement("transcript", HTMLElement);
@@ -163,10 +164,9 @@ function renderMailbox(mailbox: MailboxStatus | null): void {
   } else {
     remoteNote.textContent = mailbox.remoteLive ? "Remote page joined" : "No remote link";
   }
+  // Shown as text to copy, never as a link to follow: opening it here would start a call through
+  // the mailbox from this browser and use up the one-shot link.
   remoteLink.hidden = pending === null;
-  // An empty href would resolve to this page, so a spent link drops the attribute instead.
-  if (pending === null) remoteLink.removeAttribute("href");
-  else remoteLink.href = pending.link;
   remoteLink.textContent = pending?.link ?? "";
   remoteCopyButton.disabled = pending === null;
 }
@@ -351,6 +351,23 @@ const VOICE_CHIP: Record<VoiceState, { readonly text: string; readonly state: Ch
  */
 let voiceError: string | null = null;
 
+/**
+ * Whether this remote page has already put an attempt through the mailbox. The link carries one
+ * offer, so after that attempt settles there is nothing left to call: Start stays disabled. An
+ * attempt that failed before reaching the exchange (the microphone was refused, or the browser
+ * wanted a gesture first) does not count, so one tap can still start the call.
+ */
+let mailboxAttempted = false;
+let linkUsed = false;
+
+/** Note for a used-up link; keeps the attempt's own error when it already says what to do. */
+function spentNote(): string {
+  const spent = new LinkSpentError().message;
+  if (voiceError === null || voiceError === spent) return spent;
+  // Expired and unreadable-answer errors already ask for a fresh link; the rest need the hint.
+  return /fresh (one|link)/.test(voiceError) ? voiceError : `${voiceError} ${spent}`;
+}
+
 const VOICE_NOTES: Record<VoiceState, string> = {
   idle: "Voice is off.",
   connecting: "Connecting…",
@@ -362,14 +379,16 @@ function renderVoiceState(state: VoiceState): void {
   const wasOnCall = voiceState === "live" || voiceState === "closing";
   if (voiceState !== "idle" && state === "idle") transcript.endSession();
   voiceState = state;
-  startButton.disabled = linkSpent || state !== "idle";
+  if (state === "idle" && mailboxAttempted) linkUsed = true;
+  startButton.disabled = linkSpent || linkUsed || state !== "idle";
   endButton.disabled = state === "idle" || state === "closing";
   // Ending the conversation is also meaningful after a dropped call, so only a close in flight
   // disables it.
   endConversationButton.disabled = state === "closing";
   muteButton.disabled = state !== "live";
   if (state === "connecting") voiceError = null;
-  voiceNote.textContent = state === "idle" && voiceError !== null ? voiceError : VOICE_NOTES[state];
+  if (state === "idle" && linkUsed) voiceNote.textContent = spentNote();
+  else voiceNote.textContent = state === "idle" && voiceError !== null ? voiceError : VOICE_NOTES[state];
   if (transport.mode === "mailbox") setChip(chips.voice, VOICE_CHIP[state].text, VOICE_CHIP[state].state);
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
@@ -403,7 +422,10 @@ const voice = new VoiceClient(remoteAudio, {
     addLog("error", message);
     voiceNote.textContent = message;
   },
-}, transport.exchange, transport.clientId);
+}, (sdp, clientId, signal) => {
+  if (transport.mode === "mailbox") mailboxAttempted = true;
+  return transport.exchange(sdp, clientId, signal);
+}, transport.clientId);
 
 startButton.addEventListener("click", () => {
   document.body.classList.remove("ended");

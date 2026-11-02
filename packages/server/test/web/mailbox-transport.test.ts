@@ -11,6 +11,7 @@ import { OFFER_SCHEMA, answerAad, offerAad, type MailboxLink } from "../../src/m
 import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
+  AnswerUnreadableError,
   LaptopBusyError,
   LinkExpiredError,
   LinkSpentError,
@@ -110,6 +111,9 @@ describe("error wording", () => {
     expect(new LinkExpiredError().message).toBe("This link has expired; ask the laptop for a fresh one.");
     expect(new NoAnswerError().message).toBe("The laptop did not answer; it may be asleep, restarted, or the link is stale.");
     expect(new LaptopBusyError().message).toBe("The laptop is on another call.");
+    expect(new AnswerUnreadableError(new Error("x")).message).toBe(
+      "The laptop's answer could not be read; ask for a fresh link.",
+    );
   });
 });
 
@@ -173,11 +177,32 @@ describe("mailboxExchange", () => {
     await assertion;
   });
 
-  it("rejects an answer sealed for the wrong role instead of trusting it", async () => {
+  // Regression: a tampered answer surfaced WebCrypto's "operation-specific reason" and a
+  // wrong-shape one a multi-line ZodError on the phone. Both are now one plain sentence.
+  it("rejects an answer sealed for the wrong role instead of trusting it, in plain words", async () => {
     const body = await seal(LINK.key, offerAad(LINK.id), JSON.stringify({ sdp: "forged" }));
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
     const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
-    const assertion = expect(result).rejects.toThrow();
+    const assertion = expect(result).rejects.toThrow("The laptop's answer could not be read; ask for a fresh link.");
+    await advance(0);
+    await assertion;
+  });
+
+  it("rejects an answer that opens but is not an answer, in plain words", async () => {
+    const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ hello: "world" })]);
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const assertion = expect(result).rejects.toSatisfy(
+      (err: unknown) => err instanceof AnswerUnreadableError && err.message === "The laptop's answer could not be read; ask for a fresh link.",
+    );
+    await advance(0);
+    await assertion;
+  });
+
+  it("rejects an answer body that is not JSON once opened, in plain words", async () => {
+    const body = await seal(LINK.key, answerAad(LINK.id), "not json");
+    const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const assertion = expect(result).rejects.toBeInstanceOf(AnswerUnreadableError);
     await advance(0);
     await assertion;
   });
@@ -262,6 +287,49 @@ describe("mailboxExchange cancellation", () => {
     await advance(ANSWER_WAIT_MS);
     await assertion;
     expect(calls).toHaveLength(2); // the PUT and the one GET that never came back
+  });
+});
+
+describe("mailboxExchange one-shot link", () => {
+  // Regression: Hang up during connecting, then Start, PUT a second offer to the same mailbox. The
+  // laptop never reads it, and the page applied the first offer's answer to the new connection.
+  it("refuses a second call after the offer was sent, without touching the network", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [notYet]);
+    const exchange = mailboxExchange(LINK, fetchFn);
+    const first = new AbortController();
+    const firstResult = exchange("offer-sdp", "phone-1", first.signal);
+    const firstAssertion = expect(firstResult).rejects.toMatchObject({ name: "AbortError" });
+    await advance(0);
+    first.abort();
+    await firstAssertion;
+    const callsAfterFirst = calls.length;
+    expect(calls[0]?.init?.method).toBe("PUT");
+
+    await expect(exchange("offer-sdp-2", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
+    await advance(2 * ANSWER_POLL_MS);
+    expect(calls).toHaveLength(callsAfterFirst);
+  });
+
+  it("stays spent after a completed call too", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const exchange = mailboxExchange(LINK, fetchFn);
+    const result = exchange("offer-sdp", "phone-1", live());
+    await advance(0);
+    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("is not spent by an attempt aborted before its offer was sent", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const exchange = mailboxExchange(LINK, fetchFn);
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(exchange("offer-sdp", "phone-1", aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(calls).toHaveLength(0);
+    const result = exchange("offer-sdp", "phone-1", live());
+    await advance(0);
+    await expect(result).resolves.toEqual({ sdp: "answer" });
   });
 });
 
