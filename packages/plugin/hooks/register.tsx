@@ -161,16 +161,25 @@ export const register: Register = (on) => {
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
-    // Drawn even while a question card holds the band: the call is still live, and the bar is
-    // how the person hangs up or mutes, so it must not vanish under a card.
     if (s === null) return next(e);
     const armed = await read($, armedUntil);
     const isArmed = armed !== null && armed > (await $.clock.now());
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
-    if (!isLive && !isArmed) return next(e);
+    if (!isLive && !isArmed) {
+      $.ui.status(undefined);
+      return next(e);
+    }
+
+    const { text, color } = describe(s, isArmed);
+    // While a question card holds the band the engine draws the card, not this tree, so the
+    // call's state moves to the status line until the card is answered; the buttons wait.
+    if (e.props.hasSurvey) {
+      $.ui.status(`🎙 voice: ${text}`);
+      return next(e);
+    }
+    $.ui.status(undefined);
 
     const { Box, Text, Link, Button } = $.ui.resolve(e);
-    const { text, color } = describe(s, isArmed);
     // Raise the tab that already shows the page rather than opening another one; the script
     // falls back to a fresh tab when no browser has it.
     const openPage = (): void => {
