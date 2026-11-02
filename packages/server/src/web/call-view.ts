@@ -103,7 +103,7 @@ export interface CallView {
   /**
    * Whether Claude is working on a spoken request right now (the bridge has handed it over and
    * Claude has not finished), so the visualiser's reel turns. It pauses while Claude waits for a
-   * permission, and stays still when the bridge cannot be heard from.
+   * permission, and stays still when the bridge cannot be heard from or the session is gone.
    */
   readonly claudeWorking: boolean;
   readonly visual: VisualMode;
@@ -173,13 +173,16 @@ function sessionNode(f: CallFacts): PipelineNode {
   if (f.bridge.stream !== "open" || status === null) {
     return { ...base, state: "unknown", description: "Claude session: unknown while the bridge is unreachable" };
   }
+  // The node shows only whether the session is connected: bound, still running, and heard from
+  // through its hooks. Whether Claude is working is the thinking wheel's job.
   const session = status.boundSession;
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
+  if (!status.sessionReachable) {
+    return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
+  }
   if (!status.hooksSeen) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
   }
-  // The node shows only whether the session is connected; whether Claude is working is the
-  // thinking wheel's job.
   return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
 }
 
@@ -255,7 +258,12 @@ export function deriveCallView(f: CallFacts): CallView {
 
 function isClaudeWorking(f: CallFacts): boolean {
   const status = f.bridge?.stream === "open" ? f.bridge.status : null;
-  return status !== null && status.activeDelegationId !== null && status.pendingPermission === null;
+  return (
+    status !== null &&
+    status.sessionReachable &&
+    status.activeDelegationId !== null &&
+    status.pendingPermission === null
+  );
 }
 
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {

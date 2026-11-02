@@ -240,6 +240,7 @@ for (const surface of SURFACES) {
 function bridgeState(sessionId: string, voiceConnected: boolean): string {
   return JSON.stringify({
     boundSession: { label: "agentvox", cwd: "/repo", sessionId },
+    sessionReachable: true,
     voiceConnected,
     voiceMuted: false,
     activeDelegationId: null,

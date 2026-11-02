@@ -26,6 +26,7 @@ const LINK: MailboxLink = {
 
 const STATUS: ServerStatus = {
   boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
+  sessionReachable: true,
   voiceConnected: true,
   voiceMuted: false,
   activeDelegationId: "d-1",
