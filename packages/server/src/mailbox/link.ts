@@ -109,7 +109,9 @@ export function answerAad(id: string): string {
 /** Plaintext of the sealed offer a phone uploads: its SDP and a client identifier for the bridge. */
 export const OFFER_SCHEMA = z.object({
   sdp: z.string().min(1),
-  clientId: z.string().min(1).max(128),
+  // The page sends a UUID. The id reaches the laptop's log and becomes the call owner, so only
+  // URL-safe characters are accepted: no control characters, spaces or newlines to forge log lines.
+  clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
 });
 
 /** Plaintext of the sealed answer the bridge returns: either its SDP, or a refusal because it is busy. */

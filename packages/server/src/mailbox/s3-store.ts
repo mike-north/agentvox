@@ -13,8 +13,13 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 export interface MailboxStore {
   /** Writes `body` at `key`, replacing any existing object. */
   putObject(key: string, body: Uint8Array, contentType: string): Promise<void>;
-  /** Reads the object at `key`, or resolves null when it does not exist. */
-  getObject(key: string): Promise<Uint8Array | null>;
+  /**
+   * Reads the object at `key`, or resolves null when it does not exist. Never holds more than
+   * `maxBytes + 1` bytes of it: an object larger than `maxBytes` rejects with
+   * {@link ObjectTooLargeError}, so whoever can write the key cannot make the reader download an
+   * arbitrarily large body.
+   */
+  getObject(key: string, maxBytes: number): Promise<Uint8Array | null>;
   /**
    * Returns a presigned URL for `method` on `key`, valid for `ttlMs`. PUT URLs bind `contentType`
    * so the signed header matches what the holder sends.
@@ -30,6 +35,21 @@ export interface S3StoreOptions {
   readonly bucket: string;
   /** AWS region of the bucket. */
   readonly region: string;
+}
+
+/** The object at a key is larger than the reader's cap; its body was not (fully) downloaded. */
+export class ObjectTooLargeError extends Error {
+  constructor(key: string, maxBytes: number) {
+    super(`The object at ${key} is larger than ${String(maxBytes)} bytes`);
+    this.name = "ObjectTooLargeError";
+  }
+}
+
+/** Whether `err` is S3's answer to a byte range on an empty object (416), which holds no body. */
+function isEmptyRange(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
+  return e.name === "InvalidRange" || e.$metadata?.httpStatusCode === 416;
 }
 
 /** Whether `err` is S3's "object does not exist" outcome. */
@@ -49,12 +69,20 @@ export function createS3Store(opts: S3StoreOptions): MailboxStore {
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
       );
     },
-    async getObject(key) {
+    async getObject(key, maxBytes) {
       try {
-        const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
-        return res.Body ? await res.Body.transformToByteArray() : null;
+        // Ask for one byte past the cap: getting it back proves the object is over the cap without
+        // downloading the rest of it, so the body read below is at most `maxBytes + 1` bytes.
+        const res = await client.send(
+          new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${String(maxBytes)}` }),
+        );
+        if (!res.Body) return null;
+        const body = await res.Body.transformToByteArray();
+        if (body.byteLength > maxBytes) throw new ObjectTooLargeError(key, maxBytes);
+        return body;
       } catch (err) {
         if (isNotFound(err)) return null;
+        if (isEmptyRange(err)) return new Uint8Array(0);
         throw err;
       }
     },

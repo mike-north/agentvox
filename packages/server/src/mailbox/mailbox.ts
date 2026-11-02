@@ -5,7 +5,8 @@
  * into a fresh `calls/<id>/` prefix, presigns the URLs the phone needs, and polls for the phone's
  * sealed offer. When a valid offer arrives it opens the OpenAI session itself (via `answerOffer`)
  * and drops the sealed SDP answer back, or a sealed busy refusal when a call is already live. Each
- * mailbox answers at most one offer; the poll stops once it has answered or its URLs expire.
+ * mailbox answers at most one offer; the poll stops once it has answered, or one poll interval
+ * after its URLs expire (so an offer uploaded in the URLs' last second is still read).
  *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
@@ -13,13 +14,20 @@
 import type { MailboxStatus } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
 import { OFFER_SCHEMA, answerAad, encodeLink, offerAad } from "./link.js";
-import type { MailboxStore } from "./s3-store.js";
+import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
 export const MAILBOX_URL_TTL_MS = 15 * 60_000;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
 export const OFFER_POLL_MS = 1000;
+
+/**
+ * Largest offer object the laptop will read. A sealed offer is a few KB of SDP; anything bigger is
+ * not one, and the cap stops a leaked offer PUT URL from making the laptop download a huge body on
+ * every poll.
+ */
+export const MAX_OFFER_BYTES = 64 * 1024;
 
 /** Collaborators and hooks the mailbox service needs from the bridge. */
 export interface MailboxServiceOptions {
@@ -165,10 +173,12 @@ export class MailboxService {
     };
     pending.poll = setInterval(() => void this.#tick(pending), OFFER_POLL_MS);
     pending.poll.unref();
+    // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
+    // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
     pending.expiry = setTimeout(() => {
       this.#log("info", `Mailbox ${id} expired without an offer`);
       this.#close(pending);
-    }, ttlMs);
+    }, ttlMs + OFFER_POLL_MS);
     pending.expiry.unref();
     this.#pending = pending;
     this.#changed();
@@ -222,8 +232,12 @@ export class MailboxService {
     try {
       let body: Uint8Array | null;
       try {
-        body = await this.#opts.store.getObject(offerKey(p.id));
+        body = await this.#opts.store.getObject(offerKey(p.id), MAX_OFFER_BYTES);
       } catch (err) {
+        if (err instanceof ObjectTooLargeError) {
+          this.#warnOffer(p, `it is larger than ${String(MAX_OFFER_BYTES)} bytes`);
+          return;
+        }
         // S3 answers 403 rather than 404 for a missing key without s3:ListBucket; keep polling.
         if (!p.warnedRead) {
           p.warnedRead = true;
@@ -254,11 +268,15 @@ export class MailboxService {
     } catch (err) {
       reason = `it could not be opened: ${describeError(err)}`;
     }
-    if (!p.warnedOffer) {
-      p.warnedOffer = true;
-      this.#log("warn", `Mailbox ${p.id}: ignoring offer because ${reason}`);
-    }
+    this.#warnOffer(p, reason);
     return null;
+  }
+
+  /** Logs, once per mailbox, why the object in the offer slot is not a usable offer. */
+  #warnOffer(p: PendingMailbox, reason: string): void {
+    if (p.warnedOffer) return;
+    p.warnedOffer = true;
+    this.#log("warn", `Mailbox ${p.id}: ignoring offer because ${reason}`);
   }
 
   /** Seals and uploads the answer: busy when a call is live, otherwise the session's SDP. */

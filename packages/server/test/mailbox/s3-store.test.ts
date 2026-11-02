@@ -5,7 +5,7 @@
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html
  */
 import { describe, expect, it } from "vitest";
-import { storeFromEnv } from "../../src/mailbox/s3-store.js";
+import { ObjectTooLargeError, storeFromEnv } from "../../src/mailbox/s3-store.js";
 import { fakeStore } from "./fake-store.js";
 
 describe("storeFromEnv", () => {
@@ -31,9 +31,15 @@ describe("fakeStore", () => {
   it("round-trips an object and returns null for a missing key", async () => {
     const { store, objects } = fakeStore();
     await store.putObject("a/offer", Uint8Array.of(1, 2, 3), "application/octet-stream");
-    expect(await store.getObject("a/offer")).toEqual(Uint8Array.of(1, 2, 3));
+    expect(await store.getObject("a/offer", 3)).toEqual(Uint8Array.of(1, 2, 3));
     expect(objects.has("a/offer")).toBe(true);
-    expect(await store.getObject("a/answer")).toBeNull();
+    expect(await store.getObject("a/answer", 3)).toBeNull();
+  });
+
+  it("refuses an object larger than the reader's cap", async () => {
+    const { store } = fakeStore();
+    await store.putObject("a/offer", Uint8Array.of(1, 2, 3, 4), "application/octet-stream");
+    await expect(store.getObject("a/offer", 3)).rejects.toBeInstanceOf(ObjectTooLargeError);
   });
 
   it("presigns deterministic URLs and records them", async () => {

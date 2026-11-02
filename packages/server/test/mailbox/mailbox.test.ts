@@ -14,6 +14,7 @@ import { open, seal } from "../../src/mailbox/crypto.js";
 import { answerAad, decodeLink, offerAad, type MailboxLink } from "../../src/mailbox/link.js";
 import {
   MAILBOX_URL_TTL_MS,
+  MAX_OFFER_BYTES,
   MailboxBusyError,
   MailboxService,
   OFFER_POLL_MS,
@@ -134,7 +135,7 @@ describe("MailboxService.mint", () => {
 
   it("a second mint replaces the first, whose offer is never read", async () => {
     const fake = fakeStore();
-    const getObject = vi.fn<MailboxStore["getObject"]>((key) => fake.store.getObject(key));
+    const getObject = vi.fn<MailboxStore["getObject"]>((key, max) => fake.store.getObject(key, max));
     const h = harness({ fake, store: { ...fake.store, getObject } });
     const first = await h.service.mint();
     const second = await h.service.mint();
@@ -144,8 +145,8 @@ describe("MailboxService.mint", () => {
     await tick();
     await tick();
     // getObject is called synchronously at the start of a tick, so this cannot pass by racing WebCrypto.
-    expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`);
-    expect(getObject).not.toHaveBeenCalledWith(`calls/${first.id}/offer`);
+    expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`, MAX_OFFER_BYTES);
+    expect(getObject).not.toHaveBeenCalledWith(`calls/${first.id}/offer`, MAX_OFFER_BYTES);
     h.service.stop();
   });
 
@@ -268,7 +269,7 @@ describe("MailboxService polling", () => {
 
   it("ignores a second offer after answering", async () => {
     const fake = fakeStore();
-    const getObject = vi.fn<MailboxStore["getObject"]>((key) => fake.store.getObject(key));
+    const getObject = vi.fn<MailboxStore["getObject"]>((key, max) => fake.store.getObject(key, max));
     const h = harness({ fake, store: { ...fake.store, getObject } });
     const link = linkOf((await h.service.mint()).link);
     await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
@@ -306,7 +307,7 @@ describe("MailboxService polling", () => {
     const fake = fakeStore();
     let failing = true;
     const getObject = vi.fn<MailboxStore["getObject"]>((key) =>
-      failing ? Promise.reject(new Error("AccessDenied")) : fake.store.getObject(key),
+      failing ? Promise.reject(new Error("AccessDenied")) : fake.store.getObject(key, MAX_OFFER_BYTES),
     );
     const h = harness({ fake, store: { ...fake.store, getObject } });
     const link = linkOf((await h.service.mint()).link);
@@ -323,12 +324,65 @@ describe("MailboxService polling", () => {
     });
   });
 
-  it("stops polling at expiry when no offer arrived", async () => {
+  it("reads the offer with a cap of 64 KiB", async () => {
+    expect(MAX_OFFER_BYTES).toBe(65_536);
+    const fake = fakeStore();
+    const getObject = vi.fn<MailboxStore["getObject"]>((key, max) => fake.store.getObject(key, max));
+    const h = harness({ fake, store: { ...fake.store, getObject } });
+    const minted = await h.service.mint();
+    await tick();
+    expect(getObject).toHaveBeenCalledWith(`calls/${minted.id}/offer`, 65_536);
+    h.service.stop();
+  });
+
+  // Regression: a leaked offer PUT URL let anyone park a huge object that the laptop downloaded in
+  // full on every poll. An over-size object is an unusable offer: warned once, never opened.
+  it("treats an oversized offer object as unusable and keeps polling for a valid one", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.fake.objects.set(`calls/${link.id}/offer`, new Uint8Array(MAX_OFFER_BYTES + 1));
+    await tick();
+    await tick();
+    await tick();
+    const warnings = h.logs.filter((l) => l.level === "warn" && l.message.includes("larger than 65536 bytes"));
+    expect(warnings).toHaveLength(1);
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.service.status().pending?.id).toBe(link.id);
+    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.answerOffer).toHaveBeenCalledOnce();
+    });
+  });
+
+  // Regression: the poll stopped at exactly the TTL, so an offer PUT in the URLs' last second was
+  // never read and the phone waited a minute for "did not answer".
+  it("still reads an offer uploaded in the last second before expiry", async () => {
+    // Every read takes 100 ms, as a real GET does, so the last in-TTL tick is still reading when
+    // the URLs expire; the expiry must not discard it.
+    const fake = fakeStore();
+    const getObject = vi.fn<MailboxStore["getObject"]>(async (key, max) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return fake.store.getObject(key, max);
+    });
+    const h = harness({ fake, store: { ...fake.store, getObject } });
+    const link = linkOf((await h.service.mint()).link);
+    await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS - 500);
+    await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await vi.advanceTimersByTimeAsync(500 + OFFER_POLL_MS);
+    await vi.waitFor(() => {
+      expect(h.answerOffer).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("keeps polling one interval past expiry, then stops when no offer arrived", async () => {
     const getObject = vi.fn<MailboxStore["getObject"]>(() => Promise.resolve(null));
     const fake = fakeStore();
     const h = harness({ fake, store: { ...fake.store, getObject } });
     await h.service.mint();
     await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS);
+    expect(h.service.status().pending).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(OFFER_POLL_MS);
     expect(h.service.status().pending).toBeNull();
     const calls = getObject.mock.calls.length;
     await tick();

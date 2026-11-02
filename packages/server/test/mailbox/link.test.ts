@@ -132,6 +132,16 @@ describe("OFFER_SCHEMA", () => {
     expect(OFFER_SCHEMA.safeParse({ sdp: "v=0" }).success).toBe(false);
     expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId: "x".repeat(129) }).success).toBe(false);
   });
+
+  it("accepts the UUID the page sends as its clientId", () => {
+    expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId: "3f2b8c1e-9d4a-4e7b-8f6a-1c2d3e4f5a6b" }).success).toBe(true);
+  });
+
+  it("rejects a clientId with characters that could forge a log line", () => {
+    for (const clientId of ["a\nWARN forged", "a b", "a\u0000b", "a/b", "a:b"]) {
+      expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId }).success).toBe(false);
+    }
+  });
 });
 
 describe("ANSWER_SCHEMA", () => {

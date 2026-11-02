@@ -8,17 +8,19 @@
  *  - `voice-claude probe [--session …] <text>` posts one message into the session's inbox and
  *    prints any reply bytes. This is the feasibility probe for the undocumented inbox format.
  *
- * The OpenAI key comes from `OPENAI_API_KEY`, loaded from the nearest `.env` (current directory
- * upward, then the package root) when not already set.
+ * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
+ * nearest `.env` (current directory upward, then the package root) fills in any that the shell
+ * does not set.
  */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { postToSession } from "./claude/inbox.js";
 import { boundSessionFromEnv, resolveSession } from "./claude/sessions.js";
 import { DEFAULT_CONFIG } from "./config.js";
+import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
 import { storeFromEnv } from "./mailbox/s3-store.js";
 import { VoiceClaudeServer } from "./server.js";
@@ -38,29 +40,6 @@ function readVersion(): string {
     return typeof pkg.version === "string" ? pkg.version : "0.0.0";
   } catch {
     return "0.0.0";
-  }
-}
-
-/** Loads the first `.env` found walking up from `cwd`, then the package root; never throws. */
-function loadDotEnv(cwd: string): void {
-  if (process.env.OPENAI_API_KEY && process.env.OPENAI_PROJECT_ID) return;
-  const candidates: string[] = [];
-  let dir = cwd;
-  for (let depth = 0; depth < 6; depth += 1) {
-    candidates.push(join(dir, ".env"));
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  candidates.push(join(PACKAGE_ROOT, ".env"), join(PACKAGE_ROOT, "..", "..", ".env"));
-  for (const file of candidates) {
-    if (!existsSync(file)) continue;
-    try {
-      process.loadEnvFile(file);
-      return;
-    } catch {
-      // ignore unreadable env files and keep looking
-    }
   }
 }
 
@@ -185,7 +164,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
-  loadDotEnv(cli.cwd);
+  const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
   const mailbox = storeFromEnv(process.env);
   const server = new VoiceClaudeServer({
     config: {
@@ -206,6 +185,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const port = await server.listen();
   const url = `http://127.0.0.1:${String(port)}/`;
   log("info", `voice-claude ${readVersion()} listening at ${url}`);
+  log("info", envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`);
   log(
     "info",
     mailbox === null

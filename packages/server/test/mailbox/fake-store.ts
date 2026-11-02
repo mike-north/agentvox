@@ -1,8 +1,9 @@
 /**
  * In-memory {@link MailboxStore} for tests: objects live in a `Map`, and presigned URLs are
- * deterministic strings that encode the request so tests can assert on them.
+ * deterministic strings that encode the request so tests can assert on them. Like the real store,
+ * `getObject` refuses an object over the caller's byte cap with `ObjectTooLargeError`.
  */
-import type { MailboxStore } from "../../src/mailbox/s3-store.js";
+import { ObjectTooLargeError, type MailboxStore } from "../../src/mailbox/s3-store.js";
 
 /** Options that tailor the fake's behaviour. */
 export interface FakeStoreOptions {
@@ -29,8 +30,10 @@ export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
       objects.set(key, body);
       return Promise.resolve();
     },
-    getObject(key) {
-      return Promise.resolve(objects.get(key) ?? null);
+    getObject(key, maxBytes) {
+      const body = objects.get(key) ?? null;
+      if (body !== null && body.byteLength > maxBytes) return Promise.reject(new ObjectTooLargeError(key, maxBytes));
+      return Promise.resolve(body);
     },
     presign(method, key, ttlMs) {
       const url = `https://fake.s3/${key}?m=${method}&ttl=${String(ttlMs)}`;
