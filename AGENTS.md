@@ -80,6 +80,13 @@ These hold across the codebase; a change that breaks one needs a design discussi
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
+- **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an
+  MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
+  schema, `mcp/tool-schemas.ts`), limits and results. A change to one surface lands on the other
+  in the same change, with tests on both.
+- **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
+  optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
+  permission rule). Neither is forced; the docs and any setup flow describe both paths.
 - **Hooks are machine-wide.** Once installed they fire for every session; endpoints ignore payloads
   whose `session_id` is not the bound session.
 - **The project stays on 0.x.** Breaking changes are `minor` changesets, never `major`.
