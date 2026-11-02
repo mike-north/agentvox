@@ -56,11 +56,8 @@ describe("parseVoiceChannelEvent", () => {
 });
 
 describe("parseUiEvent", () => {
-  it("parses a whiteboard event with a board and with null", () => {
-    const board = { title: "T", summary: "S", markdown: "# hi", mermaid: null, updatedAt: "2024-01-15T10:30:00.000Z" };
-
-    expect(parseUiEvent(JSON.stringify({ kind: "whiteboard", board }))).toEqual({ kind: "whiteboard", board });
-    expect(parseUiEvent('{"kind":"whiteboard","board":null}')).toEqual({ kind: "whiteboard", board: null });
+  it("rejects the retired whiteboard event like any unknown kind", () => {
+    expect(parseUiEvent('{"kind":"whiteboard","board":null}')).toBeNull();
   });
 
   it("parses a status event including a pending permission and a pending remote link", () => {

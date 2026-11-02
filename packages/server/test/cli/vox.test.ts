@@ -9,9 +9,6 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
@@ -20,7 +17,6 @@ import { Router } from "../../src/http/router.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
-const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
 const STATUS: ServerStatus = {
   boundSession: null,
   voiceConnected: false,
@@ -54,7 +50,6 @@ beforeEach(async () => {
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
     mintMailboxLink: null,
-    now: () => FIXED_NOW,
   });
   server = await listen(router);
   port = Number(new URL(server.baseUrl).port);
@@ -142,60 +137,20 @@ describe("vox say", () => {
   });
 });
 
-describe("vox present", () => {
-  it("shows markdown from a file and a Mermaid diagram from stdin", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "vct-"));
-    const file = join(dir, "board.md");
-    writeFileSync(file, "# Plan\n\n- parse & check\n- ship 100%\n");
-    const res = await run(
-      ["present", "--title", "Plan", "--summary", "Two steps.", "--markdown-file", file, "--mermaid-file", "-"],
-      { input: "graph LR; A-->B" },
-    );
-
-    expect(res).toEqual({ code: 0, stdout: "Shown on the whiteboard.\n", stderr: "" });
-    expect(events).toEqual([
-      {
-        kind: "present",
-        sessionId: "s-42",
-        board: {
-          title: "Plan",
-          summary: "Two steps.",
-          markdown: "# Plan\n\n- parse & check\n- ship 100%\n",
-          mermaid: "graph LR; A-->B",
-          updatedAt: FIXED_NOW.toISOString(),
-        },
-      },
-    ]);
-  });
-
-  it("accepts inline content", async () => {
-    const res = await run(["present", "--title", "T", "--summary", "S", "--markdown", "**bold** & more"]);
-
-    expect(res.code).toBe(0);
-    expect(events).toMatchObject([{ kind: "present", board: { markdown: "**bold** & more", mermaid: null } }]);
-  });
-
-  it.each([
-    ["no title", ["present", "--summary", "S", "--markdown", "x"], "present needs --title"],
-    ["no summary", ["present", "--title", "T", "--markdown", "x"], "present needs --summary"],
-    ["no content", ["present", "--title", "T", "--summary", "S"], "present needs --markdown"],
-    ["an unreadable file", ["present", "--title", "T", "--summary", "S", "--markdown-file", "/nonexistent/x.md"], "cannot read"],
-    ["an unknown option", ["present", "--title", "T", "--colour", "red"], "unknown option"],
-  ])("is a usage error with %s", async (_name, args, message) => {
-    const res = await run(args);
-
-    expect(res.code).toBe(2);
-    expect(res.stderr).toContain(message);
-    expect(events).toEqual([]);
-  });
-});
-
 describe("vox usage", () => {
   it("is a usage error for an unknown command", async () => {
     const res = await run(["shout", "hi"]);
 
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("unknown command: shout");
+  });
+
+  it("no longer accepts the retired present command", async () => {
+    const res = await run(["present", "--title", "T", "--summary", "S", "--markdown", "x"]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("unknown command: present");
+    expect(events).toEqual([]);
   });
 
   it("prints help with exit status 0", async () => {

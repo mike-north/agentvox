@@ -1,7 +1,7 @@
 /**
  * Shared contracts between the three halves of voice-claude:
  *
- *  - the Claude Code side (hook receiver + `say`/`present` MCP tools) produces {@link ClaudeEvent}s,
+ *  - the Claude Code side (hook receiver + the `say` tool) produces {@link ClaudeEvent}s,
  *  - the OpenAI GPT-Live side produces typed server events (see `openai/live`),
  *  - the delegation router consumes both and emits {@link VoiceCommand}s toward GPT-Live and
  *    {@link UiEvent}s toward the browser companion.
@@ -40,17 +40,6 @@ export type PermissionDecision =
   | { readonly behavior: "deny"; readonly message: string }
   /** No decision: Claude Code falls through to its normal terminal prompt. */
   | { readonly behavior: "passthrough" };
-
-/** What Claude asked to show on the whiteboard via the `present` tool. */
-export interface Whiteboard {
-  readonly title: string;
-  /** Spoken-size summary (≤ 2 sentences) fed to the voice model so it can discuss the board. */
-  readonly summary: string;
-  readonly markdown: string | null;
-  readonly mermaid: string | null;
-  /** Wall-clock time the board was set, ISO 8601. */
-  readonly updatedAt: string;
-}
 
 /**
  * Events originating from the bound Claude Code session, normalized from hook payloads and
@@ -93,11 +82,6 @@ export type ClaudeEvent =
       readonly sessionId: string | null;
       /** Short text Claude wants spoken (≤ 2 sentences enforced upstream). */
       readonly text: string;
-    }
-  | {
-      readonly kind: "present";
-      readonly sessionId: string | null;
-      readonly board: Whiteboard;
     };
 
 /** Commands the router issues to the GPT-Live session (over the sideband connection). */
@@ -110,7 +94,6 @@ export type VoiceCommand =
 export type UiEvent =
   | { readonly kind: "status"; readonly status: ServerStatus }
   | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
-  | { readonly kind: "whiteboard"; readonly board: Whiteboard | null }
   | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string }
   /**
    * Liveness beat sent to each subscriber every `everyMs` while the stream is otherwise idle,

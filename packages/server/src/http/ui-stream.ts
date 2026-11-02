@@ -2,8 +2,8 @@
  * Server-Sent Events broadcaster for the browser companion.
  *
  * The companion page subscribes to `GET /api/events` and receives every {@link UiEvent} the
- * server emits as one JSON `data:` frame. Only state-like events (the latest `status` and the
- * latest `whiteboard`) are remembered and replayed to late subscribers, so a freshly opened or
+ * server emits as one JSON `data:` frame. Only the state-like event (the latest `status`) is
+ * remembered and replayed to late subscribers, so a freshly opened or
  * reloaded tab renders the current picture immediately; transient events (`caption`, `log`) are
  * delivered only to the subscribers connected when they happen.
  *
@@ -41,8 +41,8 @@ function frame(event: UiEvent): string {
 /**
  * Fan-out of {@link UiEvent}s to every connected companion page.
  *
- * Responsibilities: own the set of live subscriber responses, replay the latest status and
- * whiteboard to each new subscriber, keep connections alive, and forget subscribers when they
+ * Responsibilities: own the set of live subscriber responses, replay the latest status to each
+ * new subscriber, keep connections alive, and forget subscribers when they
  * disconnect. It never interprets events beyond deciding which ones are replayable.
  */
 export class UiStream {
@@ -53,7 +53,6 @@ export class UiStream {
   /** Open streams per page id, so a page with two tabs or a quick reconnect is not "gone". */
   readonly #clients = new Map<string, number>();
   #latestStatus: UiEvent | null = null;
-  #latestWhiteboard: UiEvent | null = null;
 
   constructor(options: UiStreamOptions = {}) {
     this.#heartbeatMs = options.heartbeatMs ?? HEARTBEAT_INTERVAL_MS;
@@ -89,7 +88,6 @@ export class UiStream {
       // Opening comment flushes headers immediately so EventSource fires `open`.
       res.write(": connected\n\n");
       if (this.#latestStatus) res.write(frame(this.#latestStatus));
-      if (this.#latestWhiteboard) res.write(frame(this.#latestWhiteboard));
 
       this.#subscribers.add(res);
       // A data frame, not an SSE comment: EventSource hides comments from the page, and the
@@ -122,7 +120,6 @@ export class UiStream {
   /** Sends an event to every subscriber, remembering it first if it is replayable state. */
   broadcast(event: UiEvent): void {
     if (event.kind === "status") this.#latestStatus = event;
-    else if (event.kind === "whiteboard") this.#latestWhiteboard = event;
 
     const payload = frame(event);
     for (const res of this.#subscribers) res.write(payload);

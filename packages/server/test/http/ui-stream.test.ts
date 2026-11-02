@@ -4,7 +4,7 @@
  * @see https://html.spec.whatwg.org/multipage/server-sent-events.html
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { ServerStatus, UiEvent, Whiteboard } from "../../src/core/contracts.js";
+import type { ServerStatus, UiEvent } from "../../src/core/contracts.js";
 import { Router } from "../../src/http/router.js";
 import { UiStream } from "../../src/http/ui-stream.js";
 import { listen, SseReader, type RunningServer } from "./helpers.js";
@@ -18,15 +18,7 @@ const STATUS: ServerStatus = {
   hooksSeen: false,
   mailbox: null,
 };
-const BOARD: Whiteboard = {
-  title: "Plan",
-  summary: "Two steps.",
-  markdown: "# Plan",
-  mermaid: null,
-  updatedAt: "2024-01-15T10:30:00.000Z",
-};
 const statusEvent: UiEvent = { kind: "status", status: STATUS };
-const boardEvent: UiEvent = { kind: "whiteboard", board: BOARD };
 
 let server: RunningServer | undefined;
 const readers: SseReader[] = [];
@@ -71,17 +63,16 @@ describe("UiStream", () => {
     }
   });
 
-  it("replays the latest status and whiteboard to a late subscriber", async () => {
+  it("replays only the latest status to a late subscriber", async () => {
     const stream = new UiStream();
     const { baseUrl } = await setup(stream);
-    stream.broadcast({ kind: "status", status: { ...STATUS, voiceConnected: false } });
+    stream.broadcast({ kind: "status", status: { ...STATUS, voiceConnected: true } });
     stream.broadcast(statusEvent);
-    stream.broadcast(boardEvent);
 
     const late = await subscribe(baseUrl);
-    await late.readUntil((t) => t.includes('"kind":"whiteboard"'));
+    await late.readUntil((t) => t.includes('"kind":"status"'));
 
-    expect(late.dataEvents()).toEqual([statusEvent, boardEvent]);
+    expect(late.dataEvents()).toEqual([statusEvent]);
   });
 
   it("does not replay transient caption or log events", async () => {
@@ -89,24 +80,12 @@ describe("UiStream", () => {
     const { baseUrl } = await setup(stream);
     stream.broadcast({ kind: "caption", role: "assistant", text: "hi", final: true });
     stream.broadcast({ kind: "log", level: "info", message: "x" });
-    stream.broadcast(boardEvent);
+    stream.broadcast(statusEvent);
 
     const late = await subscribe(baseUrl);
-    await late.readUntil((t) => t.includes('"kind":"whiteboard"'));
+    await late.readUntil((t) => t.includes('"kind":"status"'));
 
-    expect(late.dataEvents()).toEqual([boardEvent]);
-  });
-
-  it("replays a cleared whiteboard (null board) rather than a stale one", async () => {
-    const stream = new UiStream();
-    const { baseUrl } = await setup(stream);
-    stream.broadcast(boardEvent);
-    stream.broadcast({ kind: "whiteboard", board: null });
-
-    const late = await subscribe(baseUrl);
-    await late.readUntil((t) => t.includes('"board":null'));
-
-    expect(late.dataEvents()).toEqual([{ kind: "whiteboard", board: null }]);
+    expect(late.dataEvents()).toEqual([statusEvent]);
   });
 
   it("sends heartbeat data events (not comments, which EventSource hides) while idle", async () => {

@@ -5,9 +5,8 @@
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
  *    appends.
  *  - Claude Code (work): receives spoken requests over its inbox socket; reports back through
- *    hooks (`tool_used`, `stop`, `permission_request`, `notification`) and MCP tools
- *    (`say`, `present`).
- *  - The browser companion (eyes): receives status, captions and the whiteboard.
+ *    hooks (`tool_used`, `stop`, `permission_request`, `notification`) and the `say` tool.
+ *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
  *  - Mike's raw speech is never parsed for consent or cancellation. Only the voice model's own
@@ -29,7 +28,6 @@ import type {
   ServerStatus,
   UiEvent,
   VoiceCommand,
-  Whiteboard,
 } from "./contracts.js";
 import { renderDelegationEnvelope } from "./contracts.js";
 import { buildRecap } from "./recap.js";
@@ -121,7 +119,6 @@ export class DelegationRouter {
   #lastCodeword: string | null = null;
   #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
   #cancelQuietTimer: (() => void) | null = null;
-  #whiteboard: Whiteboard | null = null;
   #lastPermissionHandledAt = Number.NEGATIVE_INFINITY;
   /** Absolute end of the newest output transcript fragment: when the model's audio so far ends. */
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
@@ -144,10 +141,6 @@ export class DelegationRouter {
           }
         : null,
     };
-  }
-
-  whiteboard(): Whiteboard | null {
-    return this.#whiteboard;
   }
 
   // ---------------------------------------------------------------- voice → router
@@ -239,7 +232,6 @@ export class DelegationRouter {
     const recap = buildRecap({
       turns: this.#assembler.turns(),
       assistantTail: this.#assembler.recentAssistantText(400),
-      whiteboard: this.#whiteboard,
       activeDelegationId: this.#activeDelegationId,
     });
     if (recap === null) return;
@@ -248,8 +240,8 @@ export class DelegationRouter {
   }
 
   /**
-   * The voice session ended; drop voice-specific state but keep the whiteboard and the
-   * transcript (see {@link onVoiceStarted}). Use {@link endConversation} to forget the latter.
+   * The voice session ended; drop voice-specific state but keep the transcript (see
+   * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter.
    */
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
@@ -288,15 +280,6 @@ export class DelegationRouter {
           content: event.text,
         });
         this.#deps.ui({ kind: "log", level: "info", message: `say: ${event.text}` });
-        return;
-      case "present":
-        this.#whiteboard = event.board;
-        this.#deps.ui({ kind: "whiteboard", board: event.board });
-        this.#voice({
-          kind: "thinking",
-          delegationId: this.#activeDelegationId,
-          content: `The shared whiteboard now shows "${event.board.title}": ${event.board.summary}`,
-        });
         return;
       case "permission_request":
         this.#onPermissionRequest(event);

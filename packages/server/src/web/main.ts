@@ -591,9 +591,6 @@ function handleUiEvent(event: UiEvent): void {
       else if (event.state === "ended-by-agent") endedByAgent();
       else endedByTerminal();
       break;
-    case "whiteboard":
-      // The page has no whiteboard; the terminal and the chat carry anything visual.
-      break;
   }
 }
 

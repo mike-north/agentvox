@@ -1,5 +1,5 @@
 /**
- * UAT for the `say` / `present` MCP server, acting as the host: the real server process is
+ * UAT for the `say` MCP server, acting as the host: the real server process is
  * spawned over stdio (via tsx) and driven with the MCP SDK client, with a fake HTTP server
  * standing in for the voice-claude bridge.
  *
@@ -96,12 +96,12 @@ afterEach(async () => {
 });
 
 describe("voice-tools MCP server", () => {
-  it("identifies itself with the package.json version and lists say and present", async () => {
+  it("identifies itself with the package.json version and lists only say", async () => {
     const client = await connectHost({ VOICE_CLAUDE_PORT: "1" });
 
     expect(client.getServerVersion()).toEqual({ name: "voice-claude-tools", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["present", "say"]);
+    expect(tools.map((t) => t.name)).toEqual(["say"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
@@ -116,25 +116,6 @@ describe("voice-tools MCP server", () => {
     expect(result.isError).toBe(false);
     expect(bridge.requests).toEqual([
       { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", sessionId: "sess-42" } },
-    ]);
-  });
-
-  it("present POSTs the board fields to /api/tools/present", async () => {
-    const bridge = await withBridge();
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
-
-    const result = await client.callTool({
-      name: "present",
-      arguments: { title: "Modules", summary: "Three modules.", mermaid: "graph LR; A-->B" },
-    });
-
-    expect(result.isError).toBe(false);
-    expect(bridge.requests).toEqual([
-      {
-        method: "POST",
-        url: "/api/tools/present",
-        body: { title: "Modules", summary: "Three modules.", mermaid: "graph LR; A-->B", sessionId: "sess-42" },
-      },
     ]);
   });
 
@@ -177,12 +158,12 @@ describe("voice-tools MCP server", () => {
     expect(bridge.requests).toEqual([]);
   });
 
-  it("rejects present with neither markdown nor mermaid", async () => {
+  it("refuses the retired present tool without calling the bridge", async () => {
     const bridge = await withBridge();
     const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
 
     const result = await client
-      .callTool({ name: "present", arguments: { title: "T", summary: "S" } })
+      .callTool({ name: "present", arguments: { title: "T", summary: "S", markdown: "# Hi" } })
       .catch((e: unknown) => e);
 
     const failed = result instanceof Error || (result as { isError?: boolean }).isError === true;

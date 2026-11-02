@@ -1,7 +1,7 @@
 /**
  * The server's JSON API under `/api/*`: health and state for the companion page and the
  * `/voice` command, voice-session creation (SDP exchange), session (re)binding, and the
- * `say` / `present` tool endpoints that Claude reaches through the stdio MCP server or the
+ * `say` tool endpoint that Claude reaches through the stdio MCP server or the
  * `vox` shell command, and minting the disposable remote link a phone uses to
  * join a call through the S3 mailbox.
  *
@@ -17,12 +17,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { ClaudeEvent, ServerStatus } from "../core/contracts.js";
-import {
-  BOARD_CONTENT_MESSAGE,
-  hasBoardContent,
-  presentShape,
-  sayShape,
-} from "../mcp/tool-schemas.js";
+import { sayShape } from "../mcp/tool-schemas.js";
 import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
 import { sendJson, type RequestContext, type Router } from "./router.js";
@@ -78,7 +73,7 @@ export interface ApiDeps {
    */
   readonly createVoiceSession: (sdpOffer: string, clientId: string | null) => Promise<{ sdpAnswer: string; sessionId: string }>;
   readonly getStatus: () => ServerStatus;
-  /** Receives `say` / `present` events produced by Claude's tools (MCP server or shell command). */
+  /** Receives `say` events produced by Claude's tool (MCP server or shell command). */
   readonly onEvent: (event: ClaudeEvent) => void;
   readonly bind: (request: BindRequest) => Promise<ServerStatus>;
   /**
@@ -103,8 +98,6 @@ export interface ApiDeps {
    * configured. Rejects with {@link MailboxBusyError} while a phone holds the call.
    */
   readonly mintMailboxLink: (() => Promise<MintedLink>) | null;
-  /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
-  readonly now?: () => Date;
 }
 
 /**
@@ -134,10 +127,6 @@ const bindRequestSchema = z.object({
 const sessionIdField = z.string().nullish();
 
 const sayRequestSchema = z.object({ ...sayShape, sessionId: sessionIdField });
-
-const presentRequestSchema = z
-  .object({ ...presentShape, sessionId: sessionIdField })
-  .refine(hasBoardContent, { message: BOARD_CONTENT_MESSAGE });
 
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -250,8 +239,6 @@ function onPost(
 
 /** Mounts all `/api/*` routes except the event stream (see `UiStream`). */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
-  const now = deps.now ?? ((): Date => new Date());
-
   router.on("GET", "/api/health", (_req, res) => {
     sendJson(res, 200, { ok: true, version: readPackageVersion() });
   });
@@ -324,24 +311,6 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
     deps.onEvent({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
-    sendJson(res, 200, { ok: true });
-  });
-
-  onPost(router, "/api/tools/present", async (res, ctx) => {
-    const parsed = await parseBody(presentRequestSchema, res, ctx, readToolCall);
-    if (!parsed.ok) return;
-    const { sessionId, title, summary, markdown, mermaid } = parsed.value;
-    deps.onEvent({
-      kind: "present",
-      sessionId: sessionId ?? null,
-      board: {
-        title,
-        summary,
-        markdown: markdown?.trim() ? markdown : null,
-        mermaid: mermaid?.trim() ? mermaid : null,
-        updatedAt: now().toISOString(),
-      },
-    });
     sendJson(res, 200, { ok: true });
   });
 }

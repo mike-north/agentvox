@@ -2,14 +2,13 @@
  * Briefing for a voice session that is resuming an earlier conversation.
  *
  * Every GPT-Live session starts knowing only its fixed instructions, while the bridge retains
- * the recent transcript, the whiteboard, and the delegation in flight. This module turns that
+ * the recent transcript and the delegation in flight. This module turns that
  * retained state into one instructions append so the new session can carry on instead of
  * greeting the user as a stranger. It is pure: the router decides when to send it.
  *
  * Budget: the Live API caps an append at 500 tokens, so the recap is held under
  * {@link RECAP_MAX_CHARS} (about 350 tokens of prose) by trimming oldest speech first.
  */
-import type { Whiteboard } from "./contracts.js";
 import type { UserTurn } from "./turns.js";
 
 /** Upper bound on the recap text, chosen to stay well inside the 500-token append limit. */
@@ -26,7 +25,6 @@ export interface RecapSource {
   readonly turns: readonly UserTurn[];
   /** Tail of what the voice said before the previous session ended. */
   readonly assistantTail: string;
-  readonly whiteboard: Whiteboard | null;
   /** Delegation still being worked on in the terminal, if any. */
   readonly activeDelegationId: string | null;
 }
@@ -43,7 +41,7 @@ function clip(text: string, max: number): string {
 export function buildRecap(source: RecapSource): string | null {
   const turns = source.turns.filter((t) => t.text !== "").slice(-MAX_TURNS);
   const tail = clip(source.assistantTail, ASSISTANT_TAIL_CHARS);
-  if (turns.length === 0 && tail === "" && source.whiteboard === null && source.activeDelegationId === null) {
+  if (turns.length === 0 && tail === "" && source.activeDelegationId === null) {
     return null;
   }
 
@@ -52,9 +50,6 @@ export function buildRecap(source: RecapSource): string | null {
     "Do not announce or summarize any of this. Open with a brief casual greeting, then wait; " +
     "use this context only once the user starts talking, as if you simply remember it.";
   const parts: string[] = [];
-  if (source.whiteboard !== null) {
-    parts.push(`On the whiteboard: "${clip(source.whiteboard.title, 80)}" — ${clip(source.whiteboard.summary, 240)}`);
-  }
   if (source.activeDelegationId !== null) {
     parts.push("Work from the last request is still in progress in the terminal; its result will arrive as commentary.");
   }

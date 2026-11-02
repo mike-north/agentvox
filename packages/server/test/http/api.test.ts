@@ -17,7 +17,6 @@ import { Router } from "../../src/http/router.js";
 import { MailboxBusyError, type MintedLink } from "../../src/mailbox/mailbox.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
 
-const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
   voiceConnected: true,
@@ -98,7 +97,6 @@ beforeEach(async () => {
       mints.push(1);
       return overrides.mintMailboxLink ? overrides.mintMailboxLink() : Promise.resolve(MINTED);
     },
-    now: () => FIXED_NOW,
   });
   h = {
     server: await listen(router),
@@ -421,23 +419,6 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
     expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text }]);
   });
 
-  it("emits a present event from form fields", async () => {
-    const res = await postForm("/api/tools/present", {
-      title: "Plan",
-      summary: "Two steps.",
-      markdown: "# Plan\n\n- one\n- two",
-    });
-
-    expect(res.status).toBe(200);
-    expect(h.events).toEqual([
-      {
-        kind: "present",
-        sessionId: null,
-        board: { title: "Plan", summary: "Two steps.", markdown: "# Plan\n\n- one\n- two", mermaid: null, updatedAt: FIXED_NOW.toISOString() },
-      },
-    ]);
-  });
-
   it("validates form fields with the same rules as JSON", async () => {
     const res = await postForm("/api/tools/say", { text: "a".repeat(401) });
 
@@ -453,48 +434,15 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
   });
 });
 
-describe("POST /api/tools/present", () => {
-  it("emits a present event with a timestamped board", async () => {
-    const res = await postJson(url("/api/tools/present"), {
-      title: "Architecture",
-      summary: "Three boxes in a row.",
-      mermaid: "graph LR; A-->B",
-      sessionId: "s-1",
+describe("POST /api/tools/present (retired with the whiteboard)", () => {
+  it("is not served, so a stale caller learns the tool is gone instead of drawing nothing", async () => {
+    const res = await fetch(url("/api/tools/present"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "T", summary: "S", markdown: "# Hi" }),
     });
 
-    expect(res.status).toBe(200);
-    expect(h.events).toEqual([
-      {
-        kind: "present",
-        sessionId: "s-1",
-        board: {
-          title: "Architecture",
-          summary: "Three boxes in a row.",
-          markdown: null,
-          mermaid: "graph LR; A-->B",
-          updatedAt: "2024-01-15T10:30:00.000Z",
-        },
-      },
-    ]);
-  });
-
-  it("accepts markdown alone and both together", async () => {
-    await postJson(url("/api/tools/present"), { title: "T", summary: "S", markdown: "# Hi" });
-    await postJson(url("/api/tools/present"), { title: "T", summary: "S", markdown: "# Hi", mermaid: "graph TD; A-->B" });
-
-    expect(h.events).toHaveLength(2);
-  });
-
-  it.each([
-    ["neither markdown nor mermaid", { title: "T", summary: "S" }],
-    ["blank markdown and mermaid", { title: "T", summary: "S", markdown: " ", mermaid: "" }],
-    ["missing title", { summary: "S", markdown: "x" }],
-    ["empty summary", { title: "T", summary: "", markdown: "x" }],
-    ["summary over 400 chars", { title: "T", summary: "s".repeat(401), markdown: "x" }],
-  ])("rejects %s", async (_name, body) => {
-    const res = await postJson(url("/api/tools/present"), body);
-
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(404);
     expect(h.events).toEqual([]);
   });
 });

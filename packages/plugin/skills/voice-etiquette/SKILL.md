@@ -23,9 +23,8 @@ Do the work as you normally would, then close the loop by voice.
 3. **Put detail in the terminal.** Your normal written answer, with code, diffs, and lists, still
    goes in the terminal as usual. `say` is the spoken summary, not a replacement.
 4. **Anything visual goes in the terminal too.** Diagrams, structure, or a document to discuss
-   belong in your written answer; the browser page is only the audio transport, so do not use
-   `present` to show things there. Use `say` to point at the terminal ("the diagram is in the
-   terminal").
+   belong in your written answer; the browser page is only the audio transport. Use `say` to point
+   at the terminal ("the diagram is in the terminal").
 5. **If Mike asks you to stop, stop.** Cease the current work, do not start anything new, and call
    `say` to confirm in one short sentence that you stopped.
 6. **Ask when blocked, briefly.** If you need a decision, `say` the single question and wait.

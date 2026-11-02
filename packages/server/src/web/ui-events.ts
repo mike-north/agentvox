@@ -7,14 +7,6 @@
 import { z } from "zod";
 import type { UiEvent } from "../core/contracts.js";
 
-const whiteboardSchema = z.object({
-  title: z.string(),
-  summary: z.string(),
-  markdown: z.string().nullable(),
-  mermaid: z.string().nullable(),
-  updatedAt: z.string(),
-});
-
 /** Runtime schema of the bridge status (`ServerStatus`); also validates the status a phone reads from the mailbox. */
 export const serverStatusSchema = z.object({
   boundSession: z
@@ -43,7 +35,6 @@ const uiEventSchema = z.discriminatedUnion("kind", [
     text: z.string(),
     final: z.boolean(),
   }),
-  z.object({ kind: z.literal("whiteboard"), board: whiteboardSchema.nullable() }),
   z.object({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
   z.object({ kind: z.literal("heartbeat"), at: z.number(), everyMs: z.number().positive() }),
   z.object({ kind: z.literal("call"), state: z.enum(["ended-by-terminal", "ended-by-agent", "moved-to-phone"]) }),

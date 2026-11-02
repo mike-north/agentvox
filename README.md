@@ -34,22 +34,21 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    claude plugin install vox@agentvox -s user
    ```
 
-4. Register the `say` / `present` tools with Claude Code:
+4. Register the `say` tool with Claude Code:
 
    ```bash
    claude mcp add -s user voice-tools -- node /Users/mnorth/Development/voice-claude/packages/server/dist/mcp/voice-tools.js
    ```
 
    Where installing an MCP server is not allowed, put the `vox` shell command on
-   `PATH` instead. It does the same two things from Claude's Bash tool, with bash and curl only,
+   `PATH` instead. It does the same thing from Claude's Bash tool, with bash and curl only,
    so a call costs no Node startup:
 
    ```bash
    ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
    ```
 
-   Claude falls back to it when the `say` tool is missing (`vox say "Done."`,
-   `vox present --title … --summary … --markdown-file notes.md`). Allow it once in
+   Claude falls back to it when the `say` tool is missing (`vox say "Done."`). Allow it once in
    your permission rules, for example `Bash(vox:*)`, so each spoken reply does not
    ask for approval.
 
@@ -192,7 +191,7 @@ pending the bar offers no **Disconnect**. On the local page the link is shown as
 not as a link to follow, so a stray click cannot use it up.
 
 The phone page only sees what the call's data channel carries (the live transcript and the call's
-own state); it shows no whiteboard, session, permission or hooks chips, and cannot use the hook,
+own state); it shows no session, permission or hooks chips, and cannot use the hook,
 bind or tool routes.
 
 ### Security model

@@ -274,16 +274,6 @@ describe("DelegationRouter", () => {
     expect(h.voice.map((v) => v.content)).toEqual(["Claude edited a.ts.", "Claude ran `pnpm test`."]);
   });
 
-  it("publishes present to the whiteboard and briefs the voice model", () => {
-    const h = harness();
-    const board = { title: "Modules", summary: "Three modules, parser feeds emitter.", markdown: null, mermaid: "graph TD; A-->B", updatedAt: "2026-10-30T00:00:00.000Z" };
-    h.router.onClaudeEvent({ kind: "present", sessionId: null, board });
-    expect(h.ui).toContainEqual({ kind: "whiteboard", board });
-    expect(h.voice[0]).toMatchObject({ kind: "thinking", delegationId: null });
-    expect(h.voice[0]?.content).toContain("Modules");
-    expect(h.router.whiteboard()).toEqual(board);
-  });
-
   describe("permissions", () => {
     it("announces, instructs with the codeword, and approves on the voice model's phrase", async () => {
       const h = harness();

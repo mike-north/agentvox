@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server exposing the `say` and `present` tools to Claude Code.
+ * Stdio MCP server exposing the `say` tool to Claude Code.
  *
- * These tools are Claude's voice and whiteboard. Each call is a thin proxy: it validates the
- * arguments, POSTs them to the local voice-claude server (`/api/tools/<name>`) tagged with the
- * calling Claude session, and reports the outcome as a tool result. All behavior (speaking,
- * drawing) lives in the server.
+ * The tool is Claude's voice. Each call is a thin proxy: it validates the arguments, POSTs them to the local voice-claude server (`/api/tools/<name>`) tagged with the
+ * calling Claude session, and reports the outcome as a tool result. All behavior lives in the
+ * server.
  *
  * This is deliberately NOT a channel: it declares no `claude/channel` capability and pushes
  * nothing into the session. When the voice bridge is not running the tools degrade to a plain,
@@ -25,7 +24,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { presentInputSchema, sayInputSchema } from "./tool-schemas.js";
+import { sayInputSchema } from "./tool-schemas.js";
 
 /** Text returned (without `isError`) when nothing is listening; Claude should just continue. */
 export const BRIDGE_NOT_RUNNING_MESSAGE = "voice bridge is not running; start it with /voice";
@@ -66,7 +65,7 @@ function isConnectionFailure(err: unknown): boolean {
  * Unreachable server → informational non-error result; server rejection or timeout → error result.
  */
 export async function callBridge(
-  tool: "say" | "present",
+  tool: "say",
   args: Record<string, unknown>,
   target: BridgeTarget,
   fetchImpl: typeof fetch = fetch,
@@ -91,10 +90,10 @@ export async function callBridge(
     const detail = await response.text().catch(() => "");
     return textResult(`voice bridge rejected the call (${String(response.status)}): ${detail}`, true);
   }
-  return textResult(tool === "say" ? "Sent to the voice agent." : "Shown on the whiteboard.");
+  return textResult("Sent to the voice agent.");
 }
 
-/** Builds the MCP server with both tools registered against `target`. */
+/** Builds the MCP server with its tool registered against `target`. */
 export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = fetch): McpServer {
   const server = new McpServer({ name: "voice-claude-tools", version: readPackageVersion() });
 
@@ -107,18 +106,6 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
       inputSchema: sayInputSchema,
     },
     ({ text }) => callBridge("say", { text }, target, fetchImpl),
-  );
-
-  server.registerTool(
-    "present",
-    {
-      title: "Show on the whiteboard",
-      description:
-        "Show markdown and/or a Mermaid diagram on the shared whiteboard Mike is looking at. `summary` (at most two sentences) tells the voice agent what is on screen so it can discuss it; provide at least one of `markdown` or `mermaid`.",
-      inputSchema: presentInputSchema,
-    },
-    ({ title, summary, markdown, mermaid }) =>
-      callBridge("present", { title, summary, markdown, mermaid }, target, fetchImpl),
   );
 
   return server;
