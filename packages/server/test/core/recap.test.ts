@@ -40,9 +40,10 @@ describe("buildRecap", () => {
     expect(text).toMatch(/- "fix the parser"\n- "and add tests"$/);
   });
 
-  it("tells the model not to recite the recap", () => {
+  it("frames the recap as silent background behind a plain greeting", () => {
     const text = buildRecap({ turns: [turn("hello", 0)], assistantTail: "", whiteboard: null, activeDelegationId: null });
-    expect(text).toMatch(/Do not recite this/);
+    expect(text).toMatch(/Do not announce or summarize/);
+    expect(text).toMatch(/brief casual greeting/);
   });
 
   it("keeps the newest turns when the budget is tight and stays under the cap", () => {

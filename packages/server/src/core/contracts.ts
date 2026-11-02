@@ -142,17 +142,6 @@ export interface RelayStatus {
  * The prompt envelope posted into Claude Code for a delegated spoken request. Kept as a pure
  * function so the exact wording is unit-testable and the etiquette skill can quote it.
  */
-/**
- * Message posted to Claude Code when a voice session resumes an earlier conversation, asking
- * for a spoken "where we are" so the user hears continuity from the side that did the work.
- */
-export function renderResumeEnvelope(): string {
-  return [
-    "[voice-claude · resume] A new voice session started and is resuming the conversation.",
-    "In one or two sentences via the `say` tool, tell Mike where things stand; nothing else.",
-  ].join("\n");
-}
-
 export function renderDelegationEnvelope(delegationId: string, transcript: string): string {
   return [
     `[voice-claude · delegation ${delegationId}] Spoken request from Mike:`,

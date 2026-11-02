@@ -15,7 +15,7 @@ import type {
 } from "openai/resources/live/live";
 import { describe, expect, it } from "vitest";
 import type { ClaudeEvent, PermissionDecision, UiEvent, VoiceCommand } from "../../src/core/contracts.js";
-import { renderDelegationEnvelope, renderResumeEnvelope } from "../../src/core/contracts.js";
+import { renderDelegationEnvelope } from "../../src/core/contracts.js";
 import { DelegationRouter, QUEUED_STOP_MESSAGE } from "../../src/core/delegation-router.js";
 import { approvalPhrase, STOP_PHRASE } from "../../src/openai/prompt.js";
 
@@ -159,7 +159,7 @@ describe("DelegationRouter", () => {
     expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "new request")]);
   });
 
-  it("briefs a resumed session with the retained conversation and asks Claude for a spoken recap", async () => {
+  it("briefs a resumed session silently with the retained conversation", async () => {
     const h = harness();
     h.router.onVoiceStarted(1_000_000);
     h.router.onVoiceReady(); // first session: nothing to resume
@@ -176,7 +176,8 @@ describe("DelegationRouter", () => {
     expect(recap).toMatchObject({ kind: "instructions" });
     expect(recap?.content).toContain('- "fix the parser"');
     expect(recap?.content).toContain('The last thing you said: "On it."');
-    expect(h.posted.at(-1)).toBe(renderResumeEnvelope());
+    expect(recap?.content).toMatch(/Do not announce or summarize/);
+    expect(h.posted).toHaveLength(1); // only the delegation; nothing posted to Claude on resume
   });
 
   it("does not brief a session after the conversation was ended", () => {

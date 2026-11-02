@@ -48,8 +48,9 @@ export function buildRecap(source: RecapSource): string | null {
   }
 
   const head =
-    "You are resuming a conversation that was interrupted (the call dropped or was hung up). " +
-    "Do not recite this; carry on as if you remember it, and only mention the gap if the user asks.";
+    "Background only: you are resuming a conversation that was interrupted (the call dropped or was hung up). " +
+    "Do not announce or summarize any of this. Open with a brief casual greeting, then wait; " +
+    "use this context only once the user starts talking, as if you simply remember it.";
   const parts: string[] = [];
   if (source.whiteboard !== null) {
     parts.push(`On the whiteboard: "${clip(source.whiteboard.title, 80)}" — ${clip(source.whiteboard.summary, 240)}`);

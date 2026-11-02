@@ -31,7 +31,7 @@ import type {
   VoiceCommand,
   Whiteboard,
 } from "./contracts.js";
-import { renderDelegationEnvelope, renderResumeEnvelope } from "./contracts.js";
+import { renderDelegationEnvelope } from "./contracts.js";
 import { buildRecap } from "./recap.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
@@ -197,9 +197,9 @@ export class DelegationRouter {
 
   /**
    * The voice session is accepting appends (`session.started` arrived). If the bridge still
-   * holds conversation state, brief the session with it so the user is not greeted by a blank
-   * slate, and ask Claude Code for a spoken "where we are" so the resume comes from the side
-   * that did the work.
+   * holds conversation state, hand it to the session as silent background so the user is not
+   * greeted by a blank slate. Nothing is spoken about it: the voice just greets and carries
+   * the context into whatever the user says next.
    */
   onVoiceReady(): void {
     const recap = buildRecap({
@@ -211,9 +211,6 @@ export class DelegationRouter {
     if (recap === null) return;
     this.#voice({ kind: "instructions", delegationId: this.#activeDelegationId, content: recap });
     this.#log("info", "resumed voice session briefed with the retained conversation");
-    this.#deps.postToClaude(renderResumeEnvelope()).catch((err: unknown) => {
-      this.#log("warn", `resume summary request failed: ${err instanceof Error ? err.message : String(err)}`);
-    });
   }
 
   /**

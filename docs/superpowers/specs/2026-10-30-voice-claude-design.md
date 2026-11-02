@@ -317,7 +317,6 @@ A GPT-Live session starts knowing only its fixed instructions. Because transcrip
 retained across sessions (wall-clock anchored), the bridge briefs every resumed session: when
 `session.started` arrives, `core/recap.ts` builds one instructions append (under the 500-token
 cap) from the recent user turns, the voice's last words, the current whiteboard, and any
-delegation still in flight, framed as "carry on as if you remember; don't recite this". At the
-same time the bridge posts a `[voice-claude · resume]` message to the bound Claude Code session
-asking for a one-or-two-sentence spoken "where we are" via `say`. Nothing is sent for a first
-session or after **End conversation**. Persisting a rolling summary across days is a follow-up.
+delegation still in flight, framed as silent background: the voice opens with a plain greeting
+and never summarizes the recap aloud; the context only shapes its replies once the user speaks.
+Nothing is sent for a first session or after **End conversation**. Persisting a rolling summary across days is a follow-up.
