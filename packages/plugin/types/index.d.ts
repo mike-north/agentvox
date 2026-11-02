@@ -14,8 +14,6 @@ export type VoiceStatus = {
   working: boolean;
   /** Tool awaiting a permission answer, if any. */
   pendingTool: string | null;
-  /** Relay session code when the bridge runs with --relay, formatted ABCD-EFGH. */
-  relayCode: string | null;
 };
 
 declare module "claude-code" {

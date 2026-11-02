@@ -2,6 +2,7 @@
  * Runtime configuration for the voice-claude server. Values come from CLI flags and the
  * environment; this module only defines the shape and defaults so every component agrees.
  */
+import type { S3StoreOptions } from "./mailbox/s3-store.js";
 
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
 export const DEFAULT_PORT = 7331;
@@ -25,10 +26,10 @@ export interface ServerConfig {
   /** Open the companion page in the default browser on start. */
   readonly openBrowser: boolean;
   /**
-   * Bridge endpoint of a hosted relay (`wss://host/bridge`), or null to stay local-only. With a
-   * relay, the companion page can be opened from any device using the printed session code.
+   * S3 bucket that carries remote-link mailboxes, or null to stay local-only. With a bucket, the
+   * local page can mint a disposable link that lets a phone join the call from anywhere.
    */
-  readonly relayUrl: string | null;
+  readonly mailbox: S3StoreOptions | null;
 }
 
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
@@ -36,5 +37,5 @@ export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectI
   liveModel: "gpt-live-1",
   voice: "marin",
   openBrowser: true,
-  relayUrl: null,
+  mailbox: null,
 };

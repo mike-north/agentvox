@@ -37,7 +37,6 @@ type BridgeState = {
   voiceMuted: boolean;
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
-  relay: { code: string } | null;
 };
 
 const OFFLINE: VoiceStatus = {
@@ -48,7 +47,6 @@ const OFFLINE: VoiceStatus = {
   muted: false,
   working: false,
   pendingTool: null,
-  relayCode: null,
 };
 
 function parseState(text: string): BridgeState | null {
@@ -59,10 +57,6 @@ function parseState(text: string): BridgeState | null {
   } catch {
     return null;
   }
-}
-
-function formatCode(code: string): string {
-  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
 /** One-line description of the call, worded for a glance. */
@@ -130,7 +124,6 @@ export const register: Register = (on) => {
                 muted: state.voiceMuted,
                 working: state.activeDelegationId !== null,
                 pendingTool: state.pendingPermission?.toolName ?? null,
-                relayCode: state.relay === null ? null : formatCode(state.relay.code),
               };
       } catch {
         fresh = OFFLINE;
@@ -203,7 +196,6 @@ export const register: Register = (on) => {
         <Link href={PAGE_URL}>{PAGE_URL}</Link>
         <Text dimColor> · </Text>
         <Text color={color}>{text}</Text>
-        {s.relayCode !== null ? <Text dimColor> · relay code {s.relayCode}</Text> : null}
         <Text> </Text>
         <Button key="open" label="Open page" onPress={openPage} />
         <Text> </Text>

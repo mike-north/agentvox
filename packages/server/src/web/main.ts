@@ -47,11 +47,7 @@ const chips = {
   delegation: requireElement("chip-delegation", HTMLElement),
   permission: requireElement("chip-permission", HTMLElement),
   hooks: requireElement("chip-hooks", HTMLElement),
-  relay: requireElement("chip-relay", HTMLElement),
 };
-const relayPanel = requireElement("relay-panel", HTMLElement);
-const relayCode = requireElement("relay-code", HTMLElement);
-const relayLink = requireElement("relay-link", HTMLAnchorElement);
 
 const whiteboard = new WhiteboardView(
   requireElement("board-title", HTMLElement),
@@ -116,23 +112,6 @@ function renderStatus(status: ServerStatus): void {
   chips.permission.hidden = pending === null;
   if (pending) setChip(chips.permission, `Permission pending: ${pending.toolName}`, "warn");
   setChip(chips.hooks, status.hooksSeen ? "Hooks live" : "No hooks seen yet", status.hooksSeen ? "on" : "warn");
-  renderRelay(status.relay);
-}
-
-/** Shows the session code on the local page so it can be typed on another device. */
-function renderRelay(relay: ServerStatus["relay"]): void {
-  chips.relay.hidden = relay === null;
-  relayPanel.hidden = relay === null || transport.mode === "relay";
-  if (relay === null) return;
-  setChip(chips.relay, relay.connected ? "Relay connected" : "Relay unreachable", relay.connected ? "on" : "warn");
-  relayCode.textContent = relay.code;
-  if (relay.pageUrl !== null) {
-    relayLink.href = relay.pageUrl;
-    relayLink.textContent = relay.pageUrl;
-    relayLink.hidden = false;
-  } else {
-    relayLink.hidden = true;
-  }
 }
 
 function handleUiEvent(event: UiEvent): void {

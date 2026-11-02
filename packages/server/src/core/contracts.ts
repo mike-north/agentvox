@@ -132,8 +132,8 @@ export interface ServerStatus {
   readonly activeDelegationId: string | null;
   readonly pendingPermission: { readonly requestId: string; readonly toolName: string; readonly description: string } | null;
   readonly hooksSeen: boolean;
-  /** Hosted-relay link, when the bridge was started with `--relay`; null otherwise. */
-  readonly relay: RelayStatus | null;
+  /** Remote-link mailbox state, when remote links are configured; null otherwise. */
+  readonly mailbox: MailboxStatus | null;
 }
 
 /**
@@ -145,15 +145,6 @@ export interface ServerStatus {
 export interface MailboxStatus {
   readonly pending: { readonly id: string; readonly link: string; readonly expiresAt: string } | null;
   readonly remoteLive: boolean;
-}
-
-/** What the local page shows so the user can open the companion page elsewhere. */
-export interface RelayStatus {
-  /** Session code to type on the remote page, in display form (`ABCD-EFGH`). */
-  readonly code: string;
-  /** Remote page URL with the code pre-filled; null while the relay is unreachable. */
-  readonly pageUrl: string | null;
-  readonly connected: boolean;
 }
 
 /**
