@@ -22,10 +22,10 @@
         <div id="viz" class="viz" data-mode="quiet" aria-hidden="true">
           <div id="bars" class="bars"></div>
           <svg id="rings" class="rings" viewBox="-50 -50 100 100">
-            <path class="ring ring-outer" />
-            <path class="ring ring-mid" />
-            <path class="ring ring-inner" />
-            <path class="ring ring-core" />
+            <path id="ring-wave" class="ring ring-wave" />
+            <circle class="ring ring-mid" r="35" />
+            <circle class="ring ring-inner" r="25" />
+            <circle class="ring ring-core" r="16.5" />
           </svg>
         </div>
         <button id="start" type="button" class="start" hidden>

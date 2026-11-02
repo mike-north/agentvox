@@ -26,8 +26,7 @@
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
 import { ROUTES_META_NAME } from "../mailbox/link.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
-import { RippleEmitter } from "./ripples.js";
-import { RING_VERTICES, spikyRingPath } from "./spiky-rings.js";
+import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
@@ -50,8 +49,7 @@ import { VoiceClient, type VoiceState } from "./voice-client.js";
 const callView = requireElement("call", HTMLElement);
 const viz = requireElement("viz", HTMLElement);
 const barsEl = requireElement("bars", HTMLElement);
-const ringsEl = requireElement("rings", SVGSVGElement);
-const ringPaths = Array.from(ringsEl.querySelectorAll<SVGPathElement>("path.ring"));
+const waveRing = requireElement("ring-wave", SVGPathElement);
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
@@ -212,7 +210,7 @@ function render(): void {
 /** Draws the resting row of dots. */
 function restBars(): void {
   for (const bar of barEls) bar.style.height = "";
-  drawRings(null, 0);
+  drawWaveRing(null);
 }
 
 // ---------- Theme ----------
@@ -288,58 +286,23 @@ function tick(now: number): void {
     // Both voices share one frame: the microphone's bars run through the model's rings, each
     // drawn from its own level every frame, so neither replaces the other when the turn changes.
     drawMicBars(barsEl.clientHeight);
-    const speaking = view.visual === "replying";
-    const spikes = speaking ? meter.outputSpikes() : null;
-    drawRings(spikes, speaking ? output : 0);
-    const ripple = ripples.next(speaking ? output : 0, now);
-    if (ripple !== null && spikes !== null) sendRipple(ripple, spikes);
+    drawWaveRing(view.visual === "replying" ? meter.outputWave() : null);
   }
   frame = requestAnimationFrame(tick);
 }
 
-const ripples = new RippleEmitter();
-/** Most ripples on screen at once; a burst beyond it waits for the oldest to fade. */
-const MAX_RIPPLES = 8;
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+/** Outer ring's resting radius in viewBox units (the box spans -50..50). */
+const WAVE_RADIUS = 46;
+/** How far the waveform may push the outer ring in or out, as a share of its radius. */
+const WAVE_AMPLITUDE = 0.16;
+const FLAT_WAVE = new Array<number>(WAVE_VERTICES).fill(0);
 
-/**
- * Each ring's resting radius (viewBox units, the box spans -50..50), how far its spikes may jut
- * as a share of that radius at full level, and how far its pattern is turned (radians) so the
- * rings do not spike in step. Outer rings move most, like a disturbance spreading outward.
- */
-const RING_SHAPES = [
-  { radius: 46, amplitude: 0.26, rotation: 0 },
-  { radius: 35, amplitude: 0.22, rotation: 0.9 },
-  { radius: 25, amplitude: 0.18, rotation: 1.7 },
-  { radius: 16.5, amplitude: 0.14, rotation: 2.6 },
-] as const;
-const CORE_RADIUS = 16.5;
-const noise = (): number => Math.random() * 2 - 1;
-
-/** Redraws the rings: `spikes` from the model's voice at `level` (0..1), or circles for null. */
-function drawRings(spikes: readonly number[] | null, level: number): void {
-  const shape = spikes ?? new Array<number>(RING_VERTICES).fill(0);
-  const gain = Math.min(1, level * 1.6);
-  RING_SHAPES.forEach((ring, i) => {
-    ringPaths[i]?.setAttribute("d", spikyRingPath(ring.radius, shape, ring.amplitude * gain, noise, ring.rotation));
-  });
+/** Bends the outer ring into `wave` (the model's voice), or rests it as a circle for null. */
+function drawWaveRing(wave: readonly number[] | null): void {
+  waveRing.setAttribute("d", waveRingPath(WAVE_RADIUS, wave ?? FLAT_WAVE, WAVE_AMPLITUDE));
 }
 
-/** Sends one spiky ring out from the core, fading as it spreads; it removes itself. */
-function sendRipple(strength: number, spikes: readonly number[]): void {
-  if (reducedMotion.matches) return;
-  if (ringsEl.querySelectorAll(".ripple").length >= MAX_RIPPLES) return;
-  const ring = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  ring.classList.add("ripple");
-  ring.setAttribute("d", spikyRingPath(CORE_RADIUS, spikes, 0.45 * strength, noise));
-  ring.style.setProperty("--strength", strength.toFixed(2));
-  ring.addEventListener("animationend", () => {
-    ring.remove();
-  });
-  ringsEl.append(ring);
-}
-
-drawRings(null, 0);
+drawWaveRing(null);
 
 /** Sets the bars from the microphone's spectrum, scaled to `maxHeight` pixels. */
 function drawMicBars(maxHeight: number): void {

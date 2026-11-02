@@ -31,8 +31,8 @@
   --danger: #cc0000;
   --danger-dim: #330000;
   --rule: 1px;
-  --opacity-ring-outer: 0.35;
-  --opacity-ring-mid: 0.6;
+  --opacity-ring-mid: 0.35;
+  --opacity-ring-inner: 0.6;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --track: 0.14em;
   --ring: 280px;
@@ -274,8 +274,8 @@ body.sheet-open .bars {
   background: var(--accent);
 }
 
-/* The model's rings: hairline polygons drawn each frame from the voice (see spiky-rings.ts).
-   Silence leaves plain circles; speech makes them jut in and out like distortion. */
+/* The model's rings: still hairline circles, the outer one bending into the live waveform of
+   the model's voice while it speaks (see wave-ring.ts) and a plain circle otherwise. */
 .rings {
   width: var(--ring);
   height: var(--ring);
@@ -287,38 +287,20 @@ body.sheet-open .bars {
   display: none;
 }
 
-.ring,
-.ripple {
+.ring {
   fill: none;
   stroke: var(--ink);
   stroke-width: var(--rule);
-  stroke-linejoin: miter;
+  stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
-}
-
-.ring-outer {
-  stroke-dasharray: 3 3;
-  opacity: var(--opacity-ring-outer);
 }
 
 .ring-mid {
   opacity: var(--opacity-ring-mid);
 }
 
-/* A spiky ring leaves the core on each burst of speech and spreads past the outer ring as it fades. */
-.ripple {
-  opacity: var(--strength, 0.6);
-  pointer-events: none;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ripple 1800ms cubic-bezier(0.2, 0.6, 0.35, 1) forwards;
-}
-
-@keyframes ripple {
-  to {
-    transform: scale(3.1);
-    opacity: 0;
-  }
+.ring-inner {
+  opacity: var(--opacity-ring-inner);
 }
 
 .viz[data-mode="hearing"] .rings,
