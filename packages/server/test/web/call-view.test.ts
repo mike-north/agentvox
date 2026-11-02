@@ -209,6 +209,25 @@ describe("deriveCallView pipeline nodes", () => {
   });
 });
 
+describe("deriveCallView pipeline health", () => {
+  it("is healthy when every node is on", () => {
+    expect(deriveCallView(LIVE_LOCAL).healthy).toBe(true);
+  });
+
+  it("stays healthy while muted: muting is a choice, not a fault", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, muted: true }).healthy).toBe(true);
+  });
+
+  it("is not healthy outside a call, or with any node needing attention", () => {
+    expect(deriveCallView(IDLE_LOCAL).healthy).toBe(false);
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", status: HEALTHY_STATUS } }).healthy).toBe(false);
+    expect(
+      deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } }).healthy,
+    ).toBe(false);
+    expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).healthy).toBe(false);
+  });
+});
+
 describe("linkBetween", () => {
   it("is solid between two working nodes", () => {
     expect(linkBetween("on", "on")).toBe("solid");

@@ -7,7 +7,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { open, seal } from "../../src/mailbox/crypto.js";
-import { OFFER_SCHEMA, answerAad, offerAad, sealRoutes, statusAad, type MailboxLink } from "../../src/mailbox/link.js";
+import {
+  CONTROL_SCHEMA,
+  OFFER_SCHEMA,
+  answerAad,
+  controlAad,
+  offerAad,
+  sealRoutes,
+  statusAad,
+  type MailboxLink,
+} from "../../src/mailbox/link.js";
 import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
@@ -29,6 +38,7 @@ const LINK: MailboxLink = {
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
   answerGetUrl: "https://bucket.example/calls/m1/answer?sig=get",
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
+  controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
 };
 
 interface Call {
@@ -342,6 +352,7 @@ describe("spentLinkTransport", () => {
     expect(t.fetch).toBeNull();
     expect(t.eventsUrl).toBeNull();
     expect(t.watchBridge).toBeNull();
+    expect(t.reportMute).toBeNull();
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
   });
 });
@@ -413,6 +424,30 @@ describe("mailboxTransport", () => {
     t.watchBridge?.((r) => readings.push(r), live());
     await vi.advanceTimersByTimeAsync(10_000);
     expect(readings).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("reports the phone's mute by PUTting sealed controls to the control URL sealed in the page", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(200, []);
+    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    t.reportMute?.(true);
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0]?.url).toBe(LINK.controlPutUrl);
+    const body = new Uint8Array(calls[0]?.init?.body as ArrayBuffer);
+    expect(CONTROL_SCHEMA.parse(JSON.parse(await open(LINK.key, controlAad(LINK.id), body)))).toEqual({
+      seq: 1,
+      muted: true,
+    });
+  });
+
+  it("reports nothing when the page's routes cannot be opened", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, []);
+    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    t.reportMute?.(true);
+    await settle();
     expect(calls).toEqual([]);
   });
 

@@ -15,6 +15,11 @@
  * bridge writes there (unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
  *
+ * Mute lives on this page, which holds the microphone. The page follows the call's mute state as
+ * the bridge reports it (so a mute pressed in the terminal takes effect here) and reports its own
+ * presses through {@link Transport.reportMute}; {@link MuteSync} keeps a fresh press from being
+ * undone by a status that left the bridge before the press reached it.
+ *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own.
  */
@@ -34,6 +39,7 @@ import {
   resolveTransport,
   type Transport,
 } from "./transport.js";
+import { MuteSync } from "./mute-sync.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 
@@ -184,6 +190,7 @@ function render(): void {
       placeTip(el);
     }
   }
+  pipeline.dataset.healthy = String(view.healthy);
   view.links.forEach((state, i) => {
     const el = linkEls[i];
     if (el !== undefined) el.dataset.state = state;
@@ -358,6 +365,21 @@ for (const [id, el] of nodeButtons) {
   });
 }
 
+// ---------- Mute ----------
+
+/** Keeps this page's microphone mute and the bridge's record of it in step; see `mute-sync.ts`. */
+const muteSync = new MuteSync();
+
+/**
+ * Applies a mute change the bridge reports for this page's call (pressed at the terminal). Only
+ * a page with a live call follows it: the bridge carries one call, so its mute is that call's.
+ */
+function followBridgeMute(status: ServerStatus | null): void {
+  if (status === null || facts.voice !== "live" || !status.voiceConnected) return;
+  const next = muteSync.remote(status.voiceMuted, facts.muted, Date.now());
+  if (next !== null) voice.setMuted(next);
+}
+
 // ---------- Bridge status (local page) ----------
 
 let lastVoiceConnected: boolean | null = null;
@@ -367,6 +389,7 @@ function renderStatus(status: ServerStatus): void {
   lastVoiceConnected = status.voiceConnected;
   update({ bridge: { stream: "open", status } });
   renderMailbox(status.mailbox);
+  followBridgeMute(status);
 }
 
 /** The pending remote link, if any; what "Copy link" copies. */
@@ -638,7 +661,9 @@ function followBridge(state: VoiceState): void {
   const controller = new AbortController();
   bridgeWatch = controller;
   watch((reading) => {
-    if (!controller.signal.aborted) update({ bridge: reading });
+    if (controller.signal.aborted) return;
+    update({ bridge: reading });
+    if (reading.stream === "open") followBridgeMute(reading.status);
   }, controller.signal);
 }
 
@@ -647,7 +672,10 @@ function onVoiceState(state: VoiceState): void {
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };
-  if (state === "connecting") patch.error = null;
+  if (state === "connecting") {
+    patch.error = null;
+    muteSync.reset();
+  }
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
     patch.linkSpent = true;
@@ -717,7 +745,11 @@ endButton.addEventListener("click", () => {
   voice.end();
 });
 muteButton.addEventListener("click", () => {
-  voice.setMuted(!facts.muted);
+  if (facts.voice !== "live") return;
+  const muted = !facts.muted;
+  voice.setMuted(muted);
+  muteSync.local(muted, Date.now());
+  transport.reportMute?.(muted);
 });
 // The audio context starts suspended until a gesture; any tap on the page counts.
 document.addEventListener("pointerdown", () => {

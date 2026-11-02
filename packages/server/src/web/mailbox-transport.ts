@@ -9,7 +9,8 @@
  * answer role is rejected rather than trusted. A link is one-shot on the page too: once its offer
  * has been uploaded, the exchange refuses to upload another. The failures a person can act on
  * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
- * call the transport also watches the bridge's sealed status (`mailbox-status.ts`).
+ * call the transport also watches the bridge's sealed status (`mailbox-status.ts`) and writes the
+ * phone's own controls back (`mailbox-control.ts`).
  */
 import type { z } from "zod";
 import { open, seal } from "../mailbox/crypto.js";
@@ -21,6 +22,7 @@ import {
   type LinkTicket,
   type MailboxLink,
 } from "../mailbox/link.js";
+import { controlReporter, type MuteReporter } from "./mailbox-control.js";
 import { watchBridgeStatus } from "./mailbox-status.js";
 import { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
 
@@ -216,7 +218,15 @@ export function mailboxTransport(
       () => undefined,
     );
   };
-  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null, watchBridge };
+  let reporter: Promise<MuteReporter | null> | null = null;
+  const reportMute: Transport["reportMute"] = (muted) => {
+    reporter ??= link().then(
+      (opened) => controlReporter(opened, fetchFn),
+      () => null,
+    );
+    void reporter.then((report) => report?.(muted));
+  };
+  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null, watchBridge, reportMute };
 }
 
 async function openPageRoutes(ticket: LinkTicket, sealedRoutes: string | null): Promise<MailboxLink> {
@@ -240,5 +250,6 @@ export function spentLinkTransport(clientId: string = newClientId()): Transport 
     fetch: null,
     eventsUrl: null,
     watchBridge: null,
+    reportMute: null,
   };
 }

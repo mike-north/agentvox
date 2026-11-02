@@ -13,7 +13,9 @@
  * While a call it answered is up, the service also publishes the bridge's status to the phone:
  * a sealed `{ seq, status }` rewritten to `calls/<id>/status` whenever the status changes and at
  * least every {@link STATUS_HEARTBEAT_MS}, so the phone can light its bridge and session nodes
- * and notice, by `seq` no longer advancing, when the laptop has gone quiet.
+ * and notice, by `seq` no longer advancing, when the laptop has gone quiet. In the other direction
+ * it polls `calls/<id>/control`, where the phone writes its sealed controls (its mute state), and
+ * hands each change to the bridge, so the laptop's band follows a mute pressed on the phone.
  *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
@@ -21,9 +23,11 @@
 import type { MailboxStatus, ServerStatus } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
 import {
+  CONTROL_SCHEMA,
   LINK_VERSION,
   OFFER_SCHEMA,
   answerAad,
+  controlAad,
   embedRoutes,
   encodeLink,
   offerAad,
@@ -46,6 +50,12 @@ export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
  * stops advancing for a few heartbeats as the laptop having gone away.
  */
 export const STATUS_HEARTBEAT_MS = 5000;
+
+/** How often the laptop reads the phone's sealed controls while a phone holds the call. */
+export const CONTROL_POLL_MS = 2000;
+
+/** Largest control object the laptop will read: a sealed `{ seq, muted }` is under 100 bytes. */
+export const MAX_CONTROL_BYTES = 1024;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
 export const OFFER_POLL_MS = 1000;
@@ -87,6 +97,8 @@ export interface MailboxServiceOptions {
    * drops the `mailbox` field: the phone has no use for a pending link, which is a capability.
    */
   readonly bridgeStatus: () => ServerStatus;
+  /** The phone holding the call muted or unmuted its microphone; the bridge records it. */
+  readonly phoneMuted: (muted: boolean) => void;
   /** Called whenever {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
   /** Diagnostic sink; silent when omitted. */
@@ -136,6 +148,11 @@ function statusKey(id: string): string {
   return `calls/${id}/status`;
 }
 
+/** Object key the phone rewrites with its sealed controls during its call. */
+function controlKey(id: string): string {
+  return `calls/${id}/control`;
+}
+
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -163,6 +180,13 @@ interface RemoteCall {
   readonly id: string;
   readonly key: Uint8Array;
   readonly heartbeat: ReturnType<typeof setInterval>;
+  readonly controlPoll: ReturnType<typeof setInterval>;
+  /** `seq` of the last phone control acted on; an object with no higher `seq` is ignored. */
+  controlSeq: number;
+  /** True while a control read is in flight, so slow storage never overlaps reads. */
+  readingControl: boolean;
+  /** Whether an unusable control object was already logged, so it logs once per call. */
+  warnedControl: boolean;
   /** Sequence number of the last status written; the phone watches it advance. */
   seq: number;
   /** True while a status write is in flight, so writes never overlap. */
@@ -232,13 +256,14 @@ export class MailboxService {
     const ticket = { v: LINK_VERSION, id, key } as const;
     // Presigning needs no object to exist, so the URLs come first: this mailbox's copy of the page
     // carries the offer and answer URLs sealed inside it, which keeps the link itself short.
-    const [pageUrl, offerPutUrl, answerGetUrl, statusGetUrl] = await Promise.all([
+    const [pageUrl, offerPutUrl, answerGetUrl, statusGetUrl, controlPutUrl] = await Promise.all([
       store.presign("GET", pageKey(id), ttlMs),
       store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
       store.presign("GET", answerKey(id), ttlMs),
       store.presign("GET", statusKey(id), statusTtlMs),
+      store.presign("PUT", controlKey(id), statusTtlMs, "application/octet-stream"),
     ]);
-    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl, statusGetUrl });
+    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl, statusGetUrl, controlPutUrl });
     const page = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
     await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
     if (generation !== this.#generation) {
@@ -314,6 +339,10 @@ export class MailboxService {
       id: p.id,
       key: p.key,
       heartbeat: setInterval(() => void this.#writeStatus(remote), STATUS_HEARTBEAT_MS),
+      controlPoll: setInterval(() => void this.#readControl(remote), CONTROL_POLL_MS),
+      controlSeq: 0,
+      readingControl: false,
+      warnedControl: false,
       seq: 0,
       writing: false,
       dirty: false,
@@ -321,6 +350,7 @@ export class MailboxService {
       ended: false,
     };
     remote.heartbeat.unref();
+    remote.controlPoll.unref();
     this.#remote = remote;
     void this.#writeStatus(remote);
   }
@@ -330,6 +360,7 @@ export class MailboxService {
     if (remote === null) return;
     remote.ended = true;
     clearInterval(remote.heartbeat);
+    clearInterval(remote.controlPoll);
     this.#remote = null;
   }
 
@@ -364,6 +395,40 @@ export class MailboxService {
       } while (isDirty(remote) && !hasEnded(remote));
     } finally {
       remote.writing = false;
+    }
+  }
+
+  /**
+   * Reads the phone's sealed controls and hands a mute change with a higher `seq` to the bridge.
+   * A missing object (403/404), a read error or an unusable body is no news; an unusable body is
+   * logged once per call.
+   */
+  async #readControl(remote: RemoteCall): Promise<void> {
+    if (remote.ended || remote.readingControl) return;
+    remote.readingControl = true;
+    try {
+      let body: Uint8Array | null;
+      try {
+        body = await this.#opts.store.getObject(controlKey(remote.id), MAX_CONTROL_BYTES);
+      } catch {
+        return;
+      }
+      if (body === null || hasEnded(remote)) return;
+      let control: { seq: number; muted: boolean };
+      try {
+        control = CONTROL_SCHEMA.parse(JSON.parse(await open(remote.key, controlAad(remote.id), body)));
+      } catch (err) {
+        if (!remote.warnedControl) {
+          remote.warnedControl = true;
+          this.#log("warn", `Mailbox ${remote.id}: ignoring the phone's controls: ${describeError(err)}`);
+        }
+        return;
+      }
+      if (hasEnded(remote) || control.seq <= remote.controlSeq) return;
+      remote.controlSeq = control.seq;
+      this.#opts.phoneMuted(control.muted);
+    } finally {
+      remote.readingControl = false;
     }
   }
 

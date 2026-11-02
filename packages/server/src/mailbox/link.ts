@@ -7,8 +7,8 @@
  * host, so the key stays between the two endpoints. The link is kept this short so it fits a QR
  * code a phone can scan off a laptop screen.
  *
- * The presigned URLs the phone needs (PUT the offer, GET the answer, GET the bridge's live status
- * during the call) are not in the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
+ * The presigned URLs the phone needs (PUT the offer, GET the answer, and during the call GET the
+ * bridge's live status and PUT its own controls, such as mute) are not in the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
  * link's key and embeds them in that copy as a `<meta>` tag ({@link ROUTES_META_NAME}); the page
  * opens them with the key from its fragment. The bucket therefore still holds only ciphertext.
  *
@@ -48,6 +48,11 @@ export interface MailboxRoutes {
    * and session as unknown.
    */
   readonly statusGetUrl: string | null;
+  /**
+   * Presigned HTTPS URL the phone PUTs its sealed controls to during the call (its mute state,
+   * so the laptop's band follows the phone); null for a page minted before controls existed.
+   */
+  readonly controlPutUrl: string | null;
 }
 
 /** Everything a phone needs to take part in one call's mailbox exchange. */
@@ -64,7 +69,12 @@ function isHttpsUrl(value: string): boolean {
 const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
 
 /** Wire shape of the sealed routes JSON; `offer`/`answer`/`status` are the short on-the-wire names. */
-const routesPayloadSchema = z.object({ offer: httpsUrlSchema, answer: httpsUrlSchema, status: httpsUrlSchema.optional() });
+const routesPayloadSchema = z.object({
+  offer: httpsUrlSchema,
+  answer: httpsUrlSchema,
+  status: httpsUrlSchema.optional(),
+  control: httpsUrlSchema.optional(),
+});
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
@@ -110,6 +120,7 @@ export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Pro
     offer: routes.offerPutUrl,
     answer: routes.answerGetUrl,
     ...(routes.statusGetUrl !== null ? { status: routes.statusGetUrl } : {}),
+    ...(routes.controlPutUrl !== null ? { control: routes.controlPutUrl } : {}),
   });
   return toBase64Url(await seal(ticket.key, routesAad(ticket.id), json));
 }
@@ -120,8 +131,14 @@ export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Pro
  */
 export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<MailboxLink> {
   const json = await open(ticket.key, routesAad(ticket.id), fromBase64Url(sealed));
-  const { offer, answer, status } = routesPayloadSchema.parse(JSON.parse(json));
-  return { ...ticket, offerPutUrl: offer, answerGetUrl: answer, statusGetUrl: status ?? null };
+  const { offer, answer, status, control } = routesPayloadSchema.parse(JSON.parse(json));
+  return {
+    ...ticket,
+    offerPutUrl: offer,
+    answerGetUrl: answer,
+    statusGetUrl: status ?? null,
+    controlPutUrl: control ?? null,
+  };
 }
 
 /**
@@ -152,6 +169,20 @@ export function answerAad(id: string): string {
 export function statusAad(id: string): string {
   return `${id}/status`;
 }
+
+/**
+ * AAD binding a sealed body to the control role of mailbox `id`, so the phone's controls cannot be
+ * replayed as an offer or moved to another mailbox.
+ */
+export function controlAad(id: string): string {
+  return `${id}/control`;
+}
+
+/**
+ * Plaintext of the sealed controls a phone writes during its call. `seq` rises with each write,
+ * so the laptop acts on a change once and ignores an older object read late.
+ */
+export const CONTROL_SCHEMA = z.object({ seq: z.number().int().positive(), muted: z.boolean() });
 
 /** Plaintext of the sealed offer a phone uploads: its SDP and a client identifier for the bridge. */
 export const OFFER_SCHEMA = z.object({

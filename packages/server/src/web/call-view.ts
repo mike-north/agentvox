@@ -95,6 +95,11 @@ export interface CallView {
   readonly nodes: readonly PipelineNode[];
   /** `links[i]` joins `nodes[i]` and `nodes[i + 1]`. */
   readonly links: readonly LinkState[];
+  /**
+   * Whether every node is on, so the pipeline needs no attention and can recede. A muted
+   * microphone still counts as on: muting is a choice, not a fault.
+   */
+  readonly healthy: boolean;
   readonly visual: VisualMode;
   readonly status: { readonly text: string; readonly tone: StatusTone };
   /** Whether Mute and End can be pressed. */
@@ -239,6 +244,7 @@ export function deriveCallView(f: CallFacts): CallView {
     screen: screenFor(f),
     nodes,
     links,
+    healthy: nodes.every((n) => n.state === "on"),
     ...visualAndStatus(f, nodes),
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",

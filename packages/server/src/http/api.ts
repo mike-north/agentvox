@@ -37,7 +37,7 @@ export class VoiceUnavailableError extends Error {
 
 /** Route the page or the terminal's bar posts to hang up the live call. */
 export const VOICE_END_PATH = "/api/voice/end";
-/** Route the terminal side posts `{ muted }` to. */
+/** Route the terminal's band and the laptop page post the call's mute state `{ muted }` to. */
 export const VOICE_MUTE_PATH = "/api/voice/mute";
 /**
  * Route that raises the browser tab already showing the page (the bar's "Open page", the start
@@ -91,7 +91,10 @@ export interface ApiDeps {
    * GPT-Live session and tells the page the call is over. Resolves whether a call was up.
    */
   readonly endVoice: (clientId: string | null) => Promise<boolean>;
-  /** Mutes or unmutes the microphone from the terminal side; false when no call is up. */
+  /**
+   * Sets the call's mute state, from the terminal's band or the laptop page's own Mute button;
+   * false when no call is up.
+   */
   readonly setMuted: (muted: boolean) => boolean;
   /** Raises the tab showing the page; resolves whether a browser confirmed it did. */
   readonly focusPage: () => Promise<boolean>;

@@ -124,6 +124,9 @@ export class VoiceClaudeServer {
               (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
             liveCall: () => this.#liveCall(),
             bridgeStatus: () => this.status(),
+            phoneMuted: (muted) => {
+              this.setMuted(muted);
+            },
             handOver: () => this.#moveCallToPhone(),
             abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
@@ -205,8 +208,12 @@ export class VoiceClaudeServer {
   }
 
   /**
-   * Mutes or unmutes the microphone on behalf of the terminal. Resolves false when no call is
-   * up. The page's own Mute button talks to OpenAI directly and is not reflected here.
+   * Records the call's mute state and mutes or unmutes at the voice model; false when no call is
+   * up. The page holding the microphone is what keeps audio from leaving the device: a change
+   * from the terminal reaches it through the status this publishes (the laptop page's event
+   * stream, the phone's mailbox status), and a change pressed on a page is reported here, so the
+   * band, the laptop page and the phone show one mute state. Muting at the model as well covers
+   * the moment before the page has caught up.
    */
   setMuted(muted: boolean): boolean {
     const live = this.#live;

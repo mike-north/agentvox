@@ -21,6 +21,7 @@ const LINK: MailboxLink = {
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
   answerGetUrl: "https://bucket.example/calls/m1/answer?sig=get",
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
+  controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
 };
 
 const STATUS: ServerStatus = {

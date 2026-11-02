@@ -13,6 +13,7 @@ import {
   MAILBOX_LINK_PATH,
   PAGE_FOCUS_PATH,
   VOICE_END_PATH,
+  VOICE_MUTE_PATH,
   localTransport,
   resolveTransport,
 } from "../../src/web/transport.js";
@@ -32,6 +33,7 @@ afterEach(() => {
 describe("mirrored route constants", () => {
   it("match the bridge's routes", () => {
     expect(VOICE_END_PATH).toBe(api.VOICE_END_PATH);
+    expect(VOICE_MUTE_PATH).toBe(api.VOICE_MUTE_PATH);
     expect(PAGE_FOCUS_PATH).toBe(api.PAGE_FOCUS_PATH);
     expect(CONVERSATION_END_PATH).toBe(api.CONVERSATION_END_PATH);
     expect(MAILBOX_LINK_PATH).toBe(api.MAILBOX_LINK_PATH);
@@ -62,6 +64,24 @@ describe("localTransport", () => {
     // Hanging up while connecting aborts the request rather than leaving it to settle later.
     expect(signals).toEqual([signal]);
     expect(seen).toEqual([{ url: "/api/session", method: "POST", body: { sdp: "offer-sdp", clientId: "tab-1" } }]);
+  });
+
+  it("reports this page's mute by posting it to the bridge's mute route", async () => {
+    const seen: { url: string; method: string | undefined; body: unknown }[] = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      seen.push({ url, method: init?.method, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+      return Promise.resolve(Response.json({ ok: true }));
+    });
+    localTransport("tab-1").reportMute?.(true);
+    await vi.waitFor(() => {
+      expect(seen).toEqual([{ url: "/api/voice/mute", method: "POST", body: { muted: true } }]);
+    });
+  });
+
+  it("swallows a failed mute report: the bridge's status corrects the page later", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
+    expect(() => localTransport("tab-1").reportMute?.(false)).not.toThrow();
+    await new Promise((resolve) => setImmediate(resolve));
   });
 
   it("surfaces the bridge's error message when the session request fails", async () => {

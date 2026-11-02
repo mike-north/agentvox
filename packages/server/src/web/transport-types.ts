@@ -34,6 +34,12 @@ export interface Transport {
    * through, the local page included (it has the event stream).
    */
   readonly watchBridge: ((onReading: (reading: BridgeReading) => void, signal: AbortSignal) => void) | null;
+  /**
+   * Tells the bridge this page's call was muted or unmuted here, so the terminal's band follows.
+   * Best effort: a report that fails leaves the mute itself in force on this page. Null when the
+   * page has no way to reach the bridge.
+   */
+  readonly reportMute: ((muted: boolean) => void) | null;
 }
 
 /** What a page that cannot reach the bridge directly knows of it; see `mailbox-status.ts`. */

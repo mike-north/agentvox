@@ -82,9 +82,11 @@ browser, S3, OpenAI.
      PUT answer; the phone gets the other three). When the resolved AWS credential carries an
      expiry earlier than that, the TTL is shortened to it and a warning is logged, since a
      presigned URL dies with the credential that signed it. No credential at all fails the mint
-     with a clear error. A sixth URL, GET `status`, lives for `STATUS_URL_TTL_MS` (12 hours,
-     likewise cut to the credential's life), since the phone reads it for the whole call;
-   - seals the phone's URLs, JSON `{ "offer": <PUT url>, "answer": <GET url>, "status": <GET url> }`,
+     with a clear error. Two more URLs, GET `status` and PUT `control`, live for
+     `STATUS_URL_TTL_MS` (12 hours, likewise cut to the credential's life), since the phone uses
+     them for the whole call;
+   - seals the phone's URLs, JSON `{ "offer": <PUT url>, "answer": <GET url>, "status": <GET url>,
+"control": <PUT url> }` (`status` and `control` optional, for pages minted before them),
      under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
      `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
      `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
@@ -131,6 +133,16 @@ browser, S3, OpenAI.
    advancing on its own clock, so the two clocks need not agree: no status yet reads as
    connecting, and no advance for 15 seconds reads as the bridge lost (the session then unknown).
    A page minted without a status URL shows both nodes as unknown, as before.
+   **Controls and mute.** The page holding the microphone is where mute happens: audio never
+   leaves a muted page. The bridge records the call's mute state and also mutes at the model as a
+   backstop; every page follows the bridge's status. A mute pressed in the terminal therefore
+   reaches the laptop page at once (event stream) and the phone within a status poll. A page that
+   mutes itself reports it: the laptop page POSTs `/api/voice/mute`, and the phone PUTs
+   `{ seq, muted }` sealed under AAD `"<id>/control"` to `calls/<id>/control`, which the bridge
+   reads every `CONTROL_POLL_MS` (2 seconds) while the phone holds the call, acting only on a
+   higher `seq` and logging an unusable object once. After its own change a page ignores a
+   disagreeing bridge status for `MUTE_SETTLE_MS` (10 seconds) or until the bridge agrees, so a
+   status written before the report arrived cannot undo the press.
 6. **End.** The call ends when the phone sends `session.close`, the peer connection drops, or the
    laptop's Disconnect runs. The mailbox objects expire by lifecycle rule (one day) and are not
    touched again.

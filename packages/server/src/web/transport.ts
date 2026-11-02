@@ -28,6 +28,8 @@ export const SESSION_PATH = "/api/session";
 export const CONVERSATION_END_PATH = "/api/conversation/end";
 /** Route the page posts to hang up (also used by the terminal's bar); mirrors `http/api.ts`. */
 export const VOICE_END_PATH = "/api/voice/end";
+/** Route the page posts its call's mute state `{ muted }` to; mirrors `http/api.ts`. */
+export const VOICE_MUTE_PATH = "/api/voice/mute";
 /** Route a duplicate tab posts to raise the tab that holds the call; mirrors `http/api.ts`. */
 export const PAGE_FOCUS_PATH = "/api/page/focus";
 /** Route the local page posts to for a fresh disposable remote link; mirrors `http/api.ts`. */
@@ -60,6 +62,13 @@ export function localTransport(clientId: string = newClientId()): Transport {
     exchange: bridgeExchange,
     eventsUrl: `${EVENTS_PATH}?client=${encodeURIComponent(clientId)}`,
     watchBridge: null,
+    reportMute: (muted) => {
+      void fetch(VOICE_MUTE_PATH, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ muted }),
+      }).catch(() => undefined);
+    },
     fetch: (path, init) => fetch(path, init),
   };
 }

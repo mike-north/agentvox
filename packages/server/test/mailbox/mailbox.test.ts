@@ -14,6 +14,7 @@ import { open, seal } from "../../src/mailbox/crypto.js";
 import {
   ROUTES_META_NAME,
   answerAad,
+  controlAad,
   decodeLink,
   embedRoutes,
   offerAad,
@@ -23,6 +24,7 @@ import {
   type MailboxLink,
 } from "../../src/mailbox/link.js";
 import {
+  CONTROL_POLL_MS,
   MAILBOX_URL_TTL_MS,
   MAX_OFFER_BYTES,
   MailboxBusyError,
@@ -57,6 +59,8 @@ interface Harness {
   readonly abortCall: ReturnType<typeof vi.fn<() => Promise<void>>>;
   /** Mutable bridge status the service sees through `bridgeStatus`. */
   readonly bridge: { status: ServerStatus };
+  /** Spy passed as `phoneMuted`. */
+  readonly phoneMuted: ReturnType<typeof vi.fn<(muted: boolean) => void>>;
 }
 
 /** A bridge bound to a session, idle, with a pending link the phone must never be sent. */
@@ -86,6 +90,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   const onChanged = vi.fn<() => void>();
   const abortCall = vi.fn<() => Promise<void>>(() => Promise.resolve());
   const bridge = { status: BRIDGE_STATUS };
+  const phoneMuted = vi.fn<(muted: boolean) => void>();
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
@@ -94,12 +99,13 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     handOver,
     abortCall,
     bridgeStatus: () => bridge.status,
+    phoneMuted,
     log: (level, message) => logs.push({ level, message }),
     onChanged,
   };
   const service = new MailboxService(opts);
   services.push(service);
-  return { fake, service, answerOffer, logs, call, handOver, onChanged, abortCall, bridge };
+  return { fake, service, answerOffer, logs, call, handOver, onChanged, abortCall, bridge, phoneMuted };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -352,12 +358,13 @@ describe("MailboxService polling", () => {
     await vi.waitFor(() => {
       expect(fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
-    const reads = getObject.mock.calls.length;
+    const offerReads = (): number => getObject.mock.calls.filter(([key]) => key.endsWith("/offer")).length;
+    const reads = offerReads();
     await putOffer(fake, link, JSON.stringify({ sdp: "v=1\r\n", clientId: "client-2" }));
     await tick();
     await tick();
-    // No further synchronous reads: the poll stopped, so the second offer can never be opened.
-    expect(getObject).toHaveBeenCalledTimes(reads);
+    // No further offer reads: the offer poll stopped (the phone's controls are read from now on).
+    expect(offerReads()).toBe(reads);
     expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
@@ -641,5 +648,82 @@ describe("MailboxService status for the phone", () => {
       expect(await statusIn(h, link)).toMatchObject({ seq: 3, status: { voiceConnected: true } });
     });
     h.service.stop();
+  });
+});
+
+/** Writes the phone's sealed controls for `link`, as the phone page does. */
+async function putControl(h: Harness, link: LinkTicket, control: unknown): Promise<void> {
+  h.fake.objects.set(`calls/${link.id}/control`, await seal(link.key, controlAad(link.id), JSON.stringify(control)));
+}
+
+describe("MailboxService controls from the phone", () => {
+  it("presigns the control PUT for the whole call", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    expect((await resolvedLink(h.fake, minted.link)).controlPutUrl).toBe(
+      `https://fake.s3/calls/${minted.id}/control?m=PUT&ttl=${String(STATUS_URL_TTL_MS)}`,
+    );
+  });
+
+  it("hands the phone's mute to the bridge", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putControl(h, link, { seq: 1, muted: true });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+    await vi.waitFor(() => {
+      expect(h.phoneMuted).toHaveBeenCalledWith(true);
+    });
+  });
+
+  it("acts on each control once, ignoring an object whose seq is not newer", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putControl(h, link, { seq: 2, muted: true });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+    await vi.waitFor(() => {
+      expect(h.phoneMuted).toHaveBeenCalledOnce();
+    });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    await putControl(h, link, { seq: 1, muted: false });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    expect(h.phoneMuted).toHaveBeenCalledOnce();
+    await putControl(h, link, { seq: 3, muted: false });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+    await vi.waitFor(() => {
+      expect(h.phoneMuted).toHaveBeenLastCalledWith(false);
+    });
+    expect(h.phoneMuted).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs an unusable control object once and acts on a valid one that replaces it", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    h.fake.objects.set(`calls/${link.id}/control`, new Uint8Array([1, 2, 3]));
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
+    await vi.waitFor(() => {
+      expect(h.logs.filter((l) => l.message.includes("ignoring the phone's controls")).length).toBe(1);
+    });
+    // A control sealed under the status role must not be accepted either.
+    h.fake.objects.set(
+      `calls/${link.id}/control`,
+      await seal(link.key, statusAad(link.id), JSON.stringify({ seq: 1, muted: true })),
+    );
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    expect(h.phoneMuted).not.toHaveBeenCalled();
+    expect(h.logs.filter((l) => l.message.includes("ignoring the phone's controls")).length).toBe(1);
+    await putControl(h, link, { seq: 1, muted: true });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+    await vi.waitFor(() => {
+      expect(h.phoneMuted).toHaveBeenCalledWith(true);
+    });
+  });
+
+  it("stops reading controls once the call ends", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    h.service.noteCallEnded();
+    await putControl(h, link, { seq: 1, muted: true });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
+    expect(h.phoneMuted).not.toHaveBeenCalled();
   });
 });
