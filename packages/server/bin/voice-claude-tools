@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# voice-claude-tools: Claude's voice (`say`) and whiteboard (`present`) as a shell command, for
+# sessions where the voice-tools MCP server cannot be installed. It does what the MCP tools do:
+# posts the call to the local bridge's `/api/tools/<name>`, tagged with the calling Claude
+# session, and prints the same one-line outcome.
+#
+# Built for speed: bash and curl only, no Node startup per call. Fields travel form-encoded
+# (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge validates them
+# against the same schemas the MCP tools use.
+#
+# Exit status: 0 when the call was delivered, and also when no bridge is running (so Claude
+# simply carries on in the terminal, as the MCP tools do); 1 when the bridge rejected the call or
+# did not answer; 2 for a usage error.
+#
+# Environment: VOICE_CLAUDE_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for
+# commands its Bash tool runs, identifies the speaking session.
+set -uo pipefail
+
+PORT="${VOICE_CLAUDE_PORT:-7331}"
+BASE="http://127.0.0.1:${PORT}/api/tools"
+SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+NOT_RUNNING="voice bridge is not running; start it with /voice"
+TIMEOUT_SECONDS=5
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  voice-claude-tools say <text...>        speak one or two short sentences (text from stdin when omitted)
+  voice-claude-tools present --title <t> --summary <s> [content]
+                                          show markdown and/or a Mermaid diagram on the whiteboard
+    content: --markdown <text> | --markdown-file <path|->
+             --mermaid <text>  | --mermaid-file <path|->   (at least one; `-` reads stdin)
+
+Environment: VOICE_CLAUDE_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
+USAGE
+}
+
+usage_error() {
+  echo "voice-claude-tools: $1" >&2
+  usage >&2
+  exit 2
+}
+
+# post <tool> <success message> <curl --data-urlencode args...>
+post() {
+  local tool=$1 done_message=$2
+  shift 2
+  local session_args=()
+  [ -n "${SESSION_ID}" ] && session_args=(--data-urlencode "sessionId=${SESSION_ID}")
+  local out rc
+  out=$(curl -s --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
+    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}/${tool}")
+  rc=$?
+  case ${rc} in
+    0) ;;
+    7) echo "${NOT_RUNNING}"; exit 0 ;;
+    28) echo "voice bridge did not respond in time" >&2; exit 1 ;;
+    26) echo "voice-claude-tools: could not read the input file" >&2; exit 2 ;;
+    *) echo "voice bridge request failed (curl exit ${rc})" >&2; exit 1 ;;
+  esac
+  local status=${out##*$'\n'} body=${out%$'\n'*}
+  if [ "${status}" != "200" ]; then
+    echo "voice bridge rejected the call (${status}): ${body}" >&2
+    exit 1
+  fi
+  echo "${done_message}"
+}
+
+cmd_say() {
+  local text="$*"
+  # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
+  if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
+  [ -n "${text//[[:space:]]/}" ] || usage_error "say needs the text to speak"
+  post say "Sent to the voice agent." --data-urlencode "text=${text}"
+}
+
+cmd_present() {
+  local args=() title="" summary="" has_content=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --title) [ $# -ge 2 ] || usage_error "--title needs a value"; title=$2; shift 2 ;;
+      --summary) [ $# -ge 2 ] || usage_error "--summary needs a value"; summary=$2; shift 2 ;;
+      --markdown | --mermaid)
+        [ $# -ge 2 ] || usage_error "$1 needs a value"
+        args+=(--data-urlencode "${1#--}=$2"); has_content=1; shift 2 ;;
+      --markdown-file | --mermaid-file)
+        [ $# -ge 2 ] || usage_error "$1 needs a path"
+        local field=${1#--}
+        field=${field%-file}
+        if [ "$2" != "-" ] && [ ! -r "$2" ]; then usage_error "cannot read $2"; fi
+        args+=(--data-urlencode "${field}@$2"); has_content=1; shift 2 ;;
+      *) usage_error "unknown option for present: $1" ;;
+    esac
+  done
+  [ -n "${title}" ] || usage_error "present needs --title"
+  [ -n "${summary}" ] || usage_error "present needs --summary"
+  [ ${has_content} -eq 1 ] || usage_error "present needs --markdown, --mermaid or a file of either"
+  post present "Shown on the whiteboard." \
+    --data-urlencode "title=${title}" --data-urlencode "summary=${summary}" "${args[@]}"
+}
+
+case ${1:-} in
+  say) shift; cmd_say "$@" ;;
+  present) shift; cmd_present "$@" ;;
+  -h | --help | help) usage ;;
+  "") usage_error "missing command" ;;
+  *) usage_error "unknown command: $1" ;;
+esac
