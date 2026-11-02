@@ -34,6 +34,7 @@ const captionLines: Record<CaptionRole, HTMLElement> = {
 };
 const logList = requireElement("log", HTMLElement);
 const chips = {
+  stream: requireElement("chip-stream", HTMLElement),
   session: requireElement("chip-session", HTMLElement),
   voice: requireElement("chip-voice", HTMLElement),
   delegation: requireElement("chip-delegation", HTMLElement),
@@ -117,8 +118,44 @@ function handleUiEvent(event: UiEvent): void {
     case "log":
       addLog(event.level, event.message);
       break;
+    case "heartbeat":
+      streamHealth.beat(event.everyMs);
+      break;
   }
 }
+
+/**
+ * Health of the page's event stream, judged by the beats the bridge (or relay) sends. A missed
+ * beat means events such as whiteboard updates may be lost even though nothing errored, so the
+ * chip turns stale after `STALE_BEATS` intervals without one; EventSource errors show as
+ * reconnecting; any received event counts as life.
+ */
+const STALE_BEATS = 2.5;
+const DEFAULT_BEAT_MS = 15_000;
+const streamHealth = {
+  lastAt: 0,
+  everyMs: DEFAULT_BEAT_MS,
+  beat(everyMs: number): void {
+    this.everyMs = everyMs;
+    this.alive();
+  },
+  alive(): void {
+    this.lastAt = Date.now();
+    setChip(chips.stream, "Bridge stream live", "on");
+  },
+  reconnecting(): void {
+    setChip(chips.stream, "Bridge stream reconnecting…", "warn");
+  },
+  check(): void {
+    if (this.lastAt === 0) return;
+    if (Date.now() - this.lastAt > this.everyMs * STALE_BEATS) {
+      setChip(chips.stream, "Bridge stream stale; reload if this persists", "warn");
+    }
+  },
+};
+setInterval(() => {
+  streamHealth.check();
+}, 1000);
 
 const VOICE_NOTES: Record<VoiceState, string> = {
   idle: "Voice is off.",
@@ -205,13 +242,19 @@ muteButton.addEventListener("click", () => {
 
 function connectEventStream(): void {
   const source = new EventSource(transport.eventsUrl);
+  source.addEventListener("open", () => {
+    streamHealth.alive();
+  });
   source.addEventListener("message", (message: MessageEvent<unknown>) => {
     if (typeof message.data !== "string") return;
     const event = parseUiEvent(message.data);
-    if (event) handleUiEvent(event);
+    if (!event) return;
+    streamHealth.alive();
+    handleUiEvent(event);
   });
   source.addEventListener("error", () => {
     // EventSource reconnects on its own; just reflect the interruption.
+    streamHealth.reconnecting();
     setChip(chips.session, transport.mode === "relay" ? "Bridge unreachable via relay" : "Server unreachable", "warn");
   });
 }

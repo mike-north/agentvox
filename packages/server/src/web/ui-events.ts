@@ -38,6 +38,7 @@ const uiEventSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("whiteboard"), board: whiteboardSchema.nullable() }),
   z.object({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
+  z.object({ kind: z.literal("heartbeat"), at: z.number(), everyMs: z.number().positive() }),
 ]);
 
 /** Parses one SSE `data:` payload; `null` when it is not a valid {@link UiEvent}. */

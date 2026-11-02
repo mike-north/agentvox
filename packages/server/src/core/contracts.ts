@@ -111,7 +111,12 @@ export type UiEvent =
   | { readonly kind: "status"; readonly status: ServerStatus }
   | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
   | { readonly kind: "whiteboard"; readonly board: Whiteboard | null }
-  | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string };
+  | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string }
+  /**
+   * Liveness beat sent to each subscriber every `everyMs` while the stream is otherwise idle,
+   * so the page can tell a healthy quiet stream from a dead one. `at` is wall-clock ms.
+   */
+  | { readonly kind: "heartbeat"; readonly at: number; readonly everyMs: number };
 
 /** Snapshot of server state for the companion page and `/api/state`. */
 export interface ServerStatus {

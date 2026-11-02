@@ -244,7 +244,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     const unsubscribe = link.subscribe((event) => {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     });
-    const keepAlive = setInterval(() => res.write(": ping\n\n"), options.heartbeatMs);
+    // Same shape as the bridge's own heartbeat event so the page judges stream health the same
+    // way in both modes. It attests relay <-> page only; bridge <-> relay health is in `status`.
+    const keepAlive = setInterval(
+      () => res.write(`data: ${JSON.stringify({ kind: "heartbeat", at: Date.now(), everyMs: options.heartbeatMs })}\n\n`),
+      options.heartbeatMs,
+    );
     res.on("close", () => {
       clearInterval(keepAlive);
       unsubscribe();

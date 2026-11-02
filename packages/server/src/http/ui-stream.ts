@@ -68,8 +68,10 @@ export class UiStream {
       if (this.#latestWhiteboard) res.write(frame(this.#latestWhiteboard));
 
       this.#subscribers.add(res);
+      // A data frame, not an SSE comment: EventSource hides comments from the page, and the
+      // page needs to observe the beat to judge stream health.
       const heartbeat = setInterval(() => {
-        res.write(": heartbeat\n\n");
+        res.write(frame({ kind: "heartbeat", at: Date.now(), everyMs: this.#heartbeatMs }));
       }, this.#heartbeatMs);
       heartbeat.unref();
 

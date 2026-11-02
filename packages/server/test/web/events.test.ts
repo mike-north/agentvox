@@ -90,6 +90,15 @@ describe("parseUiEvent", () => {
     });
   });
 
+  it("parses a heartbeat event and rejects a non-positive interval", () => {
+    expect(parseUiEvent('{"kind":"heartbeat","at":1700000000000,"everyMs":15000}')).toEqual({
+      kind: "heartbeat",
+      at: 1_700_000_000_000,
+      everyMs: 15_000,
+    });
+    expect(parseUiEvent('{"kind":"heartbeat","at":1,"everyMs":0}')).toBeNull();
+  });
+
   it.each([
     ["unknown kind", '{"kind":"nope"}'],
     ["bad caption role", '{"kind":"caption","role":"robot","text":"x","final":true}'],

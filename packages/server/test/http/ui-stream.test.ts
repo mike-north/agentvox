@@ -107,15 +107,17 @@ describe("UiStream", () => {
     expect(late.dataEvents()).toEqual([{ kind: "whiteboard", board: null }]);
   });
 
-  it("sends heartbeat comments while idle", async () => {
+  it("sends heartbeat data events (not comments, which EventSource hides) while idle", async () => {
     const stream = new UiStream({ heartbeatMs: 20 });
     const { baseUrl } = await setup(stream);
     const reader = await subscribe(baseUrl);
 
-    const text = await reader.readUntil((t) => t.includes(": heartbeat"));
+    await reader.readUntil((t) => t.includes('"kind":"heartbeat"'));
 
-    expect(text).toContain(": heartbeat\n\n");
-    expect(reader.dataEvents()).toEqual([]);
+    const beats = reader.dataEvents().filter((e) => (e as { kind: string }).kind === "heartbeat");
+    expect(beats.length).toBeGreaterThan(0);
+    expect(beats[0]).toMatchObject({ kind: "heartbeat", everyMs: 20 });
+    expect(typeof (beats[0] as { at: unknown }).at).toBe("number");
   });
 
   it("forgets a subscriber when it disconnects", async () => {

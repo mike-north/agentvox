@@ -188,6 +188,26 @@ describe("relay server", () => {
     bridge.ws.close();
   });
 
+  it("sends heartbeat events on the page stream so the page can judge its health", async () => {
+    await relay.close();
+    relay = createRelayServer({
+      staticDir,
+      publicOrigin: "https://relay.test",
+      sessionTtlMs: 60_000,
+      requestTimeoutMs: 500,
+      heartbeatMs: 20,
+      maxBodyBytes: 4096,
+    });
+    const port = await relay.listen(0, "127.0.0.1");
+    base = `http://127.0.0.1:${String(port)}`;
+    const bridge = new FakeBridge(`${base.replace("http", "ws")}${BRIDGE_WS_PATH}`);
+    await bridge.hello();
+    const stream = await fetch(`${base}/api/events?code=${CODE}`);
+    const [beat] = await readSse(stream, 1);
+    expect(beat).toMatchObject({ kind: "heartbeat", everyMs: 20 });
+    bridge.ws.close();
+  });
+
   it("fails pending page requests with 502 when the bridge disconnects, then forgets the code", async () => {
     const bridge = new FakeBridge(`${base.replace("http", "ws")}${BRIDGE_WS_PATH}`);
     await bridge.hello();
