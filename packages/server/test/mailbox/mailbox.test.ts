@@ -471,10 +471,16 @@ describe("MailboxService polling", () => {
     const link = linkOf((await h.service.mint()).link);
     await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS - 500);
     await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
-    await vi.advanceTimersByTimeAsync(500 + OFFER_POLL_MS);
+    // Reach the tick at the expiry instant and let its 100 ms read finish. Opening the offer runs
+    // on WebCrypto outside the fake clock, so it is awaited in real time before the clock moves
+    // on to the poll's final stop (one interval later); jumping past it in one step let that stop
+    // land first under load, which a real clock never does.
+    await vi.advanceTimersByTimeAsync(500 + 100);
     await vi.waitFor(() => {
       expect(h.answerOffer).toHaveBeenCalledOnce();
     });
+    await vi.advanceTimersByTimeAsync(OFFER_POLL_MS);
+    expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
   it("keeps polling one interval past expiry, then stops when no offer arrived", async () => {
