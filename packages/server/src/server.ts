@@ -9,6 +9,9 @@
  *    merged {@link ServerStatus} to the browser.
  *  - Delegates every cross-party decision to the router; this module only wires events.
  *  - Binds one Claude session at a time; a later `bind` replaces the earlier one.
+ *  - Chooses one delivery path per spoken request: the bound session's own plugin pulls it (see
+ *    `claude/request-handoff.ts`) when that plugin is polling; otherwise it is posted to the
+ *    session's inbox socket. Never both, so a request cannot run twice.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
  */
 import { readFile } from "node:fs/promises";
@@ -16,6 +19,7 @@ import type { Server as HttpServer } from "node:http";
 import { basename, join } from "node:path";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { postToSession } from "./claude/inbox.js";
+import { RequestHandoff } from "./claude/request-handoff.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
@@ -32,6 +36,7 @@ import type {
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
+import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
@@ -90,10 +95,26 @@ export class AgentVoxServer {
   #muted = false;
   #live: LiveVoiceSession | null = null;
   #hooksSeen = false;
+  /** Spoken requests held for the bound session's plugin to claim. */
+  readonly #handoff = new RequestHandoff();
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
     this.#delegation = new DelegationRouter({
+      deliverRequest: async (request) => {
+        const bound = this.#bound;
+        if (bound === null) throw new Error("no Claude Code session is bound");
+        if (bound.sessionId !== null && this.#handoff.isAttached(bound.sessionId)) {
+          this.#handoff.offer(request);
+          this.#log("info", `delegation ${request.id}: offered to the session's plugin`);
+          return;
+        }
+        await postToSession(bound, request.text);
+        this.#log("info", `delegation ${request.id}: posted to the inbox socket (no plugin polling)`);
+      },
+      withdrawRequest: (requestId) => {
+        if (this.#handoff.withdraw(requestId)) this.#log("info", `delegation ${requestId}: withdrawn before any claim`);
+      },
       postToClaude: async (text) => {
         const bound = this.#bound;
         if (bound === null) throw new Error("no Claude Code session is bound");
@@ -154,6 +175,13 @@ export class AgentVoxServer {
         this.#onClaudeEvent(event);
       },
     });
+    registerRequestRoutes(this.#router, {
+      isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
+      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#handoff.claim(sessionId) : null),
+      onEvent: (event) => {
+        this.#onClaudeEvent(event);
+      },
+    });
     registerApiRoutes(this.#router, {
       createVoiceSession: (call) => this.createVoiceSession(call),
       getStatus: () => this.status(),
@@ -205,6 +233,8 @@ export class AgentVoxServer {
   bindSession(session: BoundSession): void {
     this.#bound = session;
     this.#hooksSeen = false;
+    // Requests held for the previous session's plugin must not reach the new one.
+    this.#handoff.clear();
     this.#log(
       "info",
       `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
@@ -441,6 +471,14 @@ export class AgentVoxServer {
       this.#publishStatus();
     }
     return matches;
+  }
+
+  /**
+   * True only when `sessionId` is the bound session's known id. Unlike {@link #isBoundSession}
+   * this never adopts an id: a plugin claiming requests must prove it is the bound session.
+   */
+  #isBoundSessionStrict(sessionId: string): boolean {
+    return this.#bound?.sessionId === sessionId;
   }
 
   #onClaudeEvent(event: ClaudeEvent): void {

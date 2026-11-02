@@ -58,8 +58,20 @@ export type PermissionDecision =
   | { readonly behavior: "passthrough" };
 
 /**
- * Events originating from the bound Claude Code session, normalized from hook payloads and
- * MCP tool calls. `sessionId` is null when the source could not identify its session.
+ * A spoken request on its way into the bound Claude Code session: the delegation id the voice
+ * model gave it (the id in the envelope's tag) and the envelope text Claude reads. The id is how
+ * the session's plugin claims and acknowledges the request, and how a hook that sees the
+ * envelope enter the session is matched back to the delegation waiting for that confirmation.
+ */
+export interface SpokenRequest {
+  readonly id: string;
+  readonly text: string;
+}
+
+/**
+ * Events originating from the bound Claude Code session, normalized from hook payloads, MCP tool
+ * calls and the session's own plugin. `sessionId` is null when the source could not identify its
+ * session.
  */
 export type ClaudeEvent =
   | {
@@ -98,6 +110,37 @@ export type ClaudeEvent =
       readonly sessionId: string | null;
       /** Short text Claude wants spoken (≤ 2 sentences enforced upstream). */
       readonly text: string;
+    }
+  /**
+   * A prompt entered the session (its UserPromptSubmit hook): a turn starts, or a message joins
+   * the running one. `requestId` is the spoken request's delegation id when the prompt carries
+   * an envelope tag, which confirms that request was taken up; null for any other prompt.
+   */
+  | {
+      readonly kind: "prompt_submitted";
+      readonly sessionId: string;
+      readonly requestId: string | null;
+    }
+  /**
+   * A spoken request entered the session as a user turn, as the session's plugin reports after
+   * submitting it. Confirms the delegation was taken up.
+   */
+  | {
+      readonly kind: "request_received";
+      readonly sessionId: string;
+      /** The delegation id from the envelope's tag. */
+      readonly requestId: string;
+    }
+  /**
+   * The session's plugin claimed a spoken request but could not submit it as a turn (the engine
+   * refused the prompt). The request will not run; the voice model should say so.
+   */
+  | {
+      readonly kind: "request_dropped";
+      readonly sessionId: string;
+      readonly requestId: string;
+      /** The engine's or plugin's reason, for the log and the spoken explanation. */
+      readonly reason: string;
     };
 
 /** Commands the router issues to the GPT-Live session (over the sideband connection). */
@@ -165,4 +208,19 @@ export function renderDelegationEnvelope(delegationId: string, transcript: strin
     `"${transcript.trim()}"`,
     "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
   ].join("\n");
+}
+
+/**
+ * The envelope's tag as it opens a line: a prompt that carries it anywhere (at its start, or
+ * wrapped in another session's relay preamble) is a spoken request entering the session.
+ */
+const DELEGATION_TAG_RE = /^\[agentvox · request (?<id>[^\]\s]+)\]/m;
+
+/**
+ * The delegation id a prompt's envelope tag names, or null when the prompt is not (or does not
+ * carry) a spoken request. The inverse of {@link renderDelegationEnvelope}'s tag, used to match
+ * a prompt the session reports entering back to the delegation waiting to hear it was taken up.
+ */
+export function delegationIdOfPrompt(prompt: string): string | null {
+  return DELEGATION_TAG_RE.exec(prompt)?.groups?.["id"] ?? null;
 }

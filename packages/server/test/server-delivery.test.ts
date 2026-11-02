@@ -1,0 +1,237 @@
+/**
+ * Integration of spoken-request delivery through the assembled bridge: a real
+ * {@link AgentVoxServer} on loopback, a scripted voice sideband standing in for GPT-Live, and a
+ * Unix socket standing in for the bound session's inbox. It checks the one-path-per-request rule:
+ * a session whose plugin is polling gets the request through `/api/requests/claim` and nothing on
+ * its inbox socket; a session with no plugin polling gets it on the inbox socket and nothing to
+ * claim. Either way the request's UserPromptSubmit confirms it and its Stop ends the delegation.
+ *
+ * Design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-delegation (session.delegation.created)
+ * @see https://code.claude.com/docs/en/hooks (UserPromptSubmit and Stop payloads)
+ */
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_CONFIG } from "../src/config.js";
+import type { ServerStatus, SpokenRequest } from "../src/core/contracts.js";
+import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
+import { AgentVoxServer } from "../src/server.js";
+import { postJson } from "./http/helpers.js";
+
+const SESSION_ID = "sess-delivery";
+
+/** A sideband the test drives: it records what the bridge sends and replays scripted server events. */
+class ScriptedSideband implements SidebandLike {
+  readonly sent: ConnectClientEvent[] = [];
+  readonly #onEvent: ((event: ConnectServerEvent) => void)[] = [];
+  readonly #onClose: (() => void)[] = [];
+
+  on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
+    // TypeScript cannot narrow K across the generic index; each channel's listener shape is fixed.
+    const l: unknown = listener;
+    if (event === "event") this.#onEvent.push(l as (event: ConnectServerEvent) => void);
+    if (event === "close") this.#onClose.push(l as () => void);
+  }
+
+  send(event: ConnectClientEvent): void {
+    this.sent.push(event);
+    if (event.type === "session.close") this.close();
+  }
+
+  close(): void {
+    for (const l of this.#onClose.splice(0)) l();
+  }
+
+  emit(event: ConnectServerEvent): void {
+    for (const l of this.#onEvent) l(event);
+  }
+}
+
+/** A stand-in inbox socket that records every line written to it, then hangs up like the real one. */
+async function listenInbox(path: string, lines: string[]): Promise<Server> {
+  const inbox = createServer((socket) => {
+    let buffered = "";
+    socket.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      const parts = buffered.split("\n");
+      buffered = parts.pop() ?? "";
+      lines.push(...parts.filter((line) => line !== ""));
+      socket.end();
+    });
+  });
+  await new Promise<void>((resolve) => {
+    inbox.listen(path, resolve);
+  });
+  return inbox;
+}
+
+let server: AgentVoxServer;
+let baseUrl: string;
+let sideband: ScriptedSideband;
+let inbox: Server;
+/** Lines the bridge wrote to the bound session's inbox socket. */
+let inboxLines: string[];
+
+beforeEach(async () => {
+  sideband = new ScriptedSideband();
+  inboxLines = [];
+  const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
+  inbox = await listenInbox(socketPath, inboxLines);
+  const deps: LiveSessionDeps = {
+    createSession: () =>
+      Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+    connect: () => sideband,
+  };
+  server = new AgentVoxServer({
+    config: {
+      ...DEFAULT_CONFIG,
+      port: 0,
+      openBrowser: false,
+      openaiApiKey: "test-key-not-real",
+      openaiProjectId: "test-project",
+    },
+    publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    liveSessionDeps: deps,
+  });
+  baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  server.bindSession({
+    sessionId: SESSION_ID,
+    socketPath,
+    token: null,
+    label: "delivery-test",
+    cwd: null,
+    interrupt: { kind: "none" },
+  });
+  const call = await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
+  expect(call.status).toBe(200);
+});
+
+afterEach(async () => {
+  await server.close();
+  await new Promise<void>((resolve) => {
+    inbox.close(() => {
+      resolve();
+    });
+  });
+});
+
+/** The user says `words`, then the voice model hands them to Claude as delegation `id`. */
+function speakAndDelegate(id: string, words: string): void {
+  sideband.emit({
+    type: "session.input_transcript.delta",
+    event_id: `in_${id}`,
+    delta: words,
+    start_ms: 100,
+    end_ms: 600,
+  });
+  sideband.emit({
+    type: "session.delegation.created",
+    event_id: `ev_${id}`,
+    offset_ms: 700,
+    delegation: { id, target: "client", type: "delegation" },
+  });
+}
+
+/** One poll by the bound session's plugin. */
+async function claim(): Promise<SpokenRequest | null> {
+  const res = await postJson(`${baseUrl}/api/requests/claim`, { sessionId: SESSION_ID });
+  expect(res.status).toBe(200);
+  return (res.body as { request: SpokenRequest | null }).request;
+}
+
+async function state(): Promise<ServerStatus> {
+  const res = await fetch(`${baseUrl}/api/state`);
+  return (await res.json()) as ServerStatus;
+}
+
+/** Polls `probe` until it returns something other than undefined, or fails after `ms`. */
+async function eventually<T>(probe: () => Promise<T | undefined> | T | undefined, ms = 3_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function delegationEnded(): Promise<true | undefined> {
+  return (await state()).activeDelegationId === null ? true : undefined;
+}
+
+/** The request's own turn: its UserPromptSubmit, then its Stop, as Claude Code's hooks report them. */
+async function runTurn(prompt: string): Promise<void> {
+  const submitted = await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt });
+  expect(submitted.status).toBe(200);
+  const stopped = await postJson(`${baseUrl}/hooks/stop`, {
+    session_id: SESSION_ID,
+    last_assistant_message: "Done.",
+    stop_hook_active: false,
+  });
+  expect(stopped.status).toBe(200);
+}
+
+describe("spoken-request delivery through the assembled bridge", () => {
+  it("hands the request to a polling plugin, not the inbox socket, and ends the delegation at its Stop", async () => {
+    expect(await claim()).toBeNull(); // the plugin's first poll attaches it
+
+    speakAndDelegate("d_pull", "run the tests");
+
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    expect(request.id).toBe("d_pull");
+    // The envelope tag and the user's words (contracts.renderDelegationEnvelope).
+    expect(request.text).toMatch(/^\[agentvox · request d_pull\] Spoken request from the user:/);
+    expect(request.text).toContain('"run the tests"');
+    expect(await claim()).toBeNull(); // handed out once
+    expect((await state()).activeDelegationId).toBe("d_pull");
+
+    await runTurn(request.text);
+
+    await eventually(delegationEnded);
+    expect(inboxLines).toEqual([]);
+  });
+
+  it("posts the request to the inbox socket when no plugin is polling, leaving nothing to claim", async () => {
+    speakAndDelegate("d_push", "check the build");
+
+    const line = await eventually(() => inboxLines[0]);
+    // The inbox wire format: one JSON user message per line (claude/inbox.encodeInboxUserMessage).
+    expect(line).toContain("[agentvox · request d_push]");
+    expect(line).toContain("check the build");
+    expect(await claim()).toBeNull();
+    expect((await state()).activeDelegationId).toBe("d_push");
+
+    await runTurn('[agentvox · request d_push] Spoken request from the user:\n"check the build"');
+
+    await eventually(delegationEnded);
+  });
+
+  it("keeps the delegation open across a Stop that came before the request entered the session", async () => {
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_late", "summarize the diff");
+    await eventually(async () => (await claim()) ?? undefined);
+
+    // The previous turn's Stop arrives first, as when a claimed request waits for a running turn.
+    const stopped = await postJson(`${baseUrl}/hooks/stop`, {
+      session_id: SESSION_ID,
+      last_assistant_message: "Earlier work done.",
+      stop_hook_active: false,
+    });
+    expect(stopped.status).toBe(200);
+    expect((await state()).activeDelegationId).toBe("d_late");
+
+    const delivered = await postJson(`${baseUrl}/api/requests/delivered`, {
+      sessionId: SESSION_ID,
+      requestId: "d_late",
+    });
+    expect(delivered).toEqual({ status: 200, body: { ok: true } });
+    await runTurn('[agentvox · request d_late] Spoken request from the user:\n"summarize the diff"');
+
+    await eventually(delegationEnded);
+  });
+});

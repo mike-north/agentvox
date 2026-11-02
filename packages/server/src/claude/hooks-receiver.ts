@@ -1,6 +1,8 @@
 /**
  * HTTP endpoints that Claude Code `http` hooks POST to (Stop, PostToolUse, PermissionRequest,
- * Notification), converted into {@link ClaudeEvent}s for the delegation router.
+ * Notification, UserPromptSubmit), converted into {@link ClaudeEvent}s for the delegation router.
+ * UserPromptSubmit tells the router a turn is under way and, for a prompt that carries a spoken
+ * request's envelope tag, that the request entered the session.
  *
  * Once the plugin is installed, hooks fire for *every* Claude Code session on the machine, so each
  * endpoint first checks that the payload's `session_id` belongs to the bound session and silently
@@ -15,7 +17,7 @@
 import { randomInt } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { basename, dirname } from "node:path";
-import type { ClaudeEvent, PermissionDecision } from "../core/contracts.js";
+import { delegationIdOfPrompt, type ClaudeEvent, type PermissionDecision } from "../core/contracts.js";
 import { sendJson, type Handler, type Router } from "../http/router.js";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
@@ -255,11 +257,20 @@ function permissionHandler(deps: HookRouteDeps): Handler {
 }
 
 /**
- * Registers `POST /hooks/{stop,post-tool-use,permission-request,notification}` on `router`.
- * Payloads from unbound sessions, or with missing required fields, are acknowledged with `{}`
- * and produce no event.
+ * Registers `POST /hooks/{stop,post-tool-use,permission-request,notification,user-prompt-submit}`
+ * on `router`. Payloads from unbound sessions, or with missing required fields, are acknowledged
+ * with `{}` and produce no event.
  */
 export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
+  router.on(
+    "POST",
+    "/hooks/user-prompt-submit",
+    observeHandler(deps, (p, sessionId) => {
+      const prompt = str(p, "prompt");
+      if (prompt === null) return null;
+      return { kind: "prompt_submitted", sessionId, requestId: delegationIdOfPrompt(prompt) };
+    }),
+  );
   router.on(
     "POST",
     "/hooks/stop",

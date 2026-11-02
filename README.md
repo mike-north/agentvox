@@ -129,7 +129,7 @@ Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang
    |  (vox start; on your machine, loopback only)           |
    +--------------------------------------------------------+
         ^  hooks (HTTP)                      |  spoken requests
-        |  + vox say                         |  (session inbox socket)
+        |  + vox say                         |  (plugin pickup, or inbox)
         |                                    v
    +--------------------------------------------------------+
    |  Claude Code session  (your visible terminal)          |
@@ -141,7 +141,11 @@ Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang
   control channel open to that session.
 - **The voice model owns the conversation.** When a request needs the project, it delegates. The
   bridge delivers the request into your Claude Code session as a message tagged
-  `[agentvox · request <id>]`, through the session's own messaging socket.
+  `[agentvox · request <id>]`. When the vox plugin is installed, the plugin picks the request up
+  and submits it as your turn, which starts work even in an idle session in the desktop app.
+  Without the plugin, the bridge posts it to the session's own messaging socket.
+- **A request is never lost silently.** If the session does not take a request up within about
+  ten seconds of idle time, the voice model tells you it was not received and offers to try again.
 - **Claude's progress flows back through hooks.** The plugin's hooks report when Claude stops,
   finishes a tool, or asks for permission. The bridge turns these into context for the voice model
   and into the indicators on the page.

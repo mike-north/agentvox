@@ -1,0 +1,142 @@
+# Delivering spoken requests to an idle session
+
+Status: implemented. Desktop behavior of the plugin submit is unverified (see Open questions).
+
+## Problem
+
+A spoken request did not reach an idle Claude Code session in the desktop app (the Code tab).
+The bridge posted the request envelope to the session's inbox socket (`/tmp/cc-socks/<pid>.sock`)
+and assumed it arrived. Nothing confirmed it. When it was dropped, the voice model kept waiting,
+`activeDelegationId` stayed set, and the user heard nothing.
+
+Goal: spoken requests reliably reach the bound session whether it is idle or busy, in the desktop
+app and in the terminal CLI, and the bridge never silently loses one.
+
+## Findings
+
+All experiments ran against a separate bridge or a fake listener, never against the live bridge
+on port 7331.
+
+### The inbox post starts a turn everywhere except the desktop host
+
+An idle inbox post started a turn, and fired UserPromptSubmit, in every engine we could run:
+
+- Claude Code 2.1.316, headless and in the terminal CLI.
+- The desktop app's bundled engine (2.1.309), launched by hand with the desktop's exact flags,
+  including `--await-initialize` and its non-secret environment (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`,
+  `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`, the permission and settings flags).
+
+The engine also accepted a post with a wrong token, so authentication is not the cause.
+
+### The real desktop session dropped every bridge post
+
+The transcript of a real desktop session bound to the bridge showed:
+
+| What was posted                             | Count | Entered the transcript |
+| ------------------------------------------- | ----- | ---------------------- |
+| Bridge delegations, any time                | 7     | 0                      |
+| Bridge delegations posted mid-turn          | 2     | 0                      |
+| The session's own `vox probe`, mid-turn     | 2     | 2                      |
+| The session's own `vox probe`, while idle   | 1     | 0                      |
+
+The two in-shell probes that arrived did so as a queued message (`queue-operation` "remove"),
+consumed at the next tool boundary. The filtering happens in the desktop app host, above the
+engine, and cannot be reproduced headless. This contradicts the earlier belief that mid-turn
+bridge posts reach the desktop app: none did.
+
+### What a plugin can do instead
+
+The Claude Code hooks module API offers `$.prompt.submit({ text, asUser: true })`:
+
+- While the session is idle it starts a turn at once and resolves when the turn starts.
+- Mid-turn it waits for the running turn to end. The previous turn's Stop arrives first, then the
+  new prompt's UserPromptSubmit.
+- A refused prompt resolves with `{ drop: <reason> }` rather than throwing.
+- The prompt's origin is `{ kind: "plugin", name: "vox", asUser: true }`; the text reaches the
+  model bare, as the user's words.
+
+Verified headless and in the terminal CLI. Not yet verified inside the desktop app host.
+
+UserPromptSubmit fires for inbox posts, plugin submits and typed prompts alike, with the prompt
+text in its payload. For a mid-turn inbox post it fires only at the next tool boundary.
+
+## Design
+
+### One path per request
+
+The bridge chooses one path for each request when the voice model delegates it:
+
+- **Plugin pickup.** If the bound session's plugin has polled `/api/requests/claim` within the
+  attach window (4 s), the bridge offers the request to it and does not post to the inbox.
+- **Inbox post.** Otherwise the bridge posts the envelope to the inbox socket, as before.
+
+A request is handed out at most once. Choosing one path is what prevents double delivery, so a
+session running the plugin never sees the same request from both paths.
+
+`RequestHandoff` (`claude/request-handoff.ts`) holds offered requests and records which session
+last polled. Binding another session clears it.
+
+### Routes
+
+The plugin's routes are their own concern, so they live under `/api/requests/*`, not `/hooks/*`.
+Each is a local-origin POST with a zod-validated body.
+
+| Route                          | Body                               | Answer                          |
+| ------------------------------ | ---------------------------------- | ------------------------------- |
+| `POST /api/requests/claim`     | `{ sessionId }`                    | `{ request: { id, text } \| null }` |
+| `POST /api/requests/delivered` | `{ sessionId, requestId }`         | `{ ok: true }`, 409 if unbound  |
+| `POST /api/requests/dropped`   | `{ sessionId, requestId, reason }` | `{ ok: true }`, 409 if unbound  |
+
+A claim from a session other than the bound one gets `null` and does not mark it attached. The
+dropped reason is at most 500 characters.
+
+The new `POST /hooks/user-prompt-submit` receiver is a real hook. It reports `prompt_submitted`
+with the delegation id from the envelope tag, or null for any other prompt.
+
+### Confirmation
+
+After handing a request over, the delegation router waits for one of these confirmations:
+
+- UserPromptSubmit carrying the request's tag (either path).
+- The plugin's `delivered` report.
+- A `say` from the session.
+
+The window is 10 s of idle time (`DEFAULT_DELIVERY_CONFIRM_MS`). It renews while the session is
+busy: any tool use or prompt counts as busy until the next Stop. A Stop that arrives before the
+request is confirmed belongs to the previous turn. It restarts the window instead of ending the
+delegation.
+
+When the window lapses, the router does the following:
+
+- Withdraws the request if no one claimed it.
+- Clears `activeDelegationId`.
+- Tells the voice model the request did not reach Claude Code, so it can tell the user and offer
+  to try again.
+
+A `dropped` report ends the delegation at once with the engine's reason.
+
+### The plugin's claim loop
+
+`agent-plugins/vox/hooks/register.tsx` claims once a second while its state poll says the bridge
+is reachable and bound to this session. It submits each claimed request with
+`$.prompt.submit({ text, asUser: true })`, then posts `delivered`, or `dropped` with the reason.
+The submit is not awaited by the loop. A request waiting for a running turn must not stop the
+polling, or the bridge would think the plugin detached.
+
+### MCP and CLI parity
+
+No capability was added for the agent. The new routes serve the plugin and the hooks, not Claude,
+so the `say` tool and `vox say` are unchanged.
+
+## Open questions and limitations
+
+- **Plugin submit in the desktop host is unverified.** It works headless and in the terminal. If
+  the desktop host also filters plugin prompts, the confirmation window still applies: the user
+  hears that the request was not received, instead of silence.
+- **The voice "stop" message still goes to the inbox.** Where an interrupt keystroke is not
+  available, a voice "stop" queues a message on the inbox socket. In the desktop app that message
+  may not arrive.
+- **Without the plugin, an idle desktop session cannot be woken.** The inbox is the only path, and
+  the desktop host drops idle posts. The confirmation window reports the loss.
+- **A request spoken within a few seconds of binding** may arrive before the plugin's first state
+  poll. It then goes to the inbox, and in the desktop app the timeout reports it.
