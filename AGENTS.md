@@ -39,14 +39,14 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 
 Run from the repository root (Node 24, pnpm via `packageManager`).
 
-| Command          | Does                                                                       |
-| ---------------- | -------------------------------------------------------------------------- |
-| `pnpm install`   | Install the workspace.                                                     |
-| `pnpm build`     | Build every package (server `dist/`, the page bundle, the remote page).    |
-| `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml).             |
-| `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI).               |
-| `pnpm fix`       | Apply eslint and prettier fixes.                                           |
-| `pnpm changeset` | Record a user-visible change to a published package (see CONTRIBUTING.md). |
+| Command          | Does                                                                            |
+| ---------------- | ------------------------------------------------------------------------------- |
+| `pnpm install`   | Install the workspace.                                                          |
+| `pnpm build`     | Build every package (server `dist/`, the page bundle, the remote page).         |
+| `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml), release guards.  |
+| `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI), then `scripts/`'s. |
+| `pnpm fix`       | Apply eslint and prettier fixes.                                                |
+| `pnpm changeset` | Record a user-visible change to a released package (see RELEASING.md).          |
 
 Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
 `pnpm install --frozen-lockfile`.

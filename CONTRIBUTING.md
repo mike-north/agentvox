@@ -79,7 +79,9 @@ See `.claude/rules/testing.md` for the details.
 
 ## Changesets
 
-Any user-visible change to the published `agentvox` package needs a changeset:
+Any user-visible change to a released package needs a changeset: the published `agentvox`
+package, or the vox plugin (`@agtvox/plugin`, which ships through this repo's marketplace rather
+than npm):
 
 ```bash
 pnpm changeset
@@ -87,8 +89,10 @@ pnpm changeset
 
 Pick the bump by impact: `patch` for fixes, `minor` for features **and for breaking changes**.
 The project stays on 0.x, so never choose `major`; a CI check rejects changesets that would take a
-package to 1.0. Internal-only changes (tests, docs for contributors, CI) need no changeset. Write
-the summary for users: what changed for them, not how it was done.
+package to 1.0. Internal-only changes (tests, docs for contributors, CI) need no changeset; the
+`changeset` CI check asks for one only when shipped files change, and a change to them that
+should not be released takes `pnpm changeset --empty` instead. Write the summary for users: what
+changed for them, not how it was done. [RELEASING.md](RELEASING.md) covers the release process.
 
 ## Commits and pull requests
 

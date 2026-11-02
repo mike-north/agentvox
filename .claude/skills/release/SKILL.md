@@ -6,8 +6,10 @@ description: Release a new version of Agent Vox through Changesets - check pendi
 # Release
 
 Releases are automated. Merging changesets into `main` makes the release workflow
-(`changesets/action`) open or update a **Version Packages** pull request; merging that pull
-request publishes to npm. Nobody runs `npm publish` or bumps versions by hand.
+(`.github/workflows/release.yml`, built on `changesets/action`) open or update a **Version
+Packages** pull request; merging that pull request publishes `agentvox` to npm. Nobody runs
+`npm publish` or bumps versions by hand. `RELEASING.md` has the full process and the one-time
+npm and GitHub setup.
 
 ## 1. See what is pending
 
@@ -15,7 +17,8 @@ request publishes to npm. Nobody runs `npm publish` or bumps versions by hand.
 pnpm changeset status --verbose
 ```
 
-Every pending entry should be `patch` or `minor` for `agentvox`. A `major` would take the project
+Every pending entry should be `patch` or `minor` for `agentvox` or `@agtvox/plugin`. A `major`
+would take the project
 to 1.0; the zero-major CI check blocks it, and the fix is to change that changeset to `minor`
 (see the `add-changeset` skill).
 
@@ -24,8 +27,11 @@ to 1.0; the zero-major CI check blocks it, and the fix is to change that changes
 Open it on GitHub and check:
 
 - The version in the server package's `package.json` is the expected next 0.x version.
+- If the plugin changed, `agent-plugins/vox/package.json`, `.claude-plugin/plugin.json` and
+  `aipm.config.ts` all carry its new version (the workflow syncs them).
 - `CHANGELOG.md` reads well for users; fix wording in the pull request if needed.
-- CI is green.
+- CI is green. The default `GITHUB_TOKEN` cannot trigger CI on a pull request it opened; unless
+  the release GitHub App is configured, the owner merges it as an administrator after review.
 
 ## 3. Merge, with the owner's go-ahead
 
