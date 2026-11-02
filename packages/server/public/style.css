@@ -436,29 +436,6 @@ body.sheet-open .start {
   border-bottom-color: var(--danger);
 }
 
-.status-dot {
-  width: 8px;
-  height: 8px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  border: var(--rule) solid var(--ink-3);
-}
-
-.status[data-tone="hearing"] .status-dot {
-  border: 0;
-  background: var(--hearing);
-}
-
-.status[data-tone="replying"] .status-dot {
-  border: 0;
-  background: var(--accent);
-}
-
-.status[data-tone="problem"] .status-dot {
-  border: 0;
-  background: var(--danger);
-}
-
 .status-muted {
   display: none;
 }
@@ -466,10 +443,6 @@ body.sheet-open .start {
 .status[data-tone="muted"] {
   gap: 6px;
   color: var(--ink);
-}
-
-.status[data-tone="muted"] .status-dot {
-  display: none;
 }
 
 .status[data-tone="muted"] .status-muted {

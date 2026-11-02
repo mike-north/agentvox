@@ -116,3 +116,13 @@ describe("thinking wheel triangles", () => {
     }
   });
 });
+
+describe("status line", () => {
+  it("shows its text without a coloured dot beside it", () => {
+    const start = html.indexOf('<p id="status"');
+    const status = html.slice(start, html.indexOf("</p>", start));
+    expect(start).toBeGreaterThan(-1);
+    expect(status).not.toContain("status-dot");
+    expect(css).not.toContain(".status-dot");
+  });
+});
