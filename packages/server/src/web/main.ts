@@ -191,8 +191,12 @@ const HANDOVER_MS = 3000;
 let duplicateSince: number | null = null;
 let wantsAutostart = false;
 
+/** Title suffix that marks a duplicate tab, so the bridge's focus request skips it. */
+const DUPLICATE_TITLE = "voice-claude · see other tab";
+
 function enterDuplicate(): void {
   duplicateSince = Date.now();
+  document.title = DUPLICATE_TITLE;
   document.body.classList.add("duplicate");
   duplicatePanel.hidden = false;
   goToTabButton.hidden = transport.mode === "relay";
@@ -201,6 +205,7 @@ function enterDuplicate(): void {
 
 function leaveDuplicate(): void {
   duplicateSince = null;
+  document.title = "voice-claude";
   document.body.classList.remove("duplicate");
   duplicatePanel.hidden = true;
 }

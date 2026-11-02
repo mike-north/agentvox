@@ -18,7 +18,7 @@ function fakeRun(running: string[], focusable: string[]): { run: RunCommand; cal
       return running.includes(app) ? Promise.resolve("123\n") : Promise.reject(new Error("pgrep failed"));
     }
     if (file === "osascript") {
-      const app = args.length === 4 ? (args[2] ?? "") : "Safari";
+      const app = args.length === 5 ? (args[2] ?? "") : "Safari";
       return focusable.includes(app) ? Promise.resolve("focused\n") : Promise.reject(new Error("no tab"));
     }
     return Promise.reject(new Error(`unexpected ${file}`));
@@ -32,14 +32,14 @@ describe("focusPage", () => {
     expect(await focusPage(URL, run, "darwin")).toBe(true);
     const scripted = calls.filter((c) => c[0] === "osascript");
     expect(scripted).toHaveLength(1);
-    expect(scripted[0]?.slice(-2)).toEqual(["Google Chrome", URL]);
+    expect(scripted[0]?.slice(-3)).toEqual(["Google Chrome", URL, "see other tab"]);
   });
 
   it("skips browsers that are not running and falls through to Safari", async () => {
     const { run, calls } = fakeRun(["Safari"], ["Safari"]);
     expect(await focusPage(URL, run, "darwin")).toBe(true);
     expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(1);
-    expect(calls.find((c) => c[0] === "osascript")?.at(-1)).toBe(URL);
+    expect(calls.find((c) => c[0] === "osascript")?.slice(-2)).toEqual([URL, "see other tab"]);
   });
 
   it("reports false when no running browser holds the page", async () => {

@@ -9,6 +9,12 @@
  */
 import type { RunCommand } from "../claude/run-command.js";
 
+/**
+ * A tab that defers to another (the page's duplicate screen) titles itself with this so the
+ * tab holding the call is the one raised; mirrors `web/main.ts`.
+ */
+const DUPLICATE_TITLE = "see other tab";
+
 /** Browsers that share Chrome's scripting dictionary; the first running one holding the page wins. */
 const CHROMIUM_APPS = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium"] as const;
 
@@ -17,12 +23,13 @@ const CHROMIUM_SCRIPT = `
 on run argv
   set appName to item 1 of argv
   set target to item 2 of argv
+  set skipTitle to item 3 of argv
   using terms from application "Google Chrome"
     tell application appName
       repeat with w in windows
         set i to 1
         repeat with t in tabs of w
-          if (URL of t as string) starts with target then
+          if (URL of t as string) starts with target and (title of t as string) does not contain skipTitle then
             set active tab index of w to i
             set index of w to 1
             activate
@@ -39,10 +46,11 @@ end run`;
 const SAFARI_SCRIPT = `
 on run argv
   set target to item 1 of argv
+  set skipTitle to item 2 of argv
   tell application "Safari"
     repeat with w in windows
       repeat with t in tabs of w
-        if (URL of t as string) starts with target then
+        if (URL of t as string) starts with target and (name of t as string) does not contain skipTitle then
           set current tab of w to t
           set index of w to 1
           activate
@@ -67,10 +75,10 @@ export async function focusPage(
   if (platform !== "darwin") return false;
   for (const app of CHROMIUM_APPS) {
     if (!(await isRunning(app, run))) continue;
-    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl])) return true;
+    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, DUPLICATE_TITLE])) return true;
   }
   if (await isRunning("Safari", run)) {
-    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl])) return true;
+    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl, DUPLICATE_TITLE])) return true;
   }
   return false;
 }
