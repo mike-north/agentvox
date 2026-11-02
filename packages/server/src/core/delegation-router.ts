@@ -4,14 +4,23 @@
  *
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
  *    appends.
- *  - Claude Code (work): receives spoken requests over its inbox socket; reports back through
- *    hooks (`tool_used`, `stop`, `permission_request`, `notification`) and the `say` tool.
+ *  - Claude Code (work): receives spoken requests (by whichever path the server has to the
+ *    session; the router only hands them over); reports back through hooks (`tool_used`, `stop`,
+ *    `permission_request`, `notification`, `request_received`), its plugin (`request_received`,
+ *    `request_dropped`) and the `say` tool.
  *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
  *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
  *    stop Claude, or hang up the call.
+ *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
+ *    the desktop app may drop it unseen), so the router waits for the session to report the
+ *    request entered: within a short window of idle time, and for as long as a turn it may be
+ *    queued behind is still running. When nothing confirms it, the voice model is told so and the
+ *    delegation ends.
+ *  - A turn that ends before the request entered was not the request's turn: its Stop neither
+ *    ends the delegation nor confirms it.
  *  - At most one permission request is pending at a time; a second one falls through to the
  *    terminal immediately.
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
@@ -28,6 +37,7 @@ import type {
   ClaudeEvent,
   PermissionDecision,
   ServerStatus,
+  SpokenRequest,
   UiEvent,
   VoiceCommand,
 } from "./contracts.js";
@@ -41,7 +51,22 @@ import { addressee, type Addressee } from "./user-name.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {
-  /** Posts a user message into the bound Claude Code session. Rejects when it cannot. */
+  /**
+   * Hands a spoken request to the bound Claude Code session by whatever path reaches it (its
+   * plugin's pull, or the inbox socket). Resolving means handed over, not taken up: the router
+   * still waits for a `request_received` event. Rejects when no path accepts it.
+   */
+  readonly deliverRequest: (request: SpokenRequest) => Promise<void>;
+  /**
+   * Takes back a spoken request nothing confirmed, so a session that only now claims it does not
+   * run a request the user has already been told was lost. Optional: a server whose paths cannot
+   * take anything back omits it.
+   */
+  readonly withdrawRequest?: (requestId: string) => void;
+  /**
+   * Posts a plain user message into the bound Claude Code session, for texts that are not spoken
+   * requests (the queued stop message). Rejects when it cannot.
+   */
   readonly postToClaude: (text: string) => Promise<void>;
   /** Sends an append to the live voice session; returns false when no voice session is up. */
   readonly sendVoice: (command: VoiceCommand) => boolean;
@@ -63,6 +88,12 @@ export interface DelegationRouterDeps {
   readonly quietFlushMs?: number;
   /** How long a permission stays voice-answerable before the terminal prompt takes over. */
   readonly permissionHoldMs?: number;
+  /**
+   * How long the session may stay idle after a request was handed over (or after the turn it
+   * was queued behind ended) without reporting it entered, before the router declares it lost.
+   * Defaults to {@link DEFAULT_DELIVERY_CONFIRM_MS}.
+   */
+  readonly deliveryConfirmMs?: number;
   /** Clock and timer hooks, injectable for deterministic tests. */
   readonly now?: () => number;
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
@@ -92,6 +123,21 @@ const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
+
+/**
+ * Default idle time a handed-over request may go unconfirmed. Long enough for the session's
+ * plugin to poll the bridge, claim the request and submit it (a second or two) and for the
+ * UserPromptSubmit hook to report in; short enough that the user is not left waiting in silence
+ * when the request went nowhere. While a turn runs the window is renewed instead of expiring: a
+ * request queued behind that turn, or waiting for its next tool boundary, enters only then.
+ */
+export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
+
+/** A handed-over request the router is still waiting to hear entered the session. */
+interface PendingDelivery {
+  readonly requestId: string;
+  readonly cancelTimer: () => void;
+}
 
 /**
  * Upper bound on how long the bridge waits for the hang-up phrase's audio to finish, measured
@@ -131,6 +177,13 @@ export class DelegationRouter {
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
   /** Cancels the scheduled hang-up; non-null from the hang-up phrase until the call ends. */
   #cancelHangUp: (() => void) | null = null;
+  /** The request handed over most recently and not yet confirmed as entered; null otherwise. */
+  #pendingDelivery: PendingDelivery | null = null;
+  /**
+   * Whether the bound session is in a turn, as its hooks report: from a submitted prompt or a
+   * finished tool until its Stop. False until the session shows activity.
+   */
+  #sessionBusy = false;
   /**
    * User name the latest call carries (null: none). Kept after the call ends, since Claude's
    * work for that call may still finish and be reported in its words.
@@ -204,8 +257,9 @@ export class DelegationRouter {
       return;
     }
     try {
-      await this.#deps.postToClaude(renderDelegationEnvelope(id, text, this.#userName));
-      this.#log("info", `delegation ${id}: posted "${truncate(text, 80)}"`);
+      await this.#deps.deliverRequest({ id, text: renderDelegationEnvelope(id, text, this.#userName) });
+      this.#log("info", `delegation ${id}: handed over "${truncate(text, 80)}"`);
+      this.#awaitDeliveryConfirmation(id);
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -264,6 +318,7 @@ export class DelegationRouter {
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
     this.#activeDelegationId = null;
+    this.#forgetDelivery();
     this.#splitter.flush();
     this.#statusChanged();
   }
@@ -281,12 +336,15 @@ export class DelegationRouter {
   onClaudeEvent(event: ClaudeEvent): void {
     switch (event.kind) {
       case "tool_used":
+        this.#sessionBusy = true;
         this.#onToolUsed(event.summary);
         return;
       case "stop":
         this.#onStop(event.lastAssistantMessage);
         return;
       case "say":
+        // Claude speaking is proof the request reached it.
+        this.#forgetDelivery();
         this.#saidThisTurn = true;
         this.#voice({
           kind: "commentary",
@@ -301,7 +359,77 @@ export class DelegationRouter {
       case "notification":
         this.#onNotification(event.notificationType, event.message);
         return;
+      case "prompt_submitted":
+        this.#sessionBusy = true;
+        if (event.requestId !== null) this.#onRequestReceived(event.requestId);
+        return;
+      case "request_received":
+        this.#onRequestReceived(event.requestId);
+        return;
+      case "request_dropped":
+        this.#onRequestDropped(event.requestId, event.reason);
+        return;
     }
+  }
+
+  // ---------------------------------------------------------------- delivery confirmation
+
+  /** Starts the window in which the session must report `requestId` entered as a turn. */
+  #awaitDeliveryConfirmation(requestId: string): void {
+    this.#forgetDelivery();
+    const windowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
+    const cancelTimer = this.#setTimer(() => {
+      this.#onDeliveryUnconfirmed(requestId, windowMs);
+    }, windowMs);
+    this.#pendingDelivery = { requestId, cancelTimer };
+  }
+
+  /** Stops waiting for a confirmation, whichever way the wait ended. */
+  #forgetDelivery(): void {
+    this.#pendingDelivery?.cancelTimer();
+    this.#pendingDelivery = null;
+  }
+
+  #onRequestReceived(requestId: string): void {
+    if (this.#pendingDelivery?.requestId !== requestId) return;
+    this.#forgetDelivery();
+    this.#log("info", `delegation ${requestId}: entered the session`);
+  }
+
+  #onRequestDropped(requestId: string, reason: string): void {
+    if (this.#pendingDelivery?.requestId !== requestId) return;
+    this.#forgetDelivery();
+    this.#log("warn", `delegation ${requestId}: the session refused the request: ${reason}`);
+    this.#endDelegationUndelivered(
+      requestId,
+      `The request did not reach Claude Code: its session refused it (${truncate(reason, 120)}). Tell ${this.#user().name} and offer to try again.`,
+    );
+  }
+
+  #onDeliveryUnconfirmed(requestId: string, windowMs: number): void {
+    if (this.#pendingDelivery?.requestId !== requestId) return;
+    if (this.#sessionBusy) {
+      // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
+      this.#awaitDeliveryConfirmation(requestId);
+      return;
+    }
+    this.#pendingDelivery = null;
+    this.#log("warn", `delegation ${requestId}: not confirmed within ${String(windowMs)} ms; withdrawing it`);
+    this.#deps.withdrawRequest?.(requestId);
+    this.#endDelegationUndelivered(
+      requestId,
+      `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
+    );
+  }
+
+  /** Ends the delegation for a request that never ran, telling the voice model why. */
+  #endDelegationUndelivered(requestId: string, content: string): void {
+    if (this.#activeDelegationId === requestId) {
+      this.#activeDelegationId = null;
+      this.#saidThisTurn = false;
+      this.#statusChanged();
+    }
+    this.#voice({ kind: "commentary", delegationId: requestId, content });
   }
 
   #onToolUsed(summary: string): void {
@@ -318,6 +446,14 @@ export class DelegationRouter {
   }
 
   #onStop(lastAssistantMessage: string): void {
+    this.#sessionBusy = false;
+    const pending = this.#pendingDelivery;
+    if (pending !== null) {
+      // The request has not entered yet, so this turn was not its turn. A request queued behind
+      // it enters now; give it a fresh idle window rather than ending the delegation.
+      this.#awaitDeliveryConfirmation(pending.requestId);
+      return;
+    }
     if (this.#activeDelegationId === null) return;
     if (!this.#saidThisTurn) {
       const excerpt = truncate(lastAssistantMessage.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
@@ -473,6 +609,7 @@ export class DelegationRouter {
       });
       this.#activeDelegationId = null;
       this.#saidThisTurn = false;
+      this.#forgetDelivery();
       this.#statusChanged();
       return;
     }

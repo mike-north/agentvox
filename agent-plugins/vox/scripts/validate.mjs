@@ -66,6 +66,7 @@ if (!existsSync(join(pluginRoot, "types", "index.d.ts")))
 
 // --- hooks/hooks.json ----------------------------------------------------------------------
 const EXPECTED_HOOKS = {
+  UserPromptSubmit: "/hooks/user-prompt-submit",
   Stop: "/hooks/stop",
   PostToolUse: "/hooks/post-tool-use",
   PermissionRequest: "/hooks/permission-request",
