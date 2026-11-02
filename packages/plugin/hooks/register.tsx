@@ -37,7 +37,7 @@ const status = atom({ plugin: "vox", key: "status" } as const, null);
 const armedUntil = atom({ plugin: "vox", key: "armedUntil" } as const, null);
 
 /** Shape of the bridge's `/api/state` answer (only the fields the band reads). */
-type BridgeState = {
+interface BridgeState {
   boundSession: { label: string; sessionId: string | null } | null;
   voiceConnected: boolean;
   voiceMuted: boolean;
@@ -45,7 +45,7 @@ type BridgeState = {
   pendingPermission: { toolName: string } | null;
   /** Remote-link mailbox; null when the bridge has no bucket configured. */
   mailbox: { pending: { id: string; link: string; expiresAt: string } | null; remoteLive: boolean } | null;
-};
+}
 
 const OFFLINE: VoiceStatus = {
   reachable: false,
@@ -255,7 +255,7 @@ export const register: Register = (on) => {
       <Box justifyContent="space-between" width="100%">
         <Box>
           <Text dimColor>voice · </Text>
-          <Text color={color}>{text}</Text>
+          {color === undefined ? <Text>{text}</Text> : <Text color={color}>{text}</Text>}
         </Box>
         <Box gap={1}>
           <Button key="open" label="Open page" onPress={openPage} />

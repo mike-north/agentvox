@@ -7,6 +7,7 @@
  *
  * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts.
  */
+import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
 
 import type { VoiceStatus } from "../types";
@@ -43,8 +44,8 @@ function peerProps(text: string) {
 }
 
 /** Stands for the engine beneath the plugin: draws the row's text as given. */
-function engineDraws(on: Parameters<Parameters<typeof test>[1]>[1]): void {
-  on("ui.render", ($, e) => {
+function engineDraws(on: On): void {
+  on("ui.render", { component: "UserMessage" }, ($, e) => {
     const { Text } = $.ui.resolve(e);
     return <Text>{`engine:${e.props.text}`}</Text>;
   });
@@ -151,7 +152,7 @@ function bridge(overrides: Partial<VoiceStatus>): VoiceStatus {
 }
 
 /** Answers the band's reads: `status` as given, no arming, and a fixed clock. */
-function seed(on: Parameters<Parameters<typeof test>[1]>[1], status: VoiceStatus): void {
+function seed(on: On, status: VoiceStatus): void {
   on("state.get", (_, e) => ({ value: { value: e.key === "status" ? status : null, version: 1 } }));
   on("clock.now", () => ({ value: 1_700_000_000_000 }));
 }

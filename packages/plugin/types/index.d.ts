@@ -1,5 +1,5 @@
 /** What the band knows about the voice bridge, refreshed by polling its `/api/state`. */
-export type VoiceStatus = {
+export interface VoiceStatus {
   /** Whether `GET /api/state` answered at all. */
   reachable: boolean;
   /** Label of the Claude Code session the bridge is bound to, if any. */
@@ -19,7 +19,7 @@ export type VoiceStatus = {
    * "joined" once a remote page has taken the call (joined wins over pending), else "none".
    */
   remoteLink: "none" | "pending" | "joined";
-};
+}
 
 declare module "claude-code" {
   interface PluginState {
