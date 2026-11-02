@@ -75,6 +75,9 @@ beforeEach(async () => {
     log: (level, message) => {
       logs.push({ level, message });
     },
+    // The stand-in socket's name carries no live pid; report the session present so its
+    // presence watch adds no lines of its own.
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
       createSession: () =>
         Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
@@ -127,9 +130,45 @@ describe("the bridge logs the hops that were silent", () => {
       delegation: { id: "item_1", target: "client", type: "delegation" },
     });
 
-    await untilLogged("router: delegation item_1: posted in");
-    expect(logged("info", `inbox: ${socketPath} accepted `)).toBe(true);
-    expect(logs.find((l) => l.message.startsWith("inbox:"))?.message).toMatch(/accepted \d+ bytes in \d+ ms \(0 reply bytes\)/);
+    await untilLogged("router: delegation item_1: handed over in");
+    expect(logs.find((l) => l.message.startsWith("inbox:"))?.message).toMatch(
+      new RegExp(`^inbox: ${socketPath} accepted delegation item_1 \\(\\d+ bytes\\) in \\d+ ms \\(0 reply bytes\\)$`),
+    );
+    expect(logged("info", "delegation item_1: posted to the inbox socket (no plugin polling)")).toBe(true);
+  });
+
+  it("records the plugin attaching, the offer, and the claim with how long the request waited", async () => {
+    // The plugin's first poll attaches it; polls that find nothing leave no further lines.
+    for (let i = 0; i < 3; i++) await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
+    expect(logs.filter((l) => l.message === `the plugin in session ${BOUND_SESSION} is polling for spoken requests`)).toHaveLength(1);
+
+    await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
+    sideband.emit({
+      type: "session.input_transcript.delta",
+      event_id: "e2",
+      delta: "list the files",
+      start_ms: 100,
+      end_ms: 600,
+    });
+    sideband.emit({
+      type: "session.delegation.created",
+      event_id: "e3",
+      offset_ms: 700,
+      delegation: { id: "item_2", target: "client", type: "delegation" },
+    });
+    await untilLogged("delegation item_2: offered to the session's plugin (1 waiting to be claimed)");
+    expect(logs.some((l) => l.message.startsWith("inbox:"))).toBe(false);
+
+    const claimed = await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
+    expect(claimed.body).toMatchObject({ request: { id: "item_2" } });
+    expect(logs.find((l) => l.message.includes("claimed by"))?.message).toMatch(
+      /^delegation item_2: claimed by the session's plugin \d+ ms after it was offered$/,
+    );
+
+    await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: BOUND_SESSION, requestId: "item_2" });
+    expect(logs.find((l) => l.message.includes("entered the session"))?.message).toMatch(
+      /^router: delegation item_2: entered the session \d+ ms after handover, per its plugin$/,
+    );
   });
 
   it("records the first hook from the bound session, and nothing for other sessions", async () => {

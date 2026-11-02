@@ -1,7 +1,18 @@
 {
-  "description": "Reports Claude Code activity to the local Agent Vox bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged. The hooks module draws a status bar above the prompt linking to the companion page.",
+  "description": "Reports Claude Code activity to the local Agent Vox bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged. UserPromptSubmit tells the bridge a spoken request entered the session. The hooks module draws a status bar above the prompt linking to the companion page, and submits the spoken requests the bridge hands this session.",
   "modules": ["./register.tsx"],
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:7331/hooks/user-prompt-submit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

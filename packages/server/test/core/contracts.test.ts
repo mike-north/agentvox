@@ -7,7 +7,7 @@
  * no name (see `core/user-name.ts`).
  */
 import { describe, expect, it } from "vitest";
-import { renderDelegationEnvelope } from "../../src/core/contracts.js";
+import { delegationIdOfPrompt, renderDelegationEnvelope } from "../../src/core/contracts.js";
 import { queuedStopMessage } from "../../src/core/delegation-router.js";
 
 const REPLY_LINE =
@@ -32,6 +32,23 @@ describe("renderDelegationEnvelope", () => {
 
   it("no longer uses the old delegation tag", () => {
     expect(renderDelegationEnvelope("d-1", "hi", null)).not.toMatch(/voice-claude|· delegation/);
+  });
+});
+
+describe("delegationIdOfPrompt", () => {
+  it("reads the delegation id back out of an envelope it rendered", () => {
+    expect(delegationIdOfPrompt(renderDelegationEnvelope("d-42", "Run the tests.", "Ada"))).toBe("d-42");
+  });
+
+  it("finds the tag when another session's relay preamble precedes it", () => {
+    const relayed = `Another Claude session sent a message:\n\n${renderDelegationEnvelope("d_7", "hi", null)}`;
+    expect(delegationIdOfPrompt(relayed)).toBe("d_7");
+  });
+
+  it("returns null for a typed prompt, for the stop message and for a tag mentioned mid-line", () => {
+    expect(delegationIdOfPrompt("please run the tests")).toBeNull();
+    expect(delegationIdOfPrompt(queuedStopMessage(null))).toBeNull();
+    expect(delegationIdOfPrompt("see the earlier [agentvox · request d_1] message")).toBeNull();
   });
 });
 

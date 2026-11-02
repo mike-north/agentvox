@@ -12,6 +12,7 @@ export const serverStatusSchema = z.object({
   boundSession: z
     .object({ label: z.string(), cwd: z.string().nullable(), sessionId: z.string().nullable() })
     .nullable(),
+  sessionReachable: z.boolean(),
   voiceConnected: z.boolean(),
   voiceMuted: z.boolean(),
   activeDelegationId: z.string().nullable(),

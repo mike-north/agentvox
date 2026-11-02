@@ -18,6 +18,7 @@ import { getWithHost, listen, type RunningServer } from "./helpers.js";
 
 const STATUS: ServerStatus = {
   boundSession: null,
+  sessionReachable: false,
   voiceConnected: false,
   voiceMuted: false,
   activeDelegationId: null,

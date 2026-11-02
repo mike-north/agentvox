@@ -35,6 +35,7 @@ const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx" };
 const STATUS: ServerStatus = {
   boundSession: null,
+  sessionReachable: false,
   voiceConnected: false,
   voiceMuted: false,
   activeDelegationId: null,

@@ -166,7 +166,7 @@ async function readToolCall(ctx: RequestContext): Promise<unknown> {
 }
 
 /** Reads and validates the body; on failure sends the 400 response itself and returns `ok: false`. */
-async function parseBody<S extends z.ZodType>(
+export async function parseBody<S extends z.ZodType>(
   schema: S,
   res: ServerResponse,
   ctx: RequestContext,
@@ -246,8 +246,11 @@ async function handleMailboxLinkRequest(mint: ApiDeps["mintMailboxLink"], raw: u
   }
 }
 
-/** Registers a POST route that first rejects non-local browser origins. */
-function onPost(
+/**
+ * Registers a POST route that first rejects non-local browser origins. Shared with the other
+ * `/api/*` route modules so every state-changing route gets the same guard.
+ */
+export function registerLocalPost(
   router: Router,
   path: string,
   handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
@@ -271,7 +274,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, 200, deps.getStatus());
   });
 
-  onPost(router, "/api/session", async (res, ctx) => {
+  registerLocalPost(router, "/api/session", async (res, ctx) => {
     let raw: unknown;
     try {
       raw = await ctx.json();
@@ -283,13 +286,13 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, result.status, result.body);
   });
 
-  onPost(router, CONVERSATION_END_PATH, (res) => {
+  registerLocalPost(router, CONVERSATION_END_PATH, (res) => {
     deps.endConversation();
     sendJson(res, 200, { ok: true });
     return Promise.resolve();
   });
 
-  onPost(router, VOICE_END_PATH, async (res, ctx) => {
+  registerLocalPost(router, VOICE_END_PATH, async (res, ctx) => {
     // The terminal's bar posts an empty body; a page posts `{ clientId }`.
     let raw: unknown = {};
     try {
@@ -306,17 +309,17 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, 200, { ok: true, wasLive });
   });
 
-  onPost(router, VOICE_MUTE_PATH, async (res, ctx) => {
+  registerLocalPost(router, VOICE_MUTE_PATH, async (res, ctx) => {
     const parsed = await parseBody(muteRequestSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, { ok: true, wasLive: deps.setMuted(parsed.value.muted) });
   });
 
-  onPost(router, PAGE_FOCUS_PATH, async (res) => {
+  registerLocalPost(router, PAGE_FOCUS_PATH, async (res) => {
     sendJson(res, 200, { ok: true, focused: await deps.focusPage() });
   });
 
-  onPost(router, MAILBOX_LINK_PATH, async (res, ctx) => {
+  registerLocalPost(router, MAILBOX_LINK_PATH, async (res, ctx) => {
     let raw: unknown;
     try {
       raw = await ctx.json();
@@ -328,7 +331,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, result.status, result.body);
   });
 
-  onPost(router, "/api/bind", async (res, ctx) => {
+  registerLocalPost(router, "/api/bind", async (res, ctx) => {
     const parsed = await parseBody(bindRequestSchema, res, ctx);
     if (!parsed.ok) return;
     try {
@@ -338,7 +341,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }
   });
 
-  onPost(router, "/api/tools/say", async (res, ctx) => {
+  registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
     deps.onEvent({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });

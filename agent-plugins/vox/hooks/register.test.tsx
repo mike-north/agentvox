@@ -23,7 +23,10 @@ const ENVELOPE = [
 ].join("\n");
 
 /** The envelope of a call that carried no user name. */
-const UNNAMED_ENVELOPE = ENVELOPE.replace("Spoken request from Ada:", "Spoken request from the user:");
+const UNNAMED_ENVELOPE = ENVELOPE.replace(
+  "Spoken request from Ada:",
+  "Spoken request from the user:",
+);
 
 const RELAYED = [
   "Another Claude session sent a message:",
@@ -45,7 +48,12 @@ function props(text: string, isExpanded = false) {
 
 /** A row another session sent, as the desktop's speaker label reports it: expanded. */
 function peerProps(text: string) {
-  return { text, origin: { kind: "peer" as const }, from: { name: "voice bridge" }, isExpanded: true };
+  return {
+    text,
+    origin: { kind: "peer" as const },
+    from: { name: "voice bridge" },
+    isExpanded: true,
+  };
 }
 
 /** Stands for the engine beneath the plugin: draws the row's text as given. */
@@ -95,7 +103,10 @@ for (const surface of SURFACES) {
       "Open the pull request and summarise the review.",
     );
     expect(
-      await ui.find({ type: "Text", text: /Another Claude|delegation|d-42|not typed|Treat it|engine/ }),
+      await ui.find({
+        type: "Text",
+        text: /Another Claude|delegation|d-42|not typed|Treat it|engine/,
+      }),
     ).toBeUndefined();
     await ui.unmount();
   });
@@ -198,8 +209,8 @@ for (const surface of SURFACES) {
   test(`a live call keeps its Disconnect (${surface})`, async ($, on) => {
     seed(on, bridge({ voiceConnected: true }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Disconnect");
-    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening");
+    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     await ui.unmount();
   });
 
@@ -207,8 +218,8 @@ for (const surface of SURFACES) {
   test(`a link pending during a live call says opening it moves the call (${surface})`, async ($, on) => {
     seed(on, bridge({ voiceConnected: true, remoteLink: "pending" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe(
-      "listening · remote link ready (opening it moves this call to the phone)",
+    expect((await ui.find({ type: "Text", text: /remote link ready/ }))?.text).toBe(
+      " · remote link ready (opening it moves this call to the phone)",
     );
     expect(await ui.find({ type: "Text", text: /busy/ })).toBeUndefined();
     expect(await ui.find({ key: "disconnect" })).toBeDefined();
@@ -218,7 +229,9 @@ for (const surface of SURFACES) {
   test(`a joined remote page shows as joined (${surface})`, async ($, on) => {
     seed(on, bridge({ voiceConnected: true, remoteLink: "joined" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening · remote page joined");
+    expect((await ui.find({ type: "Text", text: /remote page joined/ }))?.text).toBe(
+      " · remote page joined",
+    );
     await ui.unmount();
   });
 }
@@ -227,6 +240,7 @@ for (const surface of SURFACES) {
 function bridgeState(sessionId: string, voiceConnected: boolean): string {
   return JSON.stringify({
     boundSession: { label: "agentvox", cwd: "/repo", sessionId },
+    sessionReachable: true,
     voiceConnected,
     voiceMuted: false,
     activeDelegationId: null,
@@ -260,21 +274,30 @@ for (const surface of SURFACES) {
       return <Box />;
     });
     on("session.id", () => ({ value: sessionId }));
-    on("http.fetch", () => ({ value: { status: 200, ok: true, headers: {}, text: bridgeState("new-id", live) } }));
+    on("http.fetch", () => ({
+      value: { status: 200, ok: true, headers: {}, text: bridgeState("new-id", live) },
+    }));
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     sessionId = "new-id";
-    await $.command.run({ command: "vox:voice", args: "", origin: "user", presentation: "full" } as never);
+    await $.command.run({
+      command: "vox:voice",
+      args: "",
+      origin: "user",
+      presentation: "full",
+    } as never);
     await clock.advance(3000);
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^listening/ }))?.text).toBe("listening");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     await ui.unmount();
     live = false;
     await clock.advance(3000);
     // The state stand-in does not redraw a mounted band, so the band is drawn afresh.
     const after = await $.ui.mount({ ...BAND, surface });
     expect(await after.find({ key: "disconnect" })).toBeUndefined();
-    expect(await after.find({ type: "Text", text: /connecting|listening/ })).toBeUndefined();
-    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call");
+    expect(await after.find({ type: "Text", text: /connecting|☎/ })).toBeUndefined();
+    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
+      "voice · bridge on · no call",
+    );
     await after.unmount();
   });
 }
@@ -285,7 +308,9 @@ for (const surface of SURFACES) {
   test(`an idle bridge bound here shows one dim line with Open page and no call buttons (${surface})`, async ($, on) => {
     seed(on, bridge({}));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call");
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
+      "voice · bridge on · no call",
+    );
     expect(await ui.find({ key: "open" })).toBeDefined();
     expect(await ui.find({ key: "disconnect" })).toBeUndefined();
     expect(await ui.find({ key: "mute" })).toBeUndefined();
@@ -295,7 +320,9 @@ for (const surface of SURFACES) {
   test(`a bridge bound to another session says which, with no buttons (${surface})`, async ($, on) => {
     seed(on, bridge({ boundHere: false, boundLabel: "other-project" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · bound to other-project");
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
+      "voice · bridge on · bound to other-project",
+    );
     expect(await ui.find({ key: "open" })).toBeUndefined();
     expect(await ui.find({ key: "disconnect" })).toBeUndefined();
     await ui.unmount();
@@ -304,7 +331,9 @@ for (const surface of SURFACES) {
   test(`a call on another session's bridge reads as bound elsewhere here, not as live (${surface})`, async ($, on) => {
     seed(on, bridge({ boundHere: false, boundLabel: "other-project", voiceConnected: true }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · bound to other-project");
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
+      "voice · bridge on · bound to other-project",
+    );
     expect(await ui.find({ key: "mute" })).toBeUndefined();
     await ui.unmount();
   });
@@ -312,7 +341,9 @@ for (const surface of SURFACES) {
   test(`an unbound bridge says so (${surface})`, async ($, on) => {
     seed(on, bridge({ boundHere: false, boundLabel: null }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · not bound to a session");
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
+      "voice · bridge on · not bound to a session",
+    );
     await ui.unmount();
   });
 
@@ -325,5 +356,64 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     expect(await ui.find({ type: "Text", text: /voice/ })).toBeUndefined();
     await ui.unmount();
+  });
+}
+
+for (const surface of SURFACES) {
+  // Feedback: "working on a request" became a glyph that turns like the companion page's thinking
+  // wheel (four triangles, red while Claude works).
+  test(`a request being worked on shows the red wheel at its stored frame (${surface})`, async ($, on) => {
+    const status = bridge({ voiceConnected: true, working: true });
+    on("state.get", (_, e) => ({
+      value: { value: e.key === "status" ? status : e.key === "wheelFrame" ? 2 : null, version: 1 },
+    }));
+    on("clock.now", () => ({ value: 1_700_000_000_000 }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const wheel = await ui.find({ type: "Text", text: /[◥◢◣◤]/ });
+    expect(wheel?.text).toBe(" ◣");
+    expect(wheel?.props["color"]).toBe("red");
+    expect(await ui.find({ type: "Text", text: /working on a request/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`the wheel turns on the timer only while a request is being worked on (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    let working = true;
+    const kept = new Map<string, { value: unknown; version: number }>();
+    on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
+    on("state.set", (_, e) => {
+      const version = (kept.get(e.key)?.version ?? 0) + 1;
+      kept.set(e.key, { value: e.value, version });
+      return { value: { isSet: true as const, version } };
+    });
+    on("session.start", () => ({ cwd: "/repo" }));
+    on("session.id", () => ({ value: "here" }));
+    on("http.fetch", () => ({
+      value: {
+        status: 200,
+        ok: true,
+        headers: {},
+        text: JSON.stringify({
+          boundSession: { label: "agentvox", cwd: "/repo", sessionId: "here" },
+          voiceConnected: true,
+          voiceMuted: false,
+          activeDelegationId: working ? "d-1" : null,
+          pendingPermission: null,
+          mailbox: null,
+        }),
+      },
+    }));
+    const frame = (): unknown => kept.get("wheelFrame")?.value ?? null;
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(250);
+    const first = frame();
+    await clock.advance(250);
+    expect(frame()).not.toBe(first);
+
+    working = false;
+    await clock.advance(3000);
+    const stopped = frame();
+    await clock.advance(1000);
+    expect(frame()).toBe(stopped);
   });
 }

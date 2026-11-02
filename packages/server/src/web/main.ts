@@ -283,14 +283,23 @@ function seekReel(): void {
   reelTimer = setTimeout(seekReel, seek.moveMs + seek.holdMs);
 }
 
-/** Seeks while Claude works and stops where it is when Claude finishes. */
+/**
+ * Seeks while Claude works and stops where it is when Claude finishes. With reduced motion the
+ * reel never moves; its triangles turning red (in CSS) is then the only sign of work.
+ */
 function followReel(working: boolean): void {
-  if (working && reelTimer === null && !reelReducedMotion.matches) seekReel();
-  else if (!working && reelTimer !== null) {
+  const moving = working && !reelReducedMotion.matches;
+  if (moving && reelTimer === null) seekReel();
+  else if (!moving && reelTimer !== null) {
     clearTimeout(reelTimer);
     reelTimer = null;
   }
 }
+
+// The setting can change while the page is open; the reel follows it at once.
+reelReducedMotion.addEventListener("change", () => {
+  followReel(view.claudeWorking);
+});
 
 // ---------- Visualiser loop ----------
 
