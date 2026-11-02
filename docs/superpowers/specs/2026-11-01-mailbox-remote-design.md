@@ -1,0 +1,197 @@
+# Remote pages through an S3 mailbox
+
+Replaces the hosted relay (`packages/relay`, `voice-claude --relay`) with a design that has no
+server-side code of ours anywhere on the public internet.
+
+## Intent
+
+A phone (or any second device) should be able to join a voice call to the laptop's Claude Code
+session by opening one disposable link. Nothing on the internet may ever originate a message to
+the laptop's agent. The only standing trust is in OpenAI (which already carries the audio and the
+sideband) and in a storage bucket that holds ciphertext.
+
+The relay was rejected because a long-running process that fans requests out to every connected
+laptop is a single box whose compromise reaches hundreds of agents. Tailscale was rejected because
+it is not available in every environment and still exposes an unencrypted channel into the agent.
+
+GPT-Live has no browser-usable ephemeral token: `POST /v1/live/sessions` must be made with the
+project API key, so the laptop must perform the SDP exchange. That exchange is one offer blob up
+and one answer blob down, once per call. Everything after it is browser ⇄ OpenAI over WebRTC and
+laptop ⇄ OpenAI over the sideband. The mailbox exists only to carry those two blobs.
+
+## Goals
+
+- A phone joins a call by opening a link; no account, no app, no typed code.
+- The link is minted on the laptop: nobody without the laptop's AWS credential can produce a
+  link the laptop will answer. (The phone cannot verify this itself; the property is that links
+  cannot be forged, not that the phone can prove provenance.)
+- Point-to-point encryption: the bucket, AWS, and anyone holding a signed URL see only ciphertext.
+- The laptop acts on exactly one kind of inbound object: an encrypted SDP offer. It never reads
+  instructions from the mailbox.
+- Disposable: every object a call touches lives under one random prefix and is deleted by a
+  lifecycle rule; every signed URL expires in minutes.
+- The local page keeps working unchanged.
+
+## Non-goals (this cut)
+
+- Pairing devices with a long-lived keypair (QR code, named device cluster). The mailbox is the
+  substrate for that; it is a later step.
+- Showing the laptop-side state on the phone. In mailbox mode the page keeps the voice panel
+  (start, mute, hang up), the transcript and the log, driven by the WebRTC data channel only; it
+  hides the session, Claude, permission and hooks chips, the whiteboard, the duplicate-tab panel
+  and the remote-link panel, and opens no event stream and fetches no `/api/state`. A pending
+  permission still reaches the user because the bridge tells the voice model about it and the
+  model says so aloud; the laptop's terminal bar remains the place to watch Claude.
+- Multiple simultaneous remote pages for one call.
+- Any non-AWS object store. The code uses S3's presigned PUT/GET; S3-compatible stores that
+  support SigV4 presigning will likely work but are not tested.
+
+## Anti-goals
+
+- Any component that holds the OpenAI key other than the laptop.
+- Any public (unsigned) read or write path on the bucket. Block Public Access stays on.
+- Any path by which the laptop acts on mailbox content other than the one offer.
+- A link that works for more than one call.
+
+## Threat model, briefly
+
+- **Bucket compromised** (AWS credential leaked, or AWS itself): the attacker can withhold or
+  delete blobs (denial of service), and can replace the page object with a hostile page for
+  future calls. They cannot read audio (never stored), cannot read the offer or answer (encrypted
+  under a key only in the link fragment), and cannot make the laptop do anything but attempt one
+  Live session whose offer they cannot forge without the key. The hostile-page risk is the same
+  ceiling as any static host; it is bounded by the page being uploaded fresh per call by the
+  laptop, so a swap must race the call start.
+- **Link leaked**: whoever opens it first takes the call (the laptop answers one offer per
+  mailbox); the laptop's bar shows that a remote page joined, and Disconnect ends it. Sharing the
+  link is the user's choice.
+- **Signed URL leaked without the fragment**: the attacker can PUT a garbage offer (the laptop
+  fails to decrypt and ignores it) or read ciphertext. Fragments never leave the browser.
+- **Replay** of a PUT within its lifetime: the laptop ignores any offer after it has answered.
+
+## The flow
+
+Actors: laptop bridge (`voice-claude`, holds the OpenAI key and an AWS credential), the phone's
+browser, S3, OpenAI.
+
+1. **Mint.** The local page (or the terminal bar) asks the bridge for a remote link. The bridge:
+   - picks a random mailbox id (128 bits, base64url);
+   - generates a 256-bit AES-GCM key;
+   - uploads the self-contained companion page to `calls/<id>/index.html`
+     (`Content-Type: text/html`);
+   - signs five URLs, each valid for `MAILBOX_URL_TTL_MS` (15 minutes): GET `index.html`,
+     PUT `offer`, GET `offer`, PUT `answer`, GET `answer` (the laptop keeps GET offer and
+     PUT answer; the phone gets the other three). When the resolved AWS credential carries an
+     expiry earlier than that, the TTL is shortened to it and a warning is logged, since a
+     presigned URL dies with the credential that signed it. No credential at all fails the mint
+     with a clear error;
+   - builds the link: the signed GET of `index.html` with a fragment
+     `#m=<base64url(JSON)>` where the JSON is
+     `{ "v": 1, "key": <base64url 32 bytes>, "offer": <PUT url>, "answer": <GET url> }`;
+   - starts polling GET `offer` once a second until the link expires;
+   - returns the link to the caller, which shows it (text + copy button on the local page, a
+     line in the log, the terminal bar's relay slot). There is at most one pending mailbox: a
+     new mint cancels the previous poll and link. Minting while a call is live is refused (409),
+     since the laptop carries one call at a time.
+2. **Open.** The phone opens the link. The HTML is a single object with scripts and styles
+   inlined; the browser never sends the fragment to S3. The page reads `#m`, clears the fragment
+   from the address bar (`history.replaceState`) and keeps the values in memory only.
+3. **Offer.** The page captures the microphone, builds the WebRTC offer, encrypts
+   `{ sdp, clientId }` under the key with AAD `"<id>/offer"`, and PUTs the ciphertext to the
+   offer URL with `Content-Type: application/octet-stream`.
+4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
+   page (`createVoiceSession(sdp, clientId)` with the owner recorded as the mailbox rather than an
+   event-stream client), encrypts `{ sdp }` with AAD `"<id>/answer"`, PUTs it to the answer URL,
+   and stops polling. Any further offer object is ignored. If a call became live on the laptop
+   between the mint and the offer (a local page started one), the laptop answers
+   `{ error: "busy" }` instead and the phone says the laptop is on another call. The answer
+   plaintext is therefore `{ sdp } | { error }`.
+5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,
+   applies the answer, and the call proceeds exactly as a local call: audio over WebRTC, captions
+   over the data channel, mute and hang-up over the data channel (`session.input_audio.mute`,
+   `session.close`). The laptop attaches the sideband by session id as today.
+   Failure wording on the phone: a 403 on the PUT means the link has expired ("this link has
+   expired; ask the laptop for a fresh one"); no answer within 60 seconds means the laptop is not
+   polling (restarted, asleep, or past the TTL) and the page says so and stops.
+6. **End.** The call ends when the phone sends `session.close`, the peer connection drops, or the
+   laptop's Disconnect runs. The mailbox objects expire by lifecycle rule (one day) and are not
+   touched again.
+
+Mailbox mode is selected on the page by the presence of a valid `#m` fragment. Local mode is
+everything else. The old relay probe (`/api/relay`), session codes and the `?code=` query are
+gone.
+
+## Ciphertext format
+
+AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
+Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
+`"<mailbox id>/<role>"` with role `offer` or `answer`, so an offer cannot be replayed as an
+answer or across mailboxes. Plaintext is UTF-8 JSON.
+
+## Bridge configuration
+
+- `VOICE_CLAUDE_MAILBOX_BUCKET` (bucket name) and `AWS_REGION` enable mailbox mode. Absent, the
+  bridge is local-only and the "remote link" affordances are hidden.
+- AWS credentials come from the SDK's default chain (environment, shared config/profile, SSO).
+  The bridge never prints or logs them.
+- The IAM policy needed is `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/calls/*`.
+  No list, no delete.
+- Bucket setup (documented in the README, done once by the user): Block Public Access on; a CORS
+  rule allowing `GET`, `PUT`, `HEAD` with `*` origins (the page's origin is the bucket's own
+  presigned URL host, and the fetches carry no credentials); a lifecycle rule expiring `calls/`
+  after one day.
+- New constants in `packages/server/src/mailbox/`: `MAILBOX_URL_TTL_MS = 15 * 60_000`,
+  `OFFER_POLL_MS = 1000`, `ANSWER_POLL_MS = 1000`, `ANSWER_WAIT_MS = 60_000`.
+
+## Code shape
+
+- `packages/server/src/mailbox/crypto.ts`: isomorphic AES-GCM seal/open, key generation,
+  base64url helpers, fragment encode/decode. Pure; unit-tested both ways.
+- `packages/server/src/mailbox/mailbox.ts`: laptop side. `MailboxService` with an injected
+  `S3Signer` interface (`putObject`, `getObject` returning null on 404, `presign`) so tests use a
+  fake; the real implementation wraps `@aws-sdk/client-s3` and
+  `@aws-sdk/s3-request-presigner`. `mint()` returns `{ id, link, expiresAt }` and starts the
+  offer poll; the poll calls an injected `answerOffer(sdp, clientId)` and uploads the sealed
+  answer.
+- `packages/server/src/http/api.ts`: new local-only route `POST /api/mailbox/link` → the link.
+  Remove `handleRelayRequest` and `/api/relay`.
+- `packages/server/src/server.ts`: own a `MailboxService | null`; the offer path reuses
+  `createVoiceSession` with owner `mailbox:<id>`; no page-gone watchdog for mailbox calls;
+  `endVoice` from the terminal still ends them. Status gains `mailbox: { enabled, pendingLink }`
+  in place of `relay`.
+- `packages/server/src/web/`: `relay-transport.ts` becomes `transport.ts` with modes
+  `local | mailbox`; a `mailbox-transport.ts` implements the page side (PUT offer, poll answer).
+  `voice-client.ts` takes a `exchange(sdp, clientId) => Promise<answerSdp>` instead of posting to
+  `/api/session` directly, so local and mailbox differ only in that function. The relay panel in
+  `index.html` becomes a "remote link" panel (link text, copy button) shown only when the bridge
+  reports mailbox enabled; the phone page hides the chips the data channel cannot drive.
+- Build: a second esbuild step produces `public/remote.html`, the self-contained page (HTML with
+  `main.js` and `style.css` inlined) the bridge uploads per call. The local page keeps using the
+  split assets.
+- Plugin bar (`packages/plugin/hooks/register.tsx`): the relay-code slot shows "remote link
+  ready" / "remote page joined" instead.
+- Delete `packages/relay`, `packages/server/src/relay/`, the relay tests, `fly.toml`,
+  `Dockerfile`, the `@voice-claude/relay` dependency, the `--relay` flag and `relayUrl` config.
+- README: replace the "Hosted relay" section with "Remote link through an S3 mailbox" (setup,
+  IAM policy, CORS and lifecycle JSON, security model). Design doc 2026-10-30 gets a pointer here.
+
+## Left to the builder
+
+- Exact JSON for the CORS and lifecycle rules in the README.
+- Whether `index.html` upload happens per mint or is skipped when an object with the same content
+  hash already exists (per mint is correct and simple; dedupe is an optimisation).
+- Log lines and bar wording.
+- Test layout, following the existing `test/` tree; the mailbox service and page transport each
+  get unit tests with fakes, the crypto module gets a round-trip test, and `api.test.ts` covers
+  the new route and the removed ones.
+
+## Later
+
+- Device pairing: a long-lived keypair per phone, exchanged once through a mailbox slot shown as
+  a QR code; the laptop keeps a named roster and can revoke; a paired phone can mint its own call
+  without a fresh link, and the bar shows which device joined.
+- Shorter links (presigned URLs are long; a QR for a per-call link is dense but possible).
+- Auditability on the laptop side: an append-only local log of every mint (id, time, expiry)
+  and every answered offer (id, time, OpenAI session id, remote clientId), so a user or an
+  organisation can see which links were issued and which were used. Nothing else in the design
+  needs to change for it; the log lives beside `~/.voice-claude/server.log`.
