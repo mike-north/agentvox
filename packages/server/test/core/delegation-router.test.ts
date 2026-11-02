@@ -20,7 +20,7 @@ import {
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
-  QUEUED_STOP_MESSAGE,
+  queuedStopMessage,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
 
@@ -138,7 +138,7 @@ describe("DelegationRouter", () => {
     h.router.onInputTranscript(inputDelta(" the parser module", 1650, 2400));
     await h.router.onDelegation(delegation("d_1", 2500));
 
-    expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "Please refactor the parser module")]);
+    expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "Please refactor the parser module", null)]);
     expect(h.voice).toHaveLength(1);
     expect(h.voice[0]).toMatchObject({ kind: "thinking", delegationId: "d_1" });
     expect(h.router.status().activeDelegationId).toBe("d_1");
@@ -150,41 +150,41 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 1600));
     h.router.onInputTranscript(inputDelta("second thing", 5000, 5500));
     await h.router.onDelegation(delegation("d_2", 5600));
-    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "second thing"));
+    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "second thing", null));
   });
 
   it("keeps sessions apart by epoch and resumes an interrupted request after a hang-up", async () => {
     // Regression: timelines restart at 0 ms per session, so stale fragments interleaved.
     const h = harness();
-    h.router.onVoiceStarted(1_000_000);
+    h.router.onVoiceStarted(1_000_000, null);
     h.router.onInputTranscript(inputDelta("you're sending tiny", 1000, 1500));
     h.router.onInputTranscript(inputDelta(" HTTP requests", 1600, 2400));
     await h.router.onDelegation(delegation("d_1", 2500));
     h.router.onInputTranscript(inputDelta("and also", 4000, 4500)); // call drops here
     h.router.onVoiceEnded();
-    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceStarted(1_030_000, null);
     h.router.onInputTranscript(inputDelta("I am talking", 1050, 1550));
     h.router.onInputTranscript(inputDelta(" to you normally", 1650, 2450));
     await h.router.onDelegation(delegation("d_2", 2600));
-    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "and also I am talking to you normally"));
+    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "and also I am talking to you normally", null));
   });
 
   it("forgets everything when the conversation is ended, unlike a hang-up", async () => {
     const h = harness();
-    h.router.onVoiceStarted(1_000_000);
+    h.router.onVoiceStarted(1_000_000, null);
     h.router.onInputTranscript(inputDelta("old request", 1000, 1500));
     h.router.onInputTranscript(inputDelta(" and a tail", 4000, 4500));
     h.router.endConversation();
     h.router.onVoiceEnded();
-    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceStarted(1_030_000, null);
     h.router.onInputTranscript(inputDelta("new request", 1000, 1500));
     await h.router.onDelegation(delegation("d_1", 1600));
-    expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "new request")]);
+    expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "new request", null)]);
   });
 
   it("briefs a resumed session silently with the retained conversation", async () => {
     const h = harness();
-    h.router.onVoiceStarted(1_000_000);
+    h.router.onVoiceStarted(1_000_000, null);
     h.router.onVoiceReady(); // first session: nothing to resume
     expect(h.voice).toHaveLength(0);
     expect(h.posted).toHaveLength(0);
@@ -192,7 +192,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 1600));
     h.router.onOutputTranscript(outputDelta("On it.", 2000, 2500));
     h.router.onVoiceEnded();
-    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceStarted(1_030_000, null);
     h.router.onVoiceReady();
     await flushMicrotasks();
     const recap = h.voice.at(-1);
@@ -205,11 +205,11 @@ describe("DelegationRouter", () => {
 
   it("does not brief a session after the conversation was ended", () => {
     const h = harness();
-    h.router.onVoiceStarted(1_000_000);
+    h.router.onVoiceStarted(1_000_000, null);
     h.router.onInputTranscript(inputDelta("old", 1000, 1500));
     h.router.endConversation();
     h.router.onVoiceEnded();
-    h.router.onVoiceStarted(1_030_000);
+    h.router.onVoiceStarted(1_030_000, null);
     h.router.onVoiceReady();
     expect(h.voice).toHaveLength(0);
     expect(h.posted).toHaveLength(0);
@@ -274,6 +274,83 @@ describe("DelegationRouter", () => {
     expect(h.voice.map((v) => v.content)).toEqual(["Claude edited a.ts.", "Claude ran `pnpm test`."]);
   });
 
+  describe("addressing the call's user", () => {
+    /** A router on a call that started with `userName`, with one delegation `d_1` under way. */
+    async function onCall(userName: string | null): Promise<Harness> {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, userName);
+      h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      return h;
+    }
+
+    it("attributes the spoken request to the call's user by name", async () => {
+      const h = await onCall("Ada");
+      expect(h.posted[0]?.split("\n")[0]).toBe("[agentvox · request d_1] Spoken request from Ada:");
+    });
+
+    it("attributes the spoken request to the user when the call carries no name", async () => {
+      const h = await onCall(null);
+      expect(h.posted[0]?.split("\n")[0]).toBe("[agentvox · request d_1] Spoken request from the user:");
+    });
+
+    it("asks the voice model to tell the named user, or the user, when the request cannot reach Claude", async () => {
+      for (const [userName, expected] of [["Ada", "Tell Ada."], [null, "Tell the user."]] as const) {
+        const h = harness();
+        h.router.onVoiceStarted(h.nowMs, userName);
+        h.postShouldFail = true;
+        h.router.onInputTranscript(inputDelta("do a thing", 100, 600));
+        await h.router.onDelegation(delegation("d_1", 700));
+        expect(h.voice[0]?.content).toBe(`The request could not reach Claude Code: socket refused. ${expected}`);
+      }
+    });
+
+    it("asks the user to repeat, without a gendered pronoun, when no request text was captured", async () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, null);
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(h.voice[0]?.content).toBe(
+        "No spoken request text was captured; ask the user to repeat what they want Claude to do.",
+      );
+    });
+
+    it("names the user who declined a permission by voice", () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, "Ada");
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      expect(h.voice[0]?.content).toBe("Claude wants to run `pnpm test`. Ask Ada whether to allow it.");
+      h.router.onOutputTranscript(outputDelta("Denying maple. ", 100, 500));
+      expect(decisions).toEqual([{ behavior: "deny", message: "Ada declined this action by voice." }]);
+    });
+
+    it("asks the voice model to tell the user when Claude finishes without a spoken summary", async () => {
+      const h = await onCall(null);
+      h.router.onClaudeEvent({ kind: "stop", sessionId: "s1", lastAssistantMessage: "done", stopHookActive: false });
+      expect(h.voice.at(-1)?.content).toContain("Tell the user it is done");
+    });
+
+    it("queues a stop message naming the call's user", async () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, "Ada");
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
+      h.timers.find((t) => !t.cancelled && t.ms === 700)?.fn();
+      await flushMicrotasks();
+      expect(h.posted[0]).toMatch(/^\[agentvox\] Ada asked you to stop\./);
+    });
+
+    it("follows the newest call: a later call without a name stops using the earlier name", async () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, "Ada");
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(h.nowMs + 30_000, null);
+      h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(h.posted[0]).toContain("Spoken request from the user:");
+      expect(h.posted[0]).not.toContain("Ada");
+    });
+  });
+
   describe("permissions", () => {
     it("announces, instructs with the codeword, and approves on the voice model's phrase", async () => {
       const h = harness();
@@ -306,7 +383,7 @@ describe("DelegationRouter", () => {
       const decisions: PermissionDecision[] = [];
       h.router.onClaudeEvent(permissionEvent("abcde", decisions));
       h.router.onOutputTranscript(outputDelta("Denying maple. ", 100, 500));
-      expect(decisions).toEqual([{ behavior: "deny", message: "Mike declined this action by voice." }]);
+      expect(decisions).toEqual([{ behavior: "deny", message: "The user declined this action by voice." }]);
     });
 
     it("falls a second concurrent request through to the terminal", () => {
@@ -363,7 +440,7 @@ describe("DelegationRouter", () => {
       expect(quiet).toBeDefined();
       quiet?.fn();
       await flushMicrotasks();
-      expect(h.posted).toEqual([QUEUED_STOP_MESSAGE]);
+      expect(h.posted).toEqual([queuedStopMessage(null)]);
       expect(h.voice.at(-1)?.content).toContain("queued");
     });
 
@@ -383,7 +460,7 @@ describe("DelegationRouter", () => {
 
     /** Starts a voice session whose 0 ms offset is `msAgo` before the harness clock. */
     function startedMsAgo(h: Harness, msAgo: number): void {
-      h.router.onVoiceStarted(h.nowMs - msAgo);
+      h.router.onVoiceStarted(h.nowMs - msAgo, null);
     }
 
     it("ends the call only after the phrase has played, not before", async () => {
@@ -450,7 +527,7 @@ describe("DelegationRouter", () => {
       expect(h.hangUps).toBe(1);
     });
 
-    it("never hangs up when Mike says the phrase: only the model's own speech counts", async () => {
+    it("never hangs up when the user says the phrase: only the model's own speech counts", async () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta(`I told him "${HANG_UP_PHRASE}." and left`, 0, 2_000));
       h.router.onInputTranscript(inputDelta(`${HANG_UP_PHRASE}.`, 2_100, 2_800));
@@ -545,7 +622,7 @@ describe("DelegationRouter", () => {
           },
           ui: () => undefined,
         });
-        router.onVoiceStarted(EPOCH - 10_000);
+        router.onVoiceStarted(EPOCH - 10_000, null);
         router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
         await vi.advanceTimersByTimeAsync(HANG_UP_PLAYOUT_TAIL_MS - 1);
         expect(hangUps).toBe(0);

@@ -4,7 +4,8 @@
  *
  * Expected strings are written by hand from the format: the fragment is the decimal version, the
  * mailbox id and the base64url key, joined by dots; the routes are the JSON `{offer, answer}`
- * sealed under the key with AAD `<id>/routes`, as base64url in a `<meta>` tag before `</head>`.
+ * sealed under the key with AAD `<id>/routes`, as base64url in a `<meta>` tag before `</head>`;
+ * the caller is the JSON `{user}` sealed the same way with AAD `<id>/caller` in its own tag.
  *
  * @see https://datatracker.ietf.org/doc/html/rfc4648#section-5 (base64url)
  * @see https://url.spec.whatwg.org/#fragment-state (fragment handling)
@@ -13,17 +14,22 @@ import { describe, expect, it } from "vitest";
 import { fromBase64Url, open, seal, toBase64Url } from "../../src/mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
+  CALLER_META_NAME,
   FRAGMENT_PARAM,
   LINK_VERSION,
   OFFER_SCHEMA,
   ROUTES_META_NAME,
   answerAad,
+  callerAad,
   decodeLink,
+  embedCaller,
   embedRoutes,
   encodeLink,
   offerAad,
+  openCaller,
   openRoutes,
   routesAad,
+  sealCaller,
   sealRoutes,
   type LinkTicket,
   type MailboxRoutes,
@@ -182,6 +188,32 @@ describe("embedRoutes", () => {
   });
 });
 
+describe("sealed caller", () => {
+  it("seals the JSON {user} under the caller AAD and opens back to the name", async () => {
+    const sealed = await sealCaller(TICKET, "Ada");
+    expect(JSON.parse(await open(KEY, `${TICKET.id}/caller`, fromBase64Url(sealed)))).toEqual({ user: "Ada" });
+    expect(callerAad(TICKET.id)).toBe(`${TICKET.id}/caller`);
+    expect(await openCaller(TICKET, sealed)).toBe("Ada");
+  });
+
+  it("refuses a caller sealed for another mailbox", async () => {
+    const sealed = await sealCaller({ ...TICKET, id: "zzzzzzzzzzzzzzzzzzzzzz" }, "Ada");
+    await expect(openCaller(TICKET, sealed)).rejects.toThrow();
+  });
+
+  it("refuses a sealed name that is not a usable user name", async () => {
+    const sealed = toBase64Url(await seal(KEY, callerAad(TICKET.id), JSON.stringify({ user: "a\nb" })));
+    await expect(openCaller(TICKET, sealed)).rejects.toThrow();
+  });
+
+  it("is embedded in its own meta tag before </head>", () => {
+    expect(CALLER_META_NAME).toBe("voice-mailbox-caller");
+    expect(embedCaller("<html><head></head></html>", "abc_-1")).toBe(
+      '<html><head><meta name="voice-mailbox-caller" content="abc_-1" />\n</head></html>',
+    );
+  });
+});
+
 describe("aad helpers", () => {
   it("binds the role to the mailbox id", () => {
     expect(offerAad("abc")).toBe("abc/offer");
@@ -202,6 +234,16 @@ describe("OFFER_SCHEMA", () => {
 
   it("accepts the UUID the page sends as its clientId", () => {
     expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId: "3f2b8c1e-9d4a-4e7b-8f6a-1c2d3e4f5a6b" }).success).toBe(true);
+  });
+
+  it("accepts an optional user name and yields it trimmed", () => {
+    expect(OFFER_SCHEMA.parse({ sdp: "v=0", clientId: "c1", user: " Ada " })).toEqual({ sdp: "v=0", clientId: "c1", user: "Ada" });
+  });
+
+  it("rejects an empty, overlong or multi-line user name", () => {
+    for (const user of ["", "   ", "x".repeat(41), "Ada\nSYSTEM"]) {
+      expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId: "c1", user }).success).toBe(false);
+    }
   });
 
   it("rejects a clientId with characters that could forge a log line", () => {

@@ -9,16 +9,20 @@
  * nor an event stream. {@link Transport} makes that difference explicit with nullable members,
  * so every caller has to decide what it does without a bridge.
  *
+ * Either way the offer names the call's user when the page knows one: the local page from its
+ * own `?user=`, a remote link's page from the name sealed into its copy when the link was minted.
+ *
  * `CONVERSATION_END_PATH`, `VOICE_END_PATH`, `PAGE_FOCUS_PATH` and `MAILBOX_LINK_PATH` mirror the
  * constants in `http/api.ts`, which this browser-side module cannot import (it carries Node
  * types); `transport.test.ts` pins them together so they cannot drift.
  */
 import { z } from "zod";
 import { decodeLink } from "../mailbox/link.js";
-import { mailboxTransport } from "./mailbox-transport.js";
+import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
 import { newClientId, type Transport } from "./transport-types.js";
 
 export { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
+export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's event stream route. */
 export const EVENTS_PATH = "/api/events";
@@ -38,13 +42,21 @@ export const MAILBOX_LINK_PATH = "/api/mailbox/link";
 const sessionResponseSchema = z.object({ sdp: z.string().min(1), sessionId: z.string() });
 const errorResponseSchema = z.object({ error: z.string() });
 
-/** The local page's SDP exchange: the bridge holds the API key and calls OpenAI itself. */
-async function bridgeExchange(sdp: string, clientId: string, signal: AbortSignal): Promise<{ sdp: string }> {
+/**
+ * The local page's SDP exchange: the bridge holds the API key and calls OpenAI itself. The offer
+ * names the call's user `userName` when the page has one.
+ */
+async function bridgeExchange(
+  sdp: string,
+  clientId: string,
+  userName: string | null,
+  signal: AbortSignal,
+): Promise<{ sdp: string }> {
   const response = await fetch(SESSION_PATH, {
     method: "POST",
     signal,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sdp, clientId }),
+    body: JSON.stringify(userName === null ? { sdp, clientId } : { sdp, clientId, user: userName }),
   });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
@@ -54,12 +66,16 @@ async function bridgeExchange(sdp: string, clientId: string, signal: AbortSignal
   return { sdp: sessionResponseSchema.parse(body).sdp };
 }
 
-/** Transport for a page served by the local bridge: everything goes same-origin. */
-export function localTransport(clientId: string = newClientId()): Transport {
+/**
+ * Transport for a page served by the local bridge: everything goes same-origin. `userName` is the
+ * call's user from the page's URL (null: none).
+ */
+export function localTransport(clientId: string = newClientId(), userName: string | null = null): Transport {
   return {
     mode: "local",
     clientId,
-    exchange: bridgeExchange,
+    userName,
+    exchange: (sdp, cid, signal) => bridgeExchange(sdp, cid, userName, signal),
     eventsUrl: `${EVENTS_PATH}?client=${encodeURIComponent(clientId)}`,
     watchBridge: null,
     reportMute: (muted) => {
@@ -75,11 +91,13 @@ export function localTransport(clientId: string = newClientId()): Transport {
 
 /**
  * Chooses the transport from `location.hash`: the mailbox when the fragment decodes to a remote
- * link, the local bridge otherwise. `sealedRoutes` is the page copy's sealed routes `<meta>`
- * content, opened later by the mailbox exchange. Synchronous and offline; the caller strips the
- * fragment from the address bar afterwards so the key does not linger in history.
+ * link, the local bridge otherwise. `seals` is the page copy's sealed `<meta>` content, opened
+ * later by the mailbox exchange; `userName` is the user named by the page's own URL, which only
+ * the local page uses (a remote link's page takes the name sealed into its copy). Synchronous and
+ * offline; the caller strips the fragment from the address bar afterwards so the key does not
+ * linger in history.
  */
-export function resolveTransport(hash: string, sealedRoutes: string | null): Transport {
+export function resolveTransport(hash: string, seals: PageSeals, userName: string | null): Transport {
   const ticket = decodeLink(hash);
-  return ticket === null ? localTransport() : mailboxTransport(ticket, sealedRoutes);
+  return ticket === null ? localTransport(newClientId(), userName) : mailboxTransport(ticket, seals);
 }

@@ -16,9 +16,9 @@ import {
 } from "../../src/openai/prompt.js";
 
 const CTX = {
-  userName: "Mike",
+  userName: "Ada",
   sessionLabel: "agentvox",
-  cwd: "/Users/mike/code/agentvox",
+  cwd: "/Users/ada/code/agentvox",
 };
 
 describe("trigger phrases", () => {
@@ -47,7 +47,7 @@ describe("buildInstructions", () => {
 
   it("describes the backend as Claude Code in the project at its cwd", () => {
     expect(text).toContain(
-      "Claude Code, a coding agent working in the project agentvox at /Users/mike/code/agentvox",
+      "Claude Code, a coding agent working in the project agentvox at /Users/ada/code/agentvox",
     );
   });
 
@@ -58,7 +58,7 @@ describe("buildInstructions", () => {
   });
 
   it("speaks as Claude Code in the first person and never as a separate liaison", () => {
-    expect(text).toContain("You are Claude Code, speaking with Mike out loud");
+    expect(text).toContain("You are Claude Code, speaking with Ada out loud");
     expect(text).toMatch(/Always speak as "I"/);
     expect(text).not.toContain("Let me have Claude look");
     expect(text).not.toContain("You are the voice of Claude Code");
@@ -67,7 +67,7 @@ describe("buildInstructions", () => {
   it("discloses the separate speech model only when asked what it is", () => {
     expect(text).toContain("# Identity");
     expect(text).toMatch(/separate speech model/);
-    expect(text).toMatch(/only when Mike asks what you are, which model you are/);
+    expect(text).toMatch(/only when Ada asks what you are, which model you are/);
   });
 
   it("asks for a short pause before the first words so the greeting is not clipped", () => {
@@ -75,8 +75,33 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/wait about one second before your first words/);
   });
 
-  it("addresses the user by name", () => {
-    expect(buildInstructions({ ...CTX, userName: "Ada" })).toContain("Ada");
+  it("addresses the user by the call's name throughout, including at the start of a sentence", () => {
+    expect(text).toContain("Ada is talking to one assistant.");
+    expect(text).toContain("- Ada greets you, thanks you, or makes small talk.");
+    expect(text).toContain("Some actions need Ada's permission");
+  });
+
+  describe("without a name for the user", () => {
+    const unnamed = buildInstructions({ ...CTX, userName: null });
+
+    it("speaks with the user, never with a guessed name", () => {
+      expect(unnamed).toContain("You are Claude Code, speaking with the user out loud");
+      expect(unnamed).not.toMatch(/Mike|Ada/);
+      expect(unnamed).not.toContain("null");
+    });
+
+    it("reads naturally: capitalised at the start of a sentence, possessive where needed", () => {
+      expect(unnamed).toContain("The user is talking to one assistant.");
+      expect(unnamed).toContain("- The user asks Claude to change something");
+      expect(unnamed).toContain("the user's browser is still opening its audio");
+      expect(unnamed).toMatch(/unclear whether the user wants this call to end[^.]*, ask instead/);
+    });
+  });
+
+  it("never uses a gendered pronoun for the user, named or not", () => {
+    for (const instructions of [text, buildInstructions({ ...CTX, userName: null })]) {
+      expect(instructions).not.toMatch(/\b(he|him|his|she|her|hers)\b/i);
+    }
   });
 
   it("states the stop phrase exactly and restricts its use", () => {
@@ -92,7 +117,7 @@ describe("buildInstructions", () => {
   });
 
   it("asks instead of hanging up when the request is ambiguous", () => {
-    expect(text).toMatch(/unclear whether Mike wants this call to end[^.]*, ask instead/);
+    expect(text).toMatch(/unclear whether Ada wants this call to end[^.]*, ask instead/);
   });
 
   it("keeps hanging up separate from stopping the terminal work", () => {

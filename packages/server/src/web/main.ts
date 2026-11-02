@@ -24,7 +24,8 @@
  * snapshot that this module keeps current; rendering never decides anything on its own.
  */
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
-import { ROUTES_META_NAME } from "../mailbox/link.js";
+import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
+import { userNameFromSearch } from "../core/user-name.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
@@ -95,11 +96,18 @@ barsEl.append(...barEls);
 const REMOTE_PAGE_META = 'meta[name="agentvox-page"][content="remote"]';
 const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
 
+/** Content of a sealed `<meta>` tag in a remote link's page copy, or null on any other page. */
+function sealedMeta(name: string): string | null {
+  return document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content ?? null;
+}
+
 // Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
-// and history before anything else runs.
+// and history before anything else runs. The page's `?user=` names the call's user; it stays in
+// the address bar so a reload keeps it.
 const resolvedTransport = resolveTransport(
   location.hash,
-  document.querySelector<HTMLMetaElement>(`meta[name="${ROUTES_META_NAME}"]`)?.content ?? null,
+  { routes: sealedMeta(ROUTES_META_NAME), caller: sealedMeta(CALLER_META_NAME) },
+  userNameFromSearch(location.search),
 );
 /**
  * The remote page loaded without a usable link: a reload after the fragment was stripped, or a
@@ -554,7 +562,12 @@ remoteNewButton.addEventListener("click", () => {
   minting = true;
   render();
   transport
-    .fetch(MAILBOX_LINK_PATH, { method: "POST" })
+    // The link's call addresses the same person this page does.
+    .fetch(MAILBOX_LINK_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(transport.userName === null ? {} : { user: transport.userName }),
+    })
     .then(async (res) => {
       // On success the bridge publishes the new link in its status; only failures need a word here.
       if (res.ok) return;

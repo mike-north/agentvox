@@ -17,10 +17,13 @@
  * it polls `calls/<id>/control`, where the phone writes its sealed controls (its mute state), and
  * hands each change to the bridge, so the laptop's band follows a mute pressed on the phone.
  *
+ * A link minted by a page that names its user carries that name sealed in its page copy; the
+ * phone's offer names the user back, and the call it opens addresses them by it.
+ *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
-import type { MailboxStatus, ServerStatus } from "../core/contracts.js";
+import type { MailboxStatus, ServerStatus, VoiceCallRequest } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
 import {
   CONTROL_SCHEMA,
@@ -28,9 +31,11 @@ import {
   OFFER_SCHEMA,
   answerAad,
   controlAad,
+  embedCaller,
   embedRoutes,
   encodeLink,
   offerAad,
+  sealCaller,
   sealRoutes,
   statusAad,
 } from "./link.js";
@@ -73,8 +78,11 @@ export interface MailboxServiceOptions {
   readonly store: MailboxStore;
   /** Bytes of the companion page uploaded into each new mailbox. */
   readonly pageHtml: () => Promise<Uint8Array>;
-  /** Opens the voice session for the phone's SDP offer and resolves to the SDP answer. */
-  readonly answerOffer: (sdp: string, clientId: string) => Promise<string>;
+  /**
+   * Opens the voice session for the phone's offer and resolves to the SDP answer. The request's
+   * `clientId` is the phone's own id and `userName` the name its offer carried (null: none).
+   */
+  readonly answerOffer: (call: PhoneCallRequest) => Promise<string>;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
    * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
@@ -116,6 +124,9 @@ export interface MintedLink {
   /** ISO-8601 instant at which the link's URLs expire and the poll stops. */
   readonly expiresAt: string;
 }
+
+/** A phone's validated offer, as handed to the bridge: always from a known phone client. */
+export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
 
 /** Who holds the bridge's live call, if anyone. */
 export type LiveCall = "none" | "laptop" | "phone";
@@ -239,11 +250,12 @@ export class MailboxService {
   }
 
   /**
-   * Creates a new mailbox, replacing any pending one, and starts polling it for an offer.
-   * Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
+   * Creates a new mailbox, replacing any pending one, and starts polling it for an offer. When
+   * `userName` is given (the minting page's user), the page copy carries it sealed, so the phone's
+   * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
    * credential has already expired (the presigned URLs would be dead on arrival).
    */
-  async mint(): Promise<MintedLink> {
+  async mint(userName: string | null = null): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
     const generation = ++this.#generation;
     this.#close(this.#pending);
@@ -264,7 +276,8 @@ export class MailboxService {
       store.presign("PUT", controlKey(id), statusTtlMs, "application/octet-stream"),
     ]);
     const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl, statusGetUrl, controlPutUrl });
-    const page = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
+    const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
+    const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
     await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
     if (generation !== this.#generation) {
       throw new Error("Mailbox mint was superseded by a newer mint");
@@ -484,14 +497,14 @@ export class MailboxService {
 
       // The mailbox is consumed by this offer: stop polling before the (slow) answer.
       this.#close(p);
-      await this.#answer(p, offer.sdp, offer.clientId);
+      await this.#answer(p, { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null });
     } finally {
       p.inFlight = false;
     }
   }
 
   /** Opens and validates an offer body; logs (once per mailbox) and returns null when unusable. */
-  async #readOffer(p: PendingMailbox, body: Uint8Array): Promise<{ sdp: string; clientId: string } | null> {
+  async #readOffer(p: PendingMailbox, body: Uint8Array): Promise<{ sdp: string; clientId: string; user?: string | undefined } | null> {
     let reason: string;
     try {
       const parsed = OFFER_SCHEMA.safeParse(JSON.parse(await open(p.key, offerAad(p.id), body)));
@@ -515,7 +528,7 @@ export class MailboxService {
    * Seals and uploads the answer: busy when a phone already holds the call, otherwise the
    * session's SDP. A laptop call is handed over first, so the call moves to the phone.
    */
-  async #answer(p: PendingMailbox, sdp: string, clientId: string): Promise<void> {
+  async #answer(p: PendingMailbox, call: PhoneCallRequest): Promise<void> {
     try {
       if (this.#opts.liveCall() === "laptop") {
         this.#log("info", `Mailbox ${p.id}: moving the laptop's call to the phone`);
@@ -528,7 +541,7 @@ export class MailboxService {
         this.#log("info", `Mailbox ${p.id}: answered busy; a phone already holds the call`);
         return;
       }
-      const answerSdp = await this.#opts.answerOffer(sdp, clientId);
+      const answerSdp = await this.#opts.answerOffer(call);
       // The session is up from here on, whether or not the phone ever receives the answer.
       this.#remoteLive = true;
       try {
@@ -539,7 +552,7 @@ export class MailboxService {
         this.#remoteLive = false;
         return;
       }
-      this.#log("info", `Mailbox ${p.id}: answered offer from ${clientId}`);
+      this.#log("info", `Mailbox ${p.id}: answered offer from ${call.clientId}`);
       this.#startRemote(p);
     } catch (err) {
       this.#log("error", `Mailbox ${p.id}: answering the offer failed: ${describeError(err)}`);

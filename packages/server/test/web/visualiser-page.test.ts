@@ -1,5 +1,5 @@
 /**
- * Structure of the companion page's visualiser, read straight from `public/`: the layer order Mike
+ * Structure of the companion page's visualiser, read straight from `public/`: the layer order the design
  * asked for (model's rings at the back, then the thinking wheel, then the microphone's bars on
  * top), the thinking wheel's four inward-pointing triangles centred on its ring, and the fade that
  * dims the model's rings while it is silent but never the thinking wheel.
@@ -74,7 +74,7 @@ describe("visualiser layers", () => {
 
 describe("thinking wheel triangles", () => {
   const RING_RADIUS = 35;
-  // The original triangles were 4.8 wide and 3.4 deep; Mike asked for them 30% smaller.
+  // The original triangles were 4.8 wide and 3.4 deep; the design asks for them 30% smaller.
   const WIDTH = 4.8 * 0.7;
   const DEPTH = 3.4 * 0.7;
 
@@ -132,7 +132,7 @@ describe("transcript", () => {
   const rule = (selector: string): string =>
     [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => (m[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim() === selector)?.[2] ?? "";
 
-  it("puts Mike's turns on the left", () => {
+  it("puts the user's turns on the left", () => {
     expect(rule(".turns .user")).toMatch(/align-self:\s*flex-start/);
   });
 

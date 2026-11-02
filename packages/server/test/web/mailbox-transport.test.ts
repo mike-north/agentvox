@@ -13,6 +13,7 @@ import {
   answerAad,
   controlAad,
   offerAad,
+  sealCaller,
   sealRoutes,
   statusAad,
   type MailboxLink,
@@ -132,7 +133,7 @@ describe("error wording", () => {
 describe("mailboxExchange", () => {
   it("PUTs the offer sealed for the offer role, as octet-stream, to the offer URL", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     await advance(0);
     await expect(result).resolves.toEqual({ sdp: "answer" });
 
@@ -147,21 +148,34 @@ describe("mailboxExchange", () => {
     await expect(open(LINK.key, answerAad(LINK.id), sealed)).rejects.toThrow();
   });
 
+  it("names the call's user in the sealed offer when the link's page carries a name", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const result = mailboxExchange(LINK, "Ada", fetchFn)("offer-sdp", "phone-1", live());
+    await advance(0);
+    await result;
+    const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
+    expect(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed))).toEqual({
+      sdp: "offer-sdp",
+      clientId: "phone-1",
+      user: "Ada",
+    });
+  });
+
   it("reports an expired link when the PUT is refused with 403", async () => {
     const { fetchFn, calls } = scriptedFetch(403, [notYet]);
-    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     expect(calls).toHaveLength(1);
   });
 
   it("fails with the status for any other refused PUT", async () => {
     const { fetchFn } = scriptedFetch(500, [notYet]);
-    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live())).rejects.toThrow("500");
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toThrow("500");
   });
 
   it("polls the answer URL uncached every second until the answer appears (third poll)", async () => {
     const forbidden = (): Promise<Response> => Promise.resolve(new Response(null, { status: 403 }));
     const { fetchFn, calls } = scriptedFetch(200, [notYet, forbidden, () => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     void result.then(() => (settled = true), () => (settled = true));
 
@@ -183,7 +197,7 @@ describe("mailboxExchange", () => {
 
   it("reports a busy laptop when the sealed answer is the busy refusal", async () => {
     const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ error: "busy" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toBeInstanceOf(LaptopBusyError);
     await advance(0);
     await assertion;
@@ -194,7 +208,7 @@ describe("mailboxExchange", () => {
   it("rejects an answer sealed for the wrong role instead of trusting it, in plain words", async () => {
     const body = await seal(LINK.key, offerAad(LINK.id), JSON.stringify({ sdp: "forged" }));
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toThrow("The laptop's answer could not be read; ask for a fresh link.");
     await advance(0);
     await assertion;
@@ -202,7 +216,7 @@ describe("mailboxExchange", () => {
 
   it("rejects an answer that opens but is not an answer, in plain words", async () => {
     const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ hello: "world" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toSatisfy(
       (err: unknown) => err instanceof AnswerUnreadableError && err.message === "The laptop's answer could not be read; ask for a fresh link.",
     );
@@ -213,7 +227,7 @@ describe("mailboxExchange", () => {
   it("rejects an answer body that is not JSON once opened, in plain words", async () => {
     const body = await seal(LINK.key, answerAad(LINK.id), "not json");
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toBeInstanceOf(AnswerUnreadableError);
     await advance(0);
     await assertion;
@@ -221,7 +235,7 @@ describe("mailboxExchange", () => {
 
   it("gives up with no answer after a minute, not before", async () => {
     const { fetchFn } = scriptedFetch(200, [notYet]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
     void result.then(() => (settled = true), () => (settled = true));
@@ -239,7 +253,7 @@ describe("mailboxExchange cancellation", () => {
   it("stops polling and rejects with the abort when the caller aborts", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [notYet]);
     const ctl = new AbortController();
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
     await advance(2 * ANSWER_POLL_MS);
     const pollsBeforeAbort = calls.length;
@@ -256,7 +270,7 @@ describe("mailboxExchange cancellation", () => {
     const { fetchFn } = scriptedFetch(200, [notYet]);
     const ctl = new AbortController();
     const reason = new Error("superseded");
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toBe(reason);
     await advance(0);
     ctl.abort(reason);
@@ -266,7 +280,7 @@ describe("mailboxExchange cancellation", () => {
   it("aborts an in-flight GET, passing the signal to fetch", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [stalled]);
     const ctl = new AbortController();
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
     await advance(0);
     expect(calls[1]?.init?.signal?.aborted).toBe(false);
@@ -279,13 +293,13 @@ describe("mailboxExchange cancellation", () => {
     const { fetchFn, calls } = scriptedFetch(200, [notYet]);
     const ctl = new AbortController();
     ctl.abort();
-    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal)).rejects.toMatchObject({
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal)).rejects.toMatchObject({
       name: "AbortError",
     });
     expect(calls).toHaveLength(0);
 
     const running = new AbortController();
-    void mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", running.signal).catch(() => undefined);
+    void mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", running.signal).catch(() => undefined);
     await advance(0);
     expect(calls[0]?.init?.signal).toBe(running.signal);
     running.abort();
@@ -294,7 +308,7 @@ describe("mailboxExchange cancellation", () => {
 
   it("cuts off a stalled GET at the one-minute deadline with NoAnswerError", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [stalled]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
     await advance(ANSWER_WAIT_MS);
     await assertion;
@@ -307,7 +321,7 @@ describe("mailboxExchange one-shot link", () => {
   // laptop never reads it, and the page applied the first offer's answer to the new connection.
   it("refuses a second call after the offer was sent, without touching the network", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [notYet]);
-    const exchange = mailboxExchange(LINK, fetchFn);
+    const exchange = mailboxExchange(LINK, null, fetchFn);
     const first = new AbortController();
     const firstResult = exchange("offer-sdp", "phone-1", first.signal);
     const firstAssertion = expect(firstResult).rejects.toMatchObject({ name: "AbortError" });
@@ -324,7 +338,7 @@ describe("mailboxExchange one-shot link", () => {
 
   it("stays spent after a completed call too", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const exchange = mailboxExchange(LINK, fetchFn);
+    const exchange = mailboxExchange(LINK, null, fetchFn);
     const result = exchange("offer-sdp", "phone-1", live());
     await advance(0);
     await expect(result).resolves.toEqual({ sdp: "answer" });
@@ -334,7 +348,7 @@ describe("mailboxExchange one-shot link", () => {
 
   it("is not spent by an attempt aborted before its offer was sent", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const exchange = mailboxExchange(LINK, fetchFn);
+    const exchange = mailboxExchange(LINK, null, fetchFn);
     const aborted = new AbortController();
     aborted.abort();
     await expect(exchange("offer-sdp", "phone-1", aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
@@ -359,9 +373,39 @@ describe("spentLinkTransport", () => {
 
 describe("mailboxTransport", () => {
   const TICKET = { v: LINK.v, id: LINK.id, key: LINK.key };
+  const NO_SEALS = { routes: null, caller: null } as const;
+
+  /** The plaintext of the offer the transport uploaded, given the page's sealed caller. */
+  async function offerFor(caller: string | null): Promise<unknown> {
+    const routes = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(403, []);
+    const t = mailboxTransport(TICKET, { routes, caller }, "phone-1", fetchFn);
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
+    const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
+    return JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed));
+  }
+
+  it("names the user sealed into the page copy in its offer, so the phone's call addresses them", async () => {
+    expect(await offerFor(await sealCaller(TICKET, "Ada"))).toEqual({ sdp: "offer-sdp", clientId: "phone-1", user: "Ada" });
+  });
+
+  it("sends an unnamed offer when the page copy carries no caller", async () => {
+    expect(await offerFor(null)).toEqual({ sdp: "offer-sdp", clientId: "phone-1" });
+  });
+
+  it("sends an unnamed offer, rather than failing the call, when the caller was sealed for another mailbox", async () => {
+    expect(await offerFor(await sealCaller({ ...TICKET, id: "mailbox-2" }, "Ada"))).toEqual({
+      sdp: "offer-sdp",
+      clientId: "phone-1",
+    });
+  });
+
+  it("has no user name of its own to pass on", () => {
+    expect(mailboxTransport(TICKET, NO_SEALS, "phone-1").userName).toBeNull();
+  });
 
   it("has no bridge to fetch from or stream events from", () => {
-    const t = mailboxTransport(TICKET, null, "phone-1");
+    const t = mailboxTransport(TICKET, NO_SEALS, "phone-1");
     expect(t.mode).toBe("mailbox");
     expect(t.clientId).toBe("phone-1");
     expect(t.fetch).toBeNull();
@@ -371,14 +415,14 @@ describe("mailboxTransport", () => {
   it("uploads the offer to the URL sealed in the page, not one from the link", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const { fetchFn, calls } = scriptedFetch(403, []);
-    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl]);
   });
 
   it("fails as unreadable when the page carries no routes, without touching the network", async () => {
     const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkUnreadableError);
     expect(calls).toEqual([]);
   });
@@ -386,7 +430,7 @@ describe("mailboxTransport", () => {
   it("fails as unreadable when the routes were sealed for another mailbox", async () => {
     const sealed = await sealRoutes({ ...TICKET, id: "mailbox-2" }, LINK);
     const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     const err = await t.exchange("offer-sdp", "phone-1", live()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(LinkUnreadableError);
     expect((err as Error).message).toBe("This link could not be read; ask the laptop for a fresh one.");
@@ -406,7 +450,7 @@ describe("mailboxTransport", () => {
     };
     const body = await seal(LINK.key, statusAad(LINK.id), JSON.stringify({ seq: 1, status }));
     const { fetchFn, calls } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice()))]);
-    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     const readings: unknown[] = [];
     const watching = new AbortController();
     t.watchBridge?.((r) => readings.push(r), watching.signal);
@@ -419,7 +463,7 @@ describe("mailboxTransport", () => {
 
   it("watches nothing when the page's routes cannot be opened", async () => {
     const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
     const readings: unknown[] = [];
     t.watchBridge?.((r) => readings.push(r), live());
     await vi.advanceTimersByTimeAsync(10_000);
@@ -430,7 +474,7 @@ describe("mailboxTransport", () => {
   it("reports the phone's mute by PUTting sealed controls to the control URL sealed in the page", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     t.reportMute?.(true);
     await vi.waitFor(() => {
       expect(calls).toHaveLength(1);
@@ -445,7 +489,7 @@ describe("mailboxTransport", () => {
 
   it("reports nothing when the page's routes cannot be opened", async () => {
     const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
     t.reportMute?.(true);
     await settle();
     expect(calls).toEqual([]);
@@ -454,7 +498,7 @@ describe("mailboxTransport", () => {
   it("stays one-shot across attempts: a second attempt does not upload again", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const { fetchFn, calls } = scriptedFetch(403, []);
-    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
     expect(calls).toHaveLength(1);

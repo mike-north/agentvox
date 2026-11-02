@@ -2,7 +2,7 @@
  * The phone side of a remote call's SDP exchange, carried through the S3 mailbox named by a
  * remote link.
  *
- * The page seals `{ sdp, clientId }` under the link's key (AAD bound to the offer role) and PUTs
+ * The page seals `{ sdp, clientId, user? }` under the link's key (AAD bound to the offer role) and PUTs
  * it to the presigned offer URL, then polls the presigned answer URL until the laptop has sealed
  * its answer there. The storage layer only ever sees ciphertext. The laptop answers either with
  * OpenAI's SDP or with a busy refusal; anything that does not open under the link's key for the
@@ -10,7 +10,9 @@
  * has been uploaded, the exchange refuses to upload another. The failures a person can act on
  * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
  * call the transport also watches the bridge's sealed status (`mailbox-status.ts`) and writes the
- * phone's own controls back (`mailbox-control.ts`).
+ * phone's own controls back (`mailbox-control.ts`). The `user` in the offer is the call's user
+ * name sealed into the page copy when the link was minted (see `CALLER_META_NAME`), so the phone's
+ * call addresses the same person as the laptop page that minted it.
  */
 import type { z } from "zod";
 import { open, seal } from "../mailbox/crypto.js";
@@ -18,6 +20,7 @@ import {
   ANSWER_SCHEMA,
   answerAad,
   offerAad,
+  openCaller,
   openRoutes,
   type LinkTicket,
   type MailboxLink,
@@ -98,7 +101,17 @@ export class LaptopBusyError extends Error {
 export type PollTimers = Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
 
 /**
- * Builds the {@link SdpExchange} for `link`. A 403 on the offer PUT is {@link LinkExpiredError};
+ * Content of the sealed `<meta>` tags in a remote link's page copy: its routes
+ * (`ROUTES_META_NAME`) and the call's user name (`CALLER_META_NAME`), each null when absent.
+ */
+export interface PageSeals {
+  readonly routes: string | null;
+  readonly caller: string | null;
+}
+
+/**
+ * Builds the {@link SdpExchange} for `link`, whose offers name the call's user `userName` (null:
+ * none). A 403 on the offer PUT is {@link LinkExpiredError};
  * any other refused PUT fails with its status. While waiting, a 404 or 403 on the answer GET means
  * "not there yet" (S3 answers 403 for a missing object when the signer may not list the bucket),
  * as does a network error; any other status fails. A busy refusal is {@link LaptopBusyError}, and
@@ -114,6 +127,7 @@ export type PollTimers = Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
  */
 export function mailboxExchange(
   link: MailboxLink,
+  userName: string | null,
   fetchFn: typeof fetch = (input, init) => fetch(input, init),
   timers: PollTimers = globalThis,
 ): SdpExchange {
@@ -121,7 +135,8 @@ export function mailboxExchange(
   let offerSent = false;
   return async (sdp, clientId, signal) => {
     signal.throwIfAborted();
-    const offer = await seal(link.key, offerAad(link.id), JSON.stringify({ sdp, clientId }));
+    const plaintext = userName === null ? { sdp, clientId } : { sdp, clientId, user: userName };
+    const offer = await seal(link.key, offerAad(link.id), JSON.stringify(plaintext));
     signal.throwIfAborted();
     // Checked after the seal so two attempts started together cannot both send an offer.
     if (offerSent) throw new LinkSpentError();
@@ -192,21 +207,25 @@ function sleep(ms: number, signal: AbortSignal, timers: PollTimers): Promise<voi
 
 /**
  * Transport for a page opened from a remote link: the mailbox is its only channel to the laptop.
- * `sealedRoutes` is the content of the page copy's routes `<meta>` tag (null when absent). The
- * routes are opened on the first exchange, once, so concurrent attempts share one one-shot
- * exchange; if they cannot be opened every attempt fails with {@link LinkUnreadableError}.
+ * `seals` holds the page copy's sealed `<meta>` content. The routes are opened on the first
+ * exchange, once, so concurrent attempts share one one-shot exchange; if they cannot be opened
+ * every attempt fails with {@link LinkUnreadableError}. The caller is opened with them; a caller
+ * that is absent or does not open leaves the call unnamed rather than failing it, since the name
+ * only changes how the user is addressed.
  */
 export function mailboxTransport(
   ticket: LinkTicket,
-  sealedRoutes: string | null,
+  seals: PageSeals,
   clientId: string = newClientId(),
   fetchFn?: typeof fetch,
 ): Transport {
   let routes: Promise<MailboxLink> | null = null;
-  const link = (): Promise<MailboxLink> => (routes ??= openPageRoutes(ticket, sealedRoutes));
+  const link = (): Promise<MailboxLink> => (routes ??= openPageRoutes(ticket, seals.routes));
   let inner: Promise<SdpExchange> | null = null;
   const exchange: SdpExchange = async (sdp, cid, signal) => {
-    inner ??= link().then((opened) => mailboxExchange(opened, fetchFn));
+    inner ??= Promise.all([link(), openPageCaller(ticket, seals.caller)]).then(([opened, userName]) =>
+      mailboxExchange(opened, userName, fetchFn),
+    );
     return (await inner)(sdp, cid, signal);
   };
   // Unreadable routes already fail the exchange, which says so; the watch then has nothing to read.
@@ -226,7 +245,17 @@ export function mailboxTransport(
     );
     void reporter.then((report) => report?.(muted));
   };
-  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null, watchBridge, reportMute };
+  return { mode: "mailbox", clientId, userName: null, exchange, fetch: null, eventsUrl: null, watchBridge, reportMute };
+}
+
+/** The user name sealed in the page copy, or null when there is none or it does not open. */
+async function openPageCaller(ticket: LinkTicket, sealedCaller: string | null): Promise<string | null> {
+  if (sealedCaller === null) return null;
+  try {
+    return await openCaller(ticket, sealedCaller);
+  } catch {
+    return null;
+  }
 }
 
 async function openPageRoutes(ticket: LinkTicket, sealedRoutes: string | null): Promise<MailboxLink> {
@@ -246,6 +275,7 @@ export function spentLinkTransport(clientId: string = newClientId()): Transport 
   return {
     mode: "mailbox",
     clientId,
+    userName: null,
     exchange: () => Promise.reject(new LinkSpentError()),
     fetch: null,
     eventsUrl: null,

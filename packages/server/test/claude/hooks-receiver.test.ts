@@ -181,13 +181,13 @@ describe("PermissionRequest", () => {
   it("returns the deny decision with its message", async () => {
     const pending = post("/hooks/permission-request", permissionPayload);
     await expect.poll(() => events.length).toBe(1);
-    lastPermission().resolve({ behavior: "deny", message: "Mike said no" });
+    lastPermission().resolve({ behavior: "deny", message: "The user said no" });
     expect(await pending).toEqual({
       status: 200,
       json: {
         hookSpecificOutput: {
           hookEventName: "PermissionRequest",
-          decision: { behavior: "deny", message: "Mike said no" },
+          decision: { behavior: "deny", message: "The user said no" },
         },
       },
     });

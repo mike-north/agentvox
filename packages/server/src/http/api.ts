@@ -16,7 +16,8 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import type { ClaudeEvent, ServerStatus } from "../core/contracts.js";
+import type { ClaudeEvent, ServerStatus, VoiceCallRequest } from "../core/contracts.js";
+import { userNameSchema } from "../core/user-name.js";
 import { sayShape } from "../mcp/tool-schemas.js";
 import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
@@ -53,9 +54,13 @@ export const CONVERSATION_END_PATH = "/api/conversation/end";
 
 /**
  * Route the local page posts to for a fresh disposable remote link (a presigned S3 page plus the
- * sealing key in its fragment). Local only: minting hands out a way into the call.
+ * sealing key in its fragment). Local only: minting hands out a way into the call. The body may
+ * name the page's user (`{ user }`), so a phone answering the link addresses the same person.
  */
 export const MAILBOX_LINK_PATH = "/api/mailbox/link";
+
+/** Body of a mint request: the page's own user name, when its URL carries one. */
+const mailboxLinkRequestSchema = z.object({ user: userNameSchema.optional() });
 
 /** Target the server should (re)bind to, as posted by the `/voice` command. */
 export interface BindRequest {
@@ -68,10 +73,11 @@ export interface BindRequest {
 /** Everything the API needs from the rest of the server. */
 export interface ApiDeps {
   /**
-   * Exchanges the browser's SDP offer for an answer. Throw {@link VoiceUnavailableError} when
-   * voice cannot be started by configuration; any other error is reported as an upstream failure.
+   * Starts the call a page asked for, exchanging its SDP offer for an answer. Throw
+   * {@link VoiceUnavailableError} when voice cannot be started by configuration; any other error
+   * is reported as an upstream failure.
    */
-  readonly createVoiceSession: (sdpOffer: string, clientId: string | null) => Promise<{ sdpAnswer: string; sessionId: string }>;
+  readonly createVoiceSession: (call: VoiceCallRequest) => Promise<{ sdpAnswer: string; sessionId: string }>;
   readonly getStatus: () => ServerStatus;
   /** Receives `say` events produced by Claude's tool (MCP server or shell command). */
   readonly onEvent: (event: ClaudeEvent) => void;
@@ -94,10 +100,11 @@ export interface ApiDeps {
   /** Raises the tab showing the page; resolves whether a browser confirmed it did. */
   readonly focusPage: () => Promise<boolean>;
   /**
-   * Mints a disposable remote link, replacing any pending one; null when remote links are not
-   * configured. Rejects with {@link MailboxBusyError} while a phone holds the call.
+   * Mints a disposable remote link for the call's user `userName` (null: no name), replacing any
+   * pending one; null when remote links are not configured. Rejects with
+   * {@link MailboxBusyError} while a phone holds the call.
    */
-  readonly mintMailboxLink: (() => Promise<MintedLink>) | null;
+  readonly mintMailboxLink: ((userName: string | null) => Promise<MintedLink>) | null;
 }
 
 /**
@@ -109,6 +116,8 @@ const sessionRequestSchema = z.object({
   sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be empty"),
   /** Identity of the page making the call (its event-stream `client`); older pages omit it. */
   clientId: z.string().min(1).max(128).optional(),
+  /** What the voice agent calls the user on this call, from the page's `?user=`; omitted when none. */
+  user: userNameSchema.optional(),
 });
 
 /** Empty strings from shell scripts (unset env vars) are treated as "not provided". */
@@ -199,7 +208,11 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
     };
   }
   try {
-    const { sdpAnswer, sessionId } = await deps.createVoiceSession(result.data.sdp, result.data.clientId ?? null);
+    const { sdpAnswer, sessionId } = await deps.createVoiceSession({
+      sdpOffer: result.data.sdp,
+      clientId: result.data.clientId ?? null,
+      userName: result.data.user ?? null,
+    });
     return { status: 200, body: { sdp: sdpAnswer, sessionId } };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -210,11 +223,22 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
   }
 }
 
-/** Mints a remote link through `mint`, mapping "not configured" and "a phone holds the call" to 503 / 409. */
-async function handleMailboxLinkRequest(mint: ApiDeps["mintMailboxLink"]): Promise<ApiResult> {
+/**
+ * Mints a remote link through `mint` for the user named in the request body `raw` (an empty body
+ * names nobody), mapping an invalid body, "not configured" and "a phone holds the call" to
+ * 400 / 503 / 409.
+ */
+async function handleMailboxLinkRequest(mint: ApiDeps["mintMailboxLink"], raw: unknown): Promise<ApiResult> {
+  const request = mailboxLinkRequestSchema.safeParse(raw ?? {});
+  if (!request.success) {
+    return {
+      status: 400,
+      body: { error: request.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") },
+    };
+  }
   if (mint === null) return { status: 503, body: { error: "remote links are not configured" } };
   try {
-    const { id, link, expiresAt } = await mint();
+    const { id, link, expiresAt } = await mint(request.data.user ?? null);
     return { status: 200, body: { id, link, expiresAt } };
   } catch (err) {
     if (err instanceof MailboxBusyError) return { status: 409, body: { error: "a phone already holds the call" } };
@@ -292,8 +316,15 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, 200, { ok: true, focused: await deps.focusPage() });
   });
 
-  onPost(router, MAILBOX_LINK_PATH, async (res) => {
-    const result = await handleMailboxLinkRequest(deps.mintMailboxLink);
+  onPost(router, MAILBOX_LINK_PATH, async (res, ctx) => {
+    let raw: unknown;
+    try {
+      raw = await ctx.json();
+    } catch {
+      sendJson(res, 400, { error: "request body is not valid JSON" });
+      return;
+    }
+    const result = await handleMailboxLinkRequest(deps.mintMailboxLink, raw);
     sendJson(res, result.status, result.body);
   });
 

@@ -12,9 +12,17 @@
  * link's key and embeds them in that copy as a `<meta>` tag ({@link ROUTES_META_NAME}); the page
  * opens them with the key from its fragment. The bucket therefore still holds only ciphertext.
  *
+ * The page copy can also carry the call's user name, sealed the same way in its own `<meta>` tag
+ * ({@link CALLER_META_NAME}) under its own AAD, so a phone answering a link minted by a named
+ * laptop page addresses the same person. The phone sends that name back in its sealed offer.
+ * The link itself never carries the name: the page URL is presigned (an added query parameter
+ * would break its signature and reach the storage host's logs in plain text), and the fragment
+ * stays as short as the QR code needs.
+ *
  * Like `crypto.ts` this module is isomorphic: no `node:` imports and no `Buffer`.
  */
 import { z } from "zod";
+import { userNameSchema } from "../core/user-name.js";
 import { KEY_BYTES, fromBase64Url, open, seal, toBase64Url } from "./crypto.js";
 
 /** Name of the fragment parameter that carries the encoded link. */
@@ -25,6 +33,9 @@ export const LINK_VERSION = 2;
 
 /** `name` of the `<meta>` tag in a minted page copy that carries the sealed {@link MailboxRoutes}. */
 export const ROUTES_META_NAME = "voice-mailbox-routes";
+
+/** `name` of the `<meta>` tag in a minted page copy that carries the call's sealed user name. */
+export const CALLER_META_NAME = "voice-mailbox-caller";
 
 /** What the link's fragment carries: enough to find and open this mailbox, nothing more. */
 export interface LinkTicket {
@@ -147,9 +158,45 @@ export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<Ma
  * `</head>`, since a page without the routes could never place a call.
  */
 export function embedRoutes(html: string, sealed: string): string {
+  return embedMeta(html, ROUTES_META_NAME, sealed, "the mailbox routes");
+}
+
+/**
+ * Inserts the sealed caller ({@link sealCaller}) into a page copy as
+ * `<meta name="{@link CALLER_META_NAME}">` just before its first `</head>`. Throws if there is no
+ * `</head>`.
+ */
+export function embedCaller(html: string, sealed: string): string {
+  return embedMeta(html, CALLER_META_NAME, sealed, "the caller");
+}
+
+/** Inserts `<meta name content>` before the first `</head>`; base64url content needs no escaping. */
+function embedMeta(html: string, name: string, content: string, what: string): string {
   const at = html.indexOf("</head>");
-  if (at === -1) throw new Error("The remote page has no </head> to carry the mailbox routes");
-  return `${html.slice(0, at)}<meta name="${ROUTES_META_NAME}" content="${sealed}" />\n${html.slice(at)}`;
+  if (at === -1) throw new Error(`The remote page has no </head> to carry ${what}`);
+  return `${html.slice(0, at)}<meta name="${name}" content="${content}" />\n${html.slice(at)}`;
+}
+
+/** AAD binding the sealed caller to mailbox `id`, so it cannot be swapped in from another mailbox. */
+export function callerAad(id: string): string {
+  return `${id}/caller`;
+}
+
+/** Plaintext of the sealed caller in a page copy: the user name of the call the link is for. */
+export const CALLER_SCHEMA = z.object({ user: userNameSchema });
+
+/** Seals the call's user name under the ticket's key, as base64url text for the page's `<meta>` tag. */
+export async function sealCaller(ticket: LinkTicket, userName: string): Promise<string> {
+  return toBase64Url(await seal(ticket.key, callerAad(ticket.id), JSON.stringify({ user: userName })));
+}
+
+/**
+ * Opens a sealed caller and returns its user name. Throws when it does not open under the
+ * ticket's key for this mailbox, or the name inside is not a usable user name.
+ */
+export async function openCaller(ticket: LinkTicket, sealed: string): Promise<string> {
+  const json = await open(ticket.key, callerAad(ticket.id), fromBase64Url(sealed));
+  return CALLER_SCHEMA.parse(JSON.parse(json)).user;
 }
 
 /** AAD binding a sealed body to the offer role of mailbox `id`, so it cannot be replayed as an answer. */
@@ -184,12 +231,16 @@ export function controlAad(id: string): string {
  */
 export const CONTROL_SCHEMA = z.object({ seq: z.number().int().positive(), muted: z.boolean() });
 
-/** Plaintext of the sealed offer a phone uploads: its SDP and a client identifier for the bridge. */
+/**
+ * Plaintext of the sealed offer a phone uploads: its SDP, a client identifier for the bridge, and
+ * the call's user name when the page knows one (from its sealed caller).
+ */
 export const OFFER_SCHEMA = z.object({
   sdp: z.string().min(1),
   // The page sends a UUID. The id reaches the laptop's log and becomes the call owner, so only
   // URL-safe characters are accepted: no control characters, spaces or newlines to forge log lines.
   clientId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  user: userNameSchema.optional(),
 });
 
 /** Plaintext of the sealed answer the bridge returns: either its SDP, or a refusal because it is busy. */

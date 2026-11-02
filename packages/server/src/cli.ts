@@ -3,9 +3,10 @@
  * Node side of the `vox` command line (`bin/vox` hands `vox start` and `vox probe` to this
  * module). Two commands:
  *
- *  - `start [--session <name|id|pid>] [--port N] [--no-open]` (also the default when no command
- *    is given) starts the bridge server bound to a Claude Code session and opens the companion
- *    page. When launched by the `/voice` command from inside a session, `--socket`/`--token`/
+ *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
+ *    when no command is given) starts the bridge server bound to a Claude Code session and opens
+ *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
+ *    address, since the user's name belongs to each call, not to the bridge. When launched by the `/voice` command from inside a session, `--socket`/`--token`/
  *    `--cwd` bind directly.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
@@ -26,13 +27,12 @@ import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
 import { storeFromEnv } from "./mailbox/s3-store.js";
 import { AgentVoxServer } from "./server.js";
+import { MAX_USER_NAME_CHARS, parseUserName } from "./core/user-name.js";
+import { companionPageUrl } from "./page-url.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
 const PACKAGE_ROOT = resolve(HERE, "..");
-
-/** Name the voice agent uses for the user; overridable for other people's laptops. */
-const DEFAULT_USER_NAME = "Mike";
 
 function readVersion(): string {
   try {
@@ -62,7 +62,8 @@ Session selection (one of):
 Options:
   --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)})
   --voice <name>    GPT-Live voice (default ${DEFAULT_CONFIG.voice})
-  --user <name>     how the voice agent addresses you (default ${DEFAULT_USER_NAME})
+  --user <name>     name the voice agent calls you, added to the page address
+                    as ?user=<name> (or set VOX_USER_NAME); without it, "the user"
   --no-open         do not open the browser
   --version, -v     print the version
   --help, -h        this help
@@ -78,7 +79,8 @@ interface ParsedCli {
   readonly cwd: string;
   readonly port: number;
   readonly voice: string;
-  readonly user: string;
+  /** `--user` as given (validated once `.env` has been read, which may supply the name instead). */
+  readonly user: string | undefined;
   readonly open: boolean;
 }
 
@@ -120,7 +122,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
     cwd: values.cwd ?? process.cwd(),
     port,
     voice: values.voice ?? DEFAULT_CONFIG.voice,
-    user: values.user ?? process.env["VOX_USER_NAME"] ?? DEFAULT_USER_NAME,
+    user: values.user,
     open: values["no-open"] !== true,
   };
 }
@@ -168,8 +170,25 @@ async function runProbe(cli: ParsedCli): Promise<void> {
   log("info", result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`);
 }
 
+/**
+ * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell or `.env`), else none.
+ * An empty value names nobody; a non-empty one the page could not use is an error, not silently
+ * dropped.
+ */
+function pageUserName(flag: string | undefined): string | null {
+  const [raw, source] =
+    flag !== undefined ? [flag, "--user"] : [process.env["VOX_USER_NAME"] ?? "", "VOX_USER_NAME"];
+  if (raw.trim() === "") return null;
+  const name = parseUserName(raw);
+  if (name === null) {
+    throw new Error(`invalid ${source}: use 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`);
+  }
+  return name;
+}
+
 async function runServer(cli: ParsedCli): Promise<void> {
   const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
+  const userName = pageUserName(cli.user);
   const mailbox = storeFromEnv(process.env);
   const server = new AgentVoxServer({
     config: {
@@ -182,14 +201,14 @@ async function runServer(cli: ParsedCli): Promise<void> {
       mailbox,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
-    userName: cli.user,
     log,
   });
   const session = await resolveBoundSession(cli);
   server.bindSession(session);
   const port = await server.listen();
-  const url = `http://127.0.0.1:${String(port)}/`;
-  log("info", `Agent Vox ${readVersion()} listening at ${url}`);
+  const url = companionPageUrl(port, userName);
+  log("info", `Agent Vox ${readVersion()} listening at http://127.0.0.1:${String(port)}/`);
+  log("info", `companion page: ${url}`);
   log("info", envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`);
   log(
     "info",

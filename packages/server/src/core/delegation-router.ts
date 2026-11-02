@@ -9,13 +9,15 @@
  *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
- *  - Mike's raw speech is never parsed for consent or cancellation. Only the voice model's own
+ *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
  *    stop Claude, or hang up the call.
  *  - At most one permission request is pending at a time; a second one falls through to the
  *    terminal immediately.
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
+ *  - Texts for the voice model and Claude name the user only by the name the current call
+ *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
  */
 import type {
   DelegationCreatedEvent,
@@ -35,6 +37,7 @@ import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
+import { addressee, type Addressee } from "./user-name.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {
@@ -67,9 +70,13 @@ export interface DelegationRouterDeps {
   readonly pickCodeword?: (avoid: string | null) => string;
 }
 
-/** Text Claude receives when the voice agent decided to stop it but no Escape path exists. */
-export const QUEUED_STOP_MESSAGE =
-  "[agentvox] Mike asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.";
+/**
+ * Text Claude receives when the voice agent decided to stop it but no Escape path exists, naming
+ * the call's user (`userName`, null when the call carries no name).
+ */
+export function queuedStopMessage(userName: string | null): string {
+  return `[agentvox] ${addressee(userName).nameAtStart} asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.`;
+}
 
 interface PendingPermission {
   readonly requestId: string;
@@ -124,6 +131,11 @@ export class DelegationRouter {
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
   /** Cancels the scheduled hang-up; non-null from the hang-up phrase until the call ends. */
   #cancelHangUp: (() => void) | null = null;
+  /**
+   * User name the latest call carries (null: none). Kept after the call ends, since Claude's
+   * work for that call may still finish and be reported in its words.
+   */
+  #userName: string | null = null;
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
@@ -187,12 +199,12 @@ export class DelegationRouter {
         kind: "thinking",
         delegationId: id,
         content:
-          "No spoken request text was captured; ask Mike to repeat what he wants Claude to do.",
+          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want Claude to do.`,
       });
       return;
     }
     try {
-      await this.#deps.postToClaude(renderDelegationEnvelope(id, text));
+      await this.#deps.postToClaude(renderDelegationEnvelope(id, text, this.#userName));
       this.#log("info", `delegation ${id}: posted "${truncate(text, 80)}"`);
       this.#voice({
         kind: "thinking",
@@ -208,17 +220,19 @@ export class DelegationRouter {
       this.#voice({
         kind: "commentary",
         delegationId: id,
-        content: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell Mike.`,
+        content: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell ${this.#user().name}.`,
       });
     }
   }
 
   /**
-   * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset. Transcript
-   * kept from an earlier session stays available, so a request interrupted by a dropped call
-   * is still assembled from the speech after the last delegation.
+   * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset, and
+   * `userName` the name the call carries (null: none), used from now on wherever the router
+   * refers to the user. Transcript kept from an earlier session stays available, so a request
+   * interrupted by a dropped call is still assembled from the speech after the last delegation.
    */
-  onVoiceStarted(epochMs: number): void {
+  onVoiceStarted(epochMs: number, userName: string | null): void {
+    this.#userName = userName;
     this.#assembler.beginSession(epochMs);
   }
 
@@ -310,7 +324,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "thinking",
         delegationId: this.#activeDelegationId,
-        content: `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell Mike it is done and offer to summarize if asked.`,
+        content: `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} it is done and offer to summarize if asked.`,
       });
     }
     this.#activeDelegationId = null;
@@ -337,8 +351,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "instructions",
         delegationId: this.#activeDelegationId,
-        content:
-          "The permission prompt is now shown in Claude's terminal; Mike can answer it there. Do not say the approval or denial phrase any more.",
+        content: `The permission prompt is now shown in Claude's terminal; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
       });
     }, holdMs);
     this.#pending = {
@@ -355,7 +368,7 @@ export class DelegationRouter {
     this.#voice({
       kind: "commentary",
       delegationId: this.#activeDelegationId,
-      content: `Claude wants to ${event.description}. Ask Mike whether to allow it.`,
+      content: `Claude wants to ${event.description}. Ask ${this.#user().name} whether to allow it.`,
     });
     this.#voice({
       kind: "instructions",
@@ -395,7 +408,7 @@ export class DelegationRouter {
         this.#resolvePending({ behavior: "allow" });
         return;
       case "deny":
-        this.#resolvePending({ behavior: "deny", message: "Mike declined this action by voice." });
+        this.#resolvePending({ behavior: "deny", message: `${this.#user().nameAtStart} declined this action by voice.` });
         return;
       case "stop":
         void this.#stopClaude();
@@ -464,7 +477,7 @@ export class DelegationRouter {
       return;
     }
     try {
-      await this.#deps.postToClaude(QUEUED_STOP_MESSAGE);
+      await this.#deps.postToClaude(queuedStopMessage(this.#userName));
       this.#voice({
         kind: "thinking",
         delegationId,
@@ -481,6 +494,11 @@ export class DelegationRouter {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** How the router's texts refer to the current call's user. */
+  #user(): Addressee {
+    return addressee(this.#userName);
+  }
 
   #voice(command: VoiceCommand): void {
     if (!this.#deps.sendVoice(command)) {

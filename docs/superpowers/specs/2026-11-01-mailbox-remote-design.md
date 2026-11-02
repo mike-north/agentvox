@@ -90,7 +90,10 @@ browser, S3, OpenAI.
      under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
      `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
      `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
-     routes can live there instead of in the link;
+     routes can live there instead of in the link. When the minting page names its user
+     (`?user=<name>`, sent as `{ user }` in the mint request), the copy also carries JSON
+     `{ "user": <name> }` sealed with AAD `"<id>/caller"` in a `<meta name="voice-mailbox-caller">`
+     tag, so the phone's call addresses the same person;
    - builds the link: the signed GET of `index.html` with a fragment
      `#m=2.<id>.<base64url 32-byte key>`. Keeping the URLs out of the fragment shrinks the link
      from about 1,800 to about 500 characters, so its QR code can be scanned off a screen;
@@ -106,10 +109,11 @@ browser, S3, OpenAI.
    the sealed routes from its `<meta>` tag with the key; routes that do not open under this
    mailbox's key fail the attempt ("This link could not be read").
 3. **Offer.** The page captures the microphone, builds the WebRTC offer, encrypts
-   `{ sdp, clientId }` under the key with AAD `"<id>/offer"`, and PUTs the ciphertext to the
+   `{ sdp, clientId, user? }` under the key with AAD `"<id>/offer"` (`user` is the sealed caller's
+   name, omitted when the copy has none or it does not open), and PUTs the ciphertext to the
    offer URL with `Content-Type: application/octet-stream`.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
-   page (`createVoiceSession(sdp, clientId)` with the owner recorded as the mailbox rather than an
+   page (`createVoiceSession({ sdpOffer, clientId, userName })` with the owner recorded as the mailbox rather than an
    event-stream client), encrypts `{ sdp }` with AAD `"<id>/answer"`, PUTs it to the answer URL,
    and stops polling. Any further offer object is ignored. If a laptop page holds a call when the
    offer arrives, the bridge hands it over first: it tells that page the call moved (the page

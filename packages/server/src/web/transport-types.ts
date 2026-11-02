@@ -22,6 +22,12 @@ export interface Transport {
    * one) so the bridge can tell which page owns the call and notice when that page is gone.
    */
   readonly clientId: string;
+  /**
+   * The call's user named by this page's own URL, which the page also passes on when it mints a
+   * remote link; null when it names none, and always null for a remote link's page (its name,
+   * if any, is sealed and travels inside its offer).
+   */
+  readonly userName: string | null;
   /** How this page obtains the SDP answer for its call. */
   readonly exchange: SdpExchange;
   /** Same-origin `fetch` to the bridge; null when the page has no bridge to reach. */

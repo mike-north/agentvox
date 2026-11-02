@@ -9,6 +9,22 @@
  * Everything here is transport-agnostic data. Nothing in this module touches sockets or HTTP.
  */
 
+import { addressee } from "./user-name.js";
+
+/**
+ * A page asking the bridge to start a voice call: the WebRTC offer and who is calling. Shared by
+ * the local page's `POST /api/session` and the phone's sealed mailbox offer, which both end in
+ * the same call set-up.
+ */
+export interface VoiceCallRequest {
+  /** The page's SDP offer, byte-for-byte (its final CRLF is significant). */
+  readonly sdpOffer: string;
+  /** Identity of the page making the call, so the bridge can tell which page owns it. */
+  readonly clientId: string | null;
+  /** What the voice agent and Claude call the user on this call; null when the page gave no name. */
+  readonly userName: string | null;
+}
+
 /** Identity of the Claude Code session the server is bound to. */
 export interface BoundSession {
   /** Claude Code session UUID as reported by hooks (`session_id`) and `claude agents --json`. */
@@ -138,12 +154,14 @@ export interface MailboxStatus {
 /**
  * The prompt envelope posted into Claude Code for a delegated spoken request. The tag reads as
  * the user's own request relayed by Agent Vox (`[agentvox · request <id>]`), not as one agent
- * delegating to another; the id is the GPT-Live delegation id. Kept as a pure function so the
- * exact wording is unit-testable; the plugin's status band and etiquette skill match this tag.
+ * delegating to another; the id is the GPT-Live delegation id. The request is attributed to the
+ * call's user by name when the call carries one (`Spoken request from Ada:`), otherwise to "the
+ * user". Kept as a pure function so the exact wording is unit-testable; the plugin's status band
+ * and etiquette skill match this tag and the `Spoken request from <name>:` line.
  */
-export function renderDelegationEnvelope(delegationId: string, transcript: string): string {
+export function renderDelegationEnvelope(delegationId: string, transcript: string, userName: string | null): string {
   return [
-    `[agentvox · request ${delegationId}] Spoken request from Mike:`,
+    `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
     `"${transcript.trim()}"`,
     "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
   ].join("\n");

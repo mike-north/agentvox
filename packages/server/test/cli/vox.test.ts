@@ -13,6 +13,7 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -232,6 +233,14 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     expect(res).toEqual({ code: 0, stdout: `${readPackageVersion()}\n`, stderr: "" });
   });
 
+  it("vox start --help describes --user as naming the user in the page address, with no default", async () => {
+    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res.stdout).toMatch(/--user <name>\s+name the voice agent calls you, added to the page address/);
+    expect(res.stdout).toContain("?user=<name>");
+    expect(res.stdout).not.toMatch(/default Mike|Mike/);
+  });
+
   it("vox start passes its arguments to the bridge CLI, which rejects a stray one with the vox prefix", async () => {
     const res = await run(["start", "bogus"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
 
@@ -268,5 +277,111 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toContain(`/lib/agentvox/${entry} is missing; build the package first (pnpm build)`);
+  });
+});
+
+/**
+ * `vox start` as a user runs it: the bridge comes up on a free loopback port and prints the
+ * companion page address it would open. `--user` / `VOX_USER_NAME` only add `?user=` to that
+ * address. The bridge is bound to a socket path that does not exist (nothing is posted to it) and
+ * is stopped once the address is printed.
+ *
+ * @see https://url.spec.whatwg.org/#urlencoded-serializing
+ */
+describe("vox start, naming the user in the page address", () => {
+  /** A port the OS reports free right now. */
+  async function freePort(): Promise<number> {
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const address = probe.address();
+    await new Promise<void>((resolve) => probe.close(() => {
+      resolve();
+    }));
+    if (address === null || typeof address === "string") throw new Error("no port");
+    return address.port;
+  }
+
+  /**
+   * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
+   * to that address. `VOX_USER_NAME` defaults to empty so a developer's own `.env` cannot leak in.
+   */
+  async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
+    const bridgePort = await freePort();
+    const child = spawn(
+      installFixture({ built: true }),
+      [
+        "start",
+        "--port",
+        String(bridgePort),
+        "--no-open",
+        "--socket",
+        join(mkdtempSync(join(tmpdir(), "agentvox-sock-")), "absent.sock"),
+        "--cwd",
+        mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
+        ...args,
+      ],
+      { cwd: SERVER_ROOT, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", ...env } },
+    );
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (c: Buffer) => {
+          stdout += c.toString("utf8");
+          const line = /companion page: (\S+)/.exec(stdout);
+          if (line?.[1] !== undefined) resolve(line[1]);
+        });
+        child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+        child.on("close", (code) => {
+          reject(new Error(`vox start exited (${String(code)}) before printing the page: ${stderr}`));
+        });
+      });
+    } finally {
+      child.kill("SIGTERM");
+    }
+  }
+
+  it("prints the page with ?user=Ada for --user Ada", async () => {
+    const address = new URL(await pageAddress(["--user", "Ada"]));
+
+    expect(address.hostname).toBe("127.0.0.1");
+    expect(address.pathname).toBe("/");
+    expect(address.search).toBe("?user=Ada");
+  });
+
+  it("encodes a name with spaces and reserved characters", async () => {
+    const address = new URL(await pageAddress(["--user", "Grace Hopper & co"]));
+
+    expect(address.search).toBe("?user=Grace+Hopper+%26+co");
+    expect(address.searchParams.get("user")).toBe("Grace Hopper & co");
+  });
+
+  it("takes the name from VOX_USER_NAME when no --user is given", async () => {
+    const address = new URL(await pageAddress([], { VOX_USER_NAME: "Ada" }));
+
+    expect(address.searchParams.get("user")).toBe("Ada");
+  });
+
+  it("prefers --user over VOX_USER_NAME", async () => {
+    const address = new URL(await pageAddress(["--user", "Grace"], { VOX_USER_NAME: "Ada" }));
+
+    expect(address.searchParams.get("user")).toBe("Grace");
+  });
+
+  it("adds no user parameter, and names nobody, without --user or VOX_USER_NAME", async () => {
+    const address = new URL(await pageAddress([]));
+
+    expect(address.search).toBe("");
+    expect(address.searchParams.has("user")).toBe(false);
+  });
+
+  it("refuses a name the page could not use, with exit status 1", async () => {
+    const res = await run(["start", "--user", "x".repeat(41), "--no-open", "--socket", "/nonexistent/absent.sock"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" },
+    });
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
   });
 });

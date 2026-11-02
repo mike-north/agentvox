@@ -175,7 +175,7 @@ variable already set in your shell wins over the file.
 | -------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                            |
 | `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                        |
-| `VOX_USER_NAME`      | How the voice model addresses you. The default is `Mike`, so set this to your own name.                         |
+| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                           |
 | `VOX_PORT`           | Port of the bridge (default `7331`), for `/vox:voice`, `vox say` and the `say` tool.                            |
 | `VOX_BIN`            | Path to the `vox` command, for when `/vox:voice` cannot find it on your `PATH`.                                 |
 | `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`. |
@@ -184,6 +184,14 @@ variable already set in your shell wins over the file.
 `vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
 `--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the
 bridge by hand, and `--no-open` to skip opening the browser.
+
+### Your name
+
+The voice model calls you by the name in the companion page's address: open
+`http://127.0.0.1:7331/?user=Ada` and it speaks with Ada, and Claude sees requests "from Ada".
+Without a name it says "the user". `vox start --user Ada` (or `VOX_USER_NAME=Ada`) adds `?user=Ada`
+to the page it opens, and so does `/vox:voice` when `VOX_USER_NAME` is set. A phone link minted
+from a named page addresses the same person. A name is at most 40 characters.
 
 ## Phone link (optional)
 

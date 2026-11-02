@@ -9,6 +9,7 @@
  *    merged {@link ServerStatus} to the browser.
  *  - Delegates every cross-party decision to the router; this module only wires events.
  *  - Binds one Claude session at a time; a later `bind` replaces the earlier one.
+ *  - Holds no user name of its own: each call names its user (or not) when it starts.
  */
 import { readFile } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
@@ -20,13 +21,20 @@ import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
-import type { BoundSession, ClaudeEvent, ServerStatus, UiEvent, VoiceCommand } from "./core/contracts.js";
+import type {
+  BoundSession,
+  ClaudeEvent,
+  ServerStatus,
+  UiEvent,
+  VoiceCallRequest,
+  VoiceCommand,
+} from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
-import { LiveVoiceSession } from "./openai/live-session.js";
+import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
 import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
@@ -38,9 +46,9 @@ export interface AgentVoxServerOptions {
   readonly config: ServerConfig;
   /** Directory holding the built companion page (`index.html`, `main.js`, `style.css`). */
   readonly publicDir: string;
-  /** How the voice agent addresses the user. */
-  readonly userName: string;
   readonly log?: Logger;
+  /** Network seams of the GPT-Live session; OpenAI's real API when omitted (tests replace it). */
+  readonly liveSessionDeps?: LiveSessionDeps;
 }
 
 /**
@@ -121,8 +129,8 @@ export class AgentVoxServer {
             store: createS3Store(mailboxConfig),
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
-            answerOffer: async (sdp, clientId) =>
-              (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
+            answerOffer: async (call) =>
+              (await this.createVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` })).sdpAnswer,
             liveCall: () => this.#liveCall(),
             bridgeStatus: () => this.status(),
             phoneMuted: (muted) => {
@@ -147,7 +155,7 @@ export class AgentVoxServer {
       },
     });
     registerApiRoutes(this.#router, {
-      createVoiceSession: (sdp, clientId) => this.createVoiceSession(sdp, clientId),
+      createVoiceSession: (call) => this.createVoiceSession(call),
       getStatus: () => this.status(),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
@@ -159,7 +167,7 @@ export class AgentVoxServer {
       endVoice: (clientId) => this.endVoice(clientId),
       focusPage: () => this.focusPage(),
       setMuted: (muted) => this.setMuted(muted),
-      mintMailboxLink: mailbox === null ? null : () => mailbox.mint(),
+      mintMailboxLink: mailbox === null ? null : (userName) => mailbox.mint(userName),
     });
     this.#router.serveStatic(opts.publicDir);
   }
@@ -304,8 +312,12 @@ export class AgentVoxServer {
     this.#ownerGoneTimer = null;
   }
 
-  /** Exchanges the browser's SDP offer for a GPT-Live session and wires its events. */
-  async createVoiceSession(sdpOffer: string, clientId: string | null = null): Promise<{ sdpAnswer: string; sessionId: string }> {
+  /**
+   * Starts the call a page asked for: exchanges its SDP offer for a GPT-Live session addressed to
+   * the call's user, and wires the session's events.
+   */
+  async createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+    const { sdpOffer, clientId, userName } = call;
     const apiKey = this.#opts.config.openaiApiKey;
     if (apiKey === null || apiKey === "") {
       throw new VoiceUnavailableError("OPENAI_API_KEY is not set; add it to .env and restart");
@@ -322,18 +334,18 @@ export class AgentVoxServer {
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions: buildInstructions({
-        userName: this.#opts.userName,
+        userName,
         sessionLabel: bound?.label ?? "Claude Code",
         cwd: bound?.cwd ?? null,
       }),
       sdpOffer,
-    });
+    }, this.#opts.liveSessionDeps);
     this.#live = live;
     this.#muted = false;
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
-    this.#delegation.onVoiceStarted(Date.now());
+    this.#delegation.onVoiceStarted(Date.now(), userName);
     live.on("started", () => {
       this.#delegation.onVoiceReady();
     });

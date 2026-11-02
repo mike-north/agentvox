@@ -490,7 +490,7 @@ body.sheet-open .status {
   max-width: 85%;
 }
 
-/* Mike's turns sit on the left, the voice model's on the right, so whose is whose reads at a
+/* The user's turns sit on the left, the voice model's on the right, so whose is whose reads at a
    glance. */
 .turns .user {
   align-self: flex-start;
