@@ -1,5 +1,5 @@
 /**
- * Shared contracts between the three halves of voice-claude:
+ * Shared contracts between the three halves of Agent Vox:
  *
  *  - the Claude Code side (hook receiver + the `say` tool) produces {@link ClaudeEvent}s,
  *  - the OpenAI GPT-Live side produces typed server events (see `openai/live`),
@@ -136,12 +136,14 @@ export interface MailboxStatus {
 }
 
 /**
- * The prompt envelope posted into Claude Code for a delegated spoken request. Kept as a pure
- * function so the exact wording is unit-testable and the etiquette skill can quote it.
+ * The prompt envelope posted into Claude Code for a delegated spoken request. The tag reads as
+ * the user's own request relayed by Agent Vox (`[agentvox · request <id>]`), not as one agent
+ * delegating to another; the id is the GPT-Live delegation id. Kept as a pure function so the
+ * exact wording is unit-testable; the plugin's status band and etiquette skill match this tag.
  */
 export function renderDelegationEnvelope(delegationId: string, transcript: string): string {
   return [
-    `[voice-claude · delegation ${delegationId}] Spoken request from Mike:`,
+    `[agentvox · request ${delegationId}] Spoken request from Mike:`,
     `"${transcript.trim()}"`,
     "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
   ].join("\n");

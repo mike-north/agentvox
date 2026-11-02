@@ -11,13 +11,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dotEnvCandidates, loadDotEnv } from "../src/env-file.js";
 
-const VARS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID", "VOICE_CLAUDE_MAILBOX_BUCKET", "AWS_REGION"] as const;
+const VARS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID", "VOX_MAILBOX_BUCKET", "AWS_REGION"] as const;
 
 let root: string;
 let saved: Partial<Record<(typeof VARS)[number], string>>;
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "voice-claude-env-"));
+  root = mkdtempSync(join(tmpdir(), "agentvox-env-"));
   saved = {};
   for (const name of VARS) {
     const value = process.env[name];
@@ -54,10 +54,10 @@ describe("loadDotEnv", () => {
     process.env.OPENAI_API_KEY = "sk-shell";
     process.env.OPENAI_PROJECT_ID = "proj-shell";
     const { cwd, packageRoot } = project(
-      "OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\nVOICE_CLAUDE_MAILBOX_BUCKET=my-bucket\nAWS_REGION=us-west-2\n",
+      "OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\nVOX_MAILBOX_BUCKET=my-bucket\nAWS_REGION=us-west-2\n",
     );
     expect(loadDotEnv(cwd, packageRoot)).toBe(join(cwd, ".env"));
-    expect(process.env.VOICE_CLAUDE_MAILBOX_BUCKET).toBe("my-bucket");
+    expect(process.env.VOX_MAILBOX_BUCKET).toBe("my-bucket");
     expect(process.env.AWS_REGION).toBe("us-west-2");
     // The shell's values win; the file only fills gaps.
     expect(process.env.OPENAI_API_KEY).toBe("sk-shell");

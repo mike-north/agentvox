@@ -20,7 +20,7 @@ import {
 } from "../../src/web/call-view.js";
 
 const HEALTHY_STATUS: ServerStatus = {
-  boundSession: { label: "voice-claude", cwd: "/repo", sessionId: "s-1" },
+  boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
   voiceConnected: true,
   voiceMuted: false,
   activeDelegationId: null,
@@ -158,7 +158,7 @@ describe("deriveCallView pipeline nodes", () => {
   it("lights the bridge and session on the phone from the mailbox status during its call", () => {
     const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
     expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Laptop bridge: on" });
-    expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
+    expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
     expect(deriveCallView(phone).links.every((l) => l === "solid")).toBe(true);
   });
 
@@ -184,7 +184,7 @@ describe("deriveCallView pipeline nodes", () => {
 
   it("warns on the session until its hooks have been seen", () => {
     const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
-    expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: voice-claude, no hooks seen yet" });
+    expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: agentvox, no hooks seen yet" });
   });
 
   it("reads the session as off when none is bound", () => {
@@ -197,7 +197,7 @@ describe("deriveCallView pipeline nodes", () => {
       ...LIVE_LOCAL,
       bridge: { stream: "open", status: { ...HEALTHY_STATUS, activeDelegationId: "d_1" } },
     };
-    expect(node(working, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
+    expect(node(working, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
     const asking: CallFacts = {
       ...LIVE_LOCAL,
       bridge: {
@@ -205,7 +205,7 @@ describe("deriveCallView pipeline nodes", () => {
         status: { ...HEALTHY_STATUS, pendingPermission: { requestId: "r", toolName: "Bash", description: "ls" } },
       },
     };
-    expect(node(asking, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
+    expect(node(asking, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
   });
 });
 
@@ -305,7 +305,7 @@ describe("deriveCallView visualiser and status", () => {
   it("surfaces a failing node's description as a problem", () => {
     const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
     expect(deriveCallView(noHooks).status).toEqual({
-      text: "Claude session: voice-claude, no hooks seen yet",
+      text: "Claude session: agentvox, no hooks seen yet",
       tone: "problem",
     });
   });

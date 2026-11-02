@@ -16,7 +16,7 @@ const STYLESHEET_TAG = '<link rel="stylesheet" href="/style.css" />';
 const SCRIPT_TAG = '<script type="module" src="/main.js"></script>';
 const HEAD_END = "</head>";
 // Mirrors REMOTE_PAGE_META in src/web/main.ts.
-const REMOTE_PAGE_META = '<meta name="voice-claude-page" content="remote" />';
+const REMOTE_PAGE_META = '<meta name="agentvox-page" content="remote" />';
 
 const publicDir = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), "..", "public"));
 const read = (name) => readFileSync(join(publicDir, name), "utf8");

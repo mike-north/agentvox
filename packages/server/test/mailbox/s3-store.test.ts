@@ -10,7 +10,7 @@ import { fakeStore } from "./fake-store.js";
 
 describe("storeFromEnv", () => {
   it("returns options when bucket and region are both set", () => {
-    expect(storeFromEnv({ VOICE_CLAUDE_MAILBOX_BUCKET: "b", AWS_REGION: "us-west-2" })).toEqual({
+    expect(storeFromEnv({ VOX_MAILBOX_BUCKET: "b", AWS_REGION: "us-west-2" })).toEqual({
       bucket: "b",
       region: "us-west-2",
     });
@@ -18,12 +18,12 @@ describe("storeFromEnv", () => {
 
   it("returns null when the bucket is missing or empty", () => {
     expect(storeFromEnv({ AWS_REGION: "us-west-2" })).toBeNull();
-    expect(storeFromEnv({ VOICE_CLAUDE_MAILBOX_BUCKET: "", AWS_REGION: "us-west-2" })).toBeNull();
+    expect(storeFromEnv({ VOX_MAILBOX_BUCKET: "", AWS_REGION: "us-west-2" })).toBeNull();
   });
 
   it("returns null when the region is missing or empty", () => {
-    expect(storeFromEnv({ VOICE_CLAUDE_MAILBOX_BUCKET: "b" })).toBeNull();
-    expect(storeFromEnv({ VOICE_CLAUDE_MAILBOX_BUCKET: "b", AWS_REGION: "" })).toBeNull();
+    expect(storeFromEnv({ VOX_MAILBOX_BUCKET: "b" })).toBeNull();
+    expect(storeFromEnv({ VOX_MAILBOX_BUCKET: "b", AWS_REGION: "" })).toBeNull();
   });
 });
 

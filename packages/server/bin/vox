@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
-# vox: Claude's voice (`say`) as a shell command, for sessions where the voice-tools MCP
-# server cannot be installed. It does what the MCP tool does: posts the call to the local
-# bridge's `/api/tools/<name>`, tagged with the calling Claude session, and prints the same
-# one-line outcome.
+# vox: the one command line for Agent Vox. A shell dispatcher with two kinds of subcommand:
 #
-# Built for speed: bash and curl only, no Node startup per call. Fields travel form-encoded
-# (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge validates them
-# against the same schema the MCP tool uses.
+#  - `vox say` is Claude's voice as a shell command, for sessions where the `vox` MCP server
+#    cannot be installed. It does what the MCP tool does: posts the call to the local bridge's
+#    `/api/tools/<name>`, tagged with the calling Claude session, and prints the same one-line
+#    outcome. Built for speed: bash and curl only, no Node startup per spoken reply. Fields travel
+#    form-encoded (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge
+#    validates them against the same schema the MCP tool uses.
+#  - `vox start`, `vox probe` and `vox mcp` hand over to the Node programs in this package's
+#    `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
+#    script's real location, following symlinks, because the script is usually symlinked onto
+#    PATH from somewhere else.
 #
-# Exit status: 0 when the call was delivered, and also when no bridge is running (so Claude
-# simply carries on in the terminal, as the MCP tool does); 1 when the bridge rejected the call or
-# did not answer; 2 for a usage error.
+# Exit status of `say`: 0 when the call was delivered, and also when no bridge is running (so
+# Claude simply carries on in the terminal, as the MCP tool does); 1 when the bridge rejected the
+# call or did not answer. Usage errors exit 2. The Node subcommands exit with their program's
+# status, or 1 when the package has not been built.
 #
-# Environment: VOICE_CLAUDE_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for
-# commands its Bash tool runs, identifies the speaking session.
+# Environment: VOX_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
+# its Bash tool runs, identifies the speaking session.
 set -uo pipefail
 
-PORT="${VOICE_CLAUDE_PORT:-7331}"
+PORT="${VOX_PORT:-7331}"
 BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 NOT_RUNNING="voice bridge is not running; start it with /voice"
@@ -25,9 +30,13 @@ TIMEOUT_SECONDS=5
 usage() {
   cat <<'USAGE'
 Usage:
-  vox say <text...>      speak one or two short sentences (text from stdin when omitted)
+  vox say <text...>          speak one or two short sentences (text from stdin when omitted)
+  vox start [options]        start the bridge and open the companion page (vox start --help)
+  vox probe [options] <text> post <text> into the session inbox and print the reply
+  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+  vox --version              print the version
 
-Environment: VOICE_CLAUDE_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
 }
 
@@ -69,8 +78,39 @@ cmd_say() {
   post say "Sent to the voice agent." --data-urlencode "text=${text}"
 }
 
+# Prints the package root: the parent of the directory this script really lives in. Follows a
+# chain of symlinks by hand (macOS has no `readlink -f` before 12.3), resolving relative targets
+# against the directory of the link that names them.
+package_root() {
+  local src=${BASH_SOURCE[0]} dir
+  while [ -L "${src}" ]; do
+    dir=$(cd -P "$(dirname "${src}")" && pwd) || return 1
+    src=$(readlink "${src}")
+    case ${src} in /*) ;; *) src="${dir}/${src}" ;; esac
+  done
+  dir=$(cd -P "$(dirname "${src}")" && pwd) || return 1
+  dirname "${dir}"
+}
+
+# run_node <path under the package root> <args...>: replaces this shell with node on that entry.
+run_node() {
+  local root entry
+  root=$(package_root) || { echo "vox: cannot locate the package that holds this script" >&2; exit 1; }
+  entry="${root}/$1"
+  shift
+  if [ ! -f "${entry}" ]; then
+    echo "vox: ${entry} is missing; build the package first (pnpm build)" >&2
+    exit 1
+  fi
+  exec node "${entry}" "$@"
+}
+
 case ${1:-} in
   say) shift; cmd_say "$@" ;;
+  start) shift; run_node dist/cli.js start "$@" ;;
+  probe) shift; run_node dist/cli.js probe "$@" ;;
+  mcp) shift; run_node dist/mcp/voice-tools.js "$@" ;;
+  -v | --version) run_node dist/cli.js --version ;;
   -h | --help | help) usage ;;
   "") usage_error "missing command" ;;
   *) usage_error "unknown command: $1" ;;

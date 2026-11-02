@@ -396,7 +396,7 @@ describe("mailboxTransport", () => {
   it("watches the bridge through the status URL sealed in the page", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const status = {
-      boundSession: { label: "voice-claude", cwd: "/repo", sessionId: "s-1" },
+      boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
       voiceConnected: true,
       voiceMuted: false,
       activeDelegationId: null,

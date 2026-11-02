@@ -1,5 +1,5 @@
 /**
- * Runtime configuration for the voice-claude server. Values come from CLI flags and the
+ * Runtime configuration for the Agent Vox bridge server. Values come from CLI flags and the
  * environment; this module only defines the shape and defaults so every component agrees.
  */
 import type { S3StoreOptions } from "./mailbox/s3-store.js";

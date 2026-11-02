@@ -1,9 +1,9 @@
-# voice-claude
+# Agent Vox
 
 Talk to a running Claude Code session through OpenAI's GPT-Live-1 voice model: full-duplex,
 interruptible speech on the front; Claude Code (visible in your terminal) doing the work behind it.
 
-See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
+See [the original design](docs/superpowers/specs/2026-10-30-voice-claude-design.md) (written under the project's earlier name).
 
 ## Setup
 
@@ -14,20 +14,21 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    pnpm build
    ```
 
-2. Put `voice-claude` on your `PATH`. Claude Code copies installed plugins into its cache, so the
-   `/vox:voice` command cannot find the server relative to the plugin; it looks for
-   `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`. A symlink into pnpm's global bin
-   directory works:
+2. Put `vox` on your `PATH`. It is the project's one command: `vox start` runs the bridge,
+   `vox mcp` runs the MCP server, and `vox say` speaks from the shell (`vox --help` lists them).
+   Claude Code copies installed plugins into its cache, so the `/vox:voice` command cannot find
+   the server relative to the plugin; it looks for `$VOX_BIN`, then `vox` on `PATH`. A symlink
+   into pnpm's global bin directory works (`vox` follows the link back to its build):
 
    ```bash
-   ln -sfn "$PWD/packages/server/dist/cli.js" "$(dirname "$(which pnpm)")/voice-claude"
+   ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
    ```
 
 3. Add the local plugin marketplace and install the plugin (hooks, the voice command, and the
    `voice-etiquette` skill) at user scope:
 
    ```bash
-   claude plugin marketplace add /Users/mnorth/Development/voice-claude
+   claude plugin marketplace add "$PWD"
    ```
 
    ```bash
@@ -37,20 +38,13 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 4. Register the `say` tool with Claude Code:
 
    ```bash
-   claude mcp add -s user voice-tools -- node /Users/mnorth/Development/voice-claude/packages/server/dist/mcp/voice-tools.js
+   claude mcp add -s user vox -- vox mcp
    ```
 
-   Where installing an MCP server is not allowed, put the `vox` shell command on
-   `PATH` instead. It does the same thing from Claude's Bash tool, with bash and curl only,
-   so a call costs no Node startup:
-
-   ```bash
-   ln -sfn "$PWD/packages/server/bin/vox" "$(dirname "$(which pnpm)")/vox"
-   ```
-
-   Claude falls back to it when the `say` tool is missing (`vox say "Done."`). Allow it once in
-   your permission rules, for example `Bash(vox:*)`, so each spoken reply does not
-   ask for approval.
+   Where installing an MCP server is not allowed, `vox say` does the same thing from Claude's
+   Bash tool, with bash and curl only, so a call costs no Node startup. Claude falls back to it
+   when the `say` tool is missing (`vox say "Done."`). Allow it once in your permission rules,
+   for example `Bash(vox say:*)`, so each spoken reply does not ask for approval.
 
 5. Put your OpenAI API key in a `.env` file in the repository root:
 
@@ -65,7 +59,7 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 
 6. In the Claude Code session you want to talk to, run `/vox:voice`. Claude Code already
    has a built-in `/voice` (dictation), which takes the bare name, so the plugin command is
-   namespaced. It starts the server in the background (logging to `~/.voice-claude/server.log`),
+   namespaced. It starts the server in the background (logging to `~/.agentvox/server.log`),
    or re-binds a running server to the current session, and opens http://127.0.0.1:7331. Press
    **Start voice** on that page.
 
@@ -78,10 +72,10 @@ visibly finished. The page starts the call on load, so the whole journey is the 
 Spoken requests show in the transcript as a single "said" line rather than the envelope the
 bridge posts; `ctrl+o` still shows the full text.
 
-The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`, then
-`packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
-tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool (or the
-`vox` shell command) and keeps anything
+The command finds the server through `$VOX_BIN`, then `vox` on `PATH` (run as `vox start`),
+then `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
+tagged `[agentvox · request …]`; Claude answers aloud with the `say` tool (or the
+`vox say` shell command) and keeps anything
 long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
 
@@ -167,7 +161,7 @@ aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-confi
 
 ### Bridge configuration
 
-Set `VOICE_CLAUDE_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
+Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
 (for example in the same `.env` as the OpenAI key). The `.env` is read even when the shell
 already exports some of these; a variable set in the shell wins over the file. Without them the
 bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the

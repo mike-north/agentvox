@@ -1,5 +1,5 @@
 /**
- * The delegation router is the brain of voice-claude. It sits between three parties and owns
+ * The delegation router is the brain of Agent Vox. It sits between three parties and owns
  * all cross-party state:
  *
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
@@ -69,7 +69,7 @@ export interface DelegationRouterDeps {
 
 /** Text Claude receives when the voice agent decided to stop it but no Escape path exists. */
 export const QUEUED_STOP_MESSAGE =
-  "[voice-claude] Mike asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.";
+  "[agentvox] Mike asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.";
 
 interface PendingPermission {
   readonly requestId: string;

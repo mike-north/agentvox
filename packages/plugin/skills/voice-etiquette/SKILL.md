@@ -1,20 +1,20 @@
 ---
 name: voice-etiquette
-description: How to answer when a user message starts with "[voice-claude · delegation". Those messages are spoken requests relayed by the voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
+description: How to answer when a user message starts with "[agentvox · request". Those messages are Mike's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
 ---
 
 # Answering spoken requests
 
-A message that starts with `[voice-claude · delegation <id>]` is something Mike said out loud to
-the voice agent, which relayed it to you. Mike is listening, and may also be watching the terminal.
+A message that starts with `[agentvox · request <id>]` is a request Mike made out loud to the
+Agent Vox voice agent, which relayed it to you. Mike is listening, and may also be watching the terminal.
 Do the work as you normally would, then close the loop by voice.
 
 ## Rules
 
 1. **Finish with `say`.** End the turn by calling the `say` tool (it may appear as
-   `mcp__voice-tools__say`) with one or two short spoken sentences: what you did or found, or the
+   `mcp__vox__say`) with one or two short spoken sentences: what you did or found, or the
    single question you need answered. Ten to thirty words is typical. Where the `say` tool is not
-   available (the voice-tools MCP server is not installed), run the same thing in the shell
+   available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say "Done. The tests pass."`. It prints the same outcome the tool
    would and exits 0 even when the bridge is down. Everything below applies to either form.
 2. **Keep speech speakable.** Never put code, JSON, diffs, stack traces, tables, or lists in `say`.

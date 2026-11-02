@@ -1,5 +1,5 @@
 {
-  "description": "Reports Claude Code activity to the local voice-claude bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged. The hooks module draws a status bar above the prompt linking to the companion page.",
+  "description": "Reports Claude Code activity to the local Agent Vox bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged. The hooks module draws a status bar above the prompt linking to the companion page.",
   "modules": ["./register.tsx"],
   "hooks": {
     "Stop": [

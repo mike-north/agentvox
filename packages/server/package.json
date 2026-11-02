@@ -1,11 +1,24 @@
 {
-  "name": "voice-claude",
+  "name": "agentvox",
   "version": "0.1.0",
-  "description": "Voice front door for a running Claude Code session, powered by OpenAI GPT-Live-1",
+  "description": "Agent Vox: talk to a running Claude Code session by voice, through OpenAI's GPT-Live voice model",
+  "keywords": [
+    "agent-vox",
+    "claude-code",
+    "voice",
+    "speech",
+    "gpt-live",
+    "openai",
+    "mcp",
+    "coding-agent"
+  ],
+  "license": "MIT",
+  "author": "Mike North <michael.l.north@gmail.com>",
+  "repository": "github:mike-north/agentvox",
+  "homepage": "https://github.com/mike-north/agentvox#readme",
+  "bugs": "https://github.com/mike-north/agentvox/issues",
   "type": "module",
   "bin": {
-    "voice-claude": "./dist/cli.js",
-    "voice-claude-mcp": "./dist/mcp/voice-tools.js",
     "vox": "./bin/vox"
   },
   "files": [
@@ -29,6 +42,7 @@
     "fix": "eslint . --fix",
     "test": "vitest run",
     "test:watch": "vitest",
+    "prepublishOnly": "pnpm build",
     "clean": "rm -rf dist public/main.js public/main.js.map public/remote.html node_modules"
   },
   "dependencies": {

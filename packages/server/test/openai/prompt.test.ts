@@ -17,8 +17,8 @@ import {
 
 const CTX = {
   userName: "Mike",
-  sessionLabel: "voice-claude",
-  cwd: "/Users/mike/code/voice-claude",
+  sessionLabel: "agentvox",
+  cwd: "/Users/mike/code/agentvox",
 };
 
 describe("trigger phrases", () => {
@@ -47,13 +47,13 @@ describe("buildInstructions", () => {
 
   it("describes the backend as Claude Code in the project at its cwd", () => {
     expect(text).toContain(
-      "Claude Code, a coding agent working in the project voice-claude at /Users/mike/code/voice-claude",
+      "Claude Code, a coding agent working in the project agentvox at /Users/mike/code/agentvox",
     );
   });
 
   it("omits the cwd clause when the cwd is unknown", () => {
     const noCwd = buildInstructions({ ...CTX, cwd: null });
-    expect(noCwd).toContain("working in the project voice-claude; you are its voice");
+    expect(noCwd).toContain("working in the project agentvox; you are its voice");
     expect(noCwd).not.toContain(" at null");
   });
 

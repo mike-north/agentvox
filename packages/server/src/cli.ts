@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * `voice-claude` command line. Two entry points:
+ * Node side of the `vox` command line (`bin/vox` hands `vox start` and `vox probe` to this
+ * module). Two commands:
  *
- *  - `voice-claude [--session <name|id|pid>] [--port N] [--no-open]` starts the bridge server
- *    bound to a Claude Code session and opens the companion page. When launched by the `/voice`
- *    command from inside a session, `--socket`/`--token`/`--cwd` bind directly.
- *  - `voice-claude probe [--session …] <text>` posts one message into the session's inbox and
- *    prints any reply bytes. This is the feasibility probe for the undocumented inbox format.
+ *  - `start [--session <name|id|pid>] [--port N] [--no-open]` (also the default when no command
+ *    is given) starts the bridge server bound to a Claude Code session and opens the companion
+ *    page. When launched by the `/voice` command from inside a session, `--socket`/`--token`/
+ *    `--cwd` bind directly.
+ *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
+ *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *
  * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
@@ -23,7 +25,7 @@ import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
 import { storeFromEnv } from "./mailbox/s3-store.js";
-import { VoiceClaudeServer } from "./server.js";
+import { AgentVoxServer } from "./server.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -43,11 +45,11 @@ function readVersion(): string {
   }
 }
 
-const HELP = `voice-claude ${readVersion()}
+const HELP = `Agent Vox ${readVersion()}
 
 Usage:
-  voice-claude [options]                 start the bridge and open the companion page
-  voice-claude probe [options] <text>    post <text> into the session inbox and print the reply
+  vox start [options]                 start the bridge and open the companion page
+  vox probe [options] <text>          post <text> into the session inbox and print the reply
 
 Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
@@ -101,8 +103,11 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
   if (values.help) return "help";
   if (values.version) return "version";
   const [first, ...rest] = positionals;
+  // `start` may be named or implied, so `node dist/cli.js --port …` keeps working.
   const command = first === "probe" ? "probe" : "start";
-  const text = (command === "probe" ? rest : positionals).join(" ");
+  if (first !== undefined && first !== "probe" && first !== "start") throw new Error(`unknown command: ${first}`);
+  if (command === "start" && rest.length > 0) throw new Error(`unexpected argument: ${rest.join(" ")}`);
+  const text = command === "probe" ? rest.join(" ") : "";
   const port = values.port === undefined ? DEFAULT_CONFIG.port : Number.parseInt(values.port, 10);
   if (!Number.isInteger(port) || port <= 0) throw new Error(`invalid --port: ${values.port ?? ""}`);
   return {
@@ -115,7 +120,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
     cwd: values.cwd ?? process.cwd(),
     port,
     voice: values.voice ?? DEFAULT_CONFIG.voice,
-    user: values.user ?? process.env.VOICE_CLAUDE_USER_NAME ?? DEFAULT_USER_NAME,
+    user: values.user ?? process.env.VOX_USER_NAME ?? DEFAULT_USER_NAME,
     open: values["no-open"] !== true,
   };
 }
@@ -166,7 +171,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 async function runServer(cli: ParsedCli): Promise<void> {
   const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
   const mailbox = storeFromEnv(process.env);
-  const server = new VoiceClaudeServer({
+  const server = new AgentVoxServer({
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
@@ -184,12 +189,12 @@ async function runServer(cli: ParsedCli): Promise<void> {
   server.bindSession(session);
   const port = await server.listen();
   const url = `http://127.0.0.1:${String(port)}/`;
-  log("info", `voice-claude ${readVersion()} listening at ${url}`);
+  log("info", `Agent Vox ${readVersion()} listening at ${url}`);
   log("info", envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`);
   log(
     "info",
     mailbox === null
-      ? "remote links: off (set VOICE_CLAUDE_MAILBOX_BUCKET and AWS_REGION)"
+      ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
       : `remote links: enabled (bucket ${mailbox.bucket})`,
   );
   if (process.env.OPENAI_API_KEY === undefined || process.env.OPENAI_API_KEY === "") {
@@ -226,6 +231,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  process.stderr.write(`voice-claude: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.stderr.write(`vox: ${err instanceof Error ? err.message : String(err)}\n`);
   process.exit(1);
 });

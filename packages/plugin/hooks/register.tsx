@@ -1,5 +1,5 @@
 /**
- * voice-claude status band: a one-line bar above the prompt that appears when the voice
+ * Agent Vox status band: a one-line bar above the prompt that appears when the voice
  * command runs and stays while the call is live on this session. It opens the companion page
  * on request, says what the call is doing (connecting, listening, working on a request,
  * waiting for a permission answer) and hangs the call up from the terminal. It also shows
@@ -95,13 +95,13 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
  * It is matched at the start of any line, not only of the row: the bridge's message may reach
  * the working session relayed by another session, which wraps it in a preamble ("Another
  * Claude session sent a message:") and the app's own peer-message trailer. Only the speaker
- * and the quoted words are kept; the delegation id, the instruction line and anything after
+ * and the quoted words are kept; the request id, the instruction line and anything after
  * the transcript are noise in the chat.
  */
 const DELEGATION_RE =
-  /^\[voice-claude · delegation [^\]]+\] Spoken request from (?<who>[^:\n]+):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
+  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^:\n]+):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
 /** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
-const ENVELOPE_RE = /^\[voice-claude · (?<kind>[^\]\s]+)[^\]]*\]/m;
+const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
 export const register: Register = (on) => {
   // A spoken request shows as what was said, not as the envelope that carried it, however the

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server exposing the `say` tool to Claude Code.
+ * Stdio MCP server `vox` (run as `vox mcp`), exposing the `say` tool to Claude Code.
  *
- * The tool is Claude's voice. Each call is a thin proxy: it validates the arguments, POSTs them to the local voice-claude server (`/api/tools/<name>`) tagged with the
+ * The tool is Claude's voice. Each call is a thin proxy: it validates the arguments, POSTs them to the local Agent Vox bridge (`/api/tools/<name>`) tagged with the
  * calling Claude session, and reports the outcome as a tool result. All behavior lives in the
  * server.
  *
@@ -11,7 +11,7 @@
  * non-error text result so Claude simply carries on in the terminal.
  *
  * Environment:
- * - `VOICE_CLAUDE_PORT`: port of the local server (default 7331).
+ * - `VOX_PORT`: port of the local bridge (default 7331).
  * - `CLAUDE_CODE_SESSION_ID`: set by Claude Code for stdio MCP servers; forwarded as `sessionId`.
  *
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
@@ -32,7 +32,7 @@ export const BRIDGE_NOT_RUNNING_MESSAGE = "voice bridge is not running; start it
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
 
-/** Where and as whom the tools talk to the voice-claude server. */
+/** Where and as whom the tools talk to the Agent Vox bridge. */
 export interface BridgeTarget {
   readonly port: number;
   readonly sessionId: string | null;
@@ -40,7 +40,7 @@ export interface BridgeTarget {
 
 /** Derives the bridge target from the process environment. */
 export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
-  const parsed = Number.parseInt(env.VOICE_CLAUDE_PORT ?? "", 10);
+  const parsed = Number.parseInt(env.VOX_PORT ?? "", 10);
   const sessionId = env.CLAUDE_CODE_SESSION_ID;
   return {
     port: Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT,
@@ -95,7 +95,7 @@ export async function callBridge(
 
 /** Builds the MCP server with its tool registered against `target`. */
 export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = fetch): McpServer {
-  const server = new McpServer({ name: "voice-claude-tools", version: readPackageVersion() });
+  const server = new McpServer({ name: "vox", version: readPackageVersion() });
 
   server.registerTool(
     "say",

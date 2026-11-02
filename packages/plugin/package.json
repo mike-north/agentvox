@@ -1,8 +1,8 @@
 {
-  "name": "@voice-claude/plugin",
+  "name": "@agtvox/plugin",
   "private": true,
   "version": "0.1.0",
-  "description": "Claude Code plugin: /voice command, hooks, and voice-etiquette skill for voice-claude",
+  "description": "Claude Code plugin for Agent Vox: the /voice command, hooks, and the voice-etiquette skill",
   "type": "module",
   "scripts": {
     "check": "node scripts/validate.mjs && bash -n scripts/voice-start.sh",

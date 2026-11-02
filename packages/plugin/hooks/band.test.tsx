@@ -11,7 +11,7 @@ const SURFACES = ["terminal", "desktop"] as const;
 
 const LIVE: VoiceStatus = {
   reachable: true,
-  boundLabel: "voice-claude",
+  boundLabel: "agentvox",
   boundHere: true,
   voiceConnected: true,
   muted: false,

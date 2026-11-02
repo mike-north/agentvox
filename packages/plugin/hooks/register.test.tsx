@@ -14,7 +14,7 @@ import type { VoiceStatus } from "../types";
 const SURFACES = ["terminal", "desktop"] as const;
 
 const ENVELOPE = [
-  "[voice-claude · delegation d-42] Spoken request from Mike:",
+  "[agentvox · request d-42] Spoken request from Mike:",
   '"Open the pull request and summarise the review."',
   "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
 ].join("\n");
@@ -139,7 +139,7 @@ const BAND = {
 function bridge(overrides: Partial<VoiceStatus>): VoiceStatus {
   return {
     reachable: true,
-    boundLabel: "voice-claude",
+    boundLabel: "agentvox",
     boundHere: true,
     voiceConnected: false,
     muted: false,
@@ -201,7 +201,7 @@ for (const surface of SURFACES) {
 /** The bridge's `/api/state` answer for a bridge bound to `sessionId`. */
 function bridgeState(sessionId: string, voiceConnected: boolean): string {
   return JSON.stringify({
-    boundSession: { label: "voice-claude", cwd: "/repo", sessionId },
+    boundSession: { label: "agentvox", cwd: "/repo", sessionId },
     voiceConnected,
     voiceMuted: false,
     activeDelegationId: null,

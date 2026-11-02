@@ -1,7 +1,7 @@
 /**
  * UAT for the `say` MCP server, acting as the host: the real server process is
  * spawned over stdio (via tsx) and driven with the MCP SDK client, with a fake HTTP server
- * standing in for the voice-claude bridge.
+ * standing in for the Agent Vox bridge.
  *
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
@@ -95,11 +95,11 @@ afterEach(async () => {
   await Promise.all(bridges.splice(0).map((b) => b.close()));
 });
 
-describe("voice-tools MCP server", () => {
+describe("vox MCP server", () => {
   it("identifies itself with the package.json version and lists only say", async () => {
-    const client = await connectHost({ VOICE_CLAUDE_PORT: "1" });
+    const client = await connectHost({ VOX_PORT: "1" });
 
-    expect(client.getServerVersion()).toEqual({ name: "voice-claude-tools", version: readPackageVersion() });
+    expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["say"]);
     const say = tools.find((t) => t.name === "say");
@@ -109,7 +109,7 @@ describe("voice-tools MCP server", () => {
 
   it("say POSTs the text and the Claude session id to /api/tools/say", async () => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Tests pass." } });
 
@@ -121,7 +121,7 @@ describe("voice-tools MCP server", () => {
 
   it("sends a null sessionId when Claude Code did not provide one", async () => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
     await client.callTool({ name: "say", arguments: { text: "Hello." } });
 
@@ -129,7 +129,7 @@ describe("voice-tools MCP server", () => {
   });
 
   it("returns the not-running message (not an error) when the bridge is down", async () => {
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(await closedPort()) });
+    const client = await connectHost({ VOX_PORT: String(await closedPort()) });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Anyone there?" } });
 
@@ -139,7 +139,7 @@ describe("voice-tools MCP server", () => {
 
   it("reports an error result when the bridge rejects the call", async () => {
     const bridge = await withBridge(400);
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
 
@@ -149,7 +149,7 @@ describe("voice-tools MCP server", () => {
 
   it("rejects say text over 400 characters without calling the bridge", async () => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
     const result = await client.callTool({ name: "say", arguments: { text: "x".repeat(401) } }).catch((e: unknown) => e);
 
@@ -160,7 +160,7 @@ describe("voice-tools MCP server", () => {
 
   it("refuses the retired present tool without calling the bridge", async () => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOICE_CLAUDE_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
     const result = await client
       .callTool({ name: "present", arguments: { title: "T", summary: "S", markdown: "# Hi" } })

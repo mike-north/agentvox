@@ -107,10 +107,10 @@ export function createS3Store(opts: S3StoreOptions): MailboxStore {
 
 /**
  * Reads mailbox configuration from the environment; null (mailbox disabled) unless both
- * `VOICE_CLAUDE_MAILBOX_BUCKET` and `AWS_REGION` are non-empty.
+ * `VOX_MAILBOX_BUCKET` and `AWS_REGION` are non-empty.
  */
 export function storeFromEnv(env: NodeJS.ProcessEnv): S3StoreOptions | null {
-  const bucket = env.VOICE_CLAUDE_MAILBOX_BUCKET;
+  const bucket = env.VOX_MAILBOX_BUCKET;
   const region = env.AWS_REGION;
   if (!bucket || !region) return null;
   return { bucket, region };

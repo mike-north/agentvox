@@ -73,7 +73,7 @@ describe("build-remote.mjs", () => {
 
   it("marks the page as the remote page in its head", () => {
     const html = build();
-    const meta = '<meta name="voice-claude-page" content="remote" />';
+    const meta = '<meta name="agentvox-page" content="remote" />';
     expect(html).toContain(meta);
     expect(html.indexOf(meta)).toBeLessThan(html.indexOf("</head>"));
     expect(html.indexOf(meta)).toBeGreaterThan(html.indexOf("<head>"));

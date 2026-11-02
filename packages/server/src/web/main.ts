@@ -92,7 +92,7 @@ barsEl.append(...barEls);
 // ---------- Transport ----------
 
 /** Marks the copy of the page uploaded for remote links; mirrors `scripts/build-remote.mjs`. */
-const REMOTE_PAGE_META = 'meta[name="voice-claude-page"][content="remote"]';
+const REMOTE_PAGE_META = 'meta[name="agentvox-page"][content="remote"]';
 const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
 
 // Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
@@ -223,7 +223,7 @@ function restBars(): void {
 /** The themes the corner switch cycles through; "system" follows the OS setting. */
 const THEMES = ["system", "light", "dark"] as const;
 type Theme = (typeof THEMES)[number];
-const THEME_KEY = "voice-claude.theme";
+const THEME_KEY = "agentvox.theme";
 const THEME_LABEL: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };
 const themeButton = requireElement("theme", HTMLButtonElement);
 const themeLabel = requireElement("theme-label", HTMLElement);
@@ -682,8 +682,10 @@ const HANDOVER_MS = 3000;
 let duplicateSince: number | null = null;
 let wantsAutostart = false;
 
+/** The page's normal title: the product name, as in `index.html`. */
+const PAGE_TITLE = "Agent Vox";
 /** Title that marks a duplicate tab, so the bridge's focus request skips it. */
-const DUPLICATE_TITLE = "voice-claude · see other tab";
+const DUPLICATE_TITLE = "Agent Vox · see other tab";
 
 function enterDuplicate(): void {
   duplicateSince = Date.now();
@@ -693,7 +695,7 @@ function enterDuplicate(): void {
 
 function leaveDuplicate(): void {
   duplicateSince = null;
-  document.title = "voice-claude";
+  document.title = PAGE_TITLE;
   update({ page: "active" });
 }
 

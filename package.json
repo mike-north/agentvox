@@ -1,8 +1,8 @@
 {
-  "name": "voice-claude-workspace",
+  "name": "agentvox-workspace",
   "private": true,
   "version": "0.0.0",
-  "description": "GPT-Live-1 voice front door for a running Claude Code session",
+  "description": "Agent Vox: a GPT-Live voice front door for a running Claude Code session",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -1,5 +1,5 @@
 /**
- * `VoiceClaudeServer` assembles the whole bridge into one process: the HTTP surface (companion
+ * `AgentVoxServer` assembles the whole Agent Vox bridge into one process: the HTTP surface (companion
  * page, hook endpoints, MCP tool proxy, `/api/*`), the bound Claude Code session, the live
  * GPT-Live session, the {@link DelegationRouter} that connects them, and (when a bucket is
  * configured) the {@link MailboxService} that lets a phone join a call through S3.
@@ -34,7 +34,7 @@ import { buildInstructions } from "./openai/prompt.js";
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
 
-export interface VoiceClaudeServerOptions {
+export interface AgentVoxServerOptions {
   readonly config: ServerConfig;
   /** Directory holding the built companion page (`index.html`, `main.js`, `style.css`). */
   readonly publicDir: string;
@@ -56,8 +56,8 @@ const MAILBOX_OWNER_PREFIX = "mailbox:";
  */
 const PAGE_GONE_GRACE_MS = 5000;
 
-export class VoiceClaudeServer {
-  readonly #opts: VoiceClaudeServerOptions;
+export class AgentVoxServer {
+  readonly #opts: AgentVoxServerOptions;
   readonly #router = new Router();
   readonly #ui = new UiStream({
     onClientGone: (clientId) => {
@@ -83,7 +83,7 @@ export class VoiceClaudeServer {
   #live: LiveVoiceSession | null = null;
   #hooksSeen = false;
 
-  constructor(opts: VoiceClaudeServerOptions) {
+  constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
     this.#delegation = new DelegationRouter({
       postToClaude: async (text) => {

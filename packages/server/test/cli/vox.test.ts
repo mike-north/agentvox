@@ -1,22 +1,37 @@
 /**
- * UAT for the `vox` shell command: the real script runs as a subprocess, as
- * Claude's Bash tool would run it, against the real `/api/*` routes with fake dependencies. It
- * checks what reaches the bridge (field decoding, the session tag) and what Claude sees (stdout,
- * stderr, exit status).
+ * UAT for the `vox` command line: the real script runs as a subprocess, as Claude's Bash tool
+ * or a user's shell would run it.
+ *
+ * `vox say` runs against the real `/api/*` routes with fake dependencies; the tests check what
+ * reaches the bridge (field decoding, the session tag) and what Claude sees (stdout, stderr,
+ * exit status). The Node subcommands (`start`, `mcp`, `--version`) run from an installed-looking
+ * copy of the package reached through a PATH symlink, whose `dist/` entries link to the
+ * TypeScript sources and run through tsx, so dispatch is exercised end to end without a build.
  *
  * @see https://curl.se/docs/manpage.html#--data-urlencode
  * @see https://url.spec.whatwg.org/#application/x-www-form-urlencoded
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
+import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
+const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
+const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+/** Lets `node dist/…` run the linked TypeScript sources; resolved from SERVER_ROOT, the cwd. */
+const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx" };
 const STATUS: ServerStatus = {
   boundSession: null,
   voiceConnected: false,
@@ -59,13 +74,21 @@ afterEach(async () => {
   await server.close();
 });
 
+interface RunOptions {
+  readonly input?: string;
+  readonly env?: Record<string, string>;
+  /** Which `vox` to run; defaults to the script in this package. */
+  readonly command?: string;
+}
+
 /** Runs the script asynchronously (the bridge lives in this process) with an optional stdin. */
-function run(args: readonly string[], opts: { input?: string; env?: Record<string, string> } = {}): Promise<RunResult> {
+function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(SCRIPT, args, {
+    const child = spawn(opts.command ?? SCRIPT, args, {
+      cwd: SERVER_ROOT,
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
-        VOICE_CLAUDE_PORT: String(port),
+        VOX_PORT: String(port),
         CLAUDE_CODE_SESSION_ID: "s-42",
         ...opts.env,
       },
@@ -153,10 +176,97 @@ describe("vox usage", () => {
     expect(events).toEqual([]);
   });
 
-  it("prints help with exit status 0", async () => {
+  it("prints help listing every subcommand with exit status 0", async () => {
     const res = await run(["--help"]);
 
     expect(res.code).toBe(0);
-    expect(res.stdout).toContain("vox say <text...>");
+    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox mcp"]) {
+      expect(res.stdout).toContain(usage);
+    }
+  });
+
+  it("is a usage error with no command", async () => {
+    const res = await run([]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("missing command");
+  });
+});
+
+/**
+ * Lays out an installed-looking package in a temp directory: a copy of `bin/vox`, and (when
+ * `built`) `dist/cli.js` and `dist/mcp/voice-tools.js` as symlinks to the TypeScript sources.
+ * Returns the `vox` on a separate PATH directory: a relative symlink to the copy, as
+ * `ln -s` onto PATH or a package manager's bin shim would leave it.
+ */
+function installFixture({ built }: { built: boolean }): string {
+  const root = mkdtempSync(join(tmpdir(), "agentvox-bin-"));
+  const pkg = join(root, "lib", "agentvox");
+  mkdirSync(join(pkg, "bin"), { recursive: true });
+  copyFileSync(SCRIPT, join(pkg, "bin", "vox"));
+  chmodSync(join(pkg, "bin", "vox"), 0o755);
+  if (built) {
+    mkdirSync(join(pkg, "dist", "mcp"), { recursive: true });
+    symlinkSync(join(SERVER_ROOT, "src", "cli.ts"), join(pkg, "dist", "cli.js"));
+    symlinkSync(join(SERVER_ROOT, "src", "mcp", "voice-tools.ts"), join(pkg, "dist", "mcp", "voice-tools.js"));
+  }
+  mkdirSync(join(root, "bin"));
+  const onPath = join(root, "bin", "vox");
+  symlinkSync(join("..", "lib", "agentvox", "bin", "vox"), onPath);
+  return onPath;
+}
+
+describe("vox node subcommands, reached through a PATH symlink", () => {
+  it("vox start --help reaches the bridge CLI's own help", async () => {
+    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain(`Agent Vox ${readPackageVersion()}`);
+    expect(res.stdout).toContain("vox start [options]");
+    expect(res.stdout).toContain("--session <name|id|pid>");
+  });
+
+  it("vox --version prints the package.json version", async () => {
+    const res = await run(["--version"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res).toEqual({ code: 0, stdout: `${readPackageVersion()}\n`, stderr: "" });
+  });
+
+  it("vox start passes its arguments to the bridge CLI, which rejects a stray one with the vox prefix", async () => {
+    const res = await run(["start", "bogus"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe("vox: unexpected argument: bogus\n");
+  });
+
+  it("vox mcp serves the vox MCP server over stdio", async () => {
+    const client = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
+    await client.connect(
+      new StdioClientTransport({
+        command: installFixture({ built: true }),
+        args: ["mcp"],
+        cwd: SERVER_ROOT,
+        env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: "1" },
+        stderr: "pipe",
+      }),
+    );
+    try {
+      expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(["say"]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    ["start", "dist/cli.js"],
+    ["mcp", "dist/mcp/voice-tools.js"],
+  ])("vox %s explains a missing build instead of failing obscurely", async (subcommand, entry) => {
+    const res = await run([subcommand], { command: installFixture({ built: false }), env: { PATH: NODE_PATH } });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain(`/lib/agentvox/${entry} is missing; build the package first (pnpm build)`);
   });
 });
