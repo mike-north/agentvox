@@ -9,12 +9,16 @@
  * nor an event stream. {@link Transport} makes that difference explicit with nullable members,
  * so every caller has to decide what it does without a bridge.
  *
- * The route constants mirror `http/api.ts`, which this browser-side module cannot import (it
- * carries Node types); `transport.test.ts` pins the two together so they cannot drift.
+ * `CONVERSATION_END_PATH`, `VOICE_END_PATH`, `PAGE_FOCUS_PATH` and `MAILBOX_LINK_PATH` mirror the
+ * constants in `http/api.ts`, which this browser-side module cannot import (it carries Node
+ * types); `transport.test.ts` pins them together so they cannot drift.
  */
 import { z } from "zod";
 import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport } from "./mailbox-transport.js";
+import { newClientId, type Transport } from "./transport-types.js";
+
+export { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** The bridge's event stream route. */
 export const EVENTS_PATH = "/api/events";
@@ -29,41 +33,14 @@ export const PAGE_FOCUS_PATH = "/api/page/focus";
 /** Route the local page posts to for a fresh disposable remote link; mirrors `http/api.ts`. */
 export const MAILBOX_LINK_PATH = "/api/mailbox/link";
 
-/**
- * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
- * page so the bridge can tell which page owns the call.
- */
-export type SdpExchange = (sdp: string, clientId: string) => Promise<{ sdp: string }>;
-
-/** Everything about this page load that depends on how the page was served. */
-export interface Transport {
-  /** `local`: served by the bridge on this machine. `mailbox`: opened from a remote link. */
-  readonly mode: "local" | "mailbox";
-  /**
-   * Identity of this page load, sent with the SDP offer (and on the event stream when there is
-   * one) so the bridge can tell which page owns the call and notice when that page is gone.
-   */
-  readonly clientId: string;
-  /** How this page obtains the SDP answer for its call. */
-  readonly exchange: SdpExchange;
-  /** Same-origin `fetch` to the bridge; null when the page has no bridge to reach. */
-  readonly fetch: ((path: string, init?: RequestInit) => Promise<Response>) | null;
-  /** URL for the bridge's `EventSource`; null when the page has no bridge to reach. */
-  readonly eventsUrl: string | null;
-}
-
-/** A fresh id per page load; `crypto.randomUUID` is on every browser the page supports. */
-export function newClientId(): string {
-  return crypto.randomUUID();
-}
-
 const sessionResponseSchema = z.object({ sdp: z.string().min(1), sessionId: z.string() });
 const errorResponseSchema = z.object({ error: z.string() });
 
 /** The local page's SDP exchange: the bridge holds the API key and calls OpenAI itself. */
-async function bridgeExchange(sdp: string, clientId: string): Promise<{ sdp: string }> {
+async function bridgeExchange(sdp: string, clientId: string, signal: AbortSignal): Promise<{ sdp: string }> {
   const response = await fetch(SESSION_PATH, {
     method: "POST",
+    signal,
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sdp, clientId }),
   });

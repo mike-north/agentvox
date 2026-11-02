@@ -51,18 +51,23 @@ describe("localTransport", () => {
 
   it("exchanges the SDP by posting it with the client id to /api/session", async () => {
     const seen: { url: string; method: string | undefined; body: unknown }[] = [];
+    const signals: (AbortSignal | null | undefined)[] = [];
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      signals.push(init?.signal);
       seen.push({ url, method: init?.method, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
       return Promise.resolve(Response.json({ sdp: "answer-sdp", sessionId: "sess-1" }));
     });
-    const answer = await localTransport("tab-1").exchange("offer-sdp", "tab-1");
+    const signal = new AbortController().signal;
+    const answer = await localTransport("tab-1").exchange("offer-sdp", "tab-1", signal);
     expect(answer).toEqual({ sdp: "answer-sdp" });
+    // Hanging up while connecting aborts the request rather than leaving it to settle later.
+    expect(signals).toEqual([signal]);
     expect(seen).toEqual([{ url: "/api/session", method: "POST", body: { sdp: "offer-sdp", clientId: "tab-1" } }]);
   });
 
   it("surfaces the bridge's error message when the session request fails", async () => {
     vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ error: "Voice is busy" }, { status: 409 })));
-    await expect(localTransport("tab-1").exchange("offer-sdp", "tab-1")).rejects.toThrow("Voice is busy");
+    await expect(localTransport("tab-1").exchange("offer-sdp", "tab-1", new AbortController().signal)).rejects.toThrow("Voice is busy");
   });
 });
 

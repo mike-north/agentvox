@@ -13,9 +13,11 @@ import {
   ANSWER_WAIT_MS,
   LaptopBusyError,
   LinkExpiredError,
+  LinkSpentError,
   NoAnswerError,
   mailboxExchange,
   mailboxTransport,
+  spentLinkTransport,
 } from "../../src/web/mailbox-transport.js";
 
 const LINK: MailboxLink = {
@@ -31,8 +33,14 @@ interface Call {
   readonly init: RequestInit | undefined;
 }
 
+/** A signal nobody aborts, for exchanges that run to completion. */
+const live = (): AbortSignal => new AbortController().signal;
+
 /** A scripted `fetch`: the PUT gets `putStatus`; each GET takes the next scripted reply (last one repeats). */
-function scriptedFetch(putStatus: number, answers: (() => Promise<Response>)[]): { fetchFn: typeof fetch; calls: Call[] } {
+function scriptedFetch(
+  putStatus: number,
+  answers: ((init: RequestInit | undefined) => Promise<Response>)[],
+): { fetchFn: typeof fetch; calls: Call[] } {
   const calls: Call[] = [];
   let next = 0;
   const fetchFn = ((url: string, init?: RequestInit) => {
@@ -41,10 +49,20 @@ function scriptedFetch(putStatus: number, answers: (() => Promise<Response>)[]):
     const reply = answers[Math.min(next, answers.length - 1)];
     next += 1;
     if (reply === undefined) throw new Error("no scripted answer");
-    return reply();
+    return reply(init);
   }) as typeof fetch;
   return { fetchFn, calls };
 }
+
+/** A GET that never answers on its own, like a stalled connection; it honours its abort signal. */
+const stalled = (init: RequestInit | undefined): Promise<Response> =>
+  new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (!signal) return;
+    signal.addEventListener("abort", () => {
+      reject(signal.reason as Error);
+    });
+  });
 
 const notYet = (): Promise<Response> => Promise.resolve(new Response("<Error>NoSuchKey</Error>", { status: 404 }));
 
@@ -88,6 +106,7 @@ describe("constants", () => {
 
 describe("error wording", () => {
   it("matches the spec", () => {
+    expect(new LinkSpentError().message).toBe("This link has been used or has expired; ask the laptop for a fresh one.");
     expect(new LinkExpiredError().message).toBe("This link has expired; ask the laptop for a fresh one.");
     expect(new NoAnswerError().message).toBe("The laptop did not answer; it may be asleep, restarted, or the link is stale.");
     expect(new LaptopBusyError().message).toBe("The laptop is on another call.");
@@ -97,7 +116,7 @@ describe("error wording", () => {
 describe("mailboxExchange", () => {
   it("PUTs the offer sealed for the offer role, as octet-stream, to the offer URL", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
     await advance(0);
     await expect(result).resolves.toEqual({ sdp: "answer" });
 
@@ -114,19 +133,19 @@ describe("mailboxExchange", () => {
 
   it("reports an expired link when the PUT is refused with 403", async () => {
     const { fetchFn, calls } = scriptedFetch(403, [notYet]);
-    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1")).rejects.toBeInstanceOf(LinkExpiredError);
+    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     expect(calls).toHaveLength(1);
   });
 
   it("fails with the status for any other refused PUT", async () => {
     const { fetchFn } = scriptedFetch(500, [notYet]);
-    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1")).rejects.toThrow("500");
+    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live())).rejects.toThrow("500");
   });
 
   it("polls the answer URL uncached every second until the answer appears (third poll)", async () => {
     const forbidden = (): Promise<Response> => Promise.resolve(new Response(null, { status: 403 }));
     const { fetchFn, calls } = scriptedFetch(200, [notYet, forbidden, () => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     void result.then(() => (settled = true), () => (settled = true));
 
@@ -148,7 +167,7 @@ describe("mailboxExchange", () => {
 
   it("reports a busy laptop when the sealed answer is the busy refusal", async () => {
     const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ error: "busy" })]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toBeInstanceOf(LaptopBusyError);
     await advance(0);
     await assertion;
@@ -157,7 +176,7 @@ describe("mailboxExchange", () => {
   it("rejects an answer sealed for the wrong role instead of trusting it", async () => {
     const body = await seal(LINK.key, offerAad(LINK.id), JSON.stringify({ sdp: "forged" }));
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toThrow();
     await advance(0);
     await assertion;
@@ -165,7 +184,7 @@ describe("mailboxExchange", () => {
 
   it("gives up with no answer after a minute, not before", async () => {
     const { fetchFn } = scriptedFetch(200, [notYet]);
-    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
     void result.then(() => (settled = true), () => (settled = true));
@@ -174,6 +193,85 @@ describe("mailboxExchange", () => {
     expect(settled).toBe(false);
     await advance(ANSWER_POLL_MS);
     await assertion;
+  });
+});
+
+describe("mailboxExchange cancellation", () => {
+  // Regression: a hung-up attempt kept polling for a minute and its late NoAnswerError tore down
+  // the newer call. The exchange must stop when its signal aborts and reject with the abort.
+  it("stops polling and rejects with the abort when the caller aborts", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [notYet]);
+    const ctl = new AbortController();
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await advance(2 * ANSWER_POLL_MS);
+    const pollsBeforeAbort = calls.length;
+    expect(pollsBeforeAbort).toBe(4); // the PUT and three GETs
+
+    ctl.abort();
+    await settle();
+    await assertion;
+    await advance(10 * ANSWER_POLL_MS);
+    expect(calls).toHaveLength(pollsBeforeAbort);
+  });
+
+  it("is distinguishable from a real failure: the rejection is the signal's reason", async () => {
+    const { fetchFn } = scriptedFetch(200, [notYet]);
+    const ctl = new AbortController();
+    const reason = new Error("superseded");
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const assertion = expect(result).rejects.toBe(reason);
+    await advance(0);
+    ctl.abort(reason);
+    await assertion;
+  });
+
+  it("aborts an in-flight GET, passing the signal to fetch", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [stalled]);
+    const ctl = new AbortController();
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal);
+    const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    await advance(0);
+    expect(calls[1]?.init?.signal?.aborted).toBe(false);
+    ctl.abort();
+    await assertion;
+    expect(calls[1]?.init?.signal?.aborted).toBe(true);
+  });
+
+  it("passes the caller's signal to the offer PUT and does nothing when already aborted", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [notYet]);
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", ctl.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(calls).toHaveLength(0);
+
+    const running = new AbortController();
+    void mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", running.signal).catch(() => undefined);
+    await advance(0);
+    expect(calls[0]?.init?.signal).toBe(running.signal);
+    running.abort();
+    await settle();
+  });
+
+  it("cuts off a stalled GET at the one-minute deadline with NoAnswerError", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [stalled]);
+    const result = mailboxExchange(LINK, fetchFn)("offer-sdp", "phone-1", live());
+    const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
+    await advance(ANSWER_WAIT_MS);
+    await assertion;
+    expect(calls).toHaveLength(2); // the PUT and the one GET that never came back
+  });
+});
+
+describe("spentLinkTransport", () => {
+  it("has no bridge, and its exchange refuses with the spent-link wording", async () => {
+    const t = spentLinkTransport("phone-1");
+    expect(t.mode).toBe("mailbox");
+    expect(t.fetch).toBeNull();
+    expect(t.eventsUrl).toBeNull();
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
   });
 });
 

@@ -72,6 +72,12 @@ export class VoiceClient {
   #channel: RTCDataChannel | null = null;
   #microphone: MediaStream | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The connection attempt in flight, if any. Ending (or a newer start) aborts and replaces it, so
+   * a stale attempt that settles later, e.g. a mailbox poll that gives up a minute on, can tell it
+   * has been superseded and neither reports nor tears down the call that replaced it.
+   */
+  #attempt: AbortController | null = null;
   #commandCounter = 0;
 
   /**
@@ -93,6 +99,8 @@ export class VoiceClient {
   async start(): Promise<void> {
     if (this.#state !== "idle") return;
     this.#setState("connecting");
+    const attempt = new AbortController();
+    this.#attempt = attempt;
     try {
       const connection = new RTCPeerConnection();
       this.#peer = connection;
@@ -113,6 +121,13 @@ export class VoiceClient {
       const microphone = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
       });
+      if (attempt !== this.#attempt) {
+        // Ended while the permission prompt was up: this microphone belongs to no call.
+        microphone.getTracks().forEach((track) => {
+          track.stop();
+        });
+        return;
+      }
       this.#microphone = microphone;
       for (const track of microphone.getAudioTracks()) connection.addTrack(track, microphone);
 
@@ -126,12 +141,15 @@ export class VoiceClient {
       const sdp = connection.localDescription?.sdp;
       if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
 
-      const answer = await this.#exchange(sdp, this.#clientId);
-      if (connection !== this.#peer) return; // ended while negotiating
+      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
+      if (attempt !== this.#attempt) return; // ended while negotiating
       await connection.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       // Session creation was started by the HTTP request; wait for `session.started`.
       this.#armTimer(START_TIMEOUT_MS, "The voice session did not start in time.");
     } catch (err) {
+      // An attempt that was ended or replaced has already been cleaned up; its failure (often
+      // just the abort) is not news, and cleaning up again would tear down the newer call.
+      if (attempt !== this.#attempt) return;
       this.#events.onError(describeError(err));
       this.#cleanup();
     }
@@ -223,6 +241,8 @@ export class VoiceClient {
   /** Releases the microphone, channel and peer connection and returns to idle. */
   #cleanup(): void {
     this.#clearTimer();
+    this.#attempt?.abort();
+    this.#attempt = null;
     this.#microphone?.getTracks().forEach((track) => {
       track.stop();
     });

@@ -71,6 +71,14 @@ describe("build-remote.mjs", () => {
     expect(build()).not.toContain("sourceMappingURL");
   });
 
+  it("marks the page as the remote page in its head", () => {
+    const html = build();
+    const meta = '<meta name="voice-claude-page" content="remote" />';
+    expect(html).toContain(meta);
+    expect(html.indexOf(meta)).toBeLessThan(html.indexOf("</head>"));
+    expect(html.indexOf(meta)).toBeGreaterThan(html.indexOf("<head>"));
+  });
+
   it("keeps the rest of the page as it was", () => {
     const html = build();
     expect(html).toContain("<title>fixture</title>");

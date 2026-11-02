@@ -26,6 +26,7 @@ import {
   resolveTransport,
   type Transport,
 } from "./transport.js";
+import { LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { WhiteboardView } from "./whiteboard.js";
@@ -61,9 +62,20 @@ const chips = {
   remote: requireElement("chip-remote", HTMLElement),
 };
 
+/** Marks the copy of the page uploaded for remote links; mirrors `scripts/build-remote.mjs`. */
+const REMOTE_PAGE_META = 'meta[name="voice-claude-page"][content="remote"]';
+const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
+
 // Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
 // and history before anything else runs.
-const transport: Transport = resolveTransport(location.hash);
+const resolvedTransport = resolveTransport(location.hash);
+/**
+ * The remote page loaded without a usable link: a reload after the fragment was stripped, or a
+ * mangled link. It is not on the bridge's origin, so falling back to local mode would only send
+ * requests to the storage host; the page instead shows that the link is spent and does nothing.
+ */
+const linkSpent = servedAsRemotePage && resolvedTransport.mode === "local";
+const transport: Transport = linkSpent ? spentLinkTransport(resolvedTransport.clientId) : resolvedTransport;
 if (transport.mode === "mailbox") {
   history.replaceState(null, "", location.pathname + location.search);
   document.body.classList.add("mailbox");
@@ -350,7 +362,7 @@ function renderVoiceState(state: VoiceState): void {
   const wasOnCall = voiceState === "live" || voiceState === "closing";
   if (voiceState !== "idle" && state === "idle") transcript.endSession();
   voiceState = state;
-  startButton.disabled = state !== "idle";
+  startButton.disabled = linkSpent || state !== "idle";
   endButton.disabled = state === "idle" || state === "closing";
   // Ending the conversation is also meaningful after a dropped call, so only a close in flight
   // disables it.
@@ -450,7 +462,12 @@ renderMuted();
 chips.permission.hidden = true;
 if (transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
 // A remote page has no event stream; its only link to the laptop is the call it is making.
-if (transport.mode === "mailbox") setChip(chips.stream, "Remote page", "on");
+if (transport.mode === "mailbox") setChip(chips.stream, "Remote page", linkSpent ? "off" : "on");
+if (linkSpent) {
+  document.body.classList.add("ended");
+  voiceError = new LinkSpentError().message;
+  voiceNote.textContent = voiceError;
+}
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
 // lets the request outlive the page. The bridge also notices a vanished event stream on its
@@ -472,7 +489,9 @@ if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
 }
 const bridgeFetch = transport.fetch;
-if (bridgeFetch === null) {
+if (linkSpent) {
+  // Nothing to call and nobody to ask: the note says to get a fresh link.
+} else if (bridgeFetch === null) {
   // A remote link is opened to take the call, so the call starts on load. A browser that wants a
   // gesture first leaves the page idle with Start enabled: one tap then starts it.
   void voice.start();
