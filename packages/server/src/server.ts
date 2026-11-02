@@ -39,10 +39,28 @@ export interface VoiceClaudeServerOptions {
   readonly log?: Logger;
 }
 
+/**
+ * How long the bridge waits after the call's page loses its event stream before hanging up.
+ * Long enough for a reload or a brief network blip to reconnect, short enough that a closed tab
+ * does not leave the microphone open.
+ */
+const PAGE_GONE_GRACE_MS = 5000;
+
 export class VoiceClaudeServer {
   readonly #opts: VoiceClaudeServerOptions;
   readonly #router = new Router();
-  readonly #ui = new UiStream();
+  readonly #ui = new UiStream({
+    onClientGone: (clientId) => {
+      this.#pageGone(clientId);
+    },
+    onClientSeen: (clientId) => {
+      this.#pageBack(clientId);
+    },
+  });
+  /** Page (event-stream client id) that owns the live call, when it told us. */
+  #callOwner: string | null = null;
+  /** Pending hang-up after the owning page's stream vanished; cancelled if it reconnects. */
+  #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
   /** Present only when started with a relay URL; mirrors every UI event to remote pages. */
   readonly #relay: RelayClient | null;
@@ -90,7 +108,7 @@ export class VoiceClaudeServer {
       },
     });
     registerApiRoutes(this.#router, {
-      createVoiceSession: (sdp) => this.createVoiceSession(sdp),
+      createVoiceSession: (sdp, clientId) => this.createVoiceSession(sdp, clientId),
       getStatus: () => this.status(),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
@@ -112,11 +130,12 @@ export class VoiceClaudeServer {
             handle: (request) =>
               handleRelayRequest(
                 {
-                  createVoiceSession: (sdp) => this.createVoiceSession(sdp),
+                  createVoiceSession: (sdp, clientId) => this.createVoiceSession(sdp, clientId),
                   getStatus: () => this.status(),
                   endConversation: () => {
                     this.#delegation.endConversation();
                   },
+                  endVoice: () => this.endVoice(),
                 },
                 request,
               ),
@@ -206,7 +225,32 @@ export class VoiceClaudeServer {
   }
 
   /** Exchanges the browser's SDP offer for a GPT-Live session and wires its events. */
-  async createVoiceSession(sdpOffer: string): Promise<{ sdpAnswer: string; sessionId: string }> {
+  /**
+   * The page owning the call lost its last event stream. A reload or a brief network blip
+   * reconnects within moments, so the call is only hung up after a grace period.
+   */
+  #pageGone(clientId: string): void {
+    if (this.#live === null || this.#callOwner !== clientId) return;
+    this.#clearOwnerGoneTimer();
+    this.#ownerGoneTimer = setTimeout(() => {
+      this.#ownerGoneTimer = null;
+      if (this.#live === null || this.#callOwner !== clientId || this.#ui.hasClient(clientId)) return;
+      this.#log("info", "the page holding the call is gone; hanging up");
+      void this.endVoice();
+    }, PAGE_GONE_GRACE_MS);
+    this.#ownerGoneTimer.unref();
+  }
+
+  #pageBack(clientId: string): void {
+    if (this.#callOwner === clientId) this.#clearOwnerGoneTimer();
+  }
+
+  #clearOwnerGoneTimer(): void {
+    if (this.#ownerGoneTimer !== null) clearTimeout(this.#ownerGoneTimer);
+    this.#ownerGoneTimer = null;
+  }
+
+  async createVoiceSession(sdpOffer: string, clientId: string | null = null): Promise<{ sdpAnswer: string; sessionId: string }> {
     const apiKey = this.#opts.config.openaiApiKey;
     if (apiKey === null || apiKey === "") {
       throw new VoiceUnavailableError("OPENAI_API_KEY is not set; add it to .env and restart");
@@ -231,6 +275,8 @@ export class VoiceClaudeServer {
     });
     this.#live = live;
     this.#muted = false;
+    this.#callOwner = clientId;
+    this.#clearOwnerGoneTimer();
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now());
     live.on("started", () => {

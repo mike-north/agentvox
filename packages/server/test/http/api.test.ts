@@ -26,6 +26,7 @@ interface Harness {
   readonly events: ClaudeEvent[];
   readonly binds: BindRequest[];
   readonly offers: string[];
+  readonly clientIds: (string | null)[];
   readonly conversationEnds: number[];
   readonly voiceEnds: number[];
   readonly mutes: boolean[];
@@ -38,16 +39,18 @@ beforeEach(async () => {
   const events: ClaudeEvent[] = [];
   const binds: BindRequest[] = [];
   const offers: string[] = [];
+  const clientIds: (string | null)[] = [];
   const conversationEnds: number[] = [];
   const voiceEnds: number[] = [];
   const mutes: boolean[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
-    createVoiceSession: (sdp) => {
+    createVoiceSession: (sdp, clientId) => {
       offers.push(sdp);
+      clientIds.push(clientId);
       return overrides.createVoiceSession
-        ? overrides.createVoiceSession(sdp)
+        ? overrides.createVoiceSession(sdp, clientId)
         : Promise.resolve({ sdpAnswer: "answer-sdp", sessionId: "live_123" });
     },
     getStatus: () => STATUS,
@@ -69,7 +72,7 @@ beforeEach(async () => {
     },
     now: () => FIXED_NOW,
   });
-  h = { server: await listen(router), events, binds, offers, conversationEnds, voiceEnds, mutes, overrides };
+  h = { server: await listen(router), events, binds, offers, clientIds, conversationEnds, voiceEnds, mutes, overrides };
 });
 
 afterEach(async () => {
@@ -111,6 +114,19 @@ describe("POST /api/session", () => {
 
     expect(res.status).toBe(200);
     expect(h.offers).toEqual([offer]);
+  });
+
+  it("passes the page's client id through so the call can be tied to its event stream", async () => {
+    await postJson(url("/api/session"), { sdp: "offer-sdp", clientId: "tab-1" });
+    await postJson(url("/api/session"), { sdp: "offer-sdp" });
+
+    expect(h.clientIds).toEqual(["tab-1", null]);
+  });
+
+  it("rejects an empty or non-string client id", async () => {
+    expect((await postJson(url("/api/session"), { sdp: "offer-sdp", clientId: "" })).status).toBe(400);
+    expect((await postJson(url("/api/session"), { sdp: "offer-sdp", clientId: 7 })).status).toBe(400);
+    expect(h.offers).toEqual([]);
   });
 
   it.each([{}, { sdp: "" }, { sdp: "   " }, { sdp: 5 }])("rejects a missing or invalid sdp: %j", async (body) => {

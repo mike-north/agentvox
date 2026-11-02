@@ -30,7 +30,7 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
-/** Route the terminal side posts to hang up the live call; never forwarded through the relay. */
+/** Route the page or the terminal's bar posts to hang up the live call. */
 export const VOICE_END_PATH = "/api/voice/end";
 /** Route the terminal side posts `{ muted }` to; never forwarded through the relay. */
 export const VOICE_MUTE_PATH = "/api/voice/mute";
@@ -54,7 +54,7 @@ export interface ApiDeps {
    * Exchanges the browser's SDP offer for an answer. Throw {@link VoiceUnavailableError} when
    * voice cannot be started by configuration; any other error is reported as an upstream failure.
    */
-  readonly createVoiceSession: (sdpOffer: string) => Promise<{ sdpAnswer: string; sessionId: string }>;
+  readonly createVoiceSession: (sdpOffer: string, clientId: string | null) => Promise<{ sdpAnswer: string; sessionId: string }>;
   readonly getStatus: () => ServerStatus;
   /** Receives `say` / `present` events produced by Claude's MCP tools. */
   readonly onEvent: (event: ClaudeEvent) => void;
@@ -82,6 +82,8 @@ export interface ApiDeps {
  */
 const sessionRequestSchema = z.object({
   sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be empty"),
+  /** Identity of the page making the call (its event-stream `client`); older pages omit it. */
+  clientId: z.string().min(1).max(128).optional(),
 });
 
 /** Empty strings from shell scripts (unset env vars) are treated as "not provided". */
@@ -163,7 +165,7 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
     };
   }
   try {
-    const { sdpAnswer, sessionId } = await deps.createVoiceSession(result.data.sdp);
+    const { sdpAnswer, sessionId } = await deps.createVoiceSession(result.data.sdp, result.data.clientId ?? null);
     return { status: 200, body: { sdp: sdpAnswer, sessionId } };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -179,7 +181,7 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
  * way; hooks, binding and the MCP tool endpoints stay local-only by construction.
  */
 export async function handleRelayRequest(
-  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus" | "endConversation">,
+  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus" | "endConversation" | "endVoice">,
   request: { readonly method: "GET" | "POST"; readonly path: string; readonly body: unknown },
 ): Promise<ApiResult> {
   if (request.method === "GET" && request.path === "/api/state") return { status: 200, body: deps.getStatus() };
@@ -187,6 +189,9 @@ export async function handleRelayRequest(
   if (request.method === "POST" && request.path === CONVERSATION_END_PATH) {
     deps.endConversation();
     return { status: 200, body: { ok: true } };
+  }
+  if (request.method === "POST" && request.path === VOICE_END_PATH) {
+    return { status: 200, body: { ok: true, wasLive: await deps.endVoice() } };
   }
   return { status: 404, body: { error: "not found" } };
 }

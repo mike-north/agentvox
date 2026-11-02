@@ -38,8 +38,9 @@ async function setup(stream: UiStream): Promise<RunningServer> {
   return server;
 }
 
-async function subscribe(baseUrl: string): Promise<SseReader> {
-  const res = await fetch(`${baseUrl}/api/events`);
+async function subscribe(baseUrl: string, clientId?: string): Promise<SseReader> {
+  const query = clientId === undefined ? "" : `?client=${encodeURIComponent(clientId)}`;
+  const res = await fetch(`${baseUrl}/api/events${query}`);
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toContain("text/event-stream");
   const reader = new SseReader(res);
@@ -137,6 +138,45 @@ describe("UiStream", () => {
     expect(() => {
       stream.broadcast(statusEvent);
     }).not.toThrow();
+  });
+
+  it("reports a page gone only when its last stream closes, and seen again when it returns", async () => {
+    const gone: string[] = [];
+    const seen: string[] = [];
+    const stream = new UiStream({ onClientGone: (id) => gone.push(id), onClientSeen: (id) => seen.push(id) });
+    const { baseUrl } = await setup(stream);
+    const first = await subscribe(baseUrl, "tab-1");
+    const second = await subscribe(baseUrl, "tab-1");
+    expect(seen).toEqual(["tab-1"]);
+    expect(stream.hasClient("tab-1")).toBe(true);
+
+    await first.cancel();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(gone).toEqual([]);
+
+    await second.cancel();
+    const deadline = Date.now() + 2000;
+    while (gone.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(gone).toEqual(["tab-1"]);
+    expect(stream.hasClient("tab-1")).toBe(false);
+
+    await subscribe(baseUrl, "tab-1");
+    expect(seen).toEqual(["tab-1", "tab-1"]);
+  });
+
+  it("never reports a stream that carried no client id", async () => {
+    const gone: string[] = [];
+    const stream = new UiStream({ onClientGone: (id) => gone.push(id) });
+    const { baseUrl } = await setup(stream);
+    const reader = await subscribe(baseUrl);
+    await reader.cancel();
+    const deadline = Date.now() + 500;
+    while (stream.subscriberCount > 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(gone).toEqual([]);
   });
 
   it("close() ends open streams", async () => {

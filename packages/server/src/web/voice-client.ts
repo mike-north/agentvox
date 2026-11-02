@@ -159,7 +159,9 @@ export class VoiceClient {
     const response = await this.#transport.fetch("/api/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sdp }),
+      // The client id ties this call to this page's event stream, so the bridge can hang up
+      // when the page is gone.
+      body: JSON.stringify({ sdp, clientId: this.#transport.clientId }),
     });
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {

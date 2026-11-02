@@ -54,12 +54,13 @@ function bridge(overrides: Partial<ConstructorParameters<typeof RelayClient>[0]>
     handle: (request) =>
       handleRelayRequest(
         {
-          createVoiceSession: (sdp) => {
+          createVoiceSession: (sdp, _clientId) => {
             offers.push(sdp);
             return Promise.resolve({ sdpAnswer: "v=0 answer", sessionId: "live_1" });
           },
           getStatus: () => STATUS,
           endConversation: () => undefined,
+          endVoice: () => Promise.resolve(false),
         },
         request,
       ),
@@ -100,7 +101,7 @@ describe("RelayClient against the relay", () => {
 
   it("never exposes hook or tool endpoints through the relay", async () => {
     await bridge().start();
-    const deps = { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined };
+    const deps = { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined, endVoice: () => Promise.resolve(false) };
     expect(await handleRelayRequest(deps, {
       method: "POST",
       path: "/api/tools/say",
@@ -113,11 +114,21 @@ describe("RelayClient against the relay", () => {
   it("forwards End conversation to the bridge handler", async () => {
     let ended = 0;
     const result = await handleRelayRequest(
-      { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => { ended++; } },
+      { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => { ended++; }, endVoice: () => Promise.resolve(false) },
       { method: "POST", path: "/api/conversation/end", body: null },
     );
     expect(result).toEqual({ status: 200, body: { ok: true } });
     expect(ended).toBe(1);
+  });
+
+  it("forwards Hang up to the bridge handler so a phone's page can end the call", async () => {
+    let hangUps = 0;
+    const result = await handleRelayRequest(
+      { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined, endVoice: () => { hangUps++; return Promise.resolve(true); } },
+      { method: "POST", path: "/api/voice/end", body: null },
+    );
+    expect(result).toEqual({ status: 200, body: { ok: true, wasLive: true } });
+    expect(hangUps).toBe(1);
   });
 
   it("answers 500 when the bridge handler throws", async () => {

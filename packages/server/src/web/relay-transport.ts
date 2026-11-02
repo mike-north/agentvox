@@ -17,10 +17,17 @@ export const RELAY_INFO_PATH = "/api/relay";
 export const EVENTS_PATH = "/api/events";
 /** Route the page posts to when the user ends the conversation; mirrors `http/api.ts`. */
 export const CONVERSATION_END_PATH = "/api/conversation/end";
+/** Route the page posts to hang up (also used by the terminal's bar); mirrors `http/api.ts`. */
+export const VOICE_END_PATH = "/api/voice/end";
 const STORAGE_KEY = "voice-claude.session-code";
 
 export interface Transport {
   readonly mode: "local" | "relay";
+  /**
+   * Identity of this page load, sent on the event stream and the session request so the
+   * bridge can tell which page owns the call and notice when that page is gone.
+   */
+  readonly clientId: string;
   /** Session code in canonical form when in relay mode. */
   readonly code: string | null;
   /** URL for the `EventSource`. */
@@ -50,15 +57,27 @@ export function rememberedSessionCode(search: string, storage: Pick<Storage, "ge
   }
 }
 
-export function localTransport(): Transport {
-  return { mode: "local", code: null, eventsUrl: EVENTS_PATH, fetch: (path, init) => fetch(path, init) };
+/** A fresh id per page load; `crypto.randomUUID` is on every browser the page supports. */
+export function newClientId(): string {
+  return crypto.randomUUID();
 }
 
-export function relayTransport(code: string): Transport {
+export function localTransport(clientId: string = newClientId()): Transport {
+  return {
+    mode: "local",
+    code: null,
+    clientId,
+    eventsUrl: `${EVENTS_PATH}?client=${encodeURIComponent(clientId)}`,
+    fetch: (path, init) => fetch(path, init),
+  };
+}
+
+export function relayTransport(code: string, clientId: string = newClientId()): Transport {
   return {
     mode: "relay",
     code,
-    eventsUrl: `${EVENTS_PATH}?code=${encodeURIComponent(code)}`,
+    clientId,
+    eventsUrl: `${EVENTS_PATH}?code=${encodeURIComponent(code)}&client=${encodeURIComponent(clientId)}`,
     fetch: (path, init) => {
       const headers = new Headers(init?.headers);
       headers.set(SESSION_CODE_HEADER, code);

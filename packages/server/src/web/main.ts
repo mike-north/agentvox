@@ -12,7 +12,13 @@
 import type { ServerStatus, UiEvent } from "../core/contracts.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { createElement, requireElement } from "./dom.js";
-import { CONVERSATION_END_PATH, forgetSessionCode, resolveTransport, type Transport } from "./relay-transport.js";
+import {
+  CONVERSATION_END_PATH,
+  VOICE_END_PATH,
+  forgetSessionCode,
+  resolveTransport,
+  type Transport,
+} from "./relay-transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { WhiteboardView } from "./whiteboard.js";
@@ -317,6 +323,14 @@ renderVoiceState("idle");
 renderMuted();
 chips.permission.hidden = true;
 connectEventStream();
+
+// Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
+// lets the request outlive the page. The bridge also notices a vanished event stream on its
+// own, so a crashed tab is covered too.
+window.addEventListener("pagehide", () => {
+  if (voiceState === "idle") return;
+  void transport.fetch(VOICE_END_PATH, { method: "POST", keepalive: true }).catch(() => undefined);
+});
 
 if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));

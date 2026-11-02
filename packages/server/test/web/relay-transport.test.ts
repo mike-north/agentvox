@@ -62,10 +62,11 @@ describe("rememberedSessionCode", () => {
 
 describe("transports", () => {
   it("local transport talks same-origin without a code", () => {
-    const t = localTransport();
+    const t = localTransport("tab-1");
     expect(t.mode).toBe("local");
     expect(t.code).toBeNull();
-    expect(t.eventsUrl).toBe("/api/events");
+    expect(t.clientId).toBe("tab-1");
+    expect(t.eventsUrl).toBe("/api/events?client=tab-1");
   });
 
   it("relay transport puts the code in the events query and the request header", async () => {
@@ -77,8 +78,8 @@ describe("transports", () => {
       return Promise.resolve(new Response("{}", { status: 200 }));
     };
     try {
-      const t = relayTransport("ABCDEFGH");
-      expect(t.eventsUrl).toBe("/api/events?code=ABCDEFGH");
+      const t = relayTransport("ABCDEFGH", "tab-1");
+      expect(t.eventsUrl).toBe("/api/events?code=ABCDEFGH&client=tab-1");
       await t.fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" } });
       expect(seen).toEqual([{ url: "/api/session", header: "ABCDEFGH" }]);
     } finally {

@@ -76,6 +76,7 @@ export const FORWARDABLE_PATHS: ReadonlySet<string> = new Set([
   "/api/session",
   "/api/state",
   "/api/conversation/end",
+  "/api/voice/end",
 ]);
 
 /** Path the page uses to learn whether it was served by a relay (404 on the local bridge). */
