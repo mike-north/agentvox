@@ -13,6 +13,8 @@ export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RequestCo
 
 export interface RequestContext {
   readonly url: URL;
+  /** The body's media type from `Content-Type`, lower-cased and without parameters; null when absent. */
+  readonly contentType: string | null;
   /** Reads and JSON-parses the request body (empty body → `undefined`). */
   readonly json: () => Promise<unknown>;
   readonly text: () => Promise<string>;
@@ -68,6 +70,7 @@ export class Router {
     const handler = this.#routes.get(`${method} ${url.pathname}`);
     const ctx: RequestContext = {
       url,
+      contentType: mediaType(req.headers["content-type"]),
       text: () => readBody(req),
       json: async () => {
         const raw = await readBody(req);
@@ -113,6 +116,12 @@ export class Router {
       sendText(res, 404, "not found");
     }
   }
+}
+
+/** The media type of a `Content-Type` header, lower-cased and without parameters; null when absent or blank. */
+function mediaType(header: string | undefined): string | null {
+  const type = header?.split(";")[0]?.trim().toLowerCase() ?? "";
+  return type === "" ? null : type;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {

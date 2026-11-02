@@ -5,9 +5,11 @@
   "type": "module",
   "bin": {
     "voice-claude": "./dist/cli.js",
-    "voice-claude-mcp": "./dist/mcp/voice-tools.js"
+    "voice-claude-mcp": "./dist/mcp/voice-tools.js",
+    "voice-claude-tools": "./bin/voice-claude-tools"
   },
   "files": [
+    "bin",
     "dist",
     "public"
   ],
