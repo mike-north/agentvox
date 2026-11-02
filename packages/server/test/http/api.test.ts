@@ -28,7 +28,7 @@ interface Harness {
   readonly offers: string[];
   readonly clientIds: (string | null)[];
   readonly conversationEnds: number[];
-  readonly voiceEnds: number[];
+  readonly voiceEnds: (string | null)[];
   readonly mutes: boolean[];
   readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
 }
@@ -41,7 +41,7 @@ beforeEach(async () => {
   const offers: string[] = [];
   const clientIds: (string | null)[] = [];
   const conversationEnds: number[] = [];
-  const voiceEnds: number[] = [];
+  const voiceEnds: (string | null)[] = [];
   const mutes: boolean[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
@@ -62,8 +62,8 @@ beforeEach(async () => {
     endConversation: () => {
       conversationEnds.push(1);
     },
-    endVoice: () => {
-      voiceEnds.push(1);
+    endVoice: (clientId) => {
+      voiceEnds.push(clientId);
       return Promise.resolve(voiceEnds.length === 1);
     },
     setMuted: (muted) => {
@@ -188,7 +188,21 @@ describe("POST /api/voice/end", () => {
     expect(first.body).toEqual({ ok: true, wasLive: true });
     const second = await postJson(url("/api/voice/end"), {});
     expect(second.body).toEqual({ ok: true, wasLive: false });
-    expect(h.voiceEnds).toHaveLength(2);
+    expect(h.voiceEnds).toEqual([null, null]);
+  });
+
+  it("passes a page's client id through and tolerates an empty body from the terminal", async () => {
+    const page = await postJson(url("/api/voice/end"), { clientId: "tab-1" });
+    expect(page.status).toBe(200);
+    const bare = await fetch(url("/api/voice/end"), { method: "POST" });
+    expect(bare.status).toBe(200);
+    expect(h.voiceEnds).toEqual(["tab-1", null]);
+  });
+
+  it("rejects an empty client id", async () => {
+    const res = await postJson(url("/api/voice/end"), { clientId: "" });
+    expect(res.status).toBe(400);
+    expect(h.voiceEnds).toEqual([]);
   });
 
   it("refuses cross-site origins", async () => {

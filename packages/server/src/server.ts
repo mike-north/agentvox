@@ -117,7 +117,7 @@ export class VoiceClaudeServer {
       endConversation: () => {
         this.#delegation.endConversation();
       },
-      endVoice: () => this.endVoice(),
+      endVoice: (clientId) => this.endVoice(clientId),
       setMuted: (muted) => this.setMuted(muted),
     });
     this.#router.serveStatic(opts.publicDir);
@@ -135,7 +135,7 @@ export class VoiceClaudeServer {
                   endConversation: () => {
                     this.#delegation.endConversation();
                   },
-                  endVoice: () => this.endVoice(),
+                  endVoice: (clientId) => this.endVoice(clientId),
                 },
                 request,
               ),
@@ -215,11 +215,20 @@ export class VoiceClaudeServer {
    * Hangs up the live call on behalf of the terminal: the page is told first so it can show
    * itself as finished, then the GPT-Live session is closed. Resolves false when no call was up.
    */
-  async endVoice(): Promise<boolean> {
+  /**
+   * Hangs up the live call. With a client id, only the page that owns the call may end it: a
+   * hang-up from a page that no longer owns it (its unload arriving after a reload's new call
+   * started) is ignored. Without one, the terminal ends whatever call is live.
+   */
+  async endVoice(clientId: string | null = null): Promise<boolean> {
     const live = this.#live;
     if (live === null) return false;
+    if (clientId !== null && this.#callOwner !== null && this.#callOwner !== clientId) {
+      this.#log("info", "ignoring a hang-up from a page that no longer holds the call");
+      return false;
+    }
     this.#broadcast({ kind: "call", state: "ended-by-terminal" });
-    this.#log("info", "voice session ended from the terminal");
+    this.#log("info", clientId === null ? "voice session ended from the terminal" : "voice session ended by its page");
     await live.close();
     return true;
   }

@@ -122,13 +122,12 @@ describe("RelayClient against the relay", () => {
   });
 
   it("forwards Hang up to the bridge handler so a phone's page can end the call", async () => {
-    let hangUps = 0;
-    const result = await handleRelayRequest(
-      { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined, endVoice: () => { hangUps++; return Promise.resolve(true); } },
-      { method: "POST", path: "/api/voice/end", body: null },
-    );
+    const hangUps: (string | null)[] = [];
+    const deps = { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined, endVoice: (id: string | null) => { hangUps.push(id); return Promise.resolve(true); } };
+    const result = await handleRelayRequest(deps, { method: "POST", path: "/api/voice/end", body: { clientId: "phone-1" } });
     expect(result).toEqual({ status: 200, body: { ok: true, wasLive: true } });
-    expect(hangUps).toBe(1);
+    expect(await handleRelayRequest(deps, { method: "POST", path: "/api/voice/end", body: null })).toMatchObject({ status: 200 });
+    expect(hangUps).toEqual(["phone-1", null]);
   });
 
   it("answers 500 when the bridge handler throws", async () => {

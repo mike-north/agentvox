@@ -36,6 +36,11 @@ export const VOICE_END_PATH = "/api/voice/end";
 export const VOICE_MUTE_PATH = "/api/voice/mute";
 
 const muteRequestSchema = z.object({ muted: z.boolean() });
+/**
+ * A page hanging up names itself so a stale page's unload (a reload, say) cannot end the call a
+ * newer page has since started; the terminal's bar omits it and ends whatever call is live.
+ */
+const voiceEndRequestSchema = z.object({ clientId: z.string().min(1).max(128).optional() });
 
 /** Route the page posts to when the user ends the conversation (not merely hangs up). */
 export const CONVERSATION_END_PATH = "/api/conversation/end";
@@ -68,7 +73,7 @@ export interface ApiDeps {
    * Ends the live voice call from the terminal side (the prompt's status bar): closes the
    * GPT-Live session and tells the page the call is over. Resolves whether a call was up.
    */
-  readonly endVoice: () => Promise<boolean>;
+  readonly endVoice: (clientId: string | null) => Promise<boolean>;
   /** Mutes or unmutes the microphone from the terminal side; false when no call is up. */
   readonly setMuted: (muted: boolean) => boolean;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
@@ -191,7 +196,9 @@ export async function handleRelayRequest(
     return { status: 200, body: { ok: true } };
   }
   if (request.method === "POST" && request.path === VOICE_END_PATH) {
-    return { status: 200, body: { ok: true, wasLive: await deps.endVoice() } };
+    const parsed = voiceEndRequestSchema.safeParse(request.body ?? {});
+    if (!parsed.success) return { status: 400, body: { error: "clientId must be a non-empty string" } };
+    return { status: 200, body: { ok: true, wasLive: await deps.endVoice(parsed.data.clientId ?? null) } };
   }
   return { status: 404, body: { error: "not found" } };
 }
@@ -241,8 +248,20 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     return Promise.resolve();
   });
 
-  onPost(router, VOICE_END_PATH, async (res) => {
-    const wasLive = await deps.endVoice();
+  onPost(router, VOICE_END_PATH, async (res, ctx) => {
+    // The terminal's bar posts an empty body; a page posts `{ clientId }`.
+    let raw: unknown = {};
+    try {
+      raw = (await ctx.json()) ?? {};
+    } catch {
+      raw = {};
+    }
+    const parsed = voiceEndRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      sendJson(res, 400, { error: "clientId must be a non-empty string" });
+      return;
+    }
+    const wasLive = await deps.endVoice(parsed.data.clientId ?? null);
     sendJson(res, 200, { ok: true, wasLive });
   });
 

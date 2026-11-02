@@ -329,7 +329,14 @@ connectEventStream();
 // own, so a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
   if (voiceState === "idle") return;
-  void transport.fetch(VOICE_END_PATH, { method: "POST", keepalive: true }).catch(() => undefined);
+  void transport
+    .fetch(VOICE_END_PATH, {
+      method: "POST",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: transport.clientId }),
+    })
+    .catch(() => undefined);
 });
 
 if (autostart) {
