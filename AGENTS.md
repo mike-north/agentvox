@@ -1,0 +1,86 @@
+# Agent Vox: guide for coding agents
+
+Agent Vox is a voice front door for a visible coding-agent session (today Claude Code). A local
+bridge server connects OpenAI's GPT-Live voice model, through a browser companion page that holds
+the microphone and speaker, to a Claude Code session that does the work in the terminal. Spoken
+requests reach the session as messages tagged `[agentvox · request <id>]`; Claude answers aloud
+through the `say` tool.
+
+This file is the single source of guidance for every agent (`CLAUDE.md` imports it). Humans start
+with [CONTRIBUTING.md](CONTRIBUTING.md); users start with [README.md](README.md).
+
+## Project map
+
+Paths that may move are written here and nowhere else in the contributor docs. Other docs say
+"the plugin directory" and mean the path below.
+
+- **Plugin directory:** `packages/plugin`
+- **Server package:** `packages/server`
+
+| Where                               | What                                                                                                                          |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| server package, npm `agentvox`      | The bridge, the `vox` command and the companion page.                                                                         |
+| `src/cli.ts`                        | `vox start` / `vox probe`: argument parsing, `.env` loading, binding a session.                                               |
+| `src/server.ts`                     | Wires every component onto one loopback HTTP server (port 7331).                                                              |
+| `src/claude/`                       | Claude Code side: inbox socket posting, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).     |
+| `src/openai/`                       | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                          |
+| `src/core/`                         | Transport-agnostic logic: `contracts.ts` (shared data types), the delegation router (all cross-party state), turns, triggers. |
+| `src/http/`                         | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the UI event stream.                                       |
+| `src/mailbox/`                      | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                              |
+| `src/mcp/`                          | The stdio MCP server (`vox mcp`) that gives Claude the `say` tool.                                                            |
+| `src/web/`                          | Companion page source, bundled by esbuild into `public/main.js`; own tsconfig (DOM lib).                                      |
+| `public/`                           | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                      |
+| `bin/vox`                           | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                          |
+| `test/`                             | Vitest suites mirroring `src/`; `test/cli/vox.test.ts` is the UAT for `bin/vox`.                                              |
+| plugin directory, Claude Code `vox` | `/vox:voice` command, http hooks, the status-bar hooks module, the `voice-etiquette` skill.                                   |
+| `docs/superpowers/specs/`           | Design docs. Read the relevant one before changing a subsystem's behavior.                                                    |
+
+## Commands
+
+Run from the repository root (Node 24, pnpm via `packageManager`).
+
+| Command          | Does                                                                       |
+| ---------------- | -------------------------------------------------------------------------- |
+| `pnpm install`   | Install the workspace.                                                     |
+| `pnpm build`     | Build every package (server `dist/`, the page bundle, the remote page).    |
+| `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml).             |
+| `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI).               |
+| `pnpm fix`       | Apply eslint and prettier fixes.                                           |
+| `pnpm changeset` | Record a user-visible change to a published package (see CONTRIBUTING.md). |
+
+Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
+`pnpm install --frozen-lockfile`.
+
+## Rules
+
+The rules in [`.claude/rules/`](.claude/rules) apply to every agent, not just Claude Code. Read
+the ones that match your task before starting:
+
+- `typescript.md`: strict types and lint suppressions.
+- `durable-intent-comments.md`: what comments say and never say.
+- `testing.md`: test layer choice and spec-first assertions.
+- `secrets.md`: the `.env` keys are never printed or committed.
+- `interface-semantics.md`: routes, tools and contracts are modeled by meaning.
+- `live-bridge.md`: a running bridge may be carrying someone's call.
+- `spoken-replies.md`: answering when the session itself is voiced.
+
+Task skills live in [`.claude/skills/`](.claude/skills): running the bridge locally, previewing
+the companion page, adding a changeset, and releasing.
+
+## Invariants
+
+These hold across the codebase; a change that breaks one needs a design discussion first.
+
+- **Loopback only.** The bridge listens on `127.0.0.1` and rejects requests whose `Host` is not a
+  loopback name. Remote access goes only through the sealed S3 mailbox.
+- **Secrets stay on the laptop.** The OpenAI key, project id and AWS credentials never reach the
+  page, the bucket or a log line.
+- **The bridge never blocks Claude Code.** Hooks and `vox say` fail fast when no bridge is running;
+  hook endpoints never answer an unexpected payload with an error.
+- **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
+  parsed to approve a permission, stop Claude or hang up.
+- **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
+- **Hooks are machine-wide.** Once installed they fire for every session; endpoints ignore payloads
+  whose `session_id` is not the bound session.
+- **The project stays on 0.x.** Breaking changes are `minor` changesets, never `major`.
+- **No hardcoded versions.** Versions are read from `package.json` (`src/package-version.ts`).

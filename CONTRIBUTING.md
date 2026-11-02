@@ -1,0 +1,100 @@
+# Contributing to Agent Vox
+
+Thanks for helping. This guide covers the development loop. [AGENTS.md](AGENTS.md) holds the
+project map, the invariants and the conventions that apply to everyone (it is written for coding
+agents but is just as useful to read yourself), and [README.md](README.md) covers using the tool.
+
+## Setup
+
+You need Node 24 (see `.nvmrc`), pnpm (the version pinned in `package.json` `packageManager`;
+`corepack enable` picks it up), and Claude Code 2.1.224 or later with messaging enabled to try
+the full loop.
+
+```bash
+pnpm install
+pnpm build
+```
+
+To talk to a session you also need an OpenAI key that can create GPT-Live sessions. Put it in a
+`.env` at the repository root (it is git-ignored):
+
+```bash
+OPENAI_API_KEY=...
+OPENAI_PROJECT_ID=...
+```
+
+Then follow steps 2 to 4 of the README's setup to put `vox` on your `PATH` (a symlink to your
+checkout's `bin/vox`), install the plugin from the local marketplace, and register the MCP server.
+Because `vox` follows its symlink back to your checkout, a rebuild is picked up without
+reinstalling.
+
+## The dev loop
+
+| Command      | Use it for                                                                      |
+| ------------ | ------------------------------------------------------------------------------- |
+| `pnpm build` | Build the server, the page bundle and the remote page.                          |
+| `pnpm check` | Typecheck, lint, validate the plugin, and check formatting (markdown included). |
+| `pnpm test`  | Run every test suite.                                                           |
+| `pnpm fix`   | Apply eslint and prettier fixes.                                                |
+
+Inside the server package, `pnpm test:watch` runs vitest in watch mode and `pnpm build:web`
+rebuilds only the page bundle.
+
+### Running from a checkout
+
+In the Claude Code session you want to drive, run `/vox:voice`. It starts the bridge in the
+background (`vox start`, logging to `~/.agentvox/server.log`) or re-binds a running bridge to that
+session, and opens the companion page at http://127.0.0.1:7331.
+
+What to do after a change depends on what you changed:
+
+- **Companion page** (`src/web/`, `public/`): run `pnpm build` (or `pnpm build:web` in the server
+  package) and reload the page. The bridge reads static files from disk on every request, so it
+  does not need a restart. Reloading ends the current call.
+- **Bridge code** (anything else under the server's `src/`): run `pnpm build`, then restart the
+  bridge and run `/vox:voice` again. Restarting drops any call in progress, so check first
+  (`curl -s http://127.0.0.1:7331/api/state` shows `"voiceConnected": true` during a call).
+- **`bin/vox`**: no build step; the next invocation uses the new script.
+- **Plugin** (the plugin directory named in AGENTS.md): installed plugins are copied into Claude
+  Code's cache, so reinstall the plugin from the local marketplace and start a new Claude Code
+  session to pick up changes.
+
+## Testing
+
+Pick the layer that matches the change, and usually more than one:
+
+- **Unit** tests for pure logic (the delegation router, triggers, turn assembly, crypto), with
+  injected fakes. Most of `test/` is this layer.
+- **Integration** tests where a change crosses a boundary: the HTTP routes run on a real listener
+  (`test/http/helpers.ts`), the mailbox against an in-memory store with the real crypto.
+- **UAT** for anything user-visible: `test/cli/vox.test.ts` runs the real `bin/vox` as a subprocess
+  and checks stdout, stderr and exit status. Change CLI output, flags or exit codes, and this test
+  changes too.
+- **Structural page tests** (`test/web/*-page.test.ts`) read `public/index.html` and `style.css`
+  and assert on the markup and CSS rules a design decision depends on.
+
+Write expected values from the spec or design doc, not from the program's current output; no
+snapshot or gold-master tests. Every bug fix comes with a regression test that fails without it.
+See `.claude/rules/testing.md` for the details.
+
+## Changesets
+
+Any user-visible change to the published `agentvox` package needs a changeset:
+
+```bash
+pnpm changeset
+```
+
+Pick the bump by impact: `patch` for fixes, `minor` for features **and for breaking changes**.
+The project stays on 0.x, so never choose `major`; a CI check rejects changesets that would take a
+package to 1.0. Internal-only changes (tests, docs for contributors, CI) need no changeset. Write
+the summary for users: what changed for them, not how it was done.
+
+## Commits and pull requests
+
+- `main` is protected: open a pull request, and it merges once the required CI checks pass (CI runs
+  `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm check` and `pnpm test`).
+- Commit under your own name and email; the project imposes no authorship convention.
+- Keep commits focused, with messages that say what changed and why.
+- Never commit `.env` or any other secret. `.claude/settings.local.json` and `.claude/worktrees/`
+  are local state and stay untracked.
