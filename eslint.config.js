@@ -3,7 +3,9 @@ import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "scratch/**", "**/*.js"] },
+  // packages/plugin/hooks is a Claude Code hooks module typed by the engine's own declarations
+  // (laid in .claude-plugin/types when the plugin loads); `claude plugin validate` checks it.
+  { ignores: ["**/dist/**", "**/node_modules/**", "scratch/**", "**/*.js", "packages/plugin/**"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   ...tseslint.configs.stylisticTypeChecked,

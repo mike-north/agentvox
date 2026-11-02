@@ -1,22 +1,37 @@
 {
-  "description": "Reports Claude Code activity to the local voice-claude bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged.",
+  "description": "Reports Claude Code activity to the local voice-claude bridge. Every hook is non-blocking: if the bridge is not running the request fails fast and Claude Code proceeds unchanged. The hooks module draws a status bar above the prompt linking to the companion page.",
+  "modules": ["./register.tsx"],
   "hooks": {
     "Stop": [
       {
-        "hooks": [{ "type": "http", "url": "http://127.0.0.1:7331/hooks/stop", "timeout": 5 }]
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:7331/hooks/stop",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
       {
         "hooks": [
-          { "type": "http", "url": "http://127.0.0.1:7331/hooks/post-tool-use", "timeout": 5 }
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:7331/hooks/post-tool-use",
+            "timeout": 5
+          }
         ]
       }
     ],
     "PermissionRequest": [
       {
         "hooks": [
-          { "type": "http", "url": "http://127.0.0.1:7331/hooks/permission-request", "timeout": 70 }
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:7331/hooks/permission-request",
+            "timeout": 70
+          }
         ]
       }
     ],
@@ -24,7 +39,11 @@
       {
         "matcher": "permission_prompt|idle_prompt",
         "hooks": [
-          { "type": "http", "url": "http://127.0.0.1:7331/hooks/notification", "timeout": 5 }
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:7331/hooks/notification",
+            "timeout": 5
+          }
         ]
       }
     ]

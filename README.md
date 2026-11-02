@@ -57,6 +57,10 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
    or re-binds a running server to the current session, and opens http://127.0.0.1:7331. Press
    **Start voice** on that page.
 
+While a call is live on the session, the plugin draws a one-line bar above the prompt with a
+link to the companion page and the call's state (listening, working on a request, waiting for a
+permission answer, plus the relay code when `--relay` is on). It disappears when the call ends.
+
 The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`, then
 `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
 tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool and draws on the
