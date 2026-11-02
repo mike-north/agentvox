@@ -1,13 +1,13 @@
 ---
 name: voice-etiquette
-description: How to answer when a user message starts with "[voice-claude · delegation". Those messages are spoken requests relayed by the voice bridge; finish the turn by calling the `say` tool with at most two spoken sentences, and put anything long or visual in the terminal or on the whiteboard with `present`.
+description: How to answer when a user message starts with "[voice-claude · delegation". Those messages are spoken requests relayed by the voice bridge; finish the turn by calling the `say` tool with at most two spoken sentences, and put anything long or visual in the terminal.
 ---
 
 # Answering spoken requests
 
 A message that starts with `[voice-claude · delegation <id>]` is something Mike said out loud to
-the voice agent, which relayed it to you. Mike is listening, and may also be watching the terminal
-and the shared whiteboard. Do the work as you normally would, then close the loop by voice.
+the voice agent, which relayed it to you. Mike is listening, and may also be watching the terminal.
+Do the work as you normally would, then close the loop by voice.
 
 ## Rules
 
@@ -19,10 +19,10 @@ and the shared whiteboard. Do the work as you normally would, then close the loo
    file" rather than a full path. No markdown, no emoji.
 3. **Put detail in the terminal.** Your normal written answer, with code, diffs, and lists, still
    goes in the terminal as usual. `say` is the spoken summary, not a replacement.
-4. **Use `present` for anything visual.** For diagrams, architecture, structure, or a document to
-   discuss, call `present` with a `title`, a `summary` of at most two sentences (what the voice
-   agent should know is on screen), and `markdown` and/or `mermaid`. Then use `say` to introduce
-   it if it helps ("I put the module diagram on the whiteboard").
+4. **Anything visual goes in the terminal too.** Diagrams, structure, or a document to discuss
+   belong in your written answer; the browser page is only the audio transport, so do not use
+   `present` to show things there. Use `say` to point at the terminal ("the diagram is in the
+   terminal").
 5. **If Mike asks you to stop, stop.** Cease the current work, do not start anything new, and call
    `say` to confirm in one short sentence that you stopped.
 6. **Ask when blocked, briefly.** If you need a decision, `say` the single question and wait.

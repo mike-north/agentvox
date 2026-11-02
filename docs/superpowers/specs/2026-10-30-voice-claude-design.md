@@ -151,7 +151,7 @@ mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is
    ```
    [voice-claude · delegation d_123] Spoken request from Mike:
    "<transcript>"
-   Reply for voice with the `say` tool (≤2 sentences); use `present` for anything visual.
+   Reply for voice with the `say` tool (≤2 sentences); anything long or visual goes in the terminal.
    ```
 
 ### Voice-agent intents (approve / deny / stop)

@@ -67,8 +67,8 @@ bridge posts; `ctrl+o` still shows the full text.
 
 The command finds the server through `$VOICE_CLAUDE_BIN`, then `voice-claude` on `PATH`, then
 `packages/server/dist/cli.js` next to the plugin. Spoken requests arrive in the session as messages
-tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool and draws on the
-shared whiteboard with `present`. If the bridge is not running, the plugin's hooks and tools fail
+tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` tool and keeps anything
+long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
 
 ## Hosted relay (optional): open the page from a phone or another machine
