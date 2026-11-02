@@ -44,6 +44,7 @@ describe("localTransport", () => {
     expect(t.mode).toBe("local");
     expect(t.clientId).toBe("tab-1");
     expect(t.eventsUrl).toBe("/api/events?client=tab-1");
+    expect(t.watchBridge).toBeNull();
     expect(t.fetch).not.toBeNull();
   });
 

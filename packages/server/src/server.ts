@@ -123,6 +123,7 @@ export class VoiceClaudeServer {
             answerOffer: async (sdp, clientId) =>
               (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
             liveCall: () => this.#liveCall(),
+            bridgeStatus: () => this.status(),
             handOver: () => this.#moveCallToPhone(),
             abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
@@ -422,6 +423,7 @@ export class VoiceClaudeServer {
 
   #publishStatus(): void {
     this.#broadcast({ kind: "status", status: this.status() });
+    this.#mailbox?.noteStatusChanged();
   }
 
   /** Sends a UI event to the local pages' event streams. */

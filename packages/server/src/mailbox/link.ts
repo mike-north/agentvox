@@ -7,8 +7,8 @@
  * host, so the key stays between the two endpoints. The link is kept this short so it fits a QR
  * code a phone can scan off a laptop screen.
  *
- * The two presigned URLs the phone needs for the exchange (PUT the offer, GET the answer) are not in
- * the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
+ * The presigned URLs the phone needs (PUT the offer, GET the answer, GET the bridge's live status
+ * during the call) are not in the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
  * link's key and embeds them in that copy as a `<meta>` tag ({@link ROUTES_META_NAME}); the page
  * opens them with the key from its fragment. The bucket therefore still holds only ciphertext.
  *
@@ -42,6 +42,12 @@ export interface MailboxRoutes {
   readonly offerPutUrl: string;
   /** Presigned HTTPS URL the phone GETs the sealed answer from. */
   readonly answerGetUrl: string;
+  /**
+   * Presigned HTTPS URL the phone GETs the bridge's sealed live status from while the call is
+   * up; null for a page minted before the bridge published status, which then shows the bridge
+   * and session as unknown.
+   */
+  readonly statusGetUrl: string | null;
 }
 
 /** Everything a phone needs to take part in one call's mailbox exchange. */
@@ -57,8 +63,8 @@ function isHttpsUrl(value: string): boolean {
 
 const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
 
-/** Wire shape of the sealed routes JSON; `offer`/`answer` are the short on-the-wire names. */
-const routesPayloadSchema = z.object({ offer: httpsUrlSchema, answer: httpsUrlSchema });
+/** Wire shape of the sealed routes JSON; `offer`/`answer`/`status` are the short on-the-wire names. */
+const routesPayloadSchema = z.object({ offer: httpsUrlSchema, answer: httpsUrlSchema, status: httpsUrlSchema.optional() });
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
@@ -100,7 +106,11 @@ export function routesAad(id: string): string {
 
 /** Seals `routes` under the ticket's key, as base64url text for the page's `<meta>` tag. */
 export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Promise<string> {
-  const json = JSON.stringify({ offer: routes.offerPutUrl, answer: routes.answerGetUrl });
+  const json = JSON.stringify({
+    offer: routes.offerPutUrl,
+    answer: routes.answerGetUrl,
+    ...(routes.statusGetUrl !== null ? { status: routes.statusGetUrl } : {}),
+  });
   return toBase64Url(await seal(ticket.key, routesAad(ticket.id), json));
 }
 
@@ -110,8 +120,8 @@ export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Pro
  */
 export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<MailboxLink> {
   const json = await open(ticket.key, routesAad(ticket.id), fromBase64Url(sealed));
-  const { offer, answer } = routesPayloadSchema.parse(JSON.parse(json));
-  return { ...ticket, offerPutUrl: offer, answerGetUrl: answer };
+  const { offer, answer, status } = routesPayloadSchema.parse(JSON.parse(json));
+  return { ...ticket, offerPutUrl: offer, answerGetUrl: answer, statusGetUrl: status ?? null };
 }
 
 /**
@@ -133,6 +143,14 @@ export function offerAad(id: string): string {
 /** AAD binding a sealed body to the answer role of mailbox `id`, so it cannot be replayed as an offer. */
 export function answerAad(id: string): string {
   return `${id}/answer`;
+}
+
+/**
+ * AAD binding a sealed body to the status role of mailbox `id`, so a status cannot be replayed as
+ * an answer or moved to another mailbox.
+ */
+export function statusAad(id: string): string {
+  return `${id}/status`;
 }
 
 /** Plaintext of the sealed offer a phone uploads: its SDP and a client identifier for the bridge. */

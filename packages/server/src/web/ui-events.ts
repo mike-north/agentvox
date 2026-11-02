@@ -15,7 +15,8 @@ const whiteboardSchema = z.object({
   updatedAt: z.string(),
 });
 
-const serverStatusSchema = z.object({
+/** Runtime schema of the bridge status (`ServerStatus`); also validates the status a phone reads from the mailbox. */
+export const serverStatusSchema = z.object({
   boundSession: z
     .object({ label: z.string(), cwd: z.string().nullable(), sessionId: z.string().nullable() })
     .nullable(),

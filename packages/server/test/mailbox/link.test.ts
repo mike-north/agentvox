@@ -36,6 +36,7 @@ const TICKET: LinkTicket = { v: 2, id: "abcdefghijklmnopqrstuv", key: KEY };
 const ROUTES: MailboxRoutes = {
   offerPutUrl: "https://bucket.s3.amazonaws.com/abc/offer?X-Amz-Signature=1",
   answerGetUrl: "https://bucket.s3.amazonaws.com/abc/answer?X-Amz-Signature=2",
+  statusGetUrl: "https://bucket.s3.amazonaws.com/abc/status?X-Amz-Signature=3",
 };
 
 async function sealedJson(payload: unknown, ticket: LinkTicket = TICKET): Promise<string> {
@@ -110,7 +111,28 @@ describe("sealRoutes/openRoutes", () => {
   it("seals the documented JSON under AAD <id>/routes", async () => {
     const sealed = await sealRoutes(TICKET, ROUTES);
     const json = await open(KEY, "abcdefghijklmnopqrstuv/routes", fromBase64Url(sealed));
+    expect(JSON.parse(json)).toEqual({
+      offer: ROUTES.offerPutUrl,
+      answer: ROUTES.answerGetUrl,
+      status: ROUTES.statusGetUrl,
+    });
+  });
+
+  it("opens routes sealed without a status URL, as a page minted before status existed carries", async () => {
+    const sealed = await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl });
+    expect(await openRoutes(TICKET, sealed)).toEqual({ ...TICKET, ...ROUTES, statusGetUrl: null });
+    const resealed = await sealRoutes(TICKET, { ...ROUTES, statusGetUrl: null });
+    const json = await open(KEY, "abcdefghijklmnopqrstuv/routes", fromBase64Url(resealed));
     expect(JSON.parse(json)).toEqual({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl });
+  });
+
+  it("rejects a non-https status URL", async () => {
+    await expect(
+      openRoutes(
+        TICKET,
+        await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, status: "http://bucket.example/s" }),
+      ),
+    ).rejects.toThrow();
   });
 
   it("rejects routes sealed for another mailbox", async () => {

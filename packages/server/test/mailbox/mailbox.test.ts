@@ -18,6 +18,7 @@ import {
   embedRoutes,
   offerAad,
   openRoutes,
+  statusAad,
   type LinkTicket,
   type MailboxLink,
 } from "../../src/mailbox/link.js";
@@ -27,9 +28,12 @@ import {
   MailboxBusyError,
   MailboxService,
   OFFER_POLL_MS,
+  STATUS_HEARTBEAT_MS,
+  STATUS_URL_TTL_MS,
   type LiveCall,
   type MailboxServiceOptions,
 } from "../../src/mailbox/mailbox.js";
+import type { ServerStatus } from "../../src/core/contracts.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
 
@@ -51,7 +55,23 @@ interface Harness {
   readonly onChanged: ReturnType<typeof vi.fn<() => void>>;
   /** Spy passed as `abortCall`; resolves immediately. */
   readonly abortCall: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  /** Mutable bridge status the service sees through `bridgeStatus`. */
+  readonly bridge: { status: ServerStatus };
 }
+
+/** A bridge bound to a session, idle, with a pending link the phone must never be sent. */
+const BRIDGE_STATUS: ServerStatus = {
+  boundSession: { label: "voice-claude", cwd: "/repo", sessionId: "s-1" },
+  voiceConnected: true,
+  voiceMuted: false,
+  activeDelegationId: null,
+  pendingPermission: null,
+  hooksSeen: true,
+  mailbox: { pending: { id: "next", link: "https://fake.s3/secret#m=2.next.key", expiresAt: "x" }, remoteLive: true },
+};
+
+/** Every service a test built, stopped after it so no poll or status heartbeat outlives the test. */
+const services: MailboxService[] = [];
 
 /** Builds a service over the fake store (or a store derived from it) whose `answerOffer` returns "answer". */
 function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Harness {
@@ -65,6 +85,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   });
   const onChanged = vi.fn<() => void>();
   const abortCall = vi.fn<() => Promise<void>>(() => Promise.resolve());
+  const bridge = { status: BRIDGE_STATUS };
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
@@ -72,10 +93,13 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     liveCall: () => call.live,
     handOver,
     abortCall,
+    bridgeStatus: () => bridge.status,
     log: (level, message) => logs.push({ level, message }),
     onChanged,
   };
-  return { fake, service: new MailboxService(opts), answerOffer, logs, call, handOver, onChanged, abortCall };
+  const service = new MailboxService(opts);
+  services.push(service);
+  return { fake, service, answerOffer, logs, call, handOver, onChanged, abortCall, bridge };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -115,6 +139,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const service of services.splice(0)) service.stop();
   vi.useRealTimers();
 });
 
@@ -458,5 +483,163 @@ describe("MailboxService polling", () => {
     await tick();
     expect(getObject).toHaveBeenCalledTimes(calls);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+/** Mints, delivers an offer and waits for the answer: a phone now holds the call. */
+async function answeredCall(h: Harness): Promise<LinkTicket> {
+  const link = linkOf((await h.service.mint()).link);
+  await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+  await tick();
+  await vi.waitFor(() => {
+    expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+  });
+  return link;
+}
+
+/** Opens the status object the bridge last wrote for `link`. */
+async function statusIn(h: Harness, link: LinkTicket): Promise<unknown> {
+  const body = h.fake.objects.get(`calls/${link.id}/status`);
+  if (!body) throw new Error("no status written");
+  return JSON.parse(await open(link.key, statusAad(link.id), body));
+}
+
+describe("MailboxService status for the phone", () => {
+  it("presigns the status GET for the whole call, longer than the link's other URLs", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    expect(STATUS_URL_TTL_MS).toBe(12 * 60 * 60_000);
+    expect((await resolvedLink(h.fake, minted.link)).statusGetUrl).toBe(
+      `https://fake.s3/calls/${minted.id}/status?m=GET&ttl=${String(STATUS_URL_TTL_MS)}`,
+    );
+    h.service.stop();
+  });
+
+  it("cuts the status URL's lifetime to the credential's", async () => {
+    const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T11:00:00.000Z") }) });
+    const minted = await h.service.mint();
+    expect((await resolvedLink(h.fake, minted.link)).statusGetUrl).toBe(
+      `https://fake.s3/calls/${minted.id}/status?m=GET&ttl=3600000`,
+    );
+    h.service.stop();
+  });
+
+  it("writes nothing before a phone holds the call", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.service.noteStatusChanged();
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 2);
+    expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(false);
+    h.service.stop();
+  });
+
+  it("writes the sealed status once the call is answered, without the pending link", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(true);
+    });
+    expect(await statusIn(h, link)).toEqual({ seq: 1, status: { ...BRIDGE_STATUS, mailbox: null } });
+    h.service.stop();
+  });
+
+  it("writes again with the next seq when the status changes", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+    });
+    h.bridge.status = { ...BRIDGE_STATUS, activeDelegationId: "d-1" };
+    h.service.noteStatusChanged();
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toEqual({
+        seq: 2,
+        status: { ...BRIDGE_STATUS, activeDelegationId: "d-1", mailbox: null },
+      });
+    });
+    h.service.stop();
+  });
+
+  it("rewrites the status every heartbeat so the phone can tell the laptop is still there", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+    });
+    // Sealing runs on WebCrypto, outside the fake clock, so each write is awaited, not assumed.
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 2 });
+    });
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 3 });
+    });
+    h.service.stop();
+  });
+
+  it("stops writing once the call ends", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+    });
+    h.service.noteCallEnded();
+    h.service.noteStatusChanged();
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 3);
+    expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+  });
+
+  // Regression: an answer still being delivered when the service stopped went on to start a
+  // status heartbeat that nothing would ever stop.
+  it("publishes nothing for an answer that completes after the service stopped", async () => {
+    const h = harness();
+    let release: (sdp: string) => void = () => undefined;
+    h.answerOffer.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.answerOffer).toHaveBeenCalledOnce();
+    });
+    h.service.stop();
+    release("answer");
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 2);
+    expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("logs a failed write once and keeps trying on later heartbeats", async () => {
+    const fake = fakeStore();
+    let failing = false;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
+      failing && key.endsWith("/status") ? Promise.reject(new Error("AccessDenied")) : fake.store.putObject(key, body, type),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    failing = true;
+    const link = await answeredCall(h);
+    const writes = (): number => putObject.mock.calls.filter(([key]) => key.endsWith("/status")).length;
+    await vi.waitFor(() => {
+      expect(writes()).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
+    await vi.waitFor(() => {
+      expect(writes()).toBe(2);
+    });
+    expect(h.logs.filter((l) => l.message.includes("publishing status")).length).toBe(1);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
+    await vi.waitFor(async () => {
+      expect(await statusIn(h, link)).toMatchObject({ seq: 3, status: { voiceConnected: true } });
+    });
+    h.service.stop();
   });
 });

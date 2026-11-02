@@ -82,8 +82,9 @@ browser, S3, OpenAI.
      PUT answer; the phone gets the other three). When the resolved AWS credential carries an
      expiry earlier than that, the TTL is shortened to it and a warning is logged, since a
      presigned URL dies with the credential that signed it. No credential at all fails the mint
-     with a clear error;
-   - seals the phone's two exchange URLs, JSON `{ "offer": <PUT url>, "answer": <GET url> }`,
+     with a clear error. A sixth URL, GET `status`, lives for `STATUS_URL_TTL_MS` (12 hours,
+     likewise cut to the credential's life), since the phone reads it for the whole call;
+   - seals the phone's URLs, JSON `{ "offer": <PUT url>, "answer": <GET url>, "status": <GET url> }`,
      under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
      `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
      `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
@@ -122,6 +123,14 @@ browser, S3, OpenAI.
    Failure wording on the phone: a 403 on the PUT means the link has expired ("this link has
    expired; ask the laptop for a fresh one"); no answer within 60 seconds means the laptop is not
    polling (restarted, asleep, or past the TTL) and the page says so and stops.
+   **Status.** While the phone holds the call, the bridge rewrites `calls/<id>/status` with
+   `{ seq, status }` sealed under AAD `"<id>/status"` whenever its status changes and at least
+   every `STATUS_HEARTBEAT_MS` (5 seconds). `status` is the bridge's `ServerStatus` with its
+   `mailbox` field dropped. The phone polls it every 3 seconds and feeds it to the pipeline's
+   bridge and session nodes as the event stream does on the laptop. It judges freshness by `seq`
+   advancing on its own clock, so the two clocks need not agree: no status yet reads as
+   connecting, and no advance for 15 seconds reads as the bridge lost (the session then unknown).
+   A page minted without a status URL shows both nodes as unknown, as before.
 6. **End.** The call ends when the phone sends `session.close`, the peer connection drops, or the
    laptop's Disconnect runs. The mailbox objects expire by lifecycle rule (one day) and are not
    touched again.

@@ -10,16 +10,42 @@
  * most one offer; the poll stops once it has answered, or one poll interval after its URLs
  * expire (so an offer uploaded in the URLs' last second is still read).
  *
+ * While a call it answered is up, the service also publishes the bridge's status to the phone:
+ * a sealed `{ seq, status }` rewritten to `calls/<id>/status` whenever the status changes and at
+ * least every {@link STATUS_HEARTBEAT_MS}, so the phone can light its bridge and session nodes
+ * and notice, by `seq` no longer advancing, when the laptop has gone quiet.
+ *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
-import type { MailboxStatus } from "../core/contracts.js";
+import type { MailboxStatus, ServerStatus } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
-import { LINK_VERSION, OFFER_SCHEMA, answerAad, embedRoutes, encodeLink, offerAad, sealRoutes } from "./link.js";
+import {
+  LINK_VERSION,
+  OFFER_SCHEMA,
+  answerAad,
+  embedRoutes,
+  encodeLink,
+  offerAad,
+  sealRoutes,
+  statusAad,
+} from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
 export const MAILBOX_URL_TTL_MS = 15 * 60_000;
+
+/**
+ * Lifetime of the presigned status GET URL, unless the signing credential expires sooner. It
+ * outlives the link's other URLs because it is used for the whole call, not only to set it up.
+ */
+export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
+
+/**
+ * Longest gap between status writes while a phone holds the call. The phone treats a status that
+ * stops advancing for a few heartbeats as the laptop having gone away.
+ */
+export const STATUS_HEARTBEAT_MS = 5000;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
 export const OFFER_POLL_MS = 1000;
@@ -56,6 +82,11 @@ export interface MailboxServiceOptions {
    * blocking every later call, with nobody on the other end.
    */
   readonly abortCall: () => Promise<void>;
+  /**
+   * The bridge's current status, published to the phone while it holds the call. The service
+   * drops the `mailbox` field: the phone has no use for a pending link, which is a capability.
+   */
+  readonly bridgeStatus: () => ServerStatus;
   /** Called whenever {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
   /** Diagnostic sink; silent when omitted. */
@@ -100,6 +131,11 @@ function answerKey(id: string): string {
   return `calls/${id}/answer`;
 }
 
+/** Object key the laptop rewrites with its sealed status while a phone holds the call. */
+function statusKey(id: string): string {
+  return `calls/${id}/status`;
+}
+
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -122,12 +158,39 @@ interface PendingMailbox {
   warnedOffer: boolean;
 }
 
+/** The call a mailbox answered, while it is up: where its status goes and how it is sealed. */
+interface RemoteCall {
+  readonly id: string;
+  readonly key: Uint8Array;
+  readonly heartbeat: ReturnType<typeof setInterval>;
+  /** Sequence number of the last status written; the phone watches it advance. */
+  seq: number;
+  /** True while a status write is in flight, so writes never overlap. */
+  writing: boolean;
+  /** Set when the status changed during a write; the newest status is written right after. */
+  dirty: boolean;
+  /** Whether a write failure was already logged, so a persistent failure logs once. */
+  warnedWrite: boolean;
+  /** Set once the call ended; later writes are skipped. */
+  ended: boolean;
+}
+
 /**
  * Whether `p` stopped waiting. A function rather than a property read so checks made after an
  * `await` are not narrowed away by the type checker: the mailbox may be closed while a tick awaits.
  */
 function isClosed(p: PendingMailbox): boolean {
   return p.closed;
+}
+
+/** Whether `remote`'s call ended; a function so checks after an `await` are not narrowed away. */
+function hasEnded(remote: RemoteCall): boolean {
+  return remote.ended;
+}
+
+/** Whether `remote`'s status changed during a write; a function for the same reason. */
+function isDirty(remote: RemoteCall): boolean {
+  return remote.dirty;
 }
 
 /**
@@ -139,8 +202,12 @@ export class MailboxService {
   readonly #now: () => number;
   #pending: PendingMailbox | null = null;
   #remoteLive = false;
+  /** The answered call whose status the phone reads; null when no phone holds the call. */
+  #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
   #generation = 0;
+  /** Set by {@link stop}; an answer still in flight then publishes nothing. */
+  #stopped = false;
 
   constructor(opts: MailboxServiceOptions) {
     this.#opts = opts;
@@ -159,17 +226,19 @@ export class MailboxService {
 
     const { store } = this.#opts;
     const ttlMs = await this.#effectiveTtl();
+    const statusTtlMs = await this.#statusTtl();
     const id = newMailboxId();
     const key = newKey();
     const ticket = { v: LINK_VERSION, id, key } as const;
     // Presigning needs no object to exist, so the URLs come first: this mailbox's copy of the page
     // carries the offer and answer URLs sealed inside it, which keeps the link itself short.
-    const [pageUrl, offerPutUrl, answerGetUrl] = await Promise.all([
+    const [pageUrl, offerPutUrl, answerGetUrl, statusGetUrl] = await Promise.all([
       store.presign("GET", pageKey(id), ttlMs),
       store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
       store.presign("GET", answerKey(id), ttlMs),
+      store.presign("GET", statusKey(id), statusTtlMs),
     ]);
-    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
+    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl, statusGetUrl });
     const page = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
     await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
     if (generation !== this.#generation) {
@@ -213,17 +282,96 @@ export class MailboxService {
     };
   }
 
-  /** Tells the service the call it answered has ended, clearing `remoteLive`. */
+  /** Tells the service the call it answered has ended, clearing `remoteLive` and its status. */
   noteCallEnded(): void {
+    this.#endRemote();
     if (!this.#remoteLive) return;
     this.#remoteLive = false;
     this.#changed();
   }
 
-  /** Cancels any pending mailbox and its timers; used at server shutdown. */
+  /** Tells the service the bridge's status changed; a phone holding the call is sent it. */
+  noteStatusChanged(): void {
+    if (this.#remote !== null) void this.#writeStatus(this.#remote);
+  }
+
+  /** Cancels any pending mailbox, status publishing and their timers; used at server shutdown. */
   stop(): void {
+    this.#stopped = true;
     this.#generation++;
     this.#close(this.#pending);
+    this.#endRemote();
+  }
+
+  /**
+   * Starts publishing status for the call mailbox `p` just answered, beginning now. Skipped when
+   * the call already ended or the service stopped while the answer was being delivered.
+   */
+  #startRemote(p: PendingMailbox): void {
+    if (this.#stopped || !this.#remoteLive) return;
+    this.#endRemote();
+    const remote: RemoteCall = {
+      id: p.id,
+      key: p.key,
+      heartbeat: setInterval(() => void this.#writeStatus(remote), STATUS_HEARTBEAT_MS),
+      seq: 0,
+      writing: false,
+      dirty: false,
+      warnedWrite: false,
+      ended: false,
+    };
+    remote.heartbeat.unref();
+    this.#remote = remote;
+    void this.#writeStatus(remote);
+  }
+
+  #endRemote(): void {
+    const remote = this.#remote;
+    if (remote === null) return;
+    remote.ended = true;
+    clearInterval(remote.heartbeat);
+    this.#remote = null;
+  }
+
+  /**
+   * Seals and writes the newest status with the next `seq`. A change arriving mid-write is
+   * written once that write settles, so the phone ends up with the latest status. Failures are
+   * logged once per call and never thrown: the next change or heartbeat tries again.
+   */
+  async #writeStatus(remote: RemoteCall): Promise<void> {
+    if (remote.ended) return;
+    if (remote.writing) {
+      remote.dirty = true;
+      return;
+    }
+    remote.writing = true;
+    try {
+      do {
+        remote.dirty = false;
+        remote.seq += 1;
+        const status: ServerStatus = { ...this.#opts.bridgeStatus(), mailbox: null };
+        const body = await seal(remote.key, statusAad(remote.id), JSON.stringify({ seq: remote.seq, status }));
+        if (hasEnded(remote)) return;
+        try {
+          await this.#opts.store.putObject(statusKey(remote.id), body, "application/octet-stream");
+        } catch (err) {
+          if (!remote.warnedWrite) {
+            remote.warnedWrite = true;
+            this.#log("warn", `Mailbox ${remote.id}: publishing status to the phone failed: ${describeError(err)}`);
+          }
+          return;
+        }
+      } while (isDirty(remote) && !hasEnded(remote));
+    } finally {
+      remote.writing = false;
+    }
+  }
+
+  /** Status URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
+  async #statusTtl(): Promise<number> {
+    const expiry = await this.#opts.store.credentialExpiry();
+    if (!expiry) return STATUS_URL_TTL_MS;
+    return Math.max(1, Math.min(STATUS_URL_TTL_MS, expiry.getTime() - this.#now()));
   }
 
   /** URL lifetime: the standard TTL, cut short to the signing credential's remaining life. */
@@ -327,6 +475,7 @@ export class MailboxService {
         return;
       }
       this.#log("info", `Mailbox ${p.id}: answered offer from ${clientId}`);
+      this.#startRemote(p);
     } catch (err) {
       this.#log("error", `Mailbox ${p.id}: answering the offer failed: ${describeError(err)}`);
     } finally {

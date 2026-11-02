@@ -8,7 +8,8 @@
  * OpenAI's SDP or with a busy refusal; anything that does not open under the link's key for the
  * answer role is rejected rather than trusted. A link is one-shot on the page too: once its offer
  * has been uploaded, the exchange refuses to upload another. The failures a person can act on
- * carry the spec's wording as their message, so the page can show `err.message` as-is.
+ * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
+ * call the transport also watches the bridge's sealed status (`mailbox-status.ts`).
  */
 import type { z } from "zod";
 import { open, seal } from "../mailbox/crypto.js";
@@ -20,6 +21,7 @@ import {
   type LinkTicket,
   type MailboxLink,
 } from "../mailbox/link.js";
+import { watchBridgeStatus } from "./mailbox-status.js";
 import { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** Interval between GETs of the answer object. */
@@ -198,12 +200,23 @@ export function mailboxTransport(
   clientId: string = newClientId(),
   fetchFn?: typeof fetch,
 ): Transport {
+  let routes: Promise<MailboxLink> | null = null;
+  const link = (): Promise<MailboxLink> => (routes ??= openPageRoutes(ticket, sealedRoutes));
   let inner: Promise<SdpExchange> | null = null;
   const exchange: SdpExchange = async (sdp, cid, signal) => {
-    inner ??= openPageRoutes(ticket, sealedRoutes).then((link) => mailboxExchange(link, fetchFn));
+    inner ??= link().then((opened) => mailboxExchange(opened, fetchFn));
     return (await inner)(sdp, cid, signal);
   };
-  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null };
+  // Unreadable routes already fail the exchange, which says so; the watch then has nothing to read.
+  const watchBridge: Transport["watchBridge"] = (onReading, signal) => {
+    link().then(
+      (opened) => {
+        watchBridgeStatus(opened, onReading, signal, fetchFn);
+      },
+      () => undefined,
+    );
+  };
+  return { mode: "mailbox", clientId, exchange, fetch: null, eventsUrl: null, watchBridge };
 }
 
 async function openPageRoutes(ticket: LinkTicket, sealedRoutes: string | null): Promise<MailboxLink> {
@@ -226,5 +239,6 @@ export function spentLinkTransport(clientId: string = newClientId()): Transport 
     exchange: () => Promise.reject(new LinkSpentError()),
     fetch: null,
     eventsUrl: null,
+    watchBridge: null,
   };
 }

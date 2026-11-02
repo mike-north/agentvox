@@ -11,8 +11,9 @@
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
  * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
  * to reach: it strips the link from the address bar, starts the call at once through the
- * mailbox, and shows the bridge and session as unknown. The link is one-shot: once an attempt
- * has gone through the mailbox, the page says to ask for a fresh link.
+ * mailbox, and during the call reads the bridge and session state from the sealed status the
+ * bridge writes there (unknown outside a call). The link is one-shot: once an attempt has gone
+ * through the mailbox, the page says to ask for a fresh link.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own.
@@ -617,7 +618,32 @@ function spentError(): string {
   return /fresh (one|link)/.test(error) ? error : `${error} ${spent}`;
 }
 
+/** Stops the phone's watch of the bridge's status; set while one runs. */
+let bridgeWatch: AbortController | null = null;
+
+/**
+ * Keeps the phone's watch of the bridge running exactly while a call is being set up or is up.
+ * Outside a call nothing writes the status, so the nodes go back to unknown.
+ */
+function followBridge(state: VoiceState): void {
+  const watch = transport.watchBridge;
+  if (watch === null) return;
+  if (state === "idle") {
+    bridgeWatch?.abort();
+    bridgeWatch = null;
+    if (facts.bridge !== null) update({ bridge: null });
+    return;
+  }
+  if (bridgeWatch !== null) return;
+  const controller = new AbortController();
+  bridgeWatch = controller;
+  watch((reading) => {
+    if (!controller.signal.aborted) update({ bridge: reading });
+  }, controller.signal);
+}
+
 function onVoiceState(state: VoiceState): void {
+  followBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };

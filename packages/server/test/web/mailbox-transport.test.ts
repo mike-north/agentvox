@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { open, seal } from "../../src/mailbox/crypto.js";
-import { OFFER_SCHEMA, answerAad, offerAad, sealRoutes, type MailboxLink } from "../../src/mailbox/link.js";
+import { OFFER_SCHEMA, answerAad, offerAad, sealRoutes, statusAad, type MailboxLink } from "../../src/mailbox/link.js";
 import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
@@ -28,6 +28,7 @@ const LINK: MailboxLink = {
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
   answerGetUrl: "https://bucket.example/calls/m1/answer?sig=get",
+  statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
 };
 
 interface Call {
@@ -340,6 +341,7 @@ describe("spentLinkTransport", () => {
     expect(t.mode).toBe("mailbox");
     expect(t.fetch).toBeNull();
     expect(t.eventsUrl).toBeNull();
+    expect(t.watchBridge).toBeNull();
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
   });
 });
@@ -377,6 +379,40 @@ describe("mailboxTransport", () => {
     const err = await t.exchange("offer-sdp", "phone-1", live()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(LinkUnreadableError);
     expect((err as Error).message).toBe("This link could not be read; ask the laptop for a fresh one.");
+    expect(calls).toEqual([]);
+  });
+
+  it("watches the bridge through the status URL sealed in the page", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const status = {
+      boundSession: { label: "voice-claude", cwd: "/repo", sessionId: "s-1" },
+      voiceConnected: true,
+      voiceMuted: false,
+      activeDelegationId: null,
+      pendingPermission: null,
+      hooksSeen: true,
+      mailbox: null,
+    };
+    const body = await seal(LINK.key, statusAad(LINK.id), JSON.stringify({ seq: 1, status }));
+    const { fetchFn, calls } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice()))]);
+    const t = mailboxTransport(TICKET, sealed, "phone-1", fetchFn);
+    const readings: unknown[] = [];
+    const watching = new AbortController();
+    t.watchBridge?.((r) => readings.push(r), watching.signal);
+    await vi.waitFor(() => {
+      expect(readings.at(-1)).toEqual({ stream: "open", status });
+    });
+    watching.abort();
+    expect(calls[0]?.url).toBe(LINK.statusGetUrl);
+  });
+
+  it("watches nothing when the page's routes cannot be opened", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, []);
+    const t = mailboxTransport(TICKET, null, "phone-1", fetchFn);
+    const readings: unknown[] = [];
+    t.watchBridge?.((r) => readings.push(r), live());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(readings).toEqual([]);
     expect(calls).toEqual([]);
   });
 

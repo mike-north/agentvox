@@ -8,8 +8,10 @@
  * result. It owns no state: every call to {@link deriveCallView} starts from a full
  * {@link CallFacts} snapshot.
  *
- * The phone copy of the page (opened from a remote link) has no link back to the laptop, so the
- * bridge and session nodes read as "unknown" there, never "down".
+ * The phone copy of the page (opened from a remote link) has no direct line to the laptop. During
+ * its call it reads the bridge's sealed status from the mailbox, which feeds the bridge and
+ * session nodes as the event stream does on the laptop; outside a call those nodes read as
+ * "unknown" there, never "down".
  */
 import type { ServerStatus } from "../core/contracts.js";
 import type { VoiceState } from "./voice-state.js";
@@ -48,7 +50,10 @@ export type Screen =
 
 /** The bridge as the local page sees it through its event stream. */
 export interface BridgeFacts {
-  /** "open": events arriving; "lost": errored or stale; "waiting": not yet heard from. */
+  /**
+   * "open": events (or, on the phone, mailbox status) arriving; "lost": errored or stale;
+   * "waiting": not yet heard from.
+   */
   readonly stream: "waiting" | "open" | "lost";
   /** Last status the bridge pushed; null until the first one. */
   readonly status: ServerStatus | null;
@@ -70,7 +75,7 @@ export interface CallFacts {
   readonly needsAudioTap: boolean;
   /** The last problem reported for this attempt, already worded for the user. */
   readonly error: string | null;
-  /** Local page only; null on the phone copy. */
+  /** What the page knows of the bridge; null on the phone copy outside a call. */
   readonly bridge: BridgeFacts | null;
   /** The page's own lifecycle: still useful, finished, or deferring to another tab. */
   readonly page: "active" | "ended" | "duplicate";
@@ -243,7 +248,7 @@ export function deriveCallView(f: CallFacts): CallView {
 
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
   // Only the local page mints links; the phone copy has no bridge to ask.
-  if (f.bridge === null) return { canMint: false, hint: null };
+  if (f.mode === "remote" || f.bridge === null) return { canMint: false, hint: null };
   if (f.bridge.status?.mailbox?.remoteLive === true) return { canMint: false, hint: "The phone has the call." };
   const callUp = f.voice !== "idle" || f.bridge.status?.voiceConnected === true;
   if (callUp) return { canMint: true, hint: "Opening the link moves this call to the phone." };

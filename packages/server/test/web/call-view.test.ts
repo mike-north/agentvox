@@ -155,7 +155,22 @@ describe("deriveCallView pipeline nodes", () => {
     expect(node(connecting, "voice").state).toBe("connecting");
   });
 
-  it("reads the bridge and session as unknown on the phone copy, never down", () => {
+  it("lights the bridge and session on the phone from the mailbox status during its call", () => {
+    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
+    expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Laptop bridge: on" });
+    expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, idle" });
+    expect(deriveCallView(phone).links.every((l) => l === "solid")).toBe(true);
+  });
+
+  it("shows the phone's bridge as connecting until a first status, and lost once it goes quiet", () => {
+    const waiting: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "waiting", status: null } };
+    expect(node(waiting, "bridge").state).toBe("connecting");
+    const lost: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "lost", status: HEALTHY_STATUS } };
+    expect(node(lost, "bridge").state).toBe("warning");
+    expect(node(lost, "session").state).toBe("unknown");
+  });
+
+  it("reads the bridge and session as unknown on the phone copy outside a call, never down", () => {
     const remote: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: null };
     expect(node(remote, "bridge")).toMatchObject({ state: "unknown", description: "Laptop bridge: unknown from this phone" });
     expect(node(remote, "session")).toMatchObject({ state: "unknown", description: "Claude session: unknown from this phone" });
@@ -321,5 +336,8 @@ describe("deriveCallView remote link", () => {
 
   it("never offers minting on the phone copy", () => {
     expect(deriveCallView({ ...IDLE_LOCAL, mode: "remote", bridge: null }).remoteLink).toEqual({ canMint: false, hint: null });
+    // Not even while it reads the bridge's status during its call.
+    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
+    expect(deriveCallView(phone).remoteLink).toEqual({ canMint: false, hint: null });
   });
 });

@@ -59,6 +59,7 @@ export function localTransport(clientId: string = newClientId()): Transport {
     clientId,
     exchange: bridgeExchange,
     eventsUrl: `${EVENTS_PATH}?client=${encodeURIComponent(clientId)}`,
+    watchBridge: null,
     fetch: (path, init) => fetch(path, init),
   };
 }

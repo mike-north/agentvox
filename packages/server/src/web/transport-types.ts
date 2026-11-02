@@ -4,6 +4,8 @@
  * `transport.ts` re-exports everything here; page code imports from there.
  */
 
+import type { ServerStatus } from "../core/contracts.js";
+
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
@@ -26,6 +28,20 @@ export interface Transport {
   readonly fetch: ((path: string, init?: RequestInit) => Promise<Response>) | null;
   /** URL for the bridge's `EventSource`; null when the page has no bridge to reach. */
   readonly eventsUrl: string | null;
+  /**
+   * Watches the bridge from a page that cannot reach it directly (a remote link's page, during its
+   * call), reporting each change until `signal` aborts; null when the page has nothing to watch
+   * through, the local page included (it has the event stream).
+   */
+  readonly watchBridge: ((onReading: (reading: BridgeReading) => void, signal: AbortSignal) => void) | null;
+}
+
+/** What a page that cannot reach the bridge directly knows of it; see `mailbox-status.ts`. */
+export interface BridgeReading {
+  /** `waiting` until a first status arrives; `open` while it keeps advancing; `lost` once it stops. */
+  readonly stream: "waiting" | "open" | "lost";
+  /** The newest status read, kept when lost so the last known session is still shown. */
+  readonly status: ServerStatus | null;
 }
 
 /** A fresh id per page load; `crypto.randomUUID` is on every browser the page supports. */
