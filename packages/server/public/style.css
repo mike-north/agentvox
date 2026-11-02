@@ -31,17 +31,18 @@
   --danger: #cc0000;
   --danger-dim: #330000;
   --rule: 1px;
-  --opacity-band-outer: 0.35;
-  --opacity-band-mid: 0.6;
-  --opacity-band-core: 1;
+  --opacity-ring-outer: 0.35;
+  --opacity-ring-mid: 0.6;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --track: 0.14em;
   --ring: 280px;
   --pipeline-width: 300px;
 }
 
+/* Dark is the negative of light: paper and ink swap, and the red stays the same red. The page
+   follows the OS unless the corner switch picked a theme, recorded as data-theme on <html>. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --bg: #060606;
     --surface: #060606;
@@ -59,9 +60,31 @@
     --on-accent: #060606;
     --accent-text: #f2f2f2;
     --hearing: #f2f2f2;
-    --danger: #ff3b30;
-    --danger-dim: #4d0000;
+    --danger: #cc0000;
+    --danger-dim: #330000;
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #060606;
+  --surface: #060606;
+  --fill: #141414;
+  --fill-strong: #222222;
+  --ink: #f2f2f2;
+  --ink-2: #b4b4b4;
+  --ink-3: #7a7a7a;
+  --line: #3a3a3a;
+  --border: #f2f2f2;
+  --emphasis: #f2f2f2;
+  --on-emphasis: #060606;
+  --accent: #f2f2f2;
+  --accent-fill: #f2f2f2;
+  --on-accent: #060606;
+  --accent-text: #f2f2f2;
+  --hearing: #f2f2f2;
+  --danger: #cc0000;
+  --danger-dim: #330000;
 }
 
 *,
@@ -120,6 +143,30 @@ button:disabled {
   stroke-width: 1.4;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+/* Theme switch: small, in the corner, out of the call's way. */
+.theme-toggle {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  z-index: 3;
+  height: 28px;
+  padding: 0 8px;
+  border: var(--rule) solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 10px/14px var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: var(--track);
+}
+
+.theme-toggle:hover {
+  border-color: var(--ink);
+  color: var(--ink);
 }
 
 /* ---------- The call ---------- */
@@ -227,13 +274,12 @@ body.sheet-open .bars {
   background: var(--accent);
 }
 
+/* The model's rings: hairline polygons drawn each frame from the voice (see spiky-rings.ts).
+   Silence leaves plain circles; speech makes them jut in and out like distortion. */
 .rings {
-  --level: 0;
-  position: relative;
   width: var(--ring);
   height: var(--ring);
-  display: grid;
-  place-items: center;
+  overflow: visible;
   transition: opacity 300ms ease;
 }
 
@@ -241,60 +287,43 @@ body.sheet-open .bars {
   display: none;
 }
 
-/* The bars cross the centre, so the core ring carries no icon of its own. */
-.ring-core .icon {
-  display: none;
+.ring,
+.ripple {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: var(--rule);
+  stroke-linejoin: miter;
+  vector-effect: non-scaling-stroke;
+}
+
+.ring-outer {
+  stroke-dasharray: 3 3;
+  opacity: var(--opacity-ring-outer);
+}
+
+.ring-mid {
+  opacity: var(--opacity-ring-mid);
+}
+
+/* A spiky ring leaves the core on each burst of speech and spreads past the outer ring as it fades. */
+.ripple {
+  opacity: var(--strength, 0.6);
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ripple 1800ms cubic-bezier(0.2, 0.6, 0.35, 1) forwards;
+}
+
+@keyframes ripple {
+  to {
+    transform: scale(3.1);
+    opacity: 0;
+  }
 }
 
 .viz[data-mode="hearing"] .rings,
 .viz[data-mode="replying"]:not(.compact) .bars {
   opacity: 0.3;
-}
-
-.band,
-.ring-core {
-  border-radius: 999px;
-  transition: transform 90ms linear;
-}
-
-.band {
-  position: absolute;
-  border: var(--rule) solid var(--ink);
-}
-
-.band-outer {
-  border-style: dashed;
-}
-
-.band-outer {
-  width: 100%;
-  height: 100%;
-  opacity: var(--opacity-band-outer);
-  transform: scale(calc(0.86 + var(--level) * 0.14));
-}
-
-.band-mid {
-  width: 76.4%;
-  height: 76.4%;
-  opacity: var(--opacity-band-mid);
-  transform: scale(calc(0.9 + var(--level) * 0.1));
-}
-
-.band-core {
-  width: 54.3%;
-  height: 54.3%;
-  opacity: var(--opacity-band-core);
-  transform: scale(calc(0.94 + var(--level) * 0.06));
-}
-
-.ring-core {
-  position: relative;
-  width: 35.7%;
-  height: 35.7%;
-  display: grid;
-  place-items: center;
-  border: var(--rule) solid var(--ink);
-  color: var(--ink);
 }
 
 /* Start / tap-to-start: one large button where the visualiser would be. */
@@ -848,8 +877,6 @@ body.sheet-open .status {
 
 @media (prefers-reduced-motion: reduce) {
   .bars span,
-  .band,
-  .ring-core,
   .viz::before {
     transition: none;
   }

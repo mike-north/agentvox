@@ -26,6 +26,8 @@
 import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
 import { ROUTES_META_NAME } from "../mailbox/link.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
+import { RippleEmitter } from "./ripples.js";
+import { RING_VERTICES, spikyRingPath } from "./spiky-rings.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
@@ -48,7 +50,8 @@ import { VoiceClient, type VoiceState } from "./voice-client.js";
 const callView = requireElement("call", HTMLElement);
 const viz = requireElement("viz", HTMLElement);
 const barsEl = requireElement("bars", HTMLElement);
-const ringsEl = viz.querySelector<HTMLElement>(".rings");
+const ringsEl = requireElement("rings", SVGSVGElement);
+const ringPaths = Array.from(ringsEl.querySelectorAll<SVGPathElement>("path.ring"));
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
@@ -209,8 +212,47 @@ function render(): void {
 /** Draws the resting row of dots. */
 function restBars(): void {
   for (const bar of barEls) bar.style.height = "";
-  ringsEl?.style.setProperty("--level", "0");
+  drawRings(null, 0);
 }
+
+// ---------- Theme ----------
+
+/** The themes the corner switch cycles through; "system" follows the OS setting. */
+const THEMES = ["system", "light", "dark"] as const;
+type Theme = (typeof THEMES)[number];
+const THEME_KEY = "voice-claude.theme";
+const THEME_LABEL: Record<Theme, string> = { system: "Auto", light: "Light", dark: "Dark" };
+const themeButton = requireElement("theme", HTMLButtonElement);
+const themeLabel = requireElement("theme-label", HTMLElement);
+
+/** The theme this viewer picked before, if storage allows reading it. */
+function savedTheme(): Theme {
+  try {
+    const value = localStorage.getItem(THEME_KEY);
+    return THEMES.find((t) => t === value) ?? "system";
+  } catch {
+    return "system";
+  }
+}
+
+function applyTheme(theme: Theme): void {
+  if (theme === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  themeLabel.textContent = THEME_LABEL[theme];
+  themeButton.setAttribute("aria-label", theme === "system" ? "Theme: follows the system" : `Theme: ${theme}`);
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // Storage can be blocked (private windows); the theme then lasts for this page only.
+  }
+}
+
+let theme = savedTheme();
+applyTheme(theme);
+themeButton.addEventListener("click", () => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length] ?? "system";
+  applyTheme(theme);
+});
 
 // ---------- Visualiser loop ----------
 
@@ -246,10 +288,58 @@ function tick(now: number): void {
     // Both voices share one frame: the microphone's bars run through the model's rings, each
     // drawn from its own level every frame, so neither replaces the other when the turn changes.
     drawMicBars(barsEl.clientHeight);
-    ringsEl?.style.setProperty("--level", output.toFixed(3));
+    const speaking = view.visual === "replying";
+    const spikes = speaking ? meter.outputSpikes() : null;
+    drawRings(spikes, speaking ? output : 0);
+    const ripple = ripples.next(speaking ? output : 0, now);
+    if (ripple !== null && spikes !== null) sendRipple(ripple, spikes);
   }
   frame = requestAnimationFrame(tick);
 }
+
+const ripples = new RippleEmitter();
+/** Most ripples on screen at once; a burst beyond it waits for the oldest to fade. */
+const MAX_RIPPLES = 8;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+/**
+ * Each ring's resting radius (viewBox units, the box spans -50..50), how far its spikes may jut
+ * as a share of that radius at full level, and how far its pattern is turned (radians) so the
+ * rings do not spike in step. Outer rings move most, like a disturbance spreading outward.
+ */
+const RING_SHAPES = [
+  { radius: 46, amplitude: 0.26, rotation: 0 },
+  { radius: 35, amplitude: 0.22, rotation: 0.9 },
+  { radius: 25, amplitude: 0.18, rotation: 1.7 },
+  { radius: 16.5, amplitude: 0.14, rotation: 2.6 },
+] as const;
+const CORE_RADIUS = 16.5;
+const noise = (): number => Math.random() * 2 - 1;
+
+/** Redraws the rings: `spikes` from the model's voice at `level` (0..1), or circles for null. */
+function drawRings(spikes: readonly number[] | null, level: number): void {
+  const shape = spikes ?? new Array<number>(RING_VERTICES).fill(0);
+  const gain = Math.min(1, level * 1.6);
+  RING_SHAPES.forEach((ring, i) => {
+    ringPaths[i]?.setAttribute("d", spikyRingPath(ring.radius, shape, ring.amplitude * gain, noise, ring.rotation));
+  });
+}
+
+/** Sends one spiky ring out from the core, fading as it spreads; it removes itself. */
+function sendRipple(strength: number, spikes: readonly number[]): void {
+  if (reducedMotion.matches) return;
+  if (ringsEl.querySelectorAll(".ripple").length >= MAX_RIPPLES) return;
+  const ring = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  ring.classList.add("ripple");
+  ring.setAttribute("d", spikyRingPath(CORE_RADIUS, spikes, 0.45 * strength, noise));
+  ring.style.setProperty("--strength", strength.toFixed(2));
+  ring.addEventListener("animationend", () => {
+    ring.remove();
+  });
+  ringsEl.append(ring);
+}
+
+drawRings(null, 0);
 
 /** Sets the bars from the microphone's spectrum, scaled to `maxHeight` pixels. */
 function drawMicBars(maxHeight: number): void {

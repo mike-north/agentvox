@@ -9,19 +9,24 @@
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <!-- Cycles the theme: follow the system, light, dark. -->
+    <button id="theme" type="button" class="theme-toggle" aria-label="Theme: follows the system">
+      <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" />
+      </svg>
+      <span id="theme-label" class="theme-label">Auto</span>
+    </button>
     <!-- The call: visualiser (or a start button), optional transcript, pipeline, controls. -->
     <main id="call" class="call">
       <section class="stage" aria-label="Call">
         <div id="viz" class="viz" data-mode="quiet" aria-hidden="true">
           <div id="bars" class="bars"></div>
-          <div class="rings">
-            <span class="band band-outer"></span>
-            <span class="band band-mid"></span>
-            <span class="band band-core"></span>
-            <span class="ring-core">
-              <svg class="icon" width="32" height="32" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" /></svg>
-            </span>
-          </div>
+          <svg id="rings" class="rings" viewBox="-50 -50 100 100">
+            <path class="ring ring-outer" />
+            <path class="ring ring-mid" />
+            <path class="ring ring-inner" />
+            <path class="ring ring-core" />
+          </svg>
         </div>
         <button id="start" type="button" class="start" hidden>
           <svg id="start-icon-audio" class="icon" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">

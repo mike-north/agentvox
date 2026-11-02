@@ -8,6 +8,8 @@
  * suspended until one happens.
  */
 
+import { spikesFromSpectrum } from "./spiky-rings.js";
+
 /** Bars the visualiser draws; the frequency spectrum is folded onto them symmetrically. */
 export const BAR_COUNT = 27;
 
@@ -70,6 +72,14 @@ export class AudioMeter {
       bars[i] = Math.min(1, energy * envelope * 1.3);
     }
     return bars;
+  }
+
+  /** The model's voice spectrum folded onto the rings' vertices (see spiky-rings.ts), 0..1 each. */
+  outputSpikes(): number[] {
+    const tap = this.#output;
+    if (tap === null) return spikesFromSpectrum([]);
+    tap.analyser.getByteFrequencyData(tap.spectrum);
+    return spikesFromSpectrum(tap.spectrum);
   }
 
   #retap(current: Tap | null, stream: MediaStream | null): Tap | null {
