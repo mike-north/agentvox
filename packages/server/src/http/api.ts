@@ -30,6 +30,9 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
+/** Route the page posts to when the user ends the conversation (not merely hangs up). */
+export const CONVERSATION_END_PATH = "/api/conversation/end";
+
 /** Target the server should (re)bind to, as posted by the `/voice` command. */
 export interface BindRequest {
   readonly socketPath: string;
@@ -49,6 +52,11 @@ export interface ApiDeps {
   /** Receives `say` / `present` events produced by Claude's MCP tools. */
   readonly onEvent: (event: ClaudeEvent) => void;
   readonly bind: (request: BindRequest) => Promise<ServerStatus>;
+  /**
+   * The user pressed "End conversation": forget the retained transcript so nothing said so far
+   * is carried into the next voice session. A plain hang-up never calls this.
+   */
+  readonly endConversation: () => void;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
   readonly now?: () => Date;
 }
@@ -157,11 +165,15 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
  * way; hooks, binding and the MCP tool endpoints stay local-only by construction.
  */
 export async function handleRelayRequest(
-  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus">,
+  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus" | "endConversation">,
   request: { readonly method: "GET" | "POST"; readonly path: string; readonly body: unknown },
 ): Promise<ApiResult> {
   if (request.method === "GET" && request.path === "/api/state") return { status: 200, body: deps.getStatus() };
   if (request.method === "POST" && request.path === "/api/session") return handleSessionRequest(deps, request.body);
+  if (request.method === "POST" && request.path === CONVERSATION_END_PATH) {
+    deps.endConversation();
+    return { status: 200, body: { ok: true } };
+  }
   return { status: 404, body: { error: "not found" } };
 }
 
@@ -202,6 +214,12 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }
     const result = await handleSessionRequest(deps, raw);
     sendJson(res, result.status, result.body);
+  });
+
+  onPost(router, CONVERSATION_END_PATH, (res) => {
+    deps.endConversation();
+    sendJson(res, 200, { ok: true });
+    return Promise.resolve();
   });
 
   onPost(router, "/api/bind", async (res, ctx) => {

@@ -94,6 +94,9 @@ export class VoiceClaudeServer {
         this.#onClaudeEvent(event);
       },
       bind: (request) => this.bind(request),
+      endConversation: () => {
+        this.#delegation.endConversation();
+      },
     });
     this.#router.serveStatic(opts.publicDir);
     const relayUrl = opts.config.relayUrl;
@@ -104,7 +107,13 @@ export class VoiceClaudeServer {
             url: relayUrl,
             handle: (request) =>
               handleRelayRequest(
-                { createVoiceSession: (sdp) => this.createVoiceSession(sdp), getStatus: () => this.status() },
+                {
+                  createVoiceSession: (sdp) => this.createVoiceSession(sdp),
+                  getStatus: () => this.status(),
+                  endConversation: () => {
+                    this.#delegation.endConversation();
+                  },
+                },
                 request,
               ),
             onInfoChanged: () => {
@@ -189,6 +198,8 @@ export class VoiceClaudeServer {
       sdpOffer,
     });
     this.#live = live;
+    // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
+    this.#delegation.onVoiceStarted(Date.now());
     live.on("delegation", (event) => {
       void this.#delegation.onDelegation(event);
     });

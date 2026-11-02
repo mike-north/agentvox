@@ -146,8 +146,8 @@ export class DelegationRouter {
   async onDelegation(event: DelegationCreatedEvent): Promise<void> {
     if (event.delegation.target !== "client") return;
     const text = this.#assembler.requestTextSince(
-      this.#assembler.lastDelegationOffsetMs,
-      event.offset_ms,
+      this.#assembler.lastDelegationAtMs,
+      this.#assembler.absoluteMs(event.offset_ms),
     );
     this.#assembler.markDelegation(event.offset_ms);
     const id = event.delegation.id;
@@ -186,16 +186,32 @@ export class DelegationRouter {
   }
 
   /**
-   * The voice session ended; drop voice-specific state but keep the whiteboard. The transcript
-   * assembler is reset because the next session's timeline restarts at 0 ms.
+   * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset. Transcript
+   * kept from an earlier session stays available, so a request interrupted by a dropped call
+   * is still assembled from the speech after the last delegation.
+   */
+  onVoiceStarted(epochMs: number): void {
+    this.#assembler.beginSession(epochMs);
+  }
+
+  /**
+   * The voice session ended; drop voice-specific state but keep the whiteboard and the
+   * transcript (see {@link onVoiceStarted}). Use {@link endConversation} to forget the latter.
    */
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = null;
     this.#activeDelegationId = null;
-    this.#assembler.reset();
     this.#splitter.flush();
     this.#statusChanged();
+  }
+
+  /**
+   * The user ended the conversation (as opposed to hanging up): nothing said so far should
+   * feed the next session's first delegation.
+   */
+  endConversation(): void {
+    this.#assembler.clear();
   }
 
   // ---------------------------------------------------------------- claude → router

@@ -139,11 +139,11 @@ describe("requestTextSince", () => {
 
   it("tracks the last delegation offset set by markDelegation", () => {
     const a = new TranscriptAssembler();
-    expect(a.lastDelegationOffsetMs).toBeNull();
+    expect(a.lastDelegationAtMs).toBeNull();
     a.markDelegation(4000);
-    expect(a.lastDelegationOffsetMs).toBe(4000);
+    expect(a.lastDelegationAtMs).toBe(4000);
     a.markDelegation(9000);
-    expect(a.lastDelegationOffsetMs).toBe(9000);
+    expect(a.lastDelegationAtMs).toBe(9000);
   });
 
   it("does not leak assistant speech into the request text", () => {
@@ -209,28 +209,61 @@ describe("bounded memory", () => {
   });
 });
 
-describe("reset between voice sessions", () => {
+describe("wall-clock anchoring across voice sessions", () => {
   // Regression: the bridge outlives GPT-Live sessions and every session's timeline starts at
-  // 0 ms, so without a reset the fragments of two conversations were merge-sorted word by word
+  // 0 ms, so fragments of two conversations were merge-sorted word by word
   // ("I you're am sending talking to you tiny little normally HTTP requests").
-  it("forgets the previous session's fragments and delegation marker", () => {
+  it("keeps two sessions apart by anchoring each to its own epoch", () => {
     const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
     feedUser(a, [
       ["you're sending", 1000, 1500],
       [" tiny HTTP requests", 1600, 2400],
     ]);
     a.markDelegation(2500);
-    a.feedOutput(output("Yes, over the socket.", 2600, 3500));
-
-    a.reset();
-    expect(a.turns()).toEqual([]);
-    expect(a.lastDelegationOffsetMs).toBeNull();
-    expect(a.recentAssistantText(100)).toBe("");
-
+    a.beginSession(1_060_000);
     feedUser(a, [
       ["I am talking", 1050, 1550],
       [" to you normally", 1650, 2450],
     ]);
-    expect(a.requestTextSince(a.lastDelegationOffsetMs)).toBe("I am talking to you normally");
+    expect(a.turns().map((t) => t.text)).toEqual(["you're sending tiny HTTP requests", "I am talking to you normally"]);
+    expect(a.lastDelegationAtMs).toBe(1_002_500);
+    expect(a.requestTextSince(a.lastDelegationAtMs, a.absoluteMs(2600))).toBe("I am talking to you normally");
+  });
+
+  it("carries speech after the last delegation of a dropped call into the next session", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    feedUser(a, [["first request", 1000, 1500]]);
+    a.markDelegation(1600);
+    feedUser(a, [["and one more thing", 3000, 3800]]); // never delegated: the call dropped
+    a.beginSession(1_030_000);
+    feedUser(a, [["as I was saying", 500, 1200]]);
+    expect(a.requestTextSince(a.lastDelegationAtMs, a.absoluteMs(1300))).toBe(
+      "and one more thing as I was saying",
+    );
+  });
+
+  it("prunes by absolute time, so a long gap between sessions drops the old session", () => {
+    const a = new TranscriptAssembler({ retentionMs: 60_000 });
+    a.beginSession(1_000_000);
+    feedUser(a, [["old call", 1000, 1500]]);
+    a.beginSession(1_100_000);
+    feedUser(a, [["new call", 1000, 1500]]);
+    expect(a.turns().map((t) => t.text)).toEqual(["new call"]);
+  });
+
+  it("clear() forgets fragments and the delegation marker (End conversation)", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    feedUser(a, [["you're sending tiny HTTP requests", 1000, 2400]]);
+    a.markDelegation(2500);
+    a.feedOutput(output("Yes, over the socket.", 2600, 3500));
+    a.clear();
+    expect(a.turns()).toEqual([]);
+    expect(a.lastDelegationAtMs).toBeNull();
+    expect(a.recentAssistantText(100)).toBe("");
+    feedUser(a, [["fresh start", 4000, 4500]]);
+    expect(a.requestTextSince(a.lastDelegationAtMs)).toBe("fresh start");
   });
 });

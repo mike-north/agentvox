@@ -72,7 +72,11 @@ export type BridgeToRelayMessage = BridgeHello | ForwardedResponse | BridgeEvent
 export type RelayToBridgeMessage = RelayWelcome | RelayRejected | ForwardedRequest;
 
 /** Paths a page may have forwarded. Anything else is answered 404 by the relay itself. */
-export const FORWARDABLE_PATHS: ReadonlySet<string> = new Set(["/api/session", "/api/state"]);
+export const FORWARDABLE_PATHS: ReadonlySet<string> = new Set([
+  "/api/session",
+  "/api/state",
+  "/api/conversation/end",
+]);
 
 /** Path the page uses to learn whether it was served by a relay (404 on the local bridge). */
 export const RELAY_INFO_PATH = "/api/relay";

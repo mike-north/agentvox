@@ -130,17 +130,33 @@ describe("DelegationRouter", () => {
     expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "second thing"));
   });
 
-  it("does not mix a previous voice session's words into the next session's request", async () => {
+  it("keeps sessions apart by epoch and resumes an interrupted request after a hang-up", async () => {
     // Regression: timelines restart at 0 ms per session, so stale fragments interleaved.
     const h = harness();
+    h.router.onVoiceStarted(1_000_000);
     h.router.onInputTranscript(inputDelta("you're sending tiny", 1000, 1500));
     h.router.onInputTranscript(inputDelta(" HTTP requests", 1600, 2400));
     await h.router.onDelegation(delegation("d_1", 2500));
+    h.router.onInputTranscript(inputDelta("and also", 4000, 4500)); // call drops here
     h.router.onVoiceEnded();
+    h.router.onVoiceStarted(1_030_000);
     h.router.onInputTranscript(inputDelta("I am talking", 1050, 1550));
     h.router.onInputTranscript(inputDelta(" to you normally", 1650, 2450));
     await h.router.onDelegation(delegation("d_2", 2600));
-    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "I am talking to you normally"));
+    expect(h.posted[1]).toBe(renderDelegationEnvelope("d_2", "and also I am talking to you normally"));
+  });
+
+  it("forgets everything when the conversation is ended, unlike a hang-up", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(1_000_000);
+    h.router.onInputTranscript(inputDelta("old request", 1000, 1500));
+    h.router.onInputTranscript(inputDelta(" and a tail", 4000, 4500));
+    h.router.endConversation();
+    h.router.onVoiceEnded();
+    h.router.onVoiceStarted(1_030_000);
+    h.router.onInputTranscript(inputDelta("new request", 1000, 1500));
+    await h.router.onDelegation(delegation("d_1", 1600));
+    expect(h.posted).toEqual([renderDelegationEnvelope("d_1", "new request")]);
   });
 
   it("ignores non-client delegations", async () => {

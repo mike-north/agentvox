@@ -12,7 +12,7 @@
 import type { ServerStatus, UiEvent } from "../core/contracts.js";
 import { CaptionTracker, type CaptionRole } from "./captions.js";
 import { createElement, requireElement } from "./dom.js";
-import { forgetSessionCode, resolveTransport, type Transport } from "./relay-transport.js";
+import { CONVERSATION_END_PATH, forgetSessionCode, resolveTransport, type Transport } from "./relay-transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { WhiteboardView } from "./whiteboard.js";
@@ -25,6 +25,7 @@ type ChipState = "on" | "off" | "warn";
 const startButton = requireElement("start", HTMLButtonElement);
 const muteButton = requireElement("mute", HTMLButtonElement);
 const endButton = requireElement("end", HTMLButtonElement);
+const endConversationButton = requireElement("end-conversation", HTMLButtonElement);
 const voiceNote = requireElement("voice-note", HTMLElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
 const captionLines: Record<CaptionRole, HTMLElement> = {
@@ -129,6 +130,9 @@ const VOICE_NOTES: Record<VoiceState, string> = {
 function renderVoiceState(state: VoiceState): void {
   startButton.disabled = state !== "idle";
   endButton.disabled = state === "idle" || state === "closing";
+  // Ending the conversation is also meaningful after a dropped call, so only a close in flight
+  // disables it.
+  endConversationButton.disabled = state === "closing";
   muteButton.disabled = state !== "live";
   voiceNote.textContent = VOICE_NOTES[state];
   if (state === "connecting") {
@@ -180,6 +184,20 @@ startButton.addEventListener("click", () => {
 });
 endButton.addEventListener("click", () => {
   voice.end();
+});
+endConversationButton.addEventListener("click", () => {
+  // Tell the bridge first so the transcript is forgotten whether or not a call is up.
+  transport
+    .fetch(CONVERSATION_END_PATH, { method: "POST" })
+    .then((res) => {
+      if (!res.ok) addLog("warn", `End conversation failed: ${String(res.status)}`);
+    })
+    .catch((err: unknown) => {
+      addLog("warn", `End conversation failed: ${err instanceof Error ? err.message : String(err)}`);
+    })
+    .finally(() => {
+      voice.end();
+    });
 });
 muteButton.addEventListener("click", () => {
   voice.setMuted(!muted);

@@ -27,7 +27,8 @@
         <div class="controls">
           <button id="start" type="button" class="primary">Start voice</button>
           <button id="mute" type="button" aria-pressed="false" disabled>Mute</button>
-          <button id="end" type="button" disabled>End</button>
+          <button id="end" type="button" disabled title="Drop the call; what was said is kept for a resume">Hang up</button>
+          <button id="end-conversation" type="button" disabled title="Drop the call and forget what was said">End conversation</button>
         </div>
         <p id="voice-note" class="note" role="status">Voice is off.</p>
         <aside id="relay-panel" class="relay" hidden>

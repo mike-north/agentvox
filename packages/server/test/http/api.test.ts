@@ -25,6 +25,7 @@ interface Harness {
   readonly events: ClaudeEvent[];
   readonly binds: BindRequest[];
   readonly offers: string[];
+  readonly conversationEnds: number[];
   readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
 }
 
@@ -34,6 +35,7 @@ beforeEach(async () => {
   const events: ClaudeEvent[] = [];
   const binds: BindRequest[] = [];
   const offers: string[] = [];
+  const conversationEnds: number[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
@@ -49,9 +51,12 @@ beforeEach(async () => {
       binds.push(req);
       return overrides.bind ? overrides.bind(req) : Promise.resolve(STATUS);
     },
+    endConversation: () => {
+      conversationEnds.push(1);
+    },
     now: () => FIXED_NOW,
   });
-  h = { server: await listen(router), events, binds, offers, overrides };
+  h = { server: await listen(router), events, binds, offers, conversationEnds, overrides };
 });
 
 afterEach(async () => {
@@ -133,6 +138,17 @@ describe("POST /api/session", () => {
     expect(evil.status).toBe(403);
     expect(local.status).toBe(200);
     expect(h.offers).toEqual(["x"]);
+  });
+});
+
+describe("POST /api/conversation/end", () => {
+  it("tells the server to forget the conversation and refuses cross-site origins", async () => {
+    const ok = await postJson(url("/api/conversation/end"), {});
+    expect(ok.status).toBe(200);
+    expect(h.conversationEnds).toHaveLength(1);
+    const evil = await postJson(url("/api/conversation/end"), {}, { origin: "https://evil.example" });
+    expect(evil.status).toBe(403);
+    expect(h.conversationEnds).toHaveLength(1);
   });
 });
 

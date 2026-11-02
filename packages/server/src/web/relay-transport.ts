@@ -15,6 +15,8 @@
 export const SESSION_CODE_HEADER = "x-voice-session-code";
 export const RELAY_INFO_PATH = "/api/relay";
 export const EVENTS_PATH = "/api/events";
+/** Route the page posts to when the user ends the conversation; mirrors `http/api.ts`. */
+export const CONVERSATION_END_PATH = "/api/conversation/end";
 const STORAGE_KEY = "voice-claude.session-code";
 
 export interface Transport {

@@ -107,8 +107,8 @@ number of registered sessions.
 - **No secrets on the relay.** The OpenAI key and project id stay in the laptop's `.env`; the
   bridge performs the OpenAI call itself when the relay forwards `POST /api/session`. The relay
   has nothing worth stealing and needs no accounts.
-- **Audio is never relayed.** The relay forwards exactly two page requests (`/api/session`,
-  `/api/state`) and one event stream (`/api/events`); the media path is browser ⇄ OpenAI over
+- **Audio is never relayed.** The relay forwards exactly three page requests (`/api/session`,
+  `/api/state`, `/api/conversation/end`) and one event stream (`/api/events`); the media path is browser ⇄ OpenAI over
   WebRTC. Hook endpoints, `/api/bind` and the `say`/`present` tool routes are unreachable
   through the relay by construction.
 - **Session codes are the only credential.** Eight characters from a 32-glyph alphabet

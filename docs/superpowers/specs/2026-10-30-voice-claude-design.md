@@ -280,7 +280,7 @@ on the laptop. The bridge, started with `--relay wss://host/bridge`, keeps its `
 listener and additionally dials one outbound WebSocket to the relay, authenticating with a
 generated session code that it prints and shows on the local page. The relay serves the static
 page over HTTPS, maps live codes to bridge sockets, forwards only `POST /api/session` and
-`GET /api/state` to the bridge, and fans the bridge's UI events out to pages as SSE (replaying
+`GET /api/state` (plus `POST /api/conversation/end`) to the bridge, and fans the bridge's UI events out to pages as SSE (replaying
 the latest status and whiteboard to late pages). The page probes `GET /api/relay` at load to
 learn it is remote and asks for the code. The relay never holds the OpenAI key, never sees audio
 (WebRTC remains browser ⇄ OpenAI), and expires codes with the bridge socket or after a TTL.
@@ -300,3 +300,13 @@ section for deployment and the security model.
 - https://code.claude.com/docs/en/hooks
 - https://code.claude.com/docs/en/agent-view
 - https://code.claude.com/docs/en/channels-reference (optional future transport only)
+
+### Addendum (2026-11-01): transcripts anchored to wall-clock time; Hang up vs End conversation
+
+Every GPT-Live session numbers its transcript timeline from 0 ms, but the bridge outlives
+sessions. `TranscriptAssembler` therefore anchors each session to a wall-clock epoch
+(`beginSession(Date.now())` when the SDP exchange completes) and stores fragments and delegation
+markers at `epoch + offset`. Two sessions never share a timeline, and speech after the last
+delegation of a dropped call is still assembled into the next session's first request. The page
+offers **Hang up** (drop the call, keep the transcript for a resume) and **End conversation**
+(`POST /api/conversation/end`, which clears the transcript, then drops the call).

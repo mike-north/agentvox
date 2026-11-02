@@ -58,6 +58,7 @@ function bridge(overrides: Partial<ConstructorParameters<typeof RelayClient>[0]>
             return Promise.resolve({ sdpAnswer: "v=0 answer", sessionId: "live_1" });
           },
           getStatus: () => STATUS,
+          endConversation: () => undefined,
         },
         request,
       ),
@@ -98,13 +99,24 @@ describe("RelayClient against the relay", () => {
 
   it("never exposes hook or tool endpoints through the relay", async () => {
     await bridge().start();
-    expect(await handleRelayRequest({ createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS }, {
+    const deps = { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => undefined };
+    expect(await handleRelayRequest(deps, {
       method: "POST",
       path: "/api/tools/say",
       body: { text: "hi" },
     })).toEqual({ status: 404, body: { error: "not found" } });
     const res = await fetch(`${base}/api/bind`, { method: "POST", headers: { [SESSION_CODE_HEADER]: CODE } });
     expect(res.status).toBe(404);
+  });
+
+  it("forwards End conversation to the bridge handler", async () => {
+    let ended = 0;
+    const result = await handleRelayRequest(
+      { createVoiceSession: () => Promise.reject(new Error("x")), getStatus: () => STATUS, endConversation: () => { ended++; } },
+      { method: "POST", path: "/api/conversation/end", body: null },
+    );
+    expect(result).toEqual({ status: 200, body: { ok: true } });
+    expect(ended).toBe(1);
   });
 
   it("answers 500 when the bridge handler throws", async () => {

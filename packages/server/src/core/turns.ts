@@ -7,8 +7,14 @@
  * the delegation router rebuilds "what the user asked" from the user fragments spoken since the
  * previous delegation. This module owns that reconstruction.
  *
- * Invariants: fragments are ordered by `start_ms` (not arrival order, because transcription can
- * land late); memory is bounded by discarding fragments older than the retention window.
+ * Every Live session numbers its timeline from 0 ms, while the bridge outlives sessions. So each
+ * session is anchored to a wall-clock epoch ({@link TranscriptAssembler.beginSession}) and every
+ * fragment and delegation marker is stored at `epoch + offset`. Two sessions therefore never
+ * share a timeline, and speech after the last delegation of a dropped call survives a reconnect.
+ *
+ * Invariants: fragments are ordered by absolute start time (not arrival order, because
+ * transcription can land late); memory is bounded by discarding fragments older than the
+ * retention window, measured back from the newest fragment.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
@@ -59,7 +65,9 @@ function insertOrdered(list: Fragment[], fragment: Fragment): void {
 
 /**
  * Collects transcript deltas for both speakers and answers the questions the router asks:
- * "what did the user just ask?" and "what has the assistant been saying?".
+ * "what did the user just ask?" and "what has the assistant been saying?". All positions it
+ * stores or returns are absolute (wall-clock) milliseconds; session offsets are converted on
+ * the way in using the epoch of the current session.
  */
 export class TranscriptAssembler {
   readonly #turnGapMs: number;
@@ -67,11 +75,26 @@ export class TranscriptAssembler {
   readonly #input: Fragment[] = [];
   readonly #output: Fragment[] = [];
   #newestMs = 0;
-  #lastDelegationOffsetMs: number | null = null;
+  #lastDelegationAtMs: number | null = null;
+  /** Wall-clock time of the current session's 0 ms. Zero until the first session begins. */
+  #epochMs = 0;
 
   constructor(options: TranscriptAssemblerOptions = {}) {
     this.#turnGapMs = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
     this.#retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
+  }
+
+  /**
+   * Anchors the session that is starting now: subsequent offsets are measured from `epochMs`
+   * (wall-clock ms at the session's 0 ms). Earlier fragments are kept on the absolute timeline.
+   */
+  beginSession(epochMs: number): void {
+    this.#epochMs = epochMs;
+  }
+
+  /** Converts a session offset of the current session to absolute milliseconds. */
+  absoluteMs(offsetMs: number): number {
+    return this.#epochMs + offsetMs;
   }
 
   /** Records a user speech fragment. */
@@ -85,28 +108,27 @@ export class TranscriptAssembler {
   }
 
   /**
-   * Remembers the session-timeline position of the newest delegation so the next request is
-   * taken from the speech after it. Callers pass `session.delegation.created`'s `offset_ms`.
+   * Remembers the position of the newest delegation so the next request is taken from the
+   * speech after it. Callers pass `session.delegation.created`'s `offset_ms`.
    */
   markDelegation(offsetMs: number): void {
-    this.#lastDelegationOffsetMs = offsetMs;
+    this.#lastDelegationAtMs = this.absoluteMs(offsetMs);
   }
 
-  /** Timeline position of the most recent delegation, or null before the first one. */
-  get lastDelegationOffsetMs(): number | null {
-    return this.#lastDelegationOffsetMs;
+  /** Absolute position of the most recent delegation, or null before the first one. */
+  get lastDelegationAtMs(): number | null {
+    return this.#lastDelegationAtMs;
   }
 
   /**
-   * Forgets every fragment and the delegation marker. Must be called whenever a voice session
-   * ends: each GPT-Live session has its own timeline starting at 0 ms, so fragments from a
-   * previous session would otherwise be merge-sorted into the next one's turns word by word.
+   * Forgets every fragment and the delegation marker: the user ended the conversation, so
+   * nothing said so far should be carried into the next one.
    */
-  reset(): void {
+  clear(): void {
     this.#input.length = 0;
     this.#output.length = 0;
     this.#newestMs = 0;
-    this.#lastDelegationOffsetMs = null;
+    this.#lastDelegationAtMs = null;
   }
 
   /** User turns currently retained, oldest first. */
@@ -115,18 +137,18 @@ export class TranscriptAssembler {
   }
 
   /**
-   * The user's spoken request: all user speech fragments starting at or after `sinceOffsetMs`
-   * (null means from the beginning) and, when given, before `untilOffsetMs`. Fragments are
-   * filtered individually, so a turn straddling a boundary contributes only its in-range part.
-   * Turns are joined with a space. When the range holds no speech (the model re-delegated
-   * without new words) the most recent turn is returned instead; empty string only if the user
-   * has said nothing at all.
+   * The user's spoken request: all user speech fragments starting at or after `sinceMs`
+   * (absolute; null means from the beginning) and, when given, before `untilMs` (absolute).
+   * Fragments are filtered individually, so a turn straddling a boundary contributes only its
+   * in-range part. Turns are joined with a space. When the range holds no speech (the model
+   * re-delegated without new words) the most recent turn is returned instead; empty string
+   * only if the user has said nothing at all.
    */
-  requestTextSince(sinceOffsetMs: number | null, untilOffsetMs?: number): string {
+  requestTextSince(sinceMs: number | null, untilMs?: number): string {
     const inRange = this.#input.filter(
       (f) =>
-        (sinceOffsetMs === null || f.startMs >= sinceOffsetMs) &&
-        (untilOffsetMs === undefined || f.startMs < untilOffsetMs),
+        (sinceMs === null || f.startMs >= sinceMs) &&
+        (untilMs === undefined || f.startMs < untilMs),
     );
     const grouped = this.#group(inRange);
     const chosen = grouped.length > 0 ? grouped : this.turns().slice(-1);
@@ -165,8 +187,10 @@ export class TranscriptAssembler {
   }
 
   #add(list: Fragment[], delta: { delta: string; start_ms: number; end_ms: number }): void {
-    insertOrdered(list, { startMs: delta.start_ms, endMs: delta.end_ms, text: delta.delta });
-    this.#newestMs = Math.max(this.#newestMs, delta.end_ms);
+    const startMs = this.absoluteMs(delta.start_ms);
+    const endMs = this.absoluteMs(delta.end_ms);
+    insertOrdered(list, { startMs, endMs, text: delta.delta });
+    this.#newestMs = Math.max(this.#newestMs, endMs);
     this.#prune();
   }
 
