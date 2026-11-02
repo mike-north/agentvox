@@ -2,7 +2,7 @@
  * Entry point of the companion page: wires the static markup in `public/index.html` to
  *
  *  - the server's event stream (`/api/events`) for status chips, the whiteboard and the log,
- *  - the {@link VoiceClient} for the microphone/WebRTC conversation and live captions,
+ *  - the {@link VoiceClient} for the microphone/WebRTC conversation and the live transcript,
  *  - a {@link Transport} chosen at load time: same-origin on the local bridge, or the hosted
  *    relay (with a session code) when the page was opened from another device.
  *
@@ -10,7 +10,7 @@
  * module keeps no model of its own beyond what the DOM needs.
  */
 import type { ServerStatus, UiEvent } from "../core/contracts.js";
-import { CaptionTracker, type CaptionRole } from "./captions.js";
+import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { createElement, requireElement } from "./dom.js";
 import { CONVERSATION_END_PATH, forgetSessionCode, resolveTransport, type Transport } from "./relay-transport.js";
 import { parseUiEvent } from "./ui-events.js";
@@ -28,10 +28,8 @@ const endButton = requireElement("end", HTMLButtonElement);
 const endConversationButton = requireElement("end-conversation", HTMLButtonElement);
 const voiceNote = requireElement("voice-note", HTMLElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
-const captionLines: Record<CaptionRole, HTMLElement> = {
-  user: requireElement("caption-user", HTMLElement),
-  assistant: requireElement("caption-assistant", HTMLElement),
-};
+const transcriptList = requireElement("transcript", HTMLElement);
+const boardPanel = document.querySelector<HTMLElement>("section.board");
 const logList = requireElement("log", HTMLElement);
 const chips = {
   stream: requireElement("chip-stream", HTMLElement),
@@ -51,17 +49,37 @@ const whiteboard = new WhiteboardView(
   requireElement("board-body", HTMLElement),
   requireElement("board-updated", HTMLElement),
 );
-const captions = new CaptionTracker();
+const transcript = new TranscriptLog();
 let muted = false;
+let voiceState: VoiceState = "idle";
 
 function setChip(chip: HTMLElement, text: string, state: ChipState): void {
   chip.textContent = text;
   chip.dataset.state = state;
 }
 
-function setCaption(role: CaptionRole, text: string): void {
-  captionLines[role].textContent = text;
-  captionLines[role].classList.toggle("empty", text === "");
+const ROLE_LABEL: Record<TranscriptRole, string> = { user: "You", assistant: "Voice" };
+
+/**
+ * Reflects one transcript change in the list. The list follows the newest turn unless the user
+ * has scrolled up to read something earlier, in which case their position is left alone.
+ */
+function renderTranscriptChange(change: TranscriptChange): void {
+  const nearBottom =
+    transcriptList.scrollHeight - transcriptList.scrollTop - transcriptList.clientHeight < 40;
+  transcriptList.querySelector(".empty")?.remove();
+  const id = `turn-${String(change.turn.id)}`;
+  let item = document.getElementById(id);
+  if (item === null) {
+    item = createElement("li", change.turn.role);
+    item.id = id;
+    item.append(createElement("span", "who", ROLE_LABEL[change.turn.role]), createElement("span", "text"));
+    transcriptList.append(item);
+    while (transcriptList.children.length > 200) transcriptList.firstElementChild?.remove();
+  }
+  const text = item.querySelector(".text");
+  if (text) text.textContent = change.turn.text;
+  if (nearBottom || change.created) transcriptList.scrollTop = transcriptList.scrollHeight;
 }
 
 function addLog(level: "info" | "warn" | "error", message: string): void {
@@ -111,9 +129,13 @@ function handleUiEvent(event: UiEvent): void {
       break;
     case "whiteboard":
       whiteboard.show(event.board);
+      // The board earns its space only while there is something on it.
+      if (boardPanel) boardPanel.hidden = event.board === null;
       break;
     case "caption":
-      setCaption(event.role, captions.setText(event.role, event.text));
+      // While this page holds the call it already receives timed fragments over the data
+      // channel; the server's untimed copy is only for a page that is just watching.
+      if (voiceState === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
       break;
     case "log":
       addLog(event.level, event.message);
@@ -165,6 +187,8 @@ const VOICE_NOTES: Record<VoiceState, string> = {
 };
 
 function renderVoiceState(state: VoiceState): void {
+  if (voiceState !== "idle" && state === "idle") transcript.endSession();
+  voiceState = state;
   startButton.disabled = state !== "idle";
   endButton.disabled = state === "idle" || state === "closing";
   // Ending the conversation is also meaningful after a dropped call, so only a close in flight
@@ -172,11 +196,6 @@ function renderVoiceState(state: VoiceState): void {
   endConversationButton.disabled = state === "closing";
   muteButton.disabled = state !== "live";
   voiceNote.textContent = VOICE_NOTES[state];
-  if (state === "connecting") {
-    captions.reset();
-    setCaption("user", "");
-    setCaption("assistant", "");
-  }
 }
 
 function renderMuted(): void {
@@ -204,7 +223,7 @@ function safeSessionStorage(): Storage | null {
 const voice = new VoiceClient(remoteAudio, {
   onState: renderVoiceState,
   onTranscript: (role, delta, startMs, endMs) => {
-    setCaption(role, captions.addDelta(role, delta, startMs, endMs));
+    renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
   },
   onMuteChanged: (value) => {
     muted = value;
@@ -275,7 +294,5 @@ if (transport.mode === "relay") {
 }
 renderVoiceState("idle");
 renderMuted();
-setCaption("user", "");
-setCaption("assistant", "");
 chips.permission.hidden = true;
 connectEventStream();

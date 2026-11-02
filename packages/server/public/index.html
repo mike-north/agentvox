@@ -37,16 +37,17 @@
           <p id="relay-code" class="code"></p>
           <a id="relay-link" class="note" target="_blank" rel="noopener" hidden></a>
         </aside>
-        <div class="captions" aria-live="polite">
-          <p class="caption user"><span class="who">You</span><span id="caption-user" class="text empty"></span></p>
-          <p class="caption assistant">
-            <span class="who">Voice</span><span id="caption-assistant" class="text empty"></span>
-          </p>
-        </div>
         <audio id="remote-audio" autoplay></audio>
       </section>
 
-      <section class="panel board" aria-labelledby="board-title">
+      <section class="panel transcript" aria-labelledby="transcript-heading">
+        <h2 id="transcript-heading">Transcript</h2>
+        <ol id="transcript" class="transcript-list" aria-live="polite">
+          <li class="empty">Nothing said yet.</li>
+        </ol>
+      </section>
+
+      <section class="panel board" aria-labelledby="board-title" hidden>
         <header class="panel-head">
           <h2 id="board-title">Whiteboard</h2>
           <span id="board-updated" class="note"></span>

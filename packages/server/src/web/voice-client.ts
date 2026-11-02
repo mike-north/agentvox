@@ -16,7 +16,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
  */
 import { z } from "zod";
-import type { CaptionRole } from "./captions.js";
+import type { TranscriptRole } from "./transcript.js";
 import type { Transport } from "./relay-transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 
@@ -26,7 +26,7 @@ export type VoiceState = "idle" | "connecting" | "live" | "closing";
 /** Callbacks through which the client reports to the page. */
 export interface VoiceClientEvents {
   readonly onState: (state: VoiceState) => void;
-  readonly onTranscript: (role: CaptionRole, delta: string, startMs: number, endMs: number) => void;
+  readonly onTranscript: (role: TranscriptRole, delta: string, startMs: number, endMs: number) => void;
   /** The server acknowledged that microphone input is now muted (`true`) or live (`false`). */
   readonly onMuteChanged: (muted: boolean) => void;
   /** A human-readable problem; the client has already cleaned up if the problem was fatal. */
