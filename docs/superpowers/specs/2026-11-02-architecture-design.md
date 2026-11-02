@@ -49,15 +49,13 @@ with explicit seams inside it and at its edges.
 ## The modules
 
 ```
-                ┌──────────────── contracts (shared types + schemas) ───────────────┐
-                │                                                                    │
- media endpoint ─┐                                                    ┌─ agent adapter (Claude Code, Codex)
- (laptop/phone)  │            ┌──────────────────────────┐            │
- surfaces ───────┼─ surface ──┤ hub (the bridge's core)  ├── agent ───┘
- (page, band,    │  contract  │ state · commands · log   │  contract
-  Herdr, MCP app)┘            └────────────┬─────────────┘
-                                           │ voice contract
-                                 conversation engine (GPT-Live)
+surfaces, media endpoint ──surface contract──▶ bridge ◀──agent contract── agent adapters
+                                                  ▲
+                                           voice contract
+                                                  │
+                                   conversation engine (GPT-Live)
+
+contracts: the shared types and schemas every package imports
 ```
 
 ### 1. Contracts
@@ -66,9 +64,12 @@ One package of domain types and their zod schemas, imported by every other packa
 `core/contracts.ts` plus `mcp/tool-schemas.ts`. It holds the surface envelopes, the domain state,
 the agent and voice contracts, and correlation ids. It has no runtime dependencies beyond zod.
 
-### 2. Hub
+### 2. Bridge
 
-The bridge's core and the single source of truth for a call: whether a call is live and where its
+The single source of truth for a call, and what the rest of this document means by "the
+bridge". Today the word also names the whole `vox start` process; that process stays, and hosts
+the bridge together with the conversation engine and the agent adapters as separate packages. The
+bridge holds: whether a call is live and where its
 media is (laptop or phone), mute, the bound session and whether it is reachable, the request
 ledger (each spoken request and its delivery state), the pending permission, and the remote link.
 It is the only writer of that state. It applies commands from surfaces, events from the
@@ -77,10 +78,10 @@ delegation router: a spoken request becomes a delivery to the agent; `say` becom
 permission request becomes a spoken question; a trigger phrase becomes a verdict).
 
 Every state change gets the next revision. Every message in or out is written to the event log
-(observability design §3.2) with its correlation ids. The hub's HTTP server, Host guard and
+(observability design §3.2) with its correlation ids. The bridge's HTTP server, Host guard and
 transports sit at its edge; its core is transport-free and unit-testable with fake ports.
 
-_My call:_ the delegation router's rules live in the hub, not in the conversation engine, because
+_My call:_ the delegation router's rules live in the bridge, not in the conversation engine, because
 they connect all parties. The conversation engine only translates GPT-Live to and from domain
 events. This revises what I said in conversation, where I put the router in the engine.
 
@@ -117,7 +118,7 @@ contract belongs to the Claude Code adapter.
 
 Microphone, speaker and the WebRTC connection to OpenAI, on whichever device holds the mic: the
 laptop page today, the phone page through the mailbox, a native app later. It holds no secrets. It
-enforces mute on its audio track from hub state, and its audio meter stays local (the voice meter
+enforces mute on its audio track from bridge state, and its audio meter stays local (the voice meter
 is not sent anywhere). It is also a surface, since the same page shows state and sends commands.
 
 _My call:_ in this cut the media endpoint may read GPT-Live's data channel (captions, speaking)
@@ -131,14 +132,14 @@ The domain model and the data flow are the contract; the transport is chosen per
 
 ### Envelopes
 
-Surface to hub:
+Surface to bridge:
 
 - `hello { protocol, surface: { kind, id }, user? }`: first message on a connection. `kind` is one
   of `page`, `phone`, `band`, `herdr`, `mcp-app`, `native`.
-- `command { id, name, args }`: an intent. `id` is unique per surface; the hub treats a repeated
+- `command { id, name, args }`: an intent. `id` is unique per surface; the bridge treats a repeated
   id as the same command (idempotent).
 
-Hub to surface:
+Bridge to surface:
 
 - `snapshot { run, rev, state }`: the full state. Sent after `hello`, and again whenever the
   surface needs to resync.
@@ -153,7 +154,7 @@ Hub to surface:
 - `event { kind, … }`: things that happen but are not state: transcript captions, "call ended by
   terminal / by agent / moved to phone", toasts.
 
-`run` identifies the hub process run. `rev` increases by one per state change within a run. A
+`run` identifies the bridge process run. `rev` increases by one per state change within a run. A
 surface that sees a different `run` or a gap in `rev` asks for a snapshot. Heartbeats are a
 transport concern, not an envelope.
 
@@ -164,7 +165,7 @@ ending`, media `laptop | phone | null`), `muted`, `session` (bound label/cwd/id,
 `agent` (working, the active request id and its delivery state), `permission` (pending question or
 null), `speaking` (`user | agent | none`, coarse), and `remoteLink` (laptop surfaces only). The
 builder settles the exact fields; the rule is one shape for every surface, with fields a surface
-may not see (the remote link on the phone) left out by the hub, not reshaped.
+may not see (the remote link on the phone) left out by the bridge, not reshaped.
 
 ### Commands
 
@@ -182,20 +183,21 @@ command.
 ### The cycle every surface follows
 
 1. Connect, send `hello`, receive `snapshot`.
-2. On a click, send `command` and show the control as pending.
+2. On a click, send `command` and show the control as pending. (Mute is the exception: it acts
+   on the mic at once, see Decided.)
 3. On `ack`, the matching `changed` (same or earlier `rev`) is the truth; draw from it. On
    `rejected`, clear pending and show the message.
 4. Render only from the latest confirmed state.
 
 ### Transports
 
-| Surface                  | Transport                                                                                                                                                                                                                                                                   |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                              |
-| Claude Code mod band     | `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin. |
-| Hosts that can only poll | `GET` of the latest `snapshot` (with `since=rev`), `POST` of commands; the sender's acks, results included, ride in its next poll response.                                                                                                                                 |
-| Phone (remote link)      | The S3 mailbox: the hub writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes sealed `command` envelopes the hub picks up. Encryption, the one-shot link and latency stay inside this adapter.                                       |
-| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                     |
+| Surface                  | Transport                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                                                                                                                                                      |
+| Claude Code mod band     | `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin.                                                                                                                         |
+| Hosts that can only poll | `GET` of the latest `snapshot` (with `since=rev`), `POST` of commands; the sender's acks, results included, ride in its next poll response.                                                                                                                                                                                                                                                         |
+| Phone (remote link)      | The S3 mailbox: the bridge writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes one sealed desired-state object `{ rev, muted, call }`, overwritten in place, which the bridge turns into commands (the mailbox design's posture: the laptop never reads instructions from the bucket). Encryption, the one-shot link and latency stay inside this adapter. |
+| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                                                                                                                                             |
 
 **The band in the desktop app polls.** `$.process` is documented as CLI only, so `vox watch`
 serves the band in terminal Claude Code, and in the desktop app the band uses the polling
@@ -204,8 +206,9 @@ and falls back to polling when it cannot.
 
 Server-sent events stay only as long as a surface still needs them; the `command` envelope also
 has a POST form under `/api/`, for one-shot callers such as the start script and `$.http.fetch`. Every transport is a thin
-adapter over the same hub port and must pass one shared conformance suite: the mute round trip, a
-rejected command, a repeated command id, a reconnect that resyncs from a snapshot, a hub restart
+adapter over the same bridge port and must pass one shared conformance suite: the mute round trip (instant local effect, then ack, then
+confirmed state), a
+rejected command, a repeated command id, a reconnect that resyncs from a snapshot, a bridge restart
 (new `run`), and a gap in `rev`.
 
 ## The agent contract
@@ -224,10 +227,10 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   the turn the adapter started).
 - `answered`: the agent spoke (`say`) or finished the turn.
 - `undelivered`: not taken up within 10 s of the session being idle (the window renews while the
-  session is busy, so a request queued behind a running turn is not reported lost). The hub tells
+  session is busy, so a request queued behind a running turn is not reported lost). The bridge tells
   the voice agent aloud and clears the active request.
 
-Where the band runs `vox watch`, the hub pushes requests to the mod's leg over that stream instead
+Where the band runs `vox watch`, the bridge pushes requests to the mod's leg over that stream instead
 of the leg's one-second claim poll; the claim poll stays as the leg's polling transport.
 
 Each adapter passes a conformance suite against recorded harness fixtures: a request taken up, a
@@ -236,16 +239,16 @@ answered in the terminal first.
 
 ## The voice contract
 
-Conversation engine to hub: `request { id, text }`, `verdict { permissionId, approve | deny }`,
+Conversation engine to bridge: `request { id, text }`, `verdict { permissionId, approve | deny }`,
 `stopRequested`, `hangUpRequested`, `transcript { role, text, final }`, `speaking { who }`,
-`ended { reason }`. Hub to conversation engine: `think { text, requestId? }`,
+`ended { reason }`. Bridge to conversation engine: `think { text, requestId? }`,
 `speak { text, requestId? }`, `instruct { text, requestId? }`, `close`. The engine keeps the
-500-token append limit and the trigger-phrase rules; the hub never sees GPT-Live event names.
+500-token append limit and the trigger-phrase rules; the bridge never sees GPT-Live event names.
 Tested against recorded GPT-Live event fixtures, as today.
 
 ## Observability
 
-The hub is the observability spine. Every envelope, domain event and command crossing a contract
+The bridge is the observability spine. Every envelope, domain event and command crossing a contract
 is logged with its correlation ids (call id, request id, command id, surface id); the observability
 design's event log, request ledger and per-hop timing (§3.1–3.3) are the implementation. With the
 contracts in place, "Claude never answered" becomes a readable sequence: `request` → `delivered` →
@@ -259,7 +262,7 @@ the Claude Code packaging. Target:
 | Package             | Holds                                                                                    |
 | ------------------- | ---------------------------------------------------------------------------------------- |
 | `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`). |
-| `hub`               | State, rules (the router), revisions, event log, HTTP server and transports.             |
+| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.             |
 | `voice-gpt-live`    | The conversation engine.                                                                 |
 | `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                       |
 | `agent-codex`       | Later, per the agent adapters design.                                                    |
@@ -278,7 +281,7 @@ behavior unless it says so.
 
 1. **Extract `contracts`.** Move the shared types and schemas into the package; everything imports
    from it. No behavior change.
-2. **Hub commands, acks and revisions, over WebSocket, with the laptop page on it.** The mute
+2. **Bridge commands, acks and revisions, over WebSocket, with the laptop page on it.** The mute
    round trip end to end. Retire the page's SSE stream and one-off POSTs once the page has moved.
    The conformance suite lands here.
 3. **`vox watch` and the band on it.** Replaces the 3-second poll of `/api/state`. Verify whether
@@ -286,7 +289,7 @@ behavior unless it says so.
 4. **Delivery acknowledgment as a contract.** Restate the merged delivery work in the agent
    contract, move the claim loop onto `vox watch` where it runs, and add the request ledger.
 5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`.
-6. **Split the remaining packages** (`hub`, `voice-gpt-live`, `agent-claude-code`, `web-*`,
+6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`,
    `cli`) along the seams the previous steps made explicit.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
 
@@ -304,10 +307,19 @@ spec, rather than a second plan building them in parallel. The held observabilit
   model (Mike).
 - The phone moves onto the shared envelopes through the mailbox, after the laptop page and the
   band (agreed on my recommendation).
+- The mailbox keeps its security posture: the phone's controls are a sealed desired-state object
+  with a revision, which the bridge turns into commands, never command envelopes read from the
+  bucket (Mike). It survives "mute, then hang up" landing between two polls.
+- The mute button always responds instantly: pressing it mutes or unmutes the mic in the browser
+  that holds it at once, and the button flips at once. The button also shows, visually, whether
+  the bridge has confirmed that state, for example a pending look until the acknowledgment arrives
+  (eventual consistency), and it follows the bridge's state if the bridge settles differently
+  (Mike). This is the one deliberate exception to "surfaces decide nothing": the mic holder acts
+  locally first.
 
 ## My calls (check these)
 
-- The router's rules live in the hub; the conversation engine only translates GPT-Live.
+- The router's rules live in the bridge; the conversation engine only translates GPT-Live.
 - Full state on every change, not patches; `run` plus `rev` for resync.
 - Delivery states, with the 10 s idle window that renews while the session is busy.
 - `ack` results go only to the sender; the minted link never enters broadcast state.
@@ -316,22 +328,6 @@ spec, rather than a second plan building them in parallel. The held observabilit
 - The media endpoint reads GPT-Live's data channel and emits domain events.
 - Observability P0 is built inside steps 2 and 4.
 - The package names and the split into `web-media` and `web-surface`.
-
-## Open for Mike
-
-1. **The phone's command channel.** The mailbox design keeps the laptop from reading instructions
-   out of the bucket: it acts only on the sealed SDP offer, and the phone's controls are a sealed
-   desired-state slot (`{ seq, muted }`) overwritten in place. Either keep that shape, as a
-   desired-state object with a revision (`{ rev, muted, call: "live" | "ended" }`) that the hub
-   turns into commands, or let the phone write sealed command envelopes, which needs one presigned
-   URL per command minted into the page copy. Recommended: the desired-state object. It keeps the
-   mailbox's security posture, survives "mute then hang up" between two polls, and stays a thin
-   adapter.
-2. **Mute is immediate on the device holding the mic.** On the phone the full round trip can take
-   about 5 s. Recommended: the media endpoint silences its track the moment mute is pressed and
-   treats the ack as confirmation; unmute waits for the ack; the button shows pending until the
-   ack either way. That is one deliberate exception to "surfaces decide nothing", made for
-   privacy.
 
 ## Left to the builder
 
