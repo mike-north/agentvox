@@ -6,6 +6,6 @@
   "type": "module",
   "scripts": {
     "check": "node scripts/validate.mjs && bash -n scripts/voice-start.sh",
-    "test": "echo \"no tests in plugin package\""
+    "test": "claude plugin test ."
   }
 }
