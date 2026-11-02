@@ -1,0 +1,68 @@
+# Requires a changeset on pull requests that change what a released package ships.
+#
+# "Ships" is defined once, by `changedFilePatterns` in .changeset/config.json: the published
+# `agentvox` package's runtime files and the vox plugin's files, excluding tests. Changes elsewhere
+# (tests, docs, CI, workspace tooling) never need one.
+#
+# A change that touches shipped files but should not appear in a release has two escape hatches:
+#   - commit an empty changeset (`pnpm changeset --empty`), which records the decision in git, or
+#   - apply the `no-changeset` label to the pull request.
+#
+# The job always runs and reports, so `changeset` can be a required check; it lives in its own
+# workflow so adding or removing the label re-runs only this check.
+name: Changeset
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changeset:
+    name: changeset
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          # `changeset status --since` diffs against the merge base with the base branch.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm (version from packageManager)
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Require a changeset for shipped changes
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          SKIP_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'no-changeset') }}
+        run: |
+          if [ "$SKIP_LABEL" = "true" ]; then
+            echo "The no-changeset label is set; skipping the changeset requirement."
+            exit 0
+          fi
+          # The Version Packages pull request consumes changesets rather than adding them.
+          case "$HEAD_REF" in
+            changeset-release/*)
+              echo "Release pull request; no changeset needed."
+              exit 0
+              ;;
+          esac
+          pnpm changeset status --since="origin/${BASE_REF}"

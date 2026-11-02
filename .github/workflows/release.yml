@@ -1,0 +1,200 @@
+# Versions and publishes released packages with Changesets on every push to main.
+#
+# The flow is the one Changesets recommends for npm trusted publishing, split into jobs so that
+# only the final publish job can mint an npm OIDC token:
+#   select-mode - decides what main needs: "version" (pending changesets), "publish" (versions in
+#                 package.json not yet on npm), or "none".
+#   version     - runs `pnpm version-packages` (changeset version, then the plugin version sync)
+#                 and opens or updates the "Version Packages" pull request.
+#   pack        - builds and packs the tarballs to publish.
+#   publish     - publishes those tarballs to npm, tags the release and creates GitHub releases.
+#
+# npm authentication, in order of preference (see RELEASING.md for the owner's setup):
+#   1. Trusted publishing: npm exchanges this job's GitHub OIDC token for a short-lived publish
+#      token. Needs a trusted publisher configured for `agentvox` on npmjs.com. npm attaches
+#      provenance automatically when the repository is public.
+#   2. Fallback: the NPM_TOKEN repository secret, used when no trusted publisher is configured.
+#      Provenance is requested explicitly, and only for a public repository, because npm refuses
+#      provenance for builds from private repositories.
+#
+# @see https://changesets.dev/guide/automating
+# @see https://docs.npmjs.com/trusted-publishers
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a release midway; a newer push waits for the current run instead.
+  cancel-in-progress: false
+
+jobs:
+  select-mode:
+    name: select-mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.select-mode.outputs.mode }}
+      publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from packageManager)
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Select Changesets mode
+        id: select-mode
+        uses: changesets/action/select-mode@v2
+
+  version:
+    name: version
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from packageManager)
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Pull requests opened with the default GITHUB_TOKEN do not trigger workflows, so the
+      # Version Packages pull request would never get its required checks. When the owner
+      # configures a GitHub App (vars.RELEASE_APP_CLIENT_ID + secrets.RELEASE_APP_PRIVATE_KEY),
+      # its token opens the pull request instead and CI runs on it normally.
+      - name: Create GitHub App token
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Version packages
+        uses: changesets/action/version@v2
+        with:
+          script: pnpm version-packages
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+        env:
+          # @changesets/changelog-github looks up each changeset's commit and pull request.
+          GITHUB_TOKEN: ${{ github.token }}
+
+  pack:
+    name: pack
+    needs: select-mode
+    if: needs.select-mode.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from packageManager)
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The last line of defence: never pack a release that leaves 0.x.
+      - name: Block a release that would leave 0.x
+        run: pnpm check:zero-major
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Pack packages
+        id: pack
+        uses: changesets/action/pack@v2
+        with:
+          publish-plan-artifact-id: ${{ needs.select-mode.outputs.publish-plan-artifact-id }}
+
+  publish:
+    name: publish
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Optional gate: add required reviewers to the `npm` environment in the repository settings
+    # to approve each publish by hand. Name it in the npm trusted publisher to pin publishing to it.
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (version from packageManager)
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js (version from .nvmrc)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      # Trusted publishing exchanges the OIDC token through the npm CLI, which needs 11.5.1+.
+      - name: Ensure an npm CLI that supports trusted publishing
+        run: npm install --global npm@^11.5.1 && npm --version
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Publish packages
+        uses: changesets/action/publish@v2
+        with:
+          pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
+        env:
+          # Empty unless the NPM_TOKEN fallback is configured; trusted publishing needs no secret.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private == false && secrets.NPM_TOKEN != '' }}
+          PNPM_CONFIG_PROVENANCE: ${{ github.event.repository.private == false && secrets.NPM_TOKEN != '' }}
