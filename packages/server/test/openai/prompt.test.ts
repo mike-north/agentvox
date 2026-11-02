@@ -68,6 +68,11 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/only when Mike asks what you are, which model you are/);
   });
 
+  it("asks for a short pause before the first words so the greeting is not clipped", () => {
+    expect(text).toContain("# Opening");
+    expect(text).toMatch(/wait about one second before your first words/);
+  });
+
   it("addresses the user by name", () => {
     expect(buildInstructions({ ...CTX, userName: "Ada" })).toContain("Ada");
   });
