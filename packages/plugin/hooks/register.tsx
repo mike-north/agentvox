@@ -38,7 +38,7 @@ type BridgeState = {
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
   /** Remote-link mailbox; null when the bridge has no bucket configured. */
-  mailbox: { pending: { id: string; link: string; expiresAt: number } | null; remoteLive: boolean } | null;
+  mailbox: { pending: { id: string; link: string; expiresAt: string } | null; remoteLive: boolean } | null;
 };
 
 const OFFLINE: VoiceStatus = {
@@ -65,6 +65,7 @@ function parseState(text: string): BridgeState | null {
 /** One-line description of the call, worded for a glance. */
 function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "green" | "yellow" | undefined } {
   if (!s.voiceConnected) {
+    if (s.remoteLink === "pending") return { text: "remote link ready · waiting for the phone", color: "yellow" };
     return isArmed
       ? { text: "opening the page and connecting…", color: "yellow" }
       : { text: "voice off", color: undefined };
@@ -169,7 +170,8 @@ export const register: Register = (on) => {
     const armed = await read($, armedUntil);
     const isArmed = armed !== null && armed > (await $.clock.now());
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
-    if (!isLive && !isArmed) return next(e);
+    const hasRemoteLink = s.reachable && s.boundHere && s.remoteLink !== "none";
+    if (!isLive && !isArmed && !hasRemoteLink) return next(e);
 
     const { Box, Text, Link, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);

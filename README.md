@@ -60,7 +60,8 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 From the moment the command runs until the call ends, the plugin draws a one-line bar above the
 prompt: a link to the companion page, an **Open page** button, the call's state (connecting,
 listening, working on a request, waiting for a permission answer, plus `remote link ready` or
-`remote page joined` when a remote link is in play), a **Mute** toggle, and a **Disconnect** button that hangs up from the terminal and leaves the tab
+`remote page joined` when a remote link is in play), a **Mute** toggle, and a **Disconnect**
+button that hangs up from the terminal and leaves the tab
 visibly finished. The page starts the call on load, so the whole journey is the one command.
 Spoken requests show in the transcript as a single "said" line rather than the envelope the
 bridge posts; `ctrl+o` still shows the full text.
@@ -155,7 +156,7 @@ logs whether remote links are enabled.
 Press **New remote link** on the local page, or run
 `curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
 the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The terminal bar shows `remote link ready` until a phone takes
+mint another for the next call. The terminal bar shows `remote link ready` (even before any call is live) until a phone takes
 the link and `remote page joined` once one has. The phone page only sees what the call's data
 channel carries (status and whiteboard); it cannot use the hook, bind or tool routes.
 
