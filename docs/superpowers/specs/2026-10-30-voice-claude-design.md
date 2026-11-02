@@ -154,7 +154,7 @@ mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is
    Reply for voice with the `say` tool (≤2 sentences); anything long or visual goes in the terminal.
    ```
 
-### Voice-agent intents (approve / deny / stop)
+### Voice-agent intents (approve / deny / stop / hang up)
 
 In client delegation mode the only model-authored signal our app receives is the assistant's own
 speech (`session.output_transcript.delta`) plus `session.delegation.created`. We never parse
@@ -170,6 +170,15 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
   the session pid to a tmux pane / agterm session), send Escape to that pane; otherwise post a
   "stop what you're doing and wait" message to the inbox and tell the voice model it was queued,
   not forced. `Spike 1` also verifies the Escape path.
+- Session-wide: "If Mike clearly asks you to hang up or end the call, say exactly 'Hanging up.'
+  and nothing else; if it is unclear, ask." The phrase is a signal, not a farewell: Mike wants
+  the call to simply end, so no goodbye is spoken. On that phrase the router ends the call the
+  same way the terminal's Disconnect does (laptop page or phone), leaving Claude's work running.
+  It waits for the phrase to finish playing first: GPT-Live has no output-done event, so the wait
+  is the phrase's remaining audio, read from the transcript fragment's session-timeline `end_ms`
+  and capped at 600 ms, plus a fixed 300 ms playout allowance. Because the phrase is the model's
+  last words, a terminated "Hanging up." is acted on as soon as it arrives instead of after the
+  700 ms quiet flush that completes other unterminated sentences.
 - Phrase matching is exact-ish (case/punctuation-insensitive) on completed sentences; anything
   else is ignored and the terminal prompt remains the source of truth.
 
@@ -262,7 +271,7 @@ details.
 
 ### Calls I made (for Mike to check while reading)
 
-- Approvals, denials and stop are parsed from the voice model's spoken trigger phrases, never
+- Approvals, denials, stop and hang-up are parsed from the voice model's spoken trigger phrases, never
   from Mike's raw speech.
 - Stop uses Escape via tmux/agterm when available, else a queued message; the voice agent decides
   when to stop, Mike only tells the voice agent.

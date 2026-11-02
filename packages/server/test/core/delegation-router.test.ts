@@ -13,11 +13,19 @@ import type {
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeEvent, PermissionDecision, UiEvent, VoiceCommand } from "../../src/core/contracts.js";
 import { renderDelegationEnvelope } from "../../src/core/contracts.js";
-import { DelegationRouter, QUEUED_STOP_MESSAGE } from "../../src/core/delegation-router.js";
-import { approvalPhrase, STOP_PHRASE } from "../../src/openai/prompt.js";
+import {
+  DelegationRouter,
+  HANG_UP_MAX_SPEECH_WAIT_MS,
+  HANG_UP_PLAYOUT_TAIL_MS,
+  QUEUED_STOP_MESSAGE,
+} from "../../src/core/delegation-router.js";
+import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
+
+/** The router's default silence before it flushes an unterminated assistant sentence. */
+const DEFAULT_QUIET_FLUSH_MS = 700;
 
 interface Harness {
   router: DelegationRouter;
@@ -25,8 +33,12 @@ interface Harness {
   readonly voice: VoiceCommand[];
   readonly ui: UiEvent[];
   readonly timers: { fn: () => void; ms: number; cancelled: boolean }[];
+  readonly logs: { level: string; message: string }[];
   interruptResult: boolean;
   postShouldFail: boolean;
+  hangUpShouldFail: boolean;
+  /** How many times the router asked the bridge to end the call. */
+  hangUps: number;
   nowMs: number;
 }
 
@@ -36,8 +48,11 @@ function harness(): Harness {
     voice: [],
     ui: [],
     timers: [],
+    logs: [],
     interruptResult: false,
     postShouldFail: false,
+    hangUpShouldFail: false,
+    hangUps: 0,
     nowMs: 1_000_000,
     router: undefined as unknown as DelegationRouter,
   };
@@ -52,8 +67,16 @@ function harness(): Harness {
       return true;
     },
     interruptClaude: () => Promise.resolve(h.interruptResult),
+    hangUp: () => {
+      if (h.hangUpShouldFail) return Promise.reject(new Error("session already closing"));
+      h.hangUps += 1;
+      return Promise.resolve();
+    },
     ui: (event) => {
       h.ui.push(event);
+    },
+    log: (level, message) => {
+      h.logs.push({ level, message });
     },
     now: () => h.nowMs,
     setTimer: (fn, ms) => {
@@ -359,6 +382,186 @@ describe("DelegationRouter", () => {
       h.router.onOutputTranscript(outputDelta("I am not stopping Claude now, it is still working. ", 0, 900));
       await flushMicrotasks();
       expect(h.posted).toEqual([]);
+    });
+  });
+
+  describe("hang up", () => {
+    /** Timers other than the 700 ms quiet flush: the hang-up is the only other one these tests arm. */
+    function hangUpTimers(h: Harness): Harness["timers"] {
+      return h.timers.filter((t) => t.ms !== DEFAULT_QUIET_FLUSH_MS);
+    }
+
+    /** Starts a voice session whose 0 ms offset is `msAgo` before the harness clock. */
+    function startedMsAgo(h: Harness, msAgo: number): void {
+      h.router.onVoiceStarted(h.nowMs - msAgo);
+    }
+
+    it("ends the call only after the phrase has played, not before", async () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      // The phrase's audio ended at 10,000 ms on the session timeline, i.e. right now.
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      await flushMicrotasks();
+      expect(h.hangUps).toBe(0);
+      const timers = hangUpTimers(h);
+      expect(timers).toHaveLength(1);
+      expect(timers[0]?.ms).toBe(HANG_UP_PLAYOUT_TAIL_MS);
+      timers[0]?.fn();
+      await flushMicrotasks();
+      expect(h.hangUps).toBe(1);
+    });
+
+    it("acts on the terminated phrase at once instead of waiting for the quiet flush", () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      // Armed straight from the delta: no quiet-flush timer had to fire first.
+      expect(hangUpTimers(h)).toHaveLength(1);
+    });
+
+    it("waits for audio that is still due to play before the playout tail", () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      // Audio for the phrase runs until 250 ms from now.
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_550, 10_250));
+      expect(hangUpTimers(h)[0]?.ms).toBe(250 + HANG_UP_PLAYOUT_TAIL_MS);
+    });
+
+    it("bounds the wait when the transcript timing points far into the future", () => {
+      const h = harness();
+      startedMsAgo(h, 0);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 60_000, 61_000));
+      expect(hangUpTimers(h)[0]?.ms).toBe(HANG_UP_MAX_SPEECH_WAIT_MS + HANG_UP_PLAYOUT_TAIL_MS);
+    });
+
+    it("hangs up on an unterminated phrase once the quiet flush delivers it", async () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(HANG_UP_PHRASE, 9_300, 10_000));
+      expect(hangUpTimers(h)).toHaveLength(0);
+      h.timers.find((t) => !t.cancelled && t.ms === DEFAULT_QUIET_FLUSH_MS)?.fn();
+      const timers = hangUpTimers(h);
+      expect(timers).toHaveLength(1);
+      timers[0]?.fn();
+      await flushMicrotasks();
+      expect(h.hangUps).toBe(1);
+    });
+
+    it("hangs up on the phrase split across deltas", async () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta("Hang", 9_300, 9_600));
+      h.router.onOutputTranscript(outputDelta("ing up", 9_600, 9_900));
+      h.router.onOutputTranscript(outputDelta(".", 9_900, 10_000));
+      const timers = hangUpTimers(h);
+      expect(timers).toHaveLength(1);
+      timers[0]?.fn();
+      await flushMicrotasks();
+      expect(h.hangUps).toBe(1);
+    });
+
+    it("never hangs up when Mike says the phrase: only the model's own speech counts", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta(`I told him "${HANG_UP_PHRASE}." and left`, 0, 2_000));
+      h.router.onInputTranscript(inputDelta(`${HANG_UP_PHRASE}.`, 2_100, 2_800));
+      await flushMicrotasks();
+      expect(h.timers).toHaveLength(0);
+      expect(h.hangUps).toBe(0);
+    });
+
+    it.each(["Hanging up now.", "I'm hanging up.", "Hanging up would end the call. ", "Okay, goodbye. Hanging up soon."])(
+      "does not hang up on the near miss %j",
+      async (said) => {
+        const h = harness();
+        h.router.onOutputTranscript(outputDelta(said, 0, 900));
+        for (const t of h.timers.filter((x) => !x.cancelled)) t.fn();
+        await flushMicrotasks();
+        expect(hangUpTimers(h)).toHaveLength(0);
+        expect(h.hangUps).toBe(0);
+      },
+    );
+
+    it("schedules a single hang-up when the phrase is repeated", () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}. `, 9_000, 9_500));
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_500, 10_000));
+      expect(hangUpTimers(h)).toHaveLength(1);
+    });
+
+    it("cancels a scheduled hang-up when the call ends first", () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      h.router.onVoiceEnded();
+      expect(hangUpTimers(h)[0]?.cancelled).toBe(true);
+    });
+
+    it("can hang up again on the next call after a cancelled one", () => {
+      const h = harness();
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      h.router.onVoiceEnded();
+      startedMsAgo(h, 5_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 4_300, 5_000));
+      const live = hangUpTimers(h).filter((t) => !t.cancelled);
+      expect(live).toHaveLength(1);
+      expect(live[0]?.ms).toBe(HANG_UP_PLAYOUT_TAIL_MS);
+    });
+
+    it("leaves Claude's work running: no stop, no interrupt, no message", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("refactor everything", 100, 900));
+      await h.router.onDelegation(delegation("d_1", 1000));
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      hangUpTimers(h)[0]?.fn();
+      await flushMicrotasks();
+      expect(h.posted).toHaveLength(1);
+      expect(h.router.status().activeDelegationId).toBe("d_1");
+    });
+
+    it("logs when the phrase is heard and a warning when hanging up fails", async () => {
+      const h = harness();
+      h.hangUpShouldFail = true;
+      startedMsAgo(h, 10_000);
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+      expect(h.logs.some((l) => l.level === "info" && l.message.includes("hang-up phrase"))).toBe(true);
+      hangUpTimers(h)[0]?.fn();
+      await flushMicrotasks();
+      expect(h.logs.some((l) => l.level === "warn" && l.message.includes("hang-up failed"))).toBe(true);
+    });
+
+    describe("with the real timer", () => {
+      const EPOCH = new Date("2026-11-01T10:00:00.000Z").getTime();
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(EPOCH);
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it("ends the call when the playout tail elapses and not a millisecond sooner", async () => {
+        let hangUps = 0;
+        const router = new DelegationRouter({
+          postToClaude: () => Promise.resolve(),
+          sendVoice: () => true,
+          interruptClaude: () => Promise.resolve(false),
+          hangUp: () => {
+            hangUps += 1;
+            return Promise.resolve();
+          },
+          ui: () => undefined,
+        });
+        router.onVoiceStarted(EPOCH - 10_000);
+        router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 9_300, 10_000));
+        await vi.advanceTimersByTimeAsync(HANG_UP_PLAYOUT_TAIL_MS - 1);
+        expect(hangUps).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(hangUps).toBe(1);
+      });
     });
   });
 });

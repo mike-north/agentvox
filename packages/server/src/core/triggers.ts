@@ -1,7 +1,7 @@
 /**
  * Recognition of the spoken trigger phrases the voice model uses to act on Claude Code.
  *
- * Safety model: stop / approve / deny are never inferred from the user's raw speech. The voice
+ * Safety model: stop / hang up / approve / deny are never inferred from the user's raw speech. The voice
  * model is instructed (see `openai/prompt.ts`) to speak one exact sentence when it decides to act,
  * and this module recognises that sentence in the model's own output transcript. Matching is
  * deliberately strict: the phrase must be the entire sentence, so negations and quotations
@@ -11,11 +11,14 @@
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
  */
-import { STOP_PHRASE, approvalPhrase, denialPhrase } from "../openai/prompt.js";
+import { HANG_UP_PHRASE, STOP_PHRASE, approvalPhrase, denialPhrase } from "../openai/prompt.js";
 
 /** An action the voice model asked for by speaking a trigger phrase. */
 export type Trigger =
-  { readonly kind: "approve" } | { readonly kind: "deny" } | { readonly kind: "stop" };
+  | { readonly kind: "approve" }
+  | { readonly kind: "deny" }
+  | { readonly kind: "stop" }
+  | { readonly kind: "hangUp" };
 
 /** The permission request (if any) that approve/deny phrases are allowed to resolve. */
 export interface PendingPermission {
@@ -72,6 +75,7 @@ export function detectTrigger(
   pending: PendingPermission | null,
 ): Trigger | null {
   if (isWholeSentence(assistantSentence, STOP_PHRASE)) return { kind: "stop" };
+  if (isWholeSentence(assistantSentence, HANG_UP_PHRASE)) return { kind: "hangUp" };
   if (pending === null) return null;
   if (isWholeSentence(assistantSentence, approvalPhrase(pending.codeword)))
     return { kind: "approve" };
@@ -85,6 +89,9 @@ export function detectTrigger(
  * held back because the next delta might continue the token.
  */
 const SENTENCE_END = /[.!?…]+["'”’)\]]*(?=\s)/u;
+
+/** Text ending in a sentence terminator (plus any closing quote/bracket) with nothing after it. */
+const TERMINATED = /[.!?…]+["'”’)\]]*$/u;
 
 /**
  * Incrementally splits streamed transcript text into complete sentences.
@@ -109,6 +116,17 @@ export class SentenceSplitter {
       if (sentence !== "") sentences.push(sentence);
     }
     return sentences;
+  }
+
+  /**
+   * The buffered text when it already ends in a sentence terminator, without consuming it; null
+   * otherwise. Such a sentence is held back only because a following delta could still extend
+   * its last token ("3." + "5"), so a caller that must act without waiting for the quiet flush
+   * may treat it as complete when the alternative reading is implausible for what it matches.
+   */
+  peekTerminated(): string | null {
+    const rest = this.#buffer.trim();
+    return TERMINATED.test(rest) ? rest : null;
   }
 
   /** Emits whatever is buffered as a final sentence (or null if nothing is) and resets. */

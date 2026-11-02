@@ -11,8 +11,8 @@
  *
  * Invariants:
  *  - Mike's raw speech is never parsed for consent or cancellation. Only the voice model's own
- *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission
- *    or stop Claude.
+ *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
+ *    stop Claude, or hang up the call.
  *  - At most one permission request is pending at a time; a second one falls through to the
  *    terminal immediately.
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
@@ -46,6 +46,11 @@ export interface DelegationRouterDeps {
   readonly sendVoice: (command: VoiceCommand) => boolean;
   /** Attempts to interrupt Claude's current turn (Escape). Resolves true on success. */
   readonly interruptClaude: () => Promise<boolean>;
+  /**
+   * Ends the live call because the voice model spoke the hang-up phrase, by whichever path the
+   * call is on (laptop page or phone). Claude's work in the terminal is left running.
+   */
+  readonly hangUp: () => Promise<void>;
   /** Pushes an event to the browser companion. */
   readonly ui: (event: UiEvent) => void;
   /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
@@ -83,6 +88,22 @@ const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
 
+/**
+ * Upper bound on how long the bridge waits for the hang-up phrase's audio to finish, measured
+ * from the transcript's own timing. GPT-Live has no output-done or transcript-done event, but
+ * each output transcript fragment carries the session-timeline end of the audio it transcribes;
+ * mapped onto the wall clock (approximately: the session epoch is taken when the SDP exchange
+ * completes) that says how much of the phrase is still to play. The bound keeps an epoch error
+ * from ever stretching the hang-up past a short, sub-second wait.
+ */
+export const HANG_UP_MAX_SPEECH_WAIT_MS = 600;
+
+/**
+ * Fixed allowance added after the phrase's audio ends, for the WebRTC jitter buffer and the
+ * network path to the listener's speaker, so closing the session does not clip the phrase.
+ */
+export const HANG_UP_PLAYOUT_TAIL_MS = 300;
+
 function defaultSetTimer(fn: () => void, ms: number): () => void {
   const handle = setTimeout(fn, ms);
   return () => {
@@ -102,6 +123,10 @@ export class DelegationRouter {
   #cancelQuietTimer: (() => void) | null = null;
   #whiteboard: Whiteboard | null = null;
   #lastPermissionHandledAt = Number.NEGATIVE_INFINITY;
+  /** Absolute end of the newest output transcript fragment: when the model's audio so far ends. */
+  #lastOutputEndMs = Number.NEGATIVE_INFINITY;
+  /** Cancels the scheduled hang-up; non-null from the hang-up phrase until the call ends. */
+  #cancelHangUp: (() => void) | null = null;
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
@@ -135,7 +160,16 @@ export class DelegationRouter {
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
     this.#assembler.feedOutput(delta);
     this.#deps.ui({ kind: "caption", role: "assistant", text: delta.delta, final: false });
+    this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, this.#assembler.absoluteMs(delta.end_ms));
     for (const sentence of this.#splitter.push(delta.delta)) this.#handleAssistantSentence(sentence);
+    // The hang-up phrase is the model's last words, so no whitespace follows it to complete the
+    // sentence; waiting for the quiet flush would add that whole silence to the hang-up. A
+    // terminated "Hanging up." cannot plausibly be the start of a longer token, so act on it now.
+    const terminated = this.#splitter.peekTerminated();
+    if (terminated !== null && detectTrigger(terminated, null)?.kind === "hangUp") {
+      this.#splitter.flush();
+      this.#handleAssistantSentence(terminated);
+    }
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = this.#setTimer(() => {
       const tail = this.#splitter.flush();
@@ -220,6 +254,9 @@ export class DelegationRouter {
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = null;
+    this.#cancelHangUp?.();
+    this.#cancelHangUp = null;
+    this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
     this.#activeDelegationId = null;
     this.#splitter.flush();
     this.#statusChanged();
@@ -380,7 +417,30 @@ export class DelegationRouter {
       case "stop":
         void this.#stopClaude();
         return;
+      case "hangUp":
+        this.#scheduleHangUp();
+        return;
     }
+  }
+
+  /**
+   * Ends the call once the hang-up phrase has played: after whatever of its audio is still due
+   * (bounded by {@link HANG_UP_MAX_SPEECH_WAIT_MS}) plus {@link HANG_UP_PLAYOUT_TAIL_MS}. A
+   * repeated phrase while one is scheduled is ignored; the call ending cancels it.
+   */
+  #scheduleHangUp(): void {
+    if (this.#cancelHangUp !== null) return;
+    const speechLeftMs = Math.min(
+      Math.max(this.#lastOutputEndMs - this.#now(), 0),
+      HANG_UP_MAX_SPEECH_WAIT_MS,
+    );
+    const delayMs = Math.round(speechLeftMs) + HANG_UP_PLAYOUT_TAIL_MS;
+    this.#log("info", `voice agent said the hang-up phrase; ending the call in ${String(delayMs)} ms`);
+    this.#cancelHangUp = this.#setTimer(() => {
+      this.#deps.hangUp().catch((err: unknown) => {
+        this.#log("warn", `hang-up failed: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }, delayMs);
   }
 
   #resolvePending(decision: PermissionDecision): void {

@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  HANG_UP_PHRASE,
   STOP_PHRASE,
   approvalPhrase,
   buildInstructions,
@@ -23,6 +24,7 @@ const CTX = {
 describe("trigger phrases", () => {
   it("uses the exact phrases from the design", () => {
     expect(STOP_PHRASE).toBe("Stopping Claude now");
+    expect(HANG_UP_PHRASE).toBe("Hanging up");
     expect(approvalPhrase("walnut")).toBe("Approving walnut");
     expect(denialPhrase("walnut")).toBe("Denying walnut");
   });
@@ -79,6 +81,22 @@ describe("buildInstructions", () => {
 
   it("states the stop phrase exactly and restricts its use", () => {
     expect(text).toContain(`say exactly: "${STOP_PHRASE}."`);
+  });
+
+  it("states the hang-up phrase exactly, with nothing else spoken around it", () => {
+    expect(text).toContain("# Hang-up rule");
+    expect(text).toContain(
+      `clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else`,
+    );
+    expect(text).toMatch(/no goodbye/);
+  });
+
+  it("asks instead of hanging up when the request is ambiguous", () => {
+    expect(text).toMatch(/unclear whether Mike wants this call to end[^.]*, ask instead/);
+  });
+
+  it("keeps hanging up separate from stopping the terminal work", () => {
+    expect(text).toMatch(/the work in the terminal carries on/);
   });
 
   it("forbids reading long output aloud and guessing results", () => {

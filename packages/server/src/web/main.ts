@@ -503,6 +503,7 @@ function handleUiEvent(event: UiEvent): void {
       break;
     case "call":
       if (event.state === "moved-to-phone") movedToPhone();
+      else if (event.state === "ended-by-agent") endedByAgent();
       else endedByTerminal();
       break;
     case "whiteboard":
@@ -574,6 +575,12 @@ function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
 function endedByTerminal(): void {
   voice.end();
   closeTab("Disconnected from the terminal. You can close this tab.");
+}
+
+/** The voice agent hung up because the user asked it to: drop the call and close. */
+function endedByAgent(): void {
+  voice.end();
+  closeTab("Claude hung up. You can close this tab.");
 }
 
 /** A phone opened a remote link and took this tab's call over: drop the call and close. */

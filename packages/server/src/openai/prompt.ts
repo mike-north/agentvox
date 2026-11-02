@@ -4,8 +4,8 @@
  * The voice model owns the conversation (tone, backchannels, interruptions) and decides when a
  * request needs Claude Code by generating the `<|SpawnThinking|>` token; the backend work itself
  * is performed by Claude Code in the user's visible terminal session. This module owns the
- * wording of that contract, including the three spoken "trigger phrases" the server parses from
- * the model's own output transcript (stop, approve, deny). Those phrases are produced here and
+ * wording of that contract, including the spoken "trigger phrases" the server parses from the
+ * model's own output transcript (stop, hang up, approve, deny). Those phrases are produced here and
  * recognised in `core/triggers.ts`, so both sides must keep using the helpers exported below.
  *
  * Identity: the user talks to one assistant. The voice model speaks as Claude Code in the first
@@ -28,6 +28,14 @@ const md = String.raw;
  * user's raw words.
  */
 export const STOP_PHRASE = "Stopping Claude now";
+
+/**
+ * Exact sentence the voice model speaks, and the only thing it says, when the user asks it to
+ * end the call. The bridge hears it in the model's own speech and hangs up once it has played.
+ * It is a signal, not a farewell: the user wants the call to simply end, so it is kept as short
+ * as a recognisable sentence can be. Ending the call never stops Claude's work in the terminal.
+ */
+export const HANG_UP_PHRASE = "Hanging up";
 
 /** Exact sentence the voice model speaks to approve the pending permission with this codeword. */
 export function approvalPhrase(codeword: string): string {
@@ -111,6 +119,9 @@ How to behave around delegation:
 
 # Stop rule
 If ${ctx.userName} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.
+
+# Hang-up rule
+If ${ctx.userName} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${ctx.userName} wants this call to end (for example he only says he has to go soon, or talks about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence.
 
 # Permission rule
 Some actions need ${ctx.userName}'s permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${ctx.userName} has clearly answered.

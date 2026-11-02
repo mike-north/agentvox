@@ -119,10 +119,14 @@ export type UiEvent =
   | { readonly kind: "heartbeat"; readonly at: number; readonly everyMs: number }
   /**
    * The page's call was ended by the bridge: from the terminal side (the status bar's
-   * Disconnect), or because a phone opened a remote link and the call moved to it. The page
-   * drops its media and shows itself as finished; the tab has nothing further to do.
+   * Disconnect), by the voice agent because the user asked it to hang up, or because a phone
+   * opened a remote link and the call moved to it. The page drops its media and shows itself as
+   * finished; the tab has nothing further to do.
    */
-  | { readonly kind: "call"; readonly state: "ended-by-terminal" | "moved-to-phone" };
+  | {
+      readonly kind: "call";
+      readonly state: "ended-by-terminal" | "ended-by-agent" | "moved-to-phone";
+    };
 
 /** Snapshot of server state for the companion page and `/api/state`. */
 export interface ServerStatus {

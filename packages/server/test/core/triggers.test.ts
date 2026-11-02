@@ -1,7 +1,7 @@
 /**
  * Tests for trigger-phrase detection and sentence splitting. Expected phrases come from the
- * design's "Voice-agent intents" section: "Stopping Claude now", "Approving <codeword>",
- * "Denying <codeword>".
+ * design's "Voice-agent intents" section: "Stopping Claude now", "Hanging up",
+ * "Approving <codeword>", "Denying <codeword>".
  *
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
  * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
@@ -36,6 +36,34 @@ describe("detectTrigger: stop", () => {
 
   it("works while a permission is pending", () => {
     expect(detectTrigger("Stopping Claude now.", PENDING)).toEqual({ kind: "stop" });
+  });
+});
+
+describe("detectTrigger: hang up", () => {
+  it.each(["Hanging up", "Hanging up.", "hanging UP!", "  Hanging   up.  ", "Okay, hanging up."])(
+    "matches %j",
+    (sentence) => {
+      expect(detectTrigger(sentence, null)).toEqual({ kind: "hangUp" });
+    },
+  );
+
+  it.each([
+    // Near misses: the phrase must be the whole sentence, exactly.
+    "Hanging up now.",
+    "Hang up.",
+    "I'm hanging up.",
+    "I'm not hanging up.",
+    "Should I be hanging up?",
+    "Hanging up would end the call.",
+    "Hanging up, goodbye.",
+    "Goodbye, hanging up.",
+    "Hanging.",
+  ])("rejects %j", (sentence) => {
+    expect(detectTrigger(sentence, null)).toBeNull();
+  });
+
+  it("works while a permission is pending", () => {
+    expect(detectTrigger("Hanging up.", PENDING)).toEqual({ kind: "hangUp" });
   });
 });
 
@@ -102,6 +130,29 @@ describe("SentenceSplitter", () => {
     const s = new SentenceSplitter();
     expect(s.push("Approving walnut.")).toEqual([]);
     expect(s.push(" Done")).toEqual(["Approving walnut."]);
+  });
+
+  it("peeks a buffered sentence that already ends in a terminator without consuming it", () => {
+    const s = new SentenceSplitter();
+    s.push("Hanging up.");
+    expect(s.peekTerminated()).toBe("Hanging up.");
+    expect(s.flush()).toBe("Hanging up.");
+  });
+
+  it("peeks through a closing quote after the terminator", () => {
+    const s = new SentenceSplitter();
+    s.push('He said "go."');
+    expect(s.peekTerminated()).toBe('He said "go."');
+  });
+
+  it("peeks nothing while the buffered sentence is unterminated or empty", () => {
+    const s = new SentenceSplitter();
+    expect(s.peekTerminated()).toBeNull();
+    s.push("Hanging up");
+    expect(s.peekTerminated()).toBeNull();
+    s.push(". ");
+    // The completed sentence was emitted by push, so nothing remains to peek.
+    expect(s.peekTerminated()).toBeNull();
   });
 
   it("does not split inside decimals or file names", () => {

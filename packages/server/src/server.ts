@@ -101,6 +101,7 @@ export class VoiceClaudeServer {
         if (bound === null) return false;
         return sendEscape(bound.interrupt);
       },
+      hangUp: () => this.#endVoiceForAgent(),
       ui: (event) => {
         this.#broadcast(event);
       },
@@ -226,10 +227,6 @@ export class VoiceClaudeServer {
   }
 
   /**
-   * Hangs up the live call on behalf of the terminal: the page is told first so it can show
-   * itself as finished, then the GPT-Live session is closed. Resolves false when no call was up.
-   */
-  /**
    * Hangs up the live call. With a client id, only the page that owns the call may end it: a
    * hang-up from a page that no longer owns it (its unload arriving after a reload's new call
    * started) is ignored. Without one, the terminal ends whatever call is live.
@@ -245,6 +242,20 @@ export class VoiceClaudeServer {
     this.#log("info", clientId === null ? "voice session ended from the terminal" : "voice session ended by its page");
     await live.close();
     return true;
+  }
+
+  /**
+   * Hangs up because the voice agent spoke the hang-up phrase at the user's request (the router
+   * waits for the phrase to finish playing first). Like the terminal's Disconnect it ends
+   * whichever call is live: a laptop page is told why so it can show itself as finished, and a
+   * phone sees the session close on its data channel.
+   */
+  async #endVoiceForAgent(): Promise<void> {
+    const live = this.#live;
+    if (live === null) return;
+    this.#broadcast({ kind: "call", state: "ended-by-agent" });
+    this.#log("info", "voice session ended by the voice agent at the user's request");
+    await live.close();
   }
 
   /** Who holds the live call: nobody, a laptop page (or the terminal), or a phone via the mailbox. */

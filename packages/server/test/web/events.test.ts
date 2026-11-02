@@ -99,6 +99,10 @@ describe("parseUiEvent", () => {
     expect(parseUiEvent('{"kind":"call","state":"other"}')).toBeNull();
   });
 
+  it("parses the voice agent's hang-up event", () => {
+    expect(parseUiEvent('{"kind":"call","state":"ended-by-agent"}')).toEqual({ kind: "call", state: "ended-by-agent" });
+  });
+
   it("parses the moved-to-phone event", () => {
     expect(parseUiEvent('{"kind":"call","state":"moved-to-phone"}')).toEqual({ kind: "call", state: "moved-to-phone" });
   });

@@ -46,7 +46,7 @@ const uiEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("whiteboard"), board: whiteboardSchema.nullable() }),
   z.object({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
   z.object({ kind: z.literal("heartbeat"), at: z.number(), everyMs: z.number().positive() }),
-  z.object({ kind: z.literal("call"), state: z.enum(["ended-by-terminal", "moved-to-phone"]) }),
+  z.object({ kind: z.literal("call"), state: z.enum(["ended-by-terminal", "ended-by-agent", "moved-to-phone"]) }),
 ]);
 
 /** Parses one SSE `data:` payload; `null` when it is not a valid {@link UiEvent}. */
