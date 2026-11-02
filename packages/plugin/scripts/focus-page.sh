@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Bring the already-open companion page to the front instead of opening another tab.
 #
-# Usage: focus-page.sh <url>
+# Usage: focus-page.sh <url> [open-url]
 #
-# On macOS, each supported browser is asked (via AppleScript) for a tab whose URL starts with the
-# given one; the first match is selected and its window raised. When no browser has the page, or
-# off macOS, it falls back to opening the URL, which is what a bare `open` would have done.
+# On macOS, each supported browser is asked (via AppleScript) for a tab whose URL starts with
+# <url>; the first match is selected and its window raised. When no browser has the page, or off
+# macOS, it opens <open-url> (default: <url>) in a fresh tab instead, so the caller can hand a
+# variant with query parameters for a first load while matching tabs by the bare address.
 set -euo pipefail
 
-URL="${1:?usage: focus-page.sh <url>}"
+URL="${1:?usage: focus-page.sh <url> [open-url]}"
+OPEN_URL="${2:-${URL}}"
 
 if command -v osascript >/dev/null 2>&1; then
   # Chromium-family browsers share one scripting dictionary; Safari has its own.
@@ -65,9 +67,9 @@ APPLESCRIPT
 fi
 
 if command -v open >/dev/null 2>&1; then
-  exec open "${URL}"
+  exec open "${OPEN_URL}"
 elif command -v xdg-open >/dev/null 2>&1; then
-  exec xdg-open "${URL}"
+  exec xdg-open "${OPEN_URL}"
 fi
-echo "open ${URL} in your browser" >&2
+echo "open ${OPEN_URL} in your browser" >&2
 exit 1
