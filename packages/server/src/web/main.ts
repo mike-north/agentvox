@@ -1,19 +1,26 @@
 /**
  * Entry point of the companion page: wires the static markup in `public/index.html` to
  *
- *  - the server's event stream (`/api/events`) for status chips, the whiteboard and the log,
+ *  - the server's event stream (`/api/events`) for status chips, the whiteboard, the remote-link
+ *    panel and the log,
  *  - the {@link VoiceClient} for the microphone/WebRTC conversation and the live transcript,
- *  - a {@link Transport} chosen at load time: same-origin on the local bridge, or the hosted
- *    relay (with a session code) when the page was opened from another device.
+ *  - a {@link Transport} chosen at load time from the URL fragment.
+ *
+ * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
+ * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
+ * to reach: it strips the link from the address bar, starts the call at once through the
+ * mailbox, and shows only the call itself (voice panel, transcript, log), driven by the WebRTC
+ * data channel.
  *
  * All state shown here is either pushed by the server or reported by the voice client; this
  * module keeps no model of its own beyond what the DOM needs.
  */
-import type { ServerStatus, UiEvent } from "../core/contracts.js";
+import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { createElement, requireElement } from "./dom.js";
 import {
   CONVERSATION_END_PATH,
+  MAILBOX_LINK_PATH,
   PAGE_FOCUS_PATH,
   VOICE_END_PATH,
   resolveTransport,
@@ -36,6 +43,11 @@ const voiceNote = requireElement("voice-note", HTMLElement);
 const duplicatePanel = requireElement("duplicate-panel", HTMLElement);
 const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
+const remotePanel = requireElement("remote-panel", HTMLElement);
+const remoteNote = requireElement("remote-note", HTMLElement);
+const remoteLink = requireElement("remote-link", HTMLAnchorElement);
+const remoteCopyButton = requireElement("remote-copy", HTMLButtonElement);
+const remoteNewButton = requireElement("remote-new", HTMLButtonElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const boardPanel = document.querySelector<HTMLElement>("section.board");
 const logList = requireElement("log", HTMLElement);
@@ -46,7 +58,16 @@ const chips = {
   delegation: requireElement("chip-delegation", HTMLElement),
   permission: requireElement("chip-permission", HTMLElement),
   hooks: requireElement("chip-hooks", HTMLElement),
+  remote: requireElement("chip-remote", HTMLElement),
 };
+
+// Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
+// and history before anything else runs.
+const transport: Transport = resolveTransport(location.hash);
+if (transport.mode === "mailbox") {
+  history.replaceState(null, "", location.pathname + location.search);
+  document.body.classList.add("mailbox");
+}
 
 const whiteboard = new WhiteboardView(
   requireElement("board-title", HTMLElement),
@@ -111,7 +132,65 @@ function renderStatus(status: ServerStatus): void {
   chips.permission.hidden = pending === null;
   if (pending) setChip(chips.permission, `Permission pending: ${pending.toolName}`, "warn");
   setChip(chips.hooks, status.hooksSeen ? "Hooks live" : "No hooks seen yet", status.hooksSeen ? "on" : "warn");
+  renderMailbox(status.mailbox);
 }
+
+/** The pending remote link, if any; what "Copy link" copies. */
+let pendingRemoteLink: string | null = null;
+
+/** Shows the remote-link state; the panel and chip exist only when remote links are configured. */
+function renderMailbox(mailbox: MailboxStatus | null): void {
+  remotePanel.hidden = mailbox === null;
+  chips.remote.hidden = mailbox === null;
+  const pending = mailbox?.pending ?? null;
+  pendingRemoteLink = pending?.link ?? null;
+  if (mailbox === null) return;
+  setChip(chips.remote, "Remote link", pending !== null || mailbox.remoteLive ? "on" : "off");
+  if (pending !== null) {
+    remoteNote.textContent = `Remote link ready until ${new Date(pending.expiresAt).toLocaleTimeString()}`;
+  } else {
+    remoteNote.textContent = mailbox.remoteLive ? "Remote page joined" : "No remote link";
+  }
+  remoteLink.hidden = pending === null;
+  // An empty href would resolve to this page, so a spent link drops the attribute instead.
+  if (pending === null) remoteLink.removeAttribute("href");
+  else remoteLink.href = pending.link;
+  remoteLink.textContent = pending?.link ?? "";
+  remoteCopyButton.disabled = pending === null;
+}
+
+remoteCopyButton.addEventListener("click", () => {
+  const link = pendingRemoteLink;
+  if (link === null) return;
+  navigator.clipboard.writeText(link).then(
+    () => {
+      addLog("info", "Remote link copied.");
+    },
+    (err: unknown) => {
+      addLog("warn", `Copying the remote link failed: ${err instanceof Error ? err.message : String(err)}`);
+    },
+  );
+});
+
+remoteNewButton.addEventListener("click", () => {
+  if (transport.fetch === null) return;
+  remoteNewButton.disabled = true;
+  transport
+    .fetch(MAILBOX_LINK_PATH, { method: "POST" })
+    .then(async (res) => {
+      // On success the bridge publishes the new link in its status; only failures need a word here.
+      if (res.ok) return;
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      const reason = typeof body?.error === "string" ? body.error : `status ${String(res.status)}`;
+      addLog("error", `New remote link failed: ${reason}`);
+    })
+    .catch((err: unknown) => {
+      addLog("error", `New remote link failed: ${err instanceof Error ? err.message : String(err)}`);
+    })
+    .finally(() => {
+      remoteNewButton.disabled = false;
+    });
+});
 
 function handleUiEvent(event: UiEvent): void {
   switch (event.kind) {
@@ -213,7 +292,7 @@ goToTabButton.addEventListener("click", () => {
 });
 
 /**
- * Health of the page's event stream, judged by the beats the bridge (or relay) sends. A missed
+ * Health of the page's event stream, judged by the beats the bridge sends. A missed
  * beat means events such as whiteboard updates may be lost even though nothing errored, so the
  * chip turns stale after `STALE_BEATS` intervals without one; EventSource errors show as
  * reconnecting; any received event counts as life.
@@ -245,6 +324,21 @@ setInterval(() => {
   streamHealth.check();
 }, 1000);
 
+/** Voice chip on a remote page, where no bridge status exists to drive it. */
+const VOICE_CHIP: Record<VoiceState, { readonly text: string; readonly state: ChipState }> = {
+  idle: { text: "Voice off", state: "off" },
+  connecting: { text: "Voice connecting…", state: "warn" },
+  live: { text: "Voice connected", state: "on" },
+  closing: { text: "Voice closing…", state: "warn" },
+};
+
+/**
+ * The last problem the voice client reported for the current attempt. It stays in the note once
+ * the client has fallen back to idle (a failed connect is followed by the idle state, which must
+ * not wipe the reason, e.g. an expired remote link), and is cleared by the next attempt.
+ */
+let voiceError: string | null = null;
+
 const VOICE_NOTES: Record<VoiceState, string> = {
   idle: "Voice is off.",
   connecting: "Connecting…",
@@ -262,7 +356,9 @@ function renderVoiceState(state: VoiceState): void {
   // disables it.
   endConversationButton.disabled = state === "closing";
   muteButton.disabled = state !== "live";
-  voiceNote.textContent = VOICE_NOTES[state];
+  if (state === "connecting") voiceError = null;
+  voiceNote.textContent = state === "idle" && voiceError !== null ? voiceError : VOICE_NOTES[state];
+  if (transport.mode === "mailbox") setChip(chips.voice, VOICE_CHIP[state].text, VOICE_CHIP[state].state);
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
   if (wasOnCall && state === "idle" && !document.body.classList.contains("ended")) {
@@ -279,8 +375,6 @@ function renderMuted(): void {
 // opener) starts the call as soon as the page loads, so the user need not press anything.
 const autostart = new URLSearchParams(location.search).get("autostart") === "1";
 
-const transport: Transport = resolveTransport(location.hash);
-
 const voice = new VoiceClient(remoteAudio, {
   onState: renderVoiceState,
   onTranscript: (role, delta, startMs, endMs) => {
@@ -290,7 +384,10 @@ const voice = new VoiceClient(remoteAudio, {
     muted = value;
     renderMuted();
   },
+  // Mailbox failures (expired link, no answer, busy laptop) arrive here already in the spec's
+  // wording, as the error's message.
   onError: (message) => {
+    voiceError = message;
     addLog("error", message);
     voiceNote.textContent = message;
   },
@@ -352,6 +449,8 @@ renderVoiceState("idle");
 renderMuted();
 chips.permission.hidden = true;
 if (transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
+// A remote page has no event stream; its only link to the laptop is the call it is making.
+if (transport.mode === "mailbox") setChip(chips.stream, "Remote page", "on");
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
 // lets the request outlive the page. The bridge also notices a vanished event stream on its
@@ -372,18 +471,25 @@ wantsAutostart = autostart;
 if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
 }
-// One tab per call: if another tab already holds one, this tab defers to it instead of
-// starting a second call. Only once that is known does an autostart go ahead.
-(transport.fetch === null ? Promise.reject(new Error("no bridge")) : transport.fetch("/api/state"))
-  .then(async (res) => {
-    const live = res.ok && ((await res.json()) as { voiceConnected?: boolean }).voiceConnected === true;
-    if (live) {
-      lastVoiceConnected = true;
-      enterDuplicate();
-    } else if (wantsAutostart) {
-      void voice.start();
-    }
-  })
-  .catch(() => {
-    if (wantsAutostart) void voice.start();
-  });
+const bridgeFetch = transport.fetch;
+if (bridgeFetch === null) {
+  // A remote link is opened to take the call, so the call starts on load. A browser that wants a
+  // gesture first leaves the page idle with Start enabled: one tap then starts it.
+  void voice.start();
+} else {
+  // One tab per call: if another tab already holds one, this tab defers to it instead of
+  // starting a second call. Only once that is known does an autostart go ahead.
+  bridgeFetch("/api/state")
+    .then(async (res) => {
+      const live = res.ok && ((await res.json()) as { voiceConnected?: boolean }).voiceConnected === true;
+      if (live) {
+        lastVoiceConnected = true;
+        enterDuplicate();
+      } else if (wantsAutostart) {
+        void voice.start();
+      }
+    })
+    .catch(() => {
+      if (wantsAutostart) void voice.start();
+    });
+}

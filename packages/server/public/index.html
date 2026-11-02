@@ -18,7 +18,7 @@
         <li id="chip-delegation" class="chip" data-state="off">Claude idle</li>
         <li id="chip-permission" class="chip" data-state="warn" hidden>Permission pending</li>
         <li id="chip-hooks" class="chip" data-state="warn">No hooks seen yet</li>
-        <li id="chip-relay" class="chip" data-state="off" hidden>Relay</li>
+        <li id="chip-remote" class="chip" data-state="off" hidden>Remote link</li>
       </ul>
     </header>
 
@@ -36,10 +36,13 @@
           <p class="note">Another tab already carries this voice chat.</p>
           <button id="go-to-tab" type="button" class="primary">Go to that tab</button>
         </aside>
-        <aside id="relay-panel" class="relay" hidden>
-          <p class="note">Open this page on another device and enter the session code:</p>
-          <p id="relay-code" class="code"></p>
-          <a id="relay-link" class="note" target="_blank" rel="noopener" hidden></a>
+        <aside id="remote-panel" class="remote" hidden>
+          <p id="remote-note" class="note">No remote link</p>
+          <a id="remote-link" class="remote-link" target="_blank" rel="noopener noreferrer" hidden></a>
+          <div class="controls">
+            <button id="remote-copy" type="button" disabled>Copy link</button>
+            <button id="remote-new" type="button">New remote link</button>
+          </div>
         </aside>
         <audio id="remote-audio" autoplay></audio>
       </section>
