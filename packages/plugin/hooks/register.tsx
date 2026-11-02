@@ -37,6 +37,8 @@ type BridgeState = {
   voiceMuted: boolean;
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
+  /** Remote-link mailbox; null when the bridge has no bucket configured. */
+  mailbox: { pending: { id: string; link: string; expiresAt: number } | null; remoteLive: boolean } | null;
 };
 
 const OFFLINE: VoiceStatus = {
@@ -47,6 +49,7 @@ const OFFLINE: VoiceStatus = {
   muted: false,
   working: false,
   pendingTool: null,
+  remoteLink: "none",
 };
 
 function parseState(text: string): BridgeState | null {
@@ -66,10 +69,12 @@ function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "gre
       ? { text: "opening the page and connecting…", color: "yellow" }
       : { text: "voice off", color: undefined };
   }
-  if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}`, color: "yellow" };
-  if (s.muted) return { text: "muted", color: "yellow" };
-  if (s.working) return { text: "listening · working on a request", color: "green" };
-  return { text: "listening", color: "green" };
+  const remote =
+    s.remoteLink === "joined" ? " · remote page joined" : s.remoteLink === "pending" ? " · remote link ready" : "";
+  if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}${remote}`, color: "yellow" };
+  if (s.muted) return { text: `muted${remote}`, color: "yellow" };
+  if (s.working) return { text: `listening · working on a request${remote}`, color: "green" };
+  return { text: `listening${remote}`, color: "green" };
 }
 
 /** The envelope the bridge posts for a spoken request (see packages/server core/contracts.ts). */
@@ -124,6 +129,11 @@ export const register: Register = (on) => {
                 muted: state.voiceMuted,
                 working: state.activeDelegationId !== null,
                 pendingTool: state.pendingPermission?.toolName ?? null,
+                remoteLink: state.mailbox?.remoteLive
+                  ? "joined"
+                  : state.mailbox?.pending != null
+                    ? "pending"
+                    : "none",
               };
       } catch {
         fresh = OFFLINE;

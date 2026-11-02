@@ -14,6 +14,11 @@ export type VoiceStatus = {
   working: boolean;
   /** Tool awaiting a permission answer, if any. */
   pendingTool: string | null;
+  /**
+   * State of the disposable remote link: "pending" while a minted link waits for a phone,
+   * "joined" once a remote page has taken the call (joined wins over pending), else "none".
+   */
+  remoteLink: "none" | "pending" | "joined";
 };
 
 declare module "claude-code" {

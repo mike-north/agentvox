@@ -59,8 +59,8 @@ See [the design](docs/superpowers/specs/2026-10-30-voice-claude-design.md).
 
 From the moment the command runs until the call ends, the plugin draws a one-line bar above the
 prompt: a link to the companion page, an **Open page** button, the call's state (connecting,
-listening, working on a request, waiting for a permission answer, plus the relay code when
-`--relay` is on), a **Mute** toggle, and a **Disconnect** button that hangs up from the terminal and leaves the tab
+listening, working on a request, waiting for a permission answer, plus `remote link ready` or
+`remote page joined` when a remote link is in play), a **Mute** toggle, and a **Disconnect** button that hangs up from the terminal and leaves the tab
 visibly finished. The page starts the call on load, so the whole journey is the one command.
 Spoken requests show in the transcript as a single "said" line rather than the envelope the
 bridge posts; `ctrl+o` still shows the full text.
@@ -71,61 +71,111 @@ tagged `[voice-claude · delegation …]`; Claude answers aloud with the `say` t
 long or visual in the terminal; the browser page is only the audio transport. If the bridge is not running, the plugin's hooks and tools fail
 fast and never block the session.
 
-## Hosted relay (optional): open the page from a phone or another machine
+## Remote link through an S3 mailbox (optional)
 
-The bridge only listens on `127.0.0.1`. To use the companion page from another device without
-exposing that port, run the small relay in `packages/relay` somewhere public (Fly, a VPS behind
-Caddy, anything that terminates HTTPS) and start the bridge with `--relay`:
+The bridge only listens on `127.0.0.1`. To join a call from a phone, it can mint a disposable
+link: it uploads a self-contained copy of the companion page to a private S3 bucket and passes one
+sealed WebRTC offer and answer through the same bucket, then audio flows phone ⇄ OpenAI directly.
+No server of yours runs anywhere, and the bucket never holds a secret or any audio.
 
-```bash
-voice-claude --relay wss://voice.example.com/bridge
+### Bucket setup
+
+Create a private bucket once (Block Public Access stays on, which is the default), then give the
+AWS identity the bridge uses this policy. `ListBucket` is needed so S3 answers 404, not 403, for
+an object that does not exist yet; there is no delete permission.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": "arn:aws:s3:::<bucket>/calls/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<bucket>",
+      "Condition": { "StringLike": { "s3:prefix": ["calls/*"] } }
+    }
+  ]
+}
 ```
 
-The bridge prints a session code such as `ABCD-EFGH` and shows it on the local page. Open the
-relay URL on the other device and enter the code (the bridge also logs a link with `?code=`
-pre-filled). Everything else works as before: the page negotiates WebRTC with OpenAI directly,
-so audio never touches the relay; only the SDP offer/answer and the status/whiteboard event
-stream pass through it. The local page keeps working at the same time.
+Save this CORS rule as `cors.json` and apply it:
 
-### Deploying the relay
-
-The relay is configured by environment variables: `PORT` (default 8080), `RELAY_PUBLIC_ORIGIN`
-(required, the `https://` origin users open), `RELAY_STATIC_DIR` (the built companion page;
-defaults to `public/` next to `dist/`) and `RELAY_SESSION_TTL_MS` (default 8 hours).
-
-On Fly, from the repository root:
-
-```bash
-fly launch --config packages/relay/fly.toml --dockerfile packages/relay/Dockerfile --no-deploy
+```json
+{
+  "CORSRules": [
+    {
+      "AllowedMethods": ["GET", "PUT", "HEAD"],
+      "AllowedOrigins": ["*"],
+      "AllowedHeaders": ["content-type"],
+      "MaxAgeSeconds": 300
+    }
+  ]
+}
 ```
 
-Edit `app` and `RELAY_PUBLIC_ORIGIN` in `packages/relay/fly.toml` to match, then:
-
 ```bash
-fly deploy --config packages/relay/fly.toml --dockerfile packages/relay/Dockerfile
+aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://cors.json
 ```
 
-Anywhere else: `pnpm build`, copy `packages/relay/dist`, its production `node_modules` and
-`packages/server/public`, set the variables above and run `node dist/cli.js` behind a TLS
-terminator that forwards WebSocket upgrades on `/bridge`. `GET /healthz` reports liveness and the
-number of registered sessions.
+Save this lifecycle rule as `lifecycle.json` and apply it, so leftover call objects disappear
+after a day:
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "expire-calls",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "calls/" },
+      "Expiration": { "Days": 1 }
+    }
+  ]
+}
+```
+
+```bash
+aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
+```
+
+### Bridge configuration
+
+Set `VOICE_CLAUDE_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
+(for example in the same `.env` as the OpenAI key). Without them the bridge stays local-only and
+the remote-link controls are hidden. AWS credentials come from the SDK's default chain
+(environment, shared config or profile, SSO); the bridge never prints or logs them. On start it
+logs whether remote links are enabled.
+
+### Using it
+
+Press **New remote link** on the local page, or run
+`curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
+the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
+mint another for the next call. The terminal bar shows `remote link ready` until a phone takes
+the link and `remote page joined` once one has. The phone page only sees what the call's data
+channel carries (status and whiteboard); it cannot use the hook, bind or tool routes.
 
 ### Security model
 
-- **No secrets on the relay.** The OpenAI key and project id stay in the laptop's `.env`; the
-  bridge performs the OpenAI call itself when the relay forwards `POST /api/session`. The relay
-  has nothing worth stealing and needs no accounts.
-- **Audio is never relayed.** The relay forwards exactly three page requests (`/api/session`,
-  `/api/state`, `/api/conversation/end`) and one event stream (`/api/events`); the media path is browser ⇄ OpenAI over
-  WebRTC. Hook endpoints, `/api/bind` and the `say`/`present` tool routes are unreachable
-  through the relay by construction.
-- **Session codes are the only credential.** Eight characters from a 32-glyph alphabet
-  (40 bits), generated on the laptop, valid only while that bridge process is connected and at
-  most `RELAY_SESSION_TTL_MS`. A code is bound to one bridge socket; a second bridge presenting
-  the same code is refused. Unknown, expired and malformed codes all answer 404 so nothing leaks.
-- **The bridge dials out.** Only an outbound WebSocket leaves the laptop; no inbound port is
-  opened or forwarded. If the relay is down the bridge keeps retrying with backoff and the local
-  page is unaffected.
-- **Treat the relay as semi-trusted.** It sees SDP offers (which include local network
-  candidates) and whiteboard content. Run your own instance; do not point `--relay` at one you
-  do not control.
+- **No secrets on any server.** The OpenAI key, project id and AWS credentials stay on the
+  laptop. The offer and answer are encrypted under a key that lives only in the link's `#`
+  fragment, which browsers never send anywhere.
+- **No server-side code.** The bucket holds static objects; nothing of yours executes in the
+  cloud, so there is nothing to patch or to compromise there.
+- **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries
+  only one sealed offer and one sealed answer per call.
+- **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
+  and ignores any later one, so a replayed or forged upload cannot start a second call.
+- **A compromised bucket is bounded.** An attacker with the AWS credential can withhold or delete
+  objects (denial of service) and swap the page for a future call, the same ceiling as any
+  static host, narrowed because the page is uploaded fresh per call. They cannot read audio, read
+  the offer or answer, or make the laptop do more than attempt one session with an offer they
+  cannot forge.
+- **A leaked link is a taken call.** Whoever opens it first takes the call; the bar then shows
+  `remote page joined` and **Disconnect** ends it. Share links deliberately.
+- **Loopback only locally.** The local API rejects requests whose `Host` is not a loopback name,
+  so a hostile web page cannot reach it through DNS rebinding.
