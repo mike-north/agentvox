@@ -161,7 +161,9 @@ export const register: Register = (on) => {
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
-    if (e.props.hasSurvey || s === null) return next(e);
+    // Drawn even while a question card holds the band: the call is still live, and the bar is
+    // how the person hangs up or mutes, so it must not vanish under a card.
+    if (s === null) return next(e);
     const armed = await read($, armedUntil);
     const isArmed = armed !== null && armed > (await $.clock.now());
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
