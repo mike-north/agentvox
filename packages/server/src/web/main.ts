@@ -16,10 +16,9 @@ import {
   CONVERSATION_END_PATH,
   PAGE_FOCUS_PATH,
   VOICE_END_PATH,
-  forgetSessionCode,
   resolveTransport,
   type Transport,
-} from "./relay-transport.js";
+} from "./transport.js";
 import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { WhiteboardView } from "./whiteboard.js";
@@ -178,7 +177,7 @@ function enterDuplicate(): void {
   document.title = DUPLICATE_TITLE;
   document.body.classList.add("duplicate");
   duplicatePanel.hidden = false;
-  goToTabButton.hidden = transport.mode === "relay";
+  goToTabButton.hidden = transport.fetch === null;
   addLog("info", "Another tab already holds this voice chat.");
 }
 
@@ -201,6 +200,7 @@ function liveCallEndedElsewhere(): void {
 }
 
 goToTabButton.addEventListener("click", () => {
+  if (transport.fetch === null) return;
   transport
     .fetch(PAGE_FOCUS_PATH, { method: "POST" })
     .then(async (res) => {
@@ -279,22 +279,7 @@ function renderMuted(): void {
 // opener) starts the call as soon as the page loads, so the user need not press anything.
 const autostart = new URLSearchParams(location.search).get("autostart") === "1";
 
-const transport: Transport = await resolveTransport({
-  search: location.search,
-  storage: safeSessionStorage(),
-  ask: (message) => prompt(message),
-  stripQuery: () => {
-    history.replaceState(null, "", location.pathname);
-  },
-});
-
-function safeSessionStorage(): Storage | null {
-  try {
-    return sessionStorage;
-  } catch {
-    return null;
-  }
-}
+const transport: Transport = resolveTransport(location.hash);
 
 const voice = new VoiceClient(remoteAudio, {
   onState: renderVoiceState,
@@ -309,7 +294,7 @@ const voice = new VoiceClient(remoteAudio, {
     addLog("error", message);
     voiceNote.textContent = message;
   },
-}, transport);
+}, transport.exchange, transport.clientId);
 
 startButton.addEventListener("click", () => {
   document.body.classList.remove("ended");
@@ -319,6 +304,10 @@ endButton.addEventListener("click", () => {
   voice.end();
 });
 endConversationButton.addEventListener("click", () => {
+  if (transport.fetch === null) {
+    voice.end();
+    return;
+  }
   // Tell the bridge first so the transcript is forgotten whether or not a call is up.
   transport
     .fetch(CONVERSATION_END_PATH, { method: "POST" })
@@ -336,8 +325,8 @@ muteButton.addEventListener("click", () => {
   voice.setMuted(!muted);
 });
 
-function connectEventStream(): void {
-  const source = new EventSource(transport.eventsUrl);
+function connectEventStream(eventsUrl: string): void {
+  const source = new EventSource(eventsUrl);
   source.addEventListener("open", () => {
     streamHealth.alive();
   });
@@ -351,7 +340,7 @@ function connectEventStream(): void {
   source.addEventListener("error", () => {
     // EventSource reconnects on its own; just reflect the interruption.
     streamHealth.reconnecting();
-    setChip(chips.session, transport.mode === "relay" ? "Bridge unreachable via relay" : "Server unreachable", "warn");
+    setChip(chips.session, "Server unreachable", "warn");
   });
 }
 
@@ -359,26 +348,16 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
   whiteboard.refresh();
 });
 
-if (transport.mode === "relay") {
-  addLog("info", `Connected through the relay with session code ${transport.code ?? ""}.`);
-  // A code the relay no longer knows should not be reused silently on the next load.
-  void transport.fetch("/api/state").then((res) => {
-    if (res.status === 404) {
-      forgetSessionCode(safeSessionStorage());
-      addLog("error", "The relay does not know this session code; reload and enter a new one.");
-    }
-  });
-}
 renderVoiceState("idle");
 renderMuted();
 chips.permission.hidden = true;
-connectEventStream();
+if (transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
 // lets the request outlive the page. The bridge also notices a vanished event stream on its
 // own, so a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
-  if (voiceState === "idle") return;
+  if (voiceState === "idle" || transport.fetch === null) return;
   void transport
     .fetch(VOICE_END_PATH, {
       method: "POST",
@@ -395,8 +374,7 @@ if (autostart) {
 }
 // One tab per call: if another tab already holds one, this tab defers to it instead of
 // starting a second call. Only once that is known does an autostart go ahead.
-transport
-  .fetch("/api/state")
+(transport.fetch === null ? Promise.reject(new Error("no bridge")) : transport.fetch("/api/state"))
   .then(async (res) => {
     const live = res.ok && ((await res.json()) as { voiceConnected?: boolean }).voiceConnected === true;
     if (live) {

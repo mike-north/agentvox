@@ -1,0 +1,86 @@
+/**
+ * Page-side transport selection: a page opened from a remote link (fragment `#m=…`) talks only to
+ * the mailbox, every other load talks same-origin to the local bridge. The route constants the
+ * web side mirrors (it cannot import the Node-typed `http/api.ts`) are pinned to the bridge's.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "../../src/http/api.js";
+import { encodeLink } from "../../src/mailbox/link.js";
+import {
+  CONVERSATION_END_PATH,
+  MAILBOX_LINK_PATH,
+  PAGE_FOCUS_PATH,
+  VOICE_END_PATH,
+  localTransport,
+  resolveTransport,
+} from "../../src/web/transport.js";
+
+const VALID_HASH = `#${
+  encodeLink("https://bucket.example/calls/abc/index.html", {
+    v: 1,
+    id: "mailbox-1",
+    key: new Uint8Array(32).fill(7),
+    offerPutUrl: "https://bucket.example/calls/abc/offer?sig=1",
+    answerGetUrl: "https://bucket.example/calls/abc/answer?sig=2",
+  }).split("#")[1] ?? ""
+}`;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("mirrored route constants", () => {
+  it("match the bridge's routes", () => {
+    expect(VOICE_END_PATH).toBe(api.VOICE_END_PATH);
+    expect(PAGE_FOCUS_PATH).toBe(api.PAGE_FOCUS_PATH);
+    expect(CONVERSATION_END_PATH).toBe(api.CONVERSATION_END_PATH);
+    expect(MAILBOX_LINK_PATH).toBe(api.MAILBOX_LINK_PATH);
+  });
+});
+
+describe("localTransport", () => {
+  it("talks same-origin and names this page on the event stream", () => {
+    const t = localTransport("tab-1");
+    expect(t.mode).toBe("local");
+    expect(t.clientId).toBe("tab-1");
+    expect(t.eventsUrl).toBe("/api/events?client=tab-1");
+    expect(t.fetch).not.toBeNull();
+  });
+
+  it("exchanges the SDP by posting it with the client id to /api/session", async () => {
+    const seen: { url: string; method: string | undefined; body: unknown }[] = [];
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      seen.push({ url, method: init?.method, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+      return Promise.resolve(Response.json({ sdp: "answer-sdp", sessionId: "sess-1" }));
+    });
+    const answer = await localTransport("tab-1").exchange("offer-sdp", "tab-1");
+    expect(answer).toEqual({ sdp: "answer-sdp" });
+    expect(seen).toEqual([{ url: "/api/session", method: "POST", body: { sdp: "offer-sdp", clientId: "tab-1" } }]);
+  });
+
+  it("surfaces the bridge's error message when the session request fails", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ error: "Voice is busy" }, { status: 409 })));
+    await expect(localTransport("tab-1").exchange("offer-sdp", "tab-1")).rejects.toThrow("Voice is busy");
+  });
+});
+
+describe("resolveTransport", () => {
+  it("is local without a remote-link fragment", () => {
+    expect(resolveTransport("").mode).toBe("local");
+    expect(resolveTransport("#other").mode).toBe("local");
+  });
+
+  it("is mailbox for a valid remote-link fragment, with no bridge to fetch from", () => {
+    const t = resolveTransport(VALID_HASH);
+    expect(t.mode).toBe("mailbox");
+    expect(t.fetch).toBeNull();
+    expect(t.eventsUrl).toBeNull();
+    expect(t.clientId.length).toBeGreaterThan(0);
+  });
+
+  it("falls back to local for a malformed remote-link fragment", () => {
+    expect(resolveTransport("#m=not-a-link").mode).toBe("local");
+  });
+});
