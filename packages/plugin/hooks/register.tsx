@@ -27,6 +27,9 @@ const PAGE_FOCUS_URL = `${PAGE_URL}/api/page/focus`;
 const POLL_MS = 3000;
 /** How long the band waits for the page to connect after the voice command before giving up. */
 const ARM_MS = 90_000;
+/** Microphone toggle faces: what the press does is the other one. */
+const MIC_ON = "🎙";
+const MIC_OFF = "🔇";
 /** Commands that open the companion page; the band shows as soon as one runs. */
 const VOICE_COMMANDS = new Set(["voice-claude:voice", "voice"]);
 
@@ -238,24 +241,29 @@ export const register: Register = (on) => {
         );
       }
       return (
-        <Box>
-          <Text dimColor>voice · bridge on · no call </Text>
+        <Box justifyContent="space-between" width="100%">
+          <Text dimColor>voice · bridge on · no call</Text>
           <Button key="open" label="Open page" onPress={openPage} />
         </Box>
       );
     }
     // Disconnect ends a call or the wait for one; it does nothing to a pending remote link.
     const canDisconnect = s.voiceConnected || isArmed;
+    // What the call is doing on the left, its controls on the right. The microphone toggle shows
+    // the call's mute state, which the band and the page holding the microphone share.
     return (
-      <Box>
-        <Text dimColor>voice · </Text>
-        <Text color={color}>{text}</Text>
-        <Text> </Text>
-        <Button key="open" label="Open page" onPress={openPage} />
-        <Text> </Text>
-        {s.voiceConnected ? <Button key="mute" label={s.muted ? "Unmute" : "Mute"} onPress={toggleMute} /> : null}
-        {s.voiceConnected ? <Text> </Text> : null}
-        {canDisconnect ? <Button key="disconnect" label="Disconnect" onPress={disconnect} /> : null}
+      <Box justifyContent="space-between" width="100%">
+        <Box>
+          <Text dimColor>voice · </Text>
+          <Text color={color}>{text}</Text>
+        </Box>
+        <Box gap={1}>
+          <Button key="open" label="Open page" onPress={openPage} />
+          {s.voiceConnected ? (
+            <Button key="mute" label={s.muted ? MIC_OFF : MIC_ON} onPress={toggleMute} />
+          ) : null}
+          {canDisconnect ? <Button key="disconnect" label="Disconnect" onPress={disconnect} /> : null}
+        </Box>
       </Box>
     );
   });

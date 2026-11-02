@@ -47,3 +47,28 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 }
+
+for (const surface of SURFACES) {
+  test(`the microphone toggle shows the call's mute state and asks the bridge for the other (${surface})`, async ($, on) => {
+    let muted = false;
+    on("state.get", (_, e) => ({
+      value: { value: e.key === "status" ? { ...LIVE, muted } : null, version: 1 },
+    }));
+    const posted: unknown[] = [];
+    on("http.fetch", (_, e) => {
+      posted.push({ url: e.url, body: e.init?.body === undefined ? null : JSON.parse(String(e.init.body)) });
+      return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } };
+    });
+    const live = await $.ui.mount({ ...BAND, surface });
+    expect((await live.find({ key: "mute" }))?.props["label"]).toBe("🎙");
+    await live.press({ key: "mute" });
+    expect(posted).toEqual([{ url: "http://127.0.0.1:7331/api/voice/mute", body: { muted: true } }]);
+    await live.unmount();
+
+    muted = true;
+    const quiet = await $.ui.mount({ ...BAND, surface });
+    expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe("🔇");
+    expect((await quiet.find({ type: "Text", text: /^muted$/ }))?.text).toBe("muted");
+    await quiet.unmount();
+  });
+}

@@ -249,7 +249,7 @@ for (const surface of SURFACES) {
     const after = await $.ui.mount({ ...BAND, surface });
     expect(await after.find({ key: "disconnect" })).toBeUndefined();
     expect(await after.find({ type: "Text", text: /connecting|listening/ })).toBeUndefined();
-    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call ");
+    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call");
     await after.unmount();
   });
 }
@@ -260,7 +260,7 @@ for (const surface of SURFACES) {
   test(`an idle bridge bound here shows one dim line with Open page and no call buttons (${surface})`, async ($, on) => {
     seed(on, bridge({}));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call ");
+    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe("voice · bridge on · no call");
     expect(await ui.find({ key: "open" })).toBeDefined();
     expect(await ui.find({ key: "disconnect" })).toBeUndefined();
     expect(await ui.find({ key: "mute" })).toBeUndefined();
