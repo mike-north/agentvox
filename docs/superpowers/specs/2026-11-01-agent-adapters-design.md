@@ -33,14 +33,20 @@ and the voice prompt, which names Claude.
 
 ## Mike's direction
 
-- **Codex request path: app-server.** Drive Codex through `codex app-server` rather than
-  typing into a terminal.
+- **Codex request path: app-server.** `codex app-server` reaches Codex sessions that are
+  already open, the way the inbox socket reaches a running Claude Code session. The bridge
+  drives the session Mike already has open; it does not own a separate thread.
+- **A request is the user's turn, not a delegation.** Through the inbox socket a spoken request
+  reads like an orchestrating agent calling a subagent (the `[voice-claude · delegation …]`
+  envelope). app-server can likely carry it as Mike's own input to the session, which reads
+  more naturally. The adapter should use the most direct form each harness offers.
 - **One hook command for every harness.** Ship a single hook entry point (for example
   `voice-claude-hook <event>`) that both harnesses' hook configs call. It works out which
   harness invoked it and adapts that harness's payload to the bridge's one event shape. A
   thin per-harness hook config is fine; the command it runs is the same.
 - **Harness detection from the environment**, using Mike's
-  [is-agentic-tui](https://github.com/mike-north/is-agentic-tui) package.
+  [is-agentic-tui](https://github.com/mike-north/is-agentic-tui) package. Mike knows the
+  Codex environment variables; they go into is-agentic-tui rather than into this project.
 - **Status line instead of the band** where a harness has no mod system. Codex and OpenCode
   can show a status line; that replaces the band above the prompt.
 
@@ -69,21 +75,14 @@ The hook command reads the event payload on stdin, picks the harness, maps the p
 `AgentEvent`, and POSTs it to the bridge's existing hook routes (or one neutral `/agent-events`
 route). It answers on stdout in that harness's format, which matters for the permission hook.
 
-Detection, strongest signal first:
-
-1. The payload itself. Codex marks `turn_id` and `model` as Codex-specific fields on its hook
-   input; Claude Code's payloads carry neither.
-2. The environment, via is-agentic-tui (`CLAUDECODE=1` for Claude Code).
-
-The payload has to come first because the environment is ambiguous. Codex sets
-`CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` in hook processes for compatibility with Claude
-Code plugins, so a check on those would misread Codex as Claude. is-agentic-tui has no Codex or
-OpenCode signal yet; adding one there is a small, separate change.
+Detection uses the environment through is-agentic-tui (`CLAUDECODE=1` for Claude Code, and the
+Codex signals Mike will add there). As a cross-check, Codex marks `turn_id` and `model` as
+Codex-specific fields on its hook input.
 
 Claude Code can call the command instead of using `http` hooks, so both harnesses go through the
 same path. This costs a process start per hook, which is negligible at hook rates.
 
-### Codex specifics (from current docs; to verify in a spike)
+### Codex specifics (from current docs)
 
 - Hooks: Codex supports `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `SessionStart`
   and others in `~/.codex/hooks.json` or `<repo>/.codex/hooks.json`, as `command` handlers
@@ -95,29 +94,13 @@ same path. This costs a process start per hook, which is negligible at hook rate
   as `item/agentMessage/delta`; approvals arrive as requests the client must answer. The schema
   is documented as unstable.
 
-## The open question: a visible session
-
-The original design rests on Mike watching and typing into the same session the voice drives.
-With Claude Code that works because the inbox socket reaches an interactive session. With Codex,
-the bridge would most likely own the thread through app-server, so the terminal Mike watches is
-a different client, if there is one at all. The spike has to answer one of:
-
-- the Codex TUI and an app-server client can share a thread live (attach to a running session);
-- the bridge owns the thread and Mike watches it in a viewer we provide (the laptop page could
-  show the turn stream);
-- the bridge resumes Mike's TUI thread by id (`thread/resume`) between his turns, accepting that
-  two clients do not see each other live.
-
-Which of these is acceptable is Mike's call, and it decides how much of the "visible session"
-promise carries over to Codex.
-
 ## Order of work
 
-1. Spike: drive a Codex thread from a script with app-server (start, turn, interrupt, an
-   approval), and check whether a running TUI sees the turns.
+1. Spike: from a script, reach an open Codex session through app-server, post a request as
+   Mike's input, interrupt it, and answer an approval.
 2. Introduce `AgentAdapter` and `AgentEvent`; move `claude/*` behind `ClaudeCodeAdapter` with no
    behaviour change (existing tests stay green).
-3. The shared hook command with payload-first detection; switch Claude Code's `hooks.json` to it.
+3. The shared hook command with environment-based detection; switch Claude Code's `hooks.json` to it.
 4. `CodexAdapter` on app-server plus Codex hooks; a `/voice` launcher for Codex; the status line.
 5. Add Codex (and OpenCode) detection to is-agentic-tui.
 
