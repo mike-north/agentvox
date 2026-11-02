@@ -487,6 +487,20 @@ body.sheet-open .status {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-width: 85%;
+}
+
+/* Mike's turns sit on the left, the voice model's on the right, so whose is whose reads at a
+   glance. */
+.turns .user {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.turns .assistant {
+  align-self: flex-end;
+  align-items: flex-end;
+  text-align: right;
 }
 
 .turns .who {
@@ -515,6 +529,7 @@ body.sheet-open .status {
 }
 
 .turns .empty {
+  align-self: center;
   color: var(--ink-3);
   text-align: center;
 }

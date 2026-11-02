@@ -126,3 +126,19 @@ describe("status line", () => {
     expect(css).not.toContain(".status-dot");
   });
 });
+
+describe("transcript", () => {
+  /** The declarations of the first rule whose selector is exactly `selector`. */
+  const rule = (selector: string): string =>
+    [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => (m[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, "").trim() === selector)?.[2] ?? "";
+
+  it("puts Mike's turns on the left", () => {
+    expect(rule(".turns .user")).toMatch(/align-self:\s*flex-start/);
+  });
+
+  it("puts the voice model's turns on the right", () => {
+    const assistant = rule(".turns .assistant");
+    expect(assistant).toMatch(/align-self:\s*flex-end/);
+    expect(assistant).toMatch(/text-align:\s*right/);
+  });
+});
