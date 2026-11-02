@@ -136,6 +136,17 @@ export interface ServerStatus {
   readonly relay: RelayStatus | null;
 }
 
+/**
+ * State of the S3 mailbox that lets a phone join a call without reaching the laptop directly.
+ * `pending` is the one disposable link currently waiting for a phone's offer (null when none was
+ * minted, it expired, or it was consumed); `remoteLive` is true while a call answered through the
+ * mailbox is in progress.
+ */
+export interface MailboxStatus {
+  readonly pending: { readonly id: string; readonly link: string; readonly expiresAt: string } | null;
+  readonly remoteLive: boolean;
+}
+
 /** What the local page shows so the user can open the companion page elsewhere. */
 export interface RelayStatus {
   /** Session code to type on the remote page, in display form (`ABCD-EFGH`). */
