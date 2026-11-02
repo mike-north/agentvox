@@ -49,6 +49,7 @@ import { VoiceClient, type VoiceState } from "./voice-client.js";
 const callView = requireElement("call", HTMLElement);
 const viz = requireElement("viz", HTMLElement);
 const barsEl = requireElement("bars", HTMLElement);
+const ringsEl = requireElement("rings", SVGSVGElement);
 const waveRing = requireElement("ring-wave", SVGPathElement);
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
@@ -192,6 +193,7 @@ function render(): void {
     }
   }
   pipeline.dataset.healthy = String(view.healthy);
+  ringsEl.dataset.reel = view.claudeWorking ? "turning" : "still";
   view.links.forEach((state, i) => {
     const el = linkEls[i];
     if (el !== undefined) el.dataset.state = state;

@@ -228,6 +228,28 @@ describe("deriveCallView pipeline health", () => {
   });
 });
 
+describe("deriveCallView reel", () => {
+  const working = { ...HEALTHY_STATUS, activeDelegationId: "d-1" };
+
+  it("turns while Claude works on a spoken request", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: working } }).claudeWorking).toBe(true);
+  });
+
+  it("is still when Claude is idle", () => {
+    expect(deriveCallView(LIVE_LOCAL).claudeWorking).toBe(false);
+  });
+
+  it("pauses while Claude waits for a permission", () => {
+    const waiting = { ...working, pendingPermission: { requestId: "p-1", toolName: "Bash", description: "run tests" } };
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: waiting } }).claudeWorking).toBe(false);
+  });
+
+  it("does not claim Claude is working when the bridge cannot be heard from", () => {
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", status: working } }).claudeWorking).toBe(false);
+    expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).claudeWorking).toBe(false);
+  });
+});
+
 describe("linkBetween", () => {
   it("is solid between two working nodes", () => {
     expect(linkBetween("on", "on")).toBe("solid");

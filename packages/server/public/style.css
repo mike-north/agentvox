@@ -303,6 +303,44 @@ body.sheet-open .bars {
   opacity: var(--opacity-ring-inner);
 }
 
+/* The ring inside the waveform is a tape reel. Three small triangles ride on it: ink-grey and
+   still while Claude is idle, red and turning while Claude works on a spoken request. The reel
+   stops where it is when Claude finishes, so the marks rest at whatever angle they reached. */
+.reel {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: reel 3.2s linear infinite;
+  animation-play-state: paused;
+}
+
+.reel-bounds {
+  fill: none;
+  stroke: none;
+}
+
+.reel-mark {
+  fill: var(--ink-3);
+  transition: fill 300ms ease;
+}
+
+.rings[data-reel="turning"] .reel {
+  animation-play-state: running;
+}
+
+.rings[data-reel="turning"] .reel-mark {
+  fill: var(--danger);
+}
+
+.rings[data-reel="turning"] .ring-mid {
+  opacity: 1;
+}
+
+@keyframes reel {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .viz[data-mode="hearing"] .rings,
 .viz[data-mode="replying"]:not(.compact) .bars {
   opacity: 0.3;
@@ -864,7 +902,8 @@ body.sheet-open .status {
   }
 
   .start,
-  .status[data-tone="replying"]::after {
+  .status[data-tone="replying"]::after,
+  .reel {
     animation: none;
   }
 }

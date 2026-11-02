@@ -100,6 +100,12 @@ export interface CallView {
    * microphone still counts as on: muting is a choice, not a fault.
    */
   readonly healthy: boolean;
+  /**
+   * Whether Claude is working on a spoken request right now (the bridge has handed it over and
+   * Claude has not finished), so the visualiser's reel turns. It pauses while Claude waits for a
+   * permission, and stays still when the bridge cannot be heard from.
+   */
+  readonly claudeWorking: boolean;
   readonly visual: VisualMode;
   readonly status: { readonly text: string; readonly tone: StatusTone };
   /** Whether Mute and End can be pressed. */
@@ -245,11 +251,17 @@ export function deriveCallView(f: CallFacts): CallView {
     nodes,
     links,
     healthy: nodes.every((n) => n.state === "on"),
+    claudeWorking: isClaudeWorking(f),
     ...visualAndStatus(f, nodes),
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",
     remoteLink: remoteLinkFor(f),
   };
+}
+
+function isClaudeWorking(f: CallFacts): boolean {
+  const status = f.bridge?.stream === "open" ? f.bridge.status : null;
+  return status !== null && status.activeDelegationId !== null && status.pendingPermission === null;
 }
 
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
