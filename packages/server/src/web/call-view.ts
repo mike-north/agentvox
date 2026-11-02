@@ -178,15 +178,9 @@ function sessionNode(f: CallFacts): PipelineNode {
   if (!status.hooksSeen) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
   }
-  if (status.pendingPermission !== null) {
-    return {
-      ...base,
-      state: "on",
-      description: `Claude session: ${session.label}, waiting for permission: ${status.pendingPermission.toolName}`,
-    };
-  }
-  const doing = status.activeDelegationId !== null ? "working on a request" : "idle";
-  return { ...base, state: "on", description: `Claude session: ${session.label}, ${doing}` };
+  // The node shows only whether the session is connected; whether Claude is working is the
+  // thinking wheel's job.
+  return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
 }
 
 /**

@@ -158,7 +158,7 @@ describe("deriveCallView pipeline nodes", () => {
   it("lights the bridge and session on the phone from the mailbox status during its call", () => {
     const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
     expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Laptop bridge: on" });
-    expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, idle" });
+    expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
     expect(deriveCallView(phone).links.every((l) => l === "solid")).toBe(true);
   });
 
@@ -192,12 +192,12 @@ describe("deriveCallView pipeline nodes", () => {
     expect(node(unbound, "session").state).toBe("off");
   });
 
-  it("describes what the session is doing", () => {
+  it("says only that the session is connected, never what Claude is doing", () => {
     const working: CallFacts = {
       ...LIVE_LOCAL,
       bridge: { stream: "open", status: { ...HEALTHY_STATUS, activeDelegationId: "d_1" } },
     };
-    expect(node(working, "session").description).toBe("Claude session: voice-claude, working on a request");
+    expect(node(working, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
     const asking: CallFacts = {
       ...LIVE_LOCAL,
       bridge: {
@@ -205,7 +205,7 @@ describe("deriveCallView pipeline nodes", () => {
         status: { ...HEALTHY_STATUS, pendingPermission: { requestId: "r", toolName: "Bash", description: "ls" } },
       },
     };
-    expect(node(asking, "session").description).toBe("Claude session: voice-claude, waiting for permission: Bash");
+    expect(node(asking, "session")).toMatchObject({ state: "on", description: "Claude session: voice-claude, connected" });
   });
 });
 
