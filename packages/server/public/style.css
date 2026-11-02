@@ -241,7 +241,8 @@ body.sheet-open .stage {
 }
 
 .viz > .bars,
-.viz > .rings {
+.viz > .rings,
+.viz > .wheel {
   grid-area: 1 / 1;
 }
 
@@ -276,14 +277,16 @@ body.sheet-open .bars {
 
 /* The model's rings: still hairline circles, the outer one bending into the live waveform of
    the model's voice while it speaks (see wave-ring.ts) and a plain circle otherwise. */
-.rings {
+.rings,
+.wheel {
   width: var(--ring);
   height: var(--ring);
   overflow: visible;
   transition: opacity 300ms ease;
 }
 
-.viz.compact .rings {
+.viz.compact .rings,
+.viz.compact .wheel {
   display: none;
 }
 
@@ -303,7 +306,8 @@ body.sheet-open .bars {
   opacity: var(--opacity-ring-inner);
 }
 
-/* The ring inside the waveform is a reel read like a disk: while Claude works on a spoken request
+/* The thinking wheel, the ring just inside the waveform, sits in its own layer above the model's
+   rings so it never fades with them. It is a reel read like a disk: while Claude works on a spoken request
    it twitches between positions like a drive head seeking (see seek.ts), and its four small
    triangles turn red. When Claude finishes it rests wherever it stopped, the triangles grey. */
 .reel {
@@ -321,15 +325,16 @@ body.sheet-open .bars {
   transition: fill 300ms ease;
 }
 
-.rings[data-reel="turning"] .reel-mark {
+.wheel[data-reel="turning"] .reel-mark {
   fill: var(--danger);
 }
 
-.rings[data-reel="turning"] .ring-mid {
+.wheel[data-reel="turning"] .ring-mid {
   opacity: 1;
 }
 
-.viz[data-mode="hearing"] .rings,
+/* The model's rings, waveform included, stay faded unless the model is speaking. */
+.viz:not([data-mode="replying"]) .rings,
 .viz[data-mode="replying"]:not(.compact) .bars {
   opacity: 0.3;
 }

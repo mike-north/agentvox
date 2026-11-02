@@ -50,9 +50,9 @@ import { VoiceClient, type VoiceState } from "./voice-client.js";
 const callView = requireElement("call", HTMLElement);
 const viz = requireElement("viz", HTMLElement);
 const barsEl = requireElement("bars", HTMLElement);
-const ringsEl = requireElement("rings", SVGSVGElement);
 const waveRing = requireElement("ring-wave", SVGPathElement);
-const reelEl = ringsEl.querySelector<SVGGElement>(".reel");
+const wheelEl = requireElement("wheel", SVGSVGElement);
+const reelEl = wheelEl.querySelector<SVGGElement>(".reel");
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
@@ -195,7 +195,7 @@ function render(): void {
     }
   }
   pipeline.dataset.healthy = String(view.healthy);
-  ringsEl.dataset.reel = view.claudeWorking ? "turning" : "still";
+  wheelEl.dataset.reel = view.claudeWorking ? "turning" : "still";
   followReel(view.claudeWorking);
   view.links.forEach((state, i) => {
     const el = linkEls[i];

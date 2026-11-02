@@ -20,9 +20,14 @@
     <main id="call" class="call">
       <section class="stage" aria-label="Call">
         <div id="viz" class="viz" data-mode="quiet" aria-hidden="true">
-          <div id="bars" class="bars"></div>
+          <!-- Back to front: the model's rings (faded unless it speaks), the thinking wheel, then
+               the microphone's bars. -->
           <svg id="rings" class="rings" viewBox="-50 -50 100 100">
             <path id="ring-wave" class="ring ring-wave" />
+            <circle class="ring ring-inner" r="25" />
+            <circle class="ring ring-core" r="16.5" />
+          </svg>
+          <svg id="wheel" class="wheel" viewBox="-50 -50 100 100" data-reel="still">
             <g class="reel">
               <!-- Invisible bounds, centred on the origin, so the reel turns about the centre. -->
               <circle class="reel-bounds" r="40" />
@@ -32,9 +37,8 @@
               <path class="reel-mark" d="M-1.68 -36.19L1.68 -36.19L0 -33.81Z" transform="rotate(180)" />
               <path class="reel-mark" d="M-1.68 -36.19L1.68 -36.19L0 -33.81Z" transform="rotate(270)" />
             </g>
-            <circle class="ring ring-inner" r="25" />
-            <circle class="ring ring-core" r="16.5" />
           </svg>
+          <div id="bars" class="bars"></div>
         </div>
         <button id="start" type="button" class="start" hidden>
           <svg id="start-icon-audio" class="icon" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
