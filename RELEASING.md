@@ -75,8 +75,11 @@ The release workflow (`release.yml`) runs only on `main`, so it is not a pull re
 
 Pick one. Trusted publishing is preferred: there is no long-lived secret to leak or rotate.
 
-- **Trusted publishing (preferred).** On npmjs.com, open the `agentvox` package's settings,
-  _Trusted publishing_, and add a GitHub Actions publisher with:
+- **Trusted publishing (preferred).** Run `scripts/setup-npm-trusted-publishing.sh` in an
+  interactive terminal as an owner of `agentvox` (add `--dry-run` to preview). It uses
+  `npm trust github` (npm 11.10+) to register the publisher below. To do it by hand instead, open
+  the `agentvox` package's settings on npmjs.com, _Trusted publishing_, and add a GitHub Actions
+  publisher with:
   - organization or user: `mike-north`
   - repository: `agentvox`
   - workflow filename: `release.yml`
