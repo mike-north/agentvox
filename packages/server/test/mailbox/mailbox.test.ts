@@ -240,12 +240,15 @@ describe("MailboxService.mint", () => {
 
   it("seals the minting page's user name into the page copy, for the phone to name in its offer", async () => {
     const h = harness();
-    const ticket = linkOf((await h.service.mint("Ada")).link);
+    // The probe name contains a space, which is outside the base64url alphabet, so the page's
+    // random ciphertext can never contain it by chance; a bare word like "Ada" sometimes does.
+    const userName = "Ada Lovelace";
+    const ticket = linkOf((await h.service.mint(userName)).link);
     const sealed = sealedMetaIn(h.fake, ticket, CALLER_META_NAME);
     if (sealed === null) throw new Error("page carries no caller");
-    expect(await openCaller(ticket, sealed)).toBe("Ada");
+    expect(await openCaller(ticket, sealed)).toBe(userName);
     // Only ciphertext reaches the bucket: the name never appears in the page copy in the clear.
-    expect(new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.id}/index.html`))).not.toContain("Ada");
+    expect(new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.id}/index.html`))).not.toContain(userName);
     h.service.stop();
   });
 
