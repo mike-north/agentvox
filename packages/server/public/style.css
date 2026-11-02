@@ -135,6 +135,16 @@ body.ended #voice-note {
   font-weight: 600;
 }
 
+/* A second tab for a call that lives elsewhere: only the pointer to the live tab is usable. */
+body.duplicate .controls,
+body.duplicate #voice-note {
+  display: none;
+}
+
+.duplicate[hidden] {
+  display: none;
+}
+
 /* The whiteboard only takes space while a board is shown. */
 .board[hidden] {
   display: none;

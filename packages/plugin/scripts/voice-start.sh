@@ -75,6 +75,13 @@ fi
 
 # `autostart=1` makes the page start the call on load instead of waiting for a button press.
 PAGE="${BASE}/?autostart=1"
-# Focus an existing tab of the page when there is one, else open a fresh one with autostart.
-bash "$(dirname "$0")/focus-page.sh" "${BASE}" "${PAGE}" >/dev/null 2>&1 || true
+# One tab per call: the bridge raises the tab already showing the page; only when no browser
+# has one is a fresh tab opened, with autostart so the call begins on load.
+if ! curl -fsS --max-time 10 -X POST "${BASE}/api/page/focus" 2>/dev/null | grep -q '"focused":true'; then
+  if command -v open >/dev/null 2>&1; then
+    open "${PAGE}"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${PAGE}" >/dev/null 2>&1 || true
+  fi
+fi
 echo "voice-claude: companion page at ${BASE}"

@@ -19,6 +19,8 @@ export const EVENTS_PATH = "/api/events";
 export const CONVERSATION_END_PATH = "/api/conversation/end";
 /** Route the page posts to hang up (also used by the terminal's bar); mirrors `http/api.ts`. */
 export const VOICE_END_PATH = "/api/voice/end";
+/** Route a duplicate tab posts to raise the tab that holds the call; mirrors `http/api.ts`. */
+export const PAGE_FOCUS_PATH = "/api/page/focus";
 const STORAGE_KEY = "voice-claude.session-code";
 
 export interface Transport {

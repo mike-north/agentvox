@@ -32,6 +32,10 @@
           <button id="end-conversation" type="button" disabled title="Drop the call and forget what was said">End conversation</button>
         </div>
         <p id="voice-note" class="note" role="status">Voice is off.</p>
+        <aside id="duplicate-panel" class="duplicate" hidden>
+          <p class="note">Another tab already carries this voice chat.</p>
+          <button id="go-to-tab" type="button" class="primary">Go to that tab</button>
+        </aside>
         <aside id="relay-panel" class="relay" hidden>
           <p class="note">Open this page on another device and enter the session code:</p>
           <p id="relay-code" class="code"></p>

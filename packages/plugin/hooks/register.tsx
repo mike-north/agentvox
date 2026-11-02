@@ -19,6 +19,7 @@ const PAGE_URL = "http://127.0.0.1:7331";
 const STATE_URL = `${PAGE_URL}/api/state`;
 const VOICE_END_URL = `${PAGE_URL}/api/voice/end`;
 const VOICE_MUTE_URL = `${PAGE_URL}/api/voice/mute`;
+const PAGE_FOCUS_URL = `${PAGE_URL}/api/page/focus`;
 /** How often the bridge is asked for its state. */
 const POLL_MS = 3000;
 /** How long the band waits for the page to connect after the voice command before giving up. */
@@ -169,12 +170,15 @@ export const register: Register = (on) => {
 
     const { Box, Text, Link, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);
-    // Raise the tab that already shows the page rather than opening another one; the script
-    // falls back to a fresh tab when no browser has it.
+    // The bridge raises the tab that already shows the page (one tab per call); only when no
+    // browser has it is a fresh one opened.
     const openPage = (): void => {
-      $.process.run(["bash", `${$.plugin.root}/scripts/focus-page.sh`, PAGE_URL]).catch(() => {
-        $.ui.toast(`Open ${PAGE_URL} in your browser`);
-      });
+      $.http
+        .fetch(PAGE_FOCUS_URL, { method: "POST" })
+        .then((res) => (res.ok && res.text.includes('"focused":true') ? undefined : $.process.run(["open", PAGE_URL])))
+        .catch(() => {
+          $.ui.toast(`Open ${PAGE_URL} in your browser`);
+        });
     };
     const toggleMute = (): void => {
       $.http

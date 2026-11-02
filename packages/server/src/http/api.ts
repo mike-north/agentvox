@@ -34,6 +34,12 @@ export class VoiceUnavailableError extends Error {
 export const VOICE_END_PATH = "/api/voice/end";
 /** Route the terminal side posts `{ muted }` to; never forwarded through the relay. */
 export const VOICE_MUTE_PATH = "/api/voice/mute";
+/**
+ * Route that raises the browser tab already showing the page (the bar's "Open page", the start
+ * command, a duplicate tab's "Go to that tab"); local only, since only this machine's browser
+ * can be asked.
+ */
+export const PAGE_FOCUS_PATH = "/api/page/focus";
 
 const muteRequestSchema = z.object({ muted: z.boolean() });
 /**
@@ -76,6 +82,8 @@ export interface ApiDeps {
   readonly endVoice: (clientId: string | null) => Promise<boolean>;
   /** Mutes or unmutes the microphone from the terminal side; false when no call is up. */
   readonly setMuted: (muted: boolean) => boolean;
+  /** Raises the tab showing the page; resolves whether a browser confirmed it did. */
+  readonly focusPage: () => Promise<boolean>;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
   readonly now?: () => Date;
 }
@@ -269,6 +277,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const parsed = await parseBody(muteRequestSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, { ok: true, wasLive: deps.setMuted(parsed.value.muted) });
+  });
+
+  onPost(router, PAGE_FOCUS_PATH, async (res) => {
+    sendJson(res, 200, { ok: true, focused: await deps.focusPage() });
   });
 
   onPost(router, "/api/bind", async (res, ctx) => {

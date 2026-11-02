@@ -1,0 +1,93 @@
+/**
+ * Raising the browser tab that already shows the companion page.
+ *
+ * The page is a per-call transport, so there should be exactly one tab of it. When the
+ * terminal (or the start command) wants the page in front, the browser is asked for a tab
+ * whose URL starts with the page's address and that tab is selected and its window raised,
+ * rather than opening another copy. Only macOS can be asked this way (AppleScript); elsewhere,
+ * or when no browser holds the page, the result is `false` and the caller opens a fresh tab.
+ */
+import type { RunCommand } from "../claude/run-command.js";
+
+/** Browsers that share Chrome's scripting dictionary; the first running one holding the page wins. */
+const CHROMIUM_APPS = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium"] as const;
+
+/** Selects the first tab of `appName` whose URL starts with the target and raises its window. */
+const CHROMIUM_SCRIPT = `
+on run argv
+  set appName to item 1 of argv
+  set target to item 2 of argv
+  using terms from application "Google Chrome"
+    tell application appName
+      repeat with w in windows
+        set i to 1
+        repeat with t in tabs of w
+          if (URL of t as string) starts with target then
+            set active tab index of w to i
+            set index of w to 1
+            activate
+            return "focused"
+          end if
+          set i to i + 1
+        end repeat
+      end repeat
+    end tell
+  end using terms from
+  error "no tab"
+end run`;
+
+const SAFARI_SCRIPT = `
+on run argv
+  set target to item 1 of argv
+  tell application "Safari"
+    repeat with w in windows
+      repeat with t in tabs of w
+        if (URL of t as string) starts with target then
+          set current tab of w to t
+          set index of w to 1
+          activate
+          return "focused"
+        end if
+      end repeat
+    end repeat
+  end tell
+  error "no tab"
+end run`;
+
+/**
+ * Brings the tab showing `pageUrl` (by prefix) to the front. Resolves `true` when a browser
+ * confirmed it raised such a tab, `false` when none has the page or the platform cannot be
+ * asked. Never throws: a browser refusing automation counts as "not found".
+ */
+export async function focusPage(
+  pageUrl: string,
+  run: RunCommand,
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  if (platform !== "darwin") return false;
+  for (const app of CHROMIUM_APPS) {
+    if (!(await isRunning(app, run))) continue;
+    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl])) return true;
+  }
+  if (await isRunning("Safari", run)) {
+    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl])) return true;
+  }
+  return false;
+}
+
+async function isRunning(app: string, run: RunCommand): Promise<boolean> {
+  try {
+    await run("pgrep", ["-x", app]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function succeeds(run: RunCommand, args: readonly string[]): Promise<boolean> {
+  try {
+    return (await run("osascript", args)).includes("focused");
+  } catch {
+    return false;
+  }
+}

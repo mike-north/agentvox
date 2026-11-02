@@ -14,6 +14,7 @@ import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./tra
 import { createElement, requireElement } from "./dom.js";
 import {
   CONVERSATION_END_PATH,
+  PAGE_FOCUS_PATH,
   VOICE_END_PATH,
   forgetSessionCode,
   resolveTransport,
@@ -33,6 +34,8 @@ const muteButton = requireElement("mute", HTMLButtonElement);
 const endButton = requireElement("end", HTMLButtonElement);
 const endConversationButton = requireElement("end-conversation", HTMLButtonElement);
 const voiceNote = requireElement("voice-note", HTMLElement);
+const duplicatePanel = requireElement("duplicate-panel", HTMLElement);
+const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const boardPanel = document.querySelector<HTMLElement>("section.board");
@@ -96,7 +99,11 @@ function addLog(level: "info" | "warn" | "error", message: string): void {
   while (logList.children.length > MAX_LOG_ENTRIES) logList.lastElementChild?.remove();
 }
 
+let lastVoiceConnected: boolean | null = null;
+
 function renderStatus(status: ServerStatus): void {
+  if (lastVoiceConnected === true && !status.voiceConnected) liveCallEndedElsewhere();
+  lastVoiceConnected = status.voiceConnected;
   const session = status.boundSession;
   setChip(chips.session, session ? `Session: ${session.label}` : "No Claude session", session ? "on" : "off");
   setChip(chips.voice, status.voiceConnected ? "Voice connected" : "Voice off", status.voiceConnected ? "on" : "off");
@@ -156,17 +163,70 @@ function handleUiEvent(event: UiEvent): void {
 }
 
 /**
- * The terminal hung up: drop the call, make the page unmistakably finished, and try to close
- * the tab (browsers allow that only for script-opened windows, so the dead state is the
- * fallback).
+ * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
+ * itself. Browsers only honour that for a tab with no further history (which is what the
+ * start command opens) or one a script opened, so `note` is left showing as the fallback.
  */
-function endedByTerminal(): void {
-  voice.end();
+function closeTab(note: string): void {
   document.body.classList.add("ended");
-  voiceNote.textContent = "Disconnected from the terminal. You can close this tab.";
-  addLog("info", "The call was ended from the terminal.");
+  voiceNote.textContent = note;
   window.close();
 }
+
+/** The terminal hung up: drop the call and close. */
+function endedByTerminal(): void {
+  voice.end();
+  addLog("info", "The call was ended from the terminal.");
+  closeTab("Disconnected from the terminal. You can close this tab.");
+}
+
+/**
+ * A tab opened while another tab already holds the call. It must not start a second call; it
+ * only offers to raise the live tab (local pages only, where the bridge can ask the browser).
+ * The moment the live call ends this tab closes too, except in the first seconds after it
+ * loaded: a reload lands here while the old page's hang-up is still in flight, and that is a
+ * handover, so the tab takes the call instead.
+ */
+const HANDOVER_MS = 3000;
+let duplicateSince: number | null = null;
+let wantsAutostart = false;
+
+function enterDuplicate(): void {
+  duplicateSince = Date.now();
+  document.body.classList.add("duplicate");
+  duplicatePanel.hidden = false;
+  goToTabButton.hidden = transport.mode === "relay";
+  addLog("info", "Another tab already holds this voice chat.");
+}
+
+function leaveDuplicate(): void {
+  duplicateSince = null;
+  document.body.classList.remove("duplicate");
+  duplicatePanel.hidden = true;
+}
+
+function liveCallEndedElsewhere(): void {
+  if (duplicateSince === null) return;
+  const handover = Date.now() - duplicateSince < HANDOVER_MS;
+  leaveDuplicate();
+  if (handover) {
+    if (wantsAutostart) void voice.start();
+    return;
+  }
+  closeTab("The voice chat ended. You can close this tab.");
+}
+
+goToTabButton.addEventListener("click", () => {
+  transport
+    .fetch(PAGE_FOCUS_PATH, { method: "POST" })
+    .then(async (res) => {
+      const body = (await res.json()) as { focused?: boolean };
+      if (body.focused !== true) addLog("warn", "The bridge could not find the live tab in a browser.");
+    })
+    .catch((err: unknown) => {
+      addLog("warn", `Go to that tab failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+});
 
 /**
  * Health of the page's event stream, judged by the beats the bridge (or relay) sends. A missed
@@ -209,6 +269,7 @@ const VOICE_NOTES: Record<VoiceState, string> = {
 };
 
 function renderVoiceState(state: VoiceState): void {
+  const wasOnCall = voiceState === "live" || voiceState === "closing";
   if (voiceState !== "idle" && state === "idle") transcript.endSession();
   voiceState = state;
   startButton.disabled = state !== "idle";
@@ -218,6 +279,11 @@ function renderVoiceState(state: VoiceState): void {
   endConversationButton.disabled = state === "closing";
   muteButton.disabled = state !== "live";
   voiceNote.textContent = VOICE_NOTES[state];
+  // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
+  // failure while connecting is not a finished call, so the page stays for its error.
+  if (wasOnCall && state === "idle" && !document.body.classList.contains("ended")) {
+    closeTab("The voice chat ended. You can close this tab.");
+  }
 }
 
 function renderMuted(): void {
@@ -339,7 +405,23 @@ window.addEventListener("pagehide", () => {
     .catch(() => undefined);
 });
 
+wantsAutostart = autostart;
 if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
-  void voice.start();
 }
+// One tab per call: if another tab already holds one, this tab defers to it instead of
+// starting a second call. Only once that is known does an autostart go ahead.
+transport
+  .fetch("/api/state")
+  .then(async (res) => {
+    const live = res.ok && ((await res.json()) as { voiceConnected?: boolean }).voiceConnected === true;
+    if (live) {
+      lastVoiceConnected = true;
+      enterDuplicate();
+    } else if (wantsAutostart) {
+      void voice.start();
+    }
+  })
+  .catch(() => {
+    if (wantsAutostart) void voice.start();
+  });

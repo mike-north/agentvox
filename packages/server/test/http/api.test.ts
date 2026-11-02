@@ -30,6 +30,7 @@ interface Harness {
   readonly conversationEnds: number[];
   readonly voiceEnds: (string | null)[];
   readonly mutes: boolean[];
+  readonly focuses: number[];
   readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
 }
 
@@ -43,6 +44,7 @@ beforeEach(async () => {
   const conversationEnds: number[] = [];
   const voiceEnds: (string | null)[] = [];
   const mutes: boolean[] = [];
+  const focuses: number[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
@@ -70,9 +72,13 @@ beforeEach(async () => {
       mutes.push(muted);
       return true;
     },
+    focusPage: () => {
+      focuses.push(1);
+      return Promise.resolve(true);
+    },
     now: () => FIXED_NOW,
   });
-  h = { server: await listen(router), events, binds, offers, clientIds, conversationEnds, voiceEnds, mutes, overrides };
+  h = { server: await listen(router), events, binds, offers, clientIds, conversationEnds, voiceEnds, mutes, focuses, overrides };
 });
 
 afterEach(async () => {
@@ -220,6 +226,21 @@ describe("POST /api/voice/mute", () => {
     const bad = await postJson(url("/api/voice/mute"), { muted: "yes" });
     expect(bad.status).toBe(400);
     expect(h.mutes).toEqual([true]);
+  });
+});
+
+describe("POST /api/page/focus", () => {
+  it("asks the host to raise the page's tab and reports the outcome", async () => {
+    const res = await fetch(url("/api/page/focus"), { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, focused: true });
+    expect(h.focuses).toHaveLength(1);
+  });
+
+  it("refuses cross-site origins", async () => {
+    const evil = await postJson(url("/api/page/focus"), {}, { origin: "https://evil.example" });
+    expect(evil.status).toBe(403);
+    expect(h.focuses).toHaveLength(0);
   });
 });
 

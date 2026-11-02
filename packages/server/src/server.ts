@@ -13,6 +13,8 @@ import type { Server as HttpServer } from "node:http";
 import { basename } from "node:path";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { postToSession } from "./claude/inbox.js";
+import { execRunCommand } from "./claude/run-command.js";
+import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
@@ -57,6 +59,8 @@ export class VoiceClaudeServer {
       this.#pageBack(clientId);
     },
   });
+  /** Port actually bound, known once {@link listen} resolves; the page's address derives from it. */
+  #port: number | null = null;
   /** Page (event-stream client id) that owns the live call, when it told us. */
   #callOwner: string | null = null;
   /** Pending hang-up after the owning page's stream vanished; cancelled if it reconnects. */
@@ -118,6 +122,7 @@ export class VoiceClaudeServer {
         this.#delegation.endConversation();
       },
       endVoice: (clientId) => this.endVoice(clientId),
+      focusPage: () => this.focusPage(),
       setMuted: (muted) => this.setMuted(muted),
     });
     this.#router.serveStatic(opts.publicDir);
@@ -343,9 +348,17 @@ export class VoiceClaudeServer {
       server.once("error", reject);
       server.listen(this.#opts.config.port, "127.0.0.1", () => {
         const address = server.address();
-        resolve(typeof address === "object" && address !== null ? address.port : this.#opts.config.port);
+        const port = typeof address === "object" && address !== null ? address.port : this.#opts.config.port;
+        this.#port = port;
+        resolve(port);
       });
     });
+  }
+
+  /** Raises the browser tab showing this bridge's page, if a browser on this machine has one. */
+  focusPage(): Promise<boolean> {
+    if (this.#port === null) return Promise.resolve(false);
+    return focusPage(`http://127.0.0.1:${String(this.#port)}`, execRunCommand);
   }
 
   async close(): Promise<void> {
