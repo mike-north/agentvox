@@ -261,6 +261,75 @@ describe("DelegationRouter", () => {
     expect(h.voice).toEqual([]);
   });
 
+  // The log is the only durable record of a call. Every hop a spoken request takes must leave a
+  // line naming its delegation id, so a report can be read back hop by hop (observability
+  // design, §3.1 and §3.4).
+  describe("log lines carry the delegation id at every hop", () => {
+    const stop = (text: string): ClaudeEvent => ({ kind: "stop", sessionId: "s1", lastAssistantMessage: text, stopHookActive: false });
+    const logged = (h: Harness, level: string, fragment: string): boolean =>
+      h.logs.some((l) => l.level === level && l.message.includes(fragment));
+
+    it("records the post with its duration and size, and every append sent to the voice", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(logged(h, "info", 'delegation d_1: posted in 0 ms (14 chars) "list the files"')).toBe(true);
+      expect(logged(h, "info", "voice <- thinking (delegation d_1)")).toBe(true);
+    });
+
+    it("records tool use, `say` and the turn's end against the open delegation", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onClaudeEvent(toolUsed("read src/a.ts"));
+      h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Three files." });
+      h.router.onClaudeEvent(stop("Here they are"));
+      expect(logged(h, "info", "delegation d_1: Claude read src/a.ts")).toBe(true);
+      expect(logged(h, "info", 'delegation d_1: say "Three files."')).toBe(true);
+      expect(logged(h, "info", "delegation d_1: Claude finished (spoke a summary)")).toBe(true);
+    });
+
+    it("records a turn that ended silently, and one that ended with no delegation open", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(stop("typed answer"));
+      expect(logged(h, "info", "Claude finished a turn with no delegation open")).toBe(true);
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onClaudeEvent(stop("Here they are"));
+      expect(logged(h, "info", "delegation d_1: Claude finished (said nothing)")).toBe(true);
+    });
+
+    it("warns when a delegation is superseded or outlived by the call", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("first", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onInputTranscript(inputDelta("second", 2000, 2500));
+      await h.router.onDelegation(delegation("d_2", 2600));
+      expect(logged(h, "warn", "delegation d_2: supersedes d_1")).toBe(true);
+      h.router.onVoiceEnded();
+      expect(logged(h, "warn", "voice ended while delegation d_2 was still open")).toBe(true);
+    });
+
+    it("warns when a delegation arrives with no captured speech", async () => {
+      const h = harness();
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(logged(h, "warn", "delegation d_1: no spoken request text was captured")).toBe(true);
+      expect(h.posted).toEqual([]);
+    });
+
+    it("records a permission request's arrival, codeword and expiry", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      expect(logged(h, "info", "permission abcde (delegation d_1): Claude wants to run `pnpm test`; asking by voice with codeword maple")).toBe(true);
+      const hold = h.timers.find((t) => t.ms === 20_000);
+      hold?.fn();
+      expect(logged(h, "info", "permission abcde: no voice verdict within 20000 ms; the terminal prompt takes over")).toBe(true);
+    });
+  });
+
   it("throttles tool progress to one thinking append per window", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("fix it", 100, 600));

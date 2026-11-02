@@ -385,3 +385,41 @@ describe("vox start, naming the user in the page address", () => {
     expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
   });
 });
+
+/**
+ * The bridge CLI's log lines are appended to one file across restarts and days, so each must
+ * carry its full date, not only the time of day. `vox probe` writes the same log lines as a
+ * running bridge, and finishes on its own, so it is the quickest way to read them.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc3339 (the ISO 8601 profile `Date.toISOString` emits)
+ */
+describe("vox log lines", () => {
+  it("start with the full UTC instant, so a line in an appended log file dates itself", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agentvox-probe-"));
+    const socketPath = join(dir, "4242.sock");
+    const inbox = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("data", () => {
+        socket.end();
+      });
+    });
+    await new Promise<void>((resolve) => inbox.listen(socketPath, resolve));
+    try {
+      const res = await run(
+        ["probe", "--socket", socketPath, "--session-id", "s-42", "--cwd", dir, "hello"],
+        { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES },
+      );
+
+      expect(res.code).toBe(0);
+      const lines = res.stdout.trimEnd().split("\n");
+      expect(lines).toHaveLength(2);
+      for (const line of lines) expect(line).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}/);
+      expect(lines[0]).toContain(`posting to ${dir.split("/").at(-1) ?? ""} via ${socketPath}`);
+      expect(lines[1]).toMatch(/ posted; no reply bytes$/);
+    } finally {
+      await new Promise<void>((resolve) => inbox.close(() => {
+        resolve();
+      }));
+    }
+  });
+});

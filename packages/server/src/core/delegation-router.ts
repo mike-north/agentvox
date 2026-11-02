@@ -191,10 +191,15 @@ export class DelegationRouter {
     );
     this.#assembler.markDelegation(event.offset_ms);
     const id = event.delegation.id;
+    const superseded = this.#activeDelegationId;
+    if (superseded !== null && superseded !== id) {
+      this.#log("warn", `delegation ${id}: supersedes ${superseded}, which Claude never reported finishing`);
+    }
     this.#activeDelegationId = id;
     this.#saidThisTurn = false;
     this.#statusChanged();
     if (text.trim() === "") {
+      this.#log("warn", `delegation ${id}: no spoken request text was captured; asking the voice to have it repeated`);
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -204,8 +209,12 @@ export class DelegationRouter {
       return;
     }
     try {
+      const startedAt = this.#now();
       await this.#deps.postToClaude(renderDelegationEnvelope(id, text, this.#userName));
-      this.#log("info", `delegation ${id}: posted "${truncate(text, 80)}"`);
+      this.#log(
+        "info",
+        `delegation ${id}: posted in ${String(this.#now() - startedAt)} ms (${String(text.length)} chars) "${truncate(text, 80)}"`,
+      );
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -263,6 +272,12 @@ export class DelegationRouter {
     this.#cancelHangUp?.();
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
+    if (this.#activeDelegationId !== null) {
+      this.#log(
+        "warn",
+        `voice ended while delegation ${this.#activeDelegationId} was still open; Claude's result for it will not be spoken`,
+      );
+    }
     this.#activeDelegationId = null;
     this.#splitter.flush();
     this.#statusChanged();
@@ -288,6 +303,7 @@ export class DelegationRouter {
         return;
       case "say":
         this.#saidThisTurn = true;
+        this.#log("info", `${this.#delegationLabel()}: say "${truncate(event.text, 80)}"`);
         this.#voice({
           kind: "commentary",
           delegationId: this.#activeDelegationId,
@@ -306,6 +322,7 @@ export class DelegationRouter {
 
   #onToolUsed(summary: string): void {
     if (this.#activeDelegationId === null) return;
+    this.#log("info", `delegation ${this.#activeDelegationId}: Claude ${summary}`);
     const now = this.#now();
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
@@ -318,7 +335,14 @@ export class DelegationRouter {
   }
 
   #onStop(lastAssistantMessage: string): void {
-    if (this.#activeDelegationId === null) return;
+    if (this.#activeDelegationId === null) {
+      this.#log("info", "Claude finished a turn with no delegation open");
+      return;
+    }
+    this.#log(
+      "info",
+      `delegation ${this.#activeDelegationId}: Claude finished (${this.#saidThisTurn ? "spoke a summary" : "said nothing"})`,
+    );
     if (!this.#saidThisTurn) {
       const excerpt = truncate(lastAssistantMessage.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
       this.#voice({
@@ -348,6 +372,7 @@ export class DelegationRouter {
       if (this.#pending?.requestId !== event.requestId) return;
       this.#pending = null;
       this.#statusChanged();
+      this.#log("info", `permission ${event.requestId}: no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`);
       this.#voice({
         kind: "instructions",
         delegationId: this.#activeDelegationId,
@@ -365,6 +390,10 @@ export class DelegationRouter {
     };
     this.#lastPermissionHandledAt = this.#now();
     this.#statusChanged();
+    this.#log(
+      "info",
+      `permission ${event.requestId} (${this.#delegationLabel()}): Claude wants to ${event.description}; asking by voice with codeword ${codeword}`,
+    );
     this.#voice({
       kind: "commentary",
       delegationId: this.#activeDelegationId,
@@ -378,6 +407,7 @@ export class DelegationRouter {
   }
 
   #onNotification(type: string, message: string): void {
+    this.#log("info", `${this.#delegationLabel()}: notification ${type}: ${truncate(message, 120)}`);
     if (type === "permission_prompt") {
       // The PermissionRequest hook normally announces first; avoid a double announcement.
       if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
@@ -459,12 +489,14 @@ export class DelegationRouter {
 
   async #stopClaude(): Promise<void> {
     const delegationId = this.#activeDelegationId;
+    this.#log("info", `${this.#delegationLabel()}: voice agent said the stop phrase; interrupting Claude`);
     let interrupted = false;
     try {
       interrupted = await this.#deps.interruptClaude();
     } catch (err) {
       this.#log("warn", `interrupt failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    this.#log("info", interrupted ? "Claude was interrupted with Escape" : "no Escape path; queueing a stop message instead");
     if (interrupted) {
       this.#voice({
         kind: "thinking",
@@ -503,7 +535,17 @@ export class DelegationRouter {
   #voice(command: VoiceCommand): void {
     if (!this.#deps.sendVoice(command)) {
       this.#log("warn", `voice offline; dropped ${command.kind}: ${truncate(command.content, 80)}`);
+      return;
     }
+    this.#log(
+      "info",
+      `voice <- ${command.kind} (${command.delegationId === null ? "no delegation" : `delegation ${command.delegationId}`}): "${truncate(command.content, 80)}"`,
+    );
+  }
+
+  /** How log lines name the delegation in scope, so lines without one are still attributable. */
+  #delegationLabel(): string {
+    return this.#activeDelegationId === null ? "no delegation" : `delegation ${this.#activeDelegationId}`;
   }
 
   #statusChanged(): void {

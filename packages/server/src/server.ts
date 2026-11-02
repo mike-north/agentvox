@@ -69,9 +69,11 @@ export class AgentVoxServer {
   readonly #router = new Router();
   readonly #ui = new UiStream({
     onClientGone: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream closed${this.#callOwner === clientId ? " (it holds the call)" : ""}`);
       this.#pageGone(clientId);
     },
     onClientSeen: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream opened`);
       this.#pageBack(clientId);
     },
   });
@@ -97,7 +99,13 @@ export class AgentVoxServer {
       postToClaude: async (text) => {
         const bound = this.#bound;
         if (bound === null) throw new Error("no Claude Code session is bound");
-        await postToSession(bound, text);
+        const startedAt = Date.now();
+        const result = await postToSession(bound, text);
+        // "Accepted" means the socket took the bytes, not that the session acted on them.
+        this.#log(
+          "info",
+          `inbox: ${bound.socketPath} accepted ${String(Buffer.byteLength(text))} bytes in ${String(Date.now() - startedAt)} ms (${String(result.reply.length)} reply bytes)`,
+        );
       },
       sendVoice: (command: VoiceCommand) => {
         if (this.#live === null) return false;
@@ -328,6 +336,7 @@ export class AgentVoxServer {
       this.#live = null;
     }
     const bound = this.#bound;
+    const createStartedAt = Date.now();
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#opts.config.openaiProjectId,
@@ -347,6 +356,7 @@ export class AgentVoxServer {
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now(), userName);
     live.on("started", () => {
+      this.#log("info", `voice session ${live.sessionId}: session.started after ${String(Date.now() - createStartedAt)} ms`);
       this.#delegation.onVoiceReady();
     });
     live.on("delegation", (event) => {
@@ -380,7 +390,10 @@ export class AgentVoxServer {
     live.on("disconnected", () => {
       ended("disconnected");
     });
-    this.#log("info", `voice session ${live.sessionId} started`);
+    this.#log(
+      "info",
+      `voice session ${live.sessionId} started: created in ${String(Date.now() - createStartedAt)} ms for page ${clientId ?? "(unidentified)"}, user ${userName === null ? "unnamed" : "named"}, bound to ${bound?.label ?? "no session"}`,
+    );
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
@@ -438,6 +451,7 @@ export class AgentVoxServer {
     const matches = bound.sessionId === sessionId;
     if (matches && !this.#hooksSeen) {
       this.#hooksSeen = true;
+      this.#log("info", `first hook from the bound session ${sessionId}`);
       this.#publishStatus();
     }
     return matches;
