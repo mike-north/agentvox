@@ -96,7 +96,7 @@ async function detectAgterm(
   // `ps eww` appends the process environment, which carries AGTERM_SESSION_ID for any process
   // started inside an agterm session (`agtermctl tree` exposes cwd but not pids).
   const fromProcess = parseAgtermSessionId(await run("ps", ["eww", "-o", "command=", "-p", String(pid)]));
-  sessionId = fromProcess ?? env?.AGTERM_SESSION_ID ?? null;
+  sessionId = fromProcess ?? env?.["AGTERM_SESSION_ID"] ?? null;
   if (sessionId === null || sessionId === "") return null;
   return (await agtermKnowsSession(sessionId, run)) ? { kind: "agterm", sessionId } : null;
 }

@@ -83,7 +83,7 @@ const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
 
 const nodeButtons = new Map<NodeId, HTMLButtonElement>();
 for (const el of pipeline.querySelectorAll<HTMLButtonElement>("button.node")) {
-  nodeButtons.set(el.dataset.node as NodeId, el);
+  nodeButtons.set(el.dataset["node"] as NodeId, el);
 }
 const linkEls = [...pipeline.querySelectorAll<HTMLElement>(".link")];
 const barEls = Array.from({ length: BAR_COUNT }, () => createElement("span"));
@@ -169,7 +169,7 @@ function render(): void {
   startButton.hidden = !starting;
   viz.hidden = starting;
   if (starting) {
-    startButton.dataset.kind = screen.label === "Start call" ? "call" : "audio";
+    startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
     startLabel.textContent = screen.label;
     startHint.hidden = screen.hint === null;
     startHint.textContent = screen.hint ?? "";
@@ -179,27 +179,27 @@ function render(): void {
   // While the start button stands in for the visualiser its hint says what the status would.
   statusEl.hidden = starting && screen.hint !== null;
 
-  viz.dataset.mode = view.visual;
-  statusEl.dataset.tone = view.status.tone;
+  viz.dataset["mode"] = view.visual;
+  statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
 
   for (const node of view.nodes) {
     const el = nodeButtons.get(node.id);
     if (el === undefined) continue;
-    el.dataset.state = node.state;
-    el.dataset.muted = String(node.muted);
+    el.dataset["state"] = node.state;
+    el.dataset["muted"] = String(node.muted);
     el.setAttribute("aria-label", node.description);
     if (tipFor === node.id) {
       nodeTip.textContent = node.description;
       placeTip(el);
     }
   }
-  pipeline.dataset.healthy = String(view.healthy);
-  wheelEl.dataset.reel = view.claudeWorking ? "turning" : "still";
+  pipeline.dataset["healthy"] = String(view.healthy);
+  wheelEl.dataset["reel"] = view.claudeWorking ? "turning" : "still";
   followReel(view.claudeWorking);
   view.links.forEach((state, i) => {
     const el = linkEls[i];
-    if (el !== undefined) el.dataset.state = state;
+    if (el !== undefined) el.dataset["state"] = state;
   });
 
   muteButton.disabled = !view.canMute;
@@ -239,8 +239,8 @@ function savedTheme(): Theme {
 }
 
 function applyTheme(theme: Theme): void {
-  if (theme === "system") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = theme;
+  if (theme === "system") delete document.documentElement.dataset["theme"];
+  else document.documentElement.dataset["theme"] = theme;
   themeLabel.textContent = THEME_LABEL[theme];
   themeButton.setAttribute("aria-label", theme === "system" ? "Theme: follows the system" : `Theme: ${theme}`);
   try {

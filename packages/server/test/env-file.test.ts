@@ -51,17 +51,17 @@ describe("loadDotEnv", () => {
   // Regression: loading stopped early when the OpenAI pair was already exported, so a mailbox
   // bucket set in `.env` (as the README says to) was silently ignored and remote links were off.
   it("reads the mailbox variables from .env when the OpenAI pair is already in the shell", () => {
-    process.env.OPENAI_API_KEY = "sk-shell";
-    process.env.OPENAI_PROJECT_ID = "proj-shell";
+    process.env["OPENAI_API_KEY"] = "sk-shell";
+    process.env["OPENAI_PROJECT_ID"] = "proj-shell";
     const { cwd, packageRoot } = project(
       "OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\nVOX_MAILBOX_BUCKET=my-bucket\nAWS_REGION=us-west-2\n",
     );
     expect(loadDotEnv(cwd, packageRoot)).toBe(join(cwd, ".env"));
-    expect(process.env.VOX_MAILBOX_BUCKET).toBe("my-bucket");
-    expect(process.env.AWS_REGION).toBe("us-west-2");
+    expect(process.env["VOX_MAILBOX_BUCKET"]).toBe("my-bucket");
+    expect(process.env["AWS_REGION"]).toBe("us-west-2");
     // The shell's values win; the file only fills gaps.
-    expect(process.env.OPENAI_API_KEY).toBe("sk-shell");
-    expect(process.env.OPENAI_PROJECT_ID).toBe("proj-shell");
+    expect(process.env["OPENAI_API_KEY"]).toBe("sk-shell");
+    expect(process.env["OPENAI_PROJECT_ID"]).toBe("proj-shell");
   });
 
   it("finds a .env in a parent of the working directory", () => {
@@ -69,7 +69,7 @@ describe("loadDotEnv", () => {
     const nested = join(cwd, "sub", "dir");
     mkdirSync(nested, { recursive: true });
     expect(loadDotEnv(nested, packageRoot)).toBe(join(cwd, ".env"));
-    expect(process.env.AWS_REGION).toBe("eu-west-1");
+    expect(process.env["AWS_REGION"]).toBe("eu-west-1");
   });
 
   it("returns null when no candidate exists", () => {

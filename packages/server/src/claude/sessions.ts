@@ -68,12 +68,12 @@ function parseAgent(entry: unknown): ClaudeAgent | null {
   const cwd = stringField(entry, "cwd");
   if (sessionId === null || cwd === null) return null;
   const common = { cwd, sessionId, startedAt: numberField(entry, "startedAt") ?? 0, name: stringField(entry, "name") };
-  if (entry.kind === "interactive") {
+  if (entry["kind"] === "interactive") {
     const pid = numberField(entry, "pid");
     if (pid === null) return null;
     return { kind: "interactive", pid, status: stringField(entry, "status"), ...common };
   }
-  if (entry.kind === "background") {
+  if (entry["kind"] === "background") {
     const id = stringField(entry, "id");
     if (id === null) return null;
     return { kind: "background", id, state: stringField(entry, "state"), ...common };
@@ -253,13 +253,13 @@ export async function boundSessionFromEnv(
   env: Readonly<Record<string, string | undefined>>,
   opts: BoundSessionFromEnvOptions = {},
 ): Promise<BoundSession> {
-  const socketPath = env.CLAUDE_CODE_MESSAGING_SOCKET;
+  const socketPath = env["CLAUDE_CODE_MESSAGING_SOCKET"];
   if (socketPath === undefined || socketPath === "") {
     throw new SessionResolutionError(
       "CLAUDE_CODE_MESSAGING_SOCKET is not set; run this from inside a Claude Code session or pass --session.",
     );
   }
-  const token = env.CLAUDE_CODE_MESSAGING_TOKEN;
+  const token = env["CLAUDE_CODE_MESSAGING_TOKEN"];
   const pid = pidFromSocketPath(socketPath);
 
   let sessionId = opts.sessionId ?? null;

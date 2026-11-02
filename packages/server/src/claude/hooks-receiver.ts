@@ -238,7 +238,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       clearTimeout(timer);
     });
 
-    const toolInput = bound.payload.tool_input;
+    const toolInput = bound.payload["tool_input"];
     try {
       deps.onEvent({
         kind: "permission_request",
@@ -267,7 +267,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
       kind: "stop",
       sessionId,
       lastAssistantMessage: str(p, "last_assistant_message") ?? "",
-      stopHookActive: p.stop_hook_active === true,
+      stopHookActive: p["stop_hook_active"] === true,
     })),
   );
   router.on(
@@ -276,7 +276,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
     observeHandler(deps, (p, sessionId) => {
       const toolName = str(p, "tool_name");
       if (toolName === null) return null;
-      return { kind: "tool_used", sessionId, toolName, summary: summarizeToolUse(toolName, p.tool_input) };
+      return { kind: "tool_used", sessionId, toolName, summary: summarizeToolUse(toolName, p["tool_input"]) };
     }),
   );
   router.on(

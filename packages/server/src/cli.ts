@@ -120,7 +120,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
     cwd: values.cwd ?? process.cwd(),
     port,
     voice: values.voice ?? DEFAULT_CONFIG.voice,
-    user: values.user ?? process.env.VOX_USER_NAME ?? DEFAULT_USER_NAME,
+    user: values.user ?? process.env["VOX_USER_NAME"] ?? DEFAULT_USER_NAME,
     open: values["no-open"] !== true,
   };
 }
@@ -177,8 +177,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
       port: cli.port,
       voice: cli.voice,
       openBrowser: cli.open,
-      openaiApiKey: process.env.OPENAI_API_KEY ?? null,
-      openaiProjectId: process.env.OPENAI_PROJECT_ID ?? null,
+      openaiApiKey: process.env["OPENAI_API_KEY"] ?? null,
+      openaiProjectId: process.env["OPENAI_PROJECT_ID"] ?? null,
       mailbox,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
@@ -197,9 +197,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
       ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
       : `remote links: enabled (bucket ${mailbox.bucket})`,
   );
-  if (process.env.OPENAI_API_KEY === undefined || process.env.OPENAI_API_KEY === "") {
+  if (process.env["OPENAI_API_KEY"] === undefined || process.env["OPENAI_API_KEY"] === "") {
     log("warn", "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start");
-  } else if (process.env.OPENAI_PROJECT_ID === undefined || process.env.OPENAI_PROJECT_ID === "") {
+  } else if (process.env["OPENAI_PROJECT_ID"] === undefined || process.env["OPENAI_PROJECT_ID"] === "") {
     log(
       "warn",
       "OPENAI_PROJECT_ID is not set: GPT-Live refuses sessions without an explicit project header",

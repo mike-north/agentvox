@@ -40,8 +40,8 @@ export interface BridgeTarget {
 
 /** Derives the bridge target from the process environment. */
 export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
-  const parsed = Number.parseInt(env.VOX_PORT ?? "", 10);
-  const sessionId = env.CLAUDE_CODE_SESSION_ID;
+  const parsed = Number.parseInt(env["VOX_PORT"] ?? "", 10);
+  const sessionId = env["CLAUDE_CODE_SESSION_ID"];
   return {
     port: Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT,
     sessionId: sessionId !== undefined && sessionId !== "" ? sessionId : null,

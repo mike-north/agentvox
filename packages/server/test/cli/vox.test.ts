@@ -87,7 +87,7 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
     const child = spawn(opts.command ?? SCRIPT, args, {
       cwd: SERVER_ROOT,
       env: {
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        PATH: process.env["PATH"] ?? "/usr/bin:/bin",
         VOX_PORT: String(port),
         CLAUDE_CODE_SESSION_ID: "s-42",
         ...opts.env,

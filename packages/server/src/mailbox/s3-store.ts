@@ -110,8 +110,8 @@ export function createS3Store(opts: S3StoreOptions): MailboxStore {
  * `VOX_MAILBOX_BUCKET` and `AWS_REGION` are non-empty.
  */
 export function storeFromEnv(env: NodeJS.ProcessEnv): S3StoreOptions | null {
-  const bucket = env.VOX_MAILBOX_BUCKET;
-  const region = env.AWS_REGION;
+  const bucket = env["VOX_MAILBOX_BUCKET"];
+  const region = env["AWS_REGION"];
   if (!bucket || !region) return null;
   return { bucket, region };
 }
