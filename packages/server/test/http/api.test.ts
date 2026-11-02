@@ -6,8 +6,15 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
-import { registerApiRoutes, VoiceUnavailableError, type ApiDeps, type BindRequest } from "../../src/http/api.js";
+import {
+  MAILBOX_LINK_PATH,
+  registerApiRoutes,
+  VoiceUnavailableError,
+  type ApiDeps,
+  type BindRequest,
+} from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
+import { MailboxBusyError, type MintedLink } from "../../src/mailbox/mailbox.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
 
 const FIXED_NOW = new Date("2024-01-15T10:30:00.000Z");
@@ -18,7 +25,12 @@ const STATUS: ServerStatus = {
   activeDelegationId: "d_1",
   pendingPermission: null,
   hooksSeen: true,
-  relay: null,
+  mailbox: null,
+};
+const MINTED: MintedLink = {
+  id: "mb_1",
+  link: "https://bucket.example/calls/mb_1/index.html?sig=x#m=abc",
+  expiresAt: "2024-01-15T10:45:00.000Z",
 };
 
 interface Harness {
@@ -31,7 +43,12 @@ interface Harness {
   readonly voiceEnds: (string | null)[];
   readonly mutes: boolean[];
   readonly focuses: number[];
-  readonly overrides: { createVoiceSession?: ApiDeps["createVoiceSession"]; bind?: ApiDeps["bind"] };
+  readonly mints: number[];
+  readonly overrides: {
+    createVoiceSession?: ApiDeps["createVoiceSession"];
+    bind?: ApiDeps["bind"];
+    mintMailboxLink?: () => Promise<MintedLink>;
+  };
 }
 
 let h: Harness;
@@ -45,6 +62,7 @@ beforeEach(async () => {
   const voiceEnds: (string | null)[] = [];
   const mutes: boolean[] = [];
   const focuses: number[] = [];
+  const mints: number[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
@@ -76,9 +94,25 @@ beforeEach(async () => {
       focuses.push(1);
       return Promise.resolve(true);
     },
+    mintMailboxLink: () => {
+      mints.push(1);
+      return overrides.mintMailboxLink ? overrides.mintMailboxLink() : Promise.resolve(MINTED);
+    },
     now: () => FIXED_NOW,
   });
-  h = { server: await listen(router), events, binds, offers, clientIds, conversationEnds, voiceEnds, mutes, focuses, overrides };
+  h = {
+    server: await listen(router),
+    events,
+    binds,
+    offers,
+    clientIds,
+    conversationEnds,
+    voiceEnds,
+    mutes,
+    focuses,
+    mints,
+    overrides,
+  };
 });
 
 afterEach(async () => {
@@ -241,6 +275,62 @@ describe("POST /api/page/focus", () => {
     const evil = await postJson(url("/api/page/focus"), {}, { origin: "https://evil.example" });
     expect(evil.status).toBe(403);
     expect(h.focuses).toHaveLength(0);
+  });
+});
+
+describe("POST /api/mailbox/link", () => {
+  it("mints a link and answers with its id, link and expiry", async () => {
+    const res = await postJson(url(MAILBOX_LINK_PATH), {});
+    expect(MAILBOX_LINK_PATH).toBe("/api/mailbox/link");
+    expect(res).toEqual({ status: 200, body: { id: MINTED.id, link: MINTED.link, expiresAt: MINTED.expiresAt } });
+    expect(h.mints).toHaveLength(1);
+  });
+
+  it("answers 409 while a call is live", async () => {
+    h.overrides.mintMailboxLink = () => Promise.reject(new MailboxBusyError());
+    const res = await postJson(url(MAILBOX_LINK_PATH), {});
+    expect(res).toEqual({ status: 409, body: { error: "a call is live" } });
+  });
+
+  it("answers 500 with the message when minting fails otherwise", async () => {
+    h.overrides.mintMailboxLink = () => Promise.reject(new Error("credential expired"));
+    const res = await postJson(url(MAILBOX_LINK_PATH), {});
+    expect(res).toEqual({ status: 500, body: { error: "credential expired" } });
+  });
+
+  it("refuses cross-site origins without minting", async () => {
+    const evil = await postJson(url(MAILBOX_LINK_PATH), {}, { origin: "https://evil.example" });
+    expect(evil.status).toBe(403);
+    expect(h.mints).toHaveLength(0);
+  });
+
+  it("answers 503 when remote links are not configured", async () => {
+    const router = new Router();
+    registerApiRoutes(router, {
+      createVoiceSession: () => Promise.reject(new Error("unused")),
+      getStatus: () => STATUS,
+      onEvent: () => undefined,
+      bind: () => Promise.resolve(STATUS),
+      endConversation: () => undefined,
+      endVoice: () => Promise.resolve(false),
+      setMuted: () => false,
+      focusPage: () => Promise.resolve(false),
+      mintMailboxLink: null,
+    });
+    const server = await listen(router);
+    try {
+      const res = await postJson(`${server.baseUrl}${MAILBOX_LINK_PATH}`, {});
+      expect(res).toEqual({ status: 503, body: { error: "remote links are not configured" } });
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("removed relay surface", () => {
+  it("no longer serves the relay probe", async () => {
+    const res = await fetch(url("/api/relay"));
+    expect(res.status).toBe(404);
   });
 });
 

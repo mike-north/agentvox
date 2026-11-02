@@ -17,7 +17,7 @@ const LIVE: VoiceStatus = {
   muted: false,
   working: false,
   pendingTool: null,
-  relayCode: null,
+  remoteLink: "none",
 };
 
 const BAND = {

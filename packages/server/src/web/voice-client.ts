@@ -3,10 +3,10 @@
  *
  * Owns the microphone, the `RTCPeerConnection`, and the `oai-events` data channel, following
  * OpenAI's recommended sequence: get the mic, add its track, create the data channel and register
- * listeners BEFORE creating the offer, wait for ICE gathering, exchange the SDP through our own
- * server (`POST /api/session`, which keeps the API key server-side; through the relay when the
- * page was opened remotely), apply the answer, and treat
- * the session as live only once `session.started` arrives. The HTTP exchange starts the session,
+ * listeners BEFORE creating the offer, wait for ICE gathering, trade the SDP through the injected
+ * {@link SdpExchange} (the local bridge's `POST /api/session`, or the sealed mailbox when the page
+ * was opened from a remote link; either way the API key stays on the laptop), apply the answer,
+ * and treat the session as live only once `session.started` arrives. The SDP exchange starts the session,
  * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
  * `session.closed` so pending usage is finalized.
  *
@@ -15,9 +15,8 @@
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
  * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
  */
-import { z } from "zod";
 import type { TranscriptRole } from "./transcript.js";
-import type { Transport } from "./relay-transport.js";
+import type { SdpExchange } from "./transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 
 /** Lifecycle of the voice connection as the UI sees it. */
@@ -39,9 +38,6 @@ const ICE_GATHER_TIMEOUT_MS = 10_000;
 const START_TIMEOUT_MS = 20_000;
 /** Longest we wait for `session.closed` after sending `session.close`. */
 const CLOSE_TIMEOUT_MS = 15_000;
-
-const sessionResponseSchema = z.object({ sdp: z.string().min(1), sessionId: z.string() });
-const errorResponseSchema = z.object({ error: z.string() });
 
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -69,18 +65,30 @@ function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
 export class VoiceClient {
   readonly #audio: HTMLAudioElement;
   readonly #events: VoiceClientEvents;
-  readonly #transport: Transport;
+  readonly #exchange: SdpExchange;
+  readonly #clientId: string;
   #state: VoiceState = "idle";
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
   #microphone: MediaStream | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The connection attempt in flight, if any. Ending (or a newer start) aborts and replaces it, so
+   * a stale attempt that settles later, e.g. a mailbox poll that gives up a minute on, can tell it
+   * has been superseded and neither reports nor tears down the call that replaced it.
+   */
+  #attempt: AbortController | null = null;
   #commandCounter = 0;
 
-  constructor(audio: HTMLAudioElement, events: VoiceClientEvents, transport: Transport) {
+  /**
+   * @param exchange trades the offer for the answer (see `transport.ts`).
+   * @param clientId names this page load in the offer, so the bridge knows which page owns the call.
+   */
+  constructor(audio: HTMLAudioElement, events: VoiceClientEvents, exchange: SdpExchange, clientId: string) {
     this.#audio = audio;
     this.#events = events;
-    this.#transport = transport;
+    this.#exchange = exchange;
+    this.#clientId = clientId;
   }
 
   get state(): VoiceState {
@@ -91,6 +99,8 @@ export class VoiceClient {
   async start(): Promise<void> {
     if (this.#state !== "idle") return;
     this.#setState("connecting");
+    const attempt = new AbortController();
+    this.#attempt = attempt;
     try {
       const connection = new RTCPeerConnection();
       this.#peer = connection;
@@ -111,6 +121,13 @@ export class VoiceClient {
       const microphone = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
       });
+      if (attempt !== this.#attempt) {
+        // Ended while the permission prompt was up: this microphone belongs to no call.
+        microphone.getTracks().forEach((track) => {
+          track.stop();
+        });
+        return;
+      }
       this.#microphone = microphone;
       for (const track of microphone.getAudioTracks()) connection.addTrack(track, microphone);
 
@@ -124,12 +141,15 @@ export class VoiceClient {
       const sdp = connection.localDescription?.sdp;
       if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
 
-      const answer = await this.#exchange(sdp);
-      if (connection !== this.#peer) return; // ended while negotiating
+      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
+      if (attempt !== this.#attempt) return; // ended while negotiating
       await connection.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       // Session creation was started by the HTTP request; wait for `session.started`.
       this.#armTimer(START_TIMEOUT_MS, "The voice session did not start in time.");
     } catch (err) {
+      // An attempt that was ended or replaced has already been cleaned up; its failure (often
+      // just the abort) is not news, and cleaning up again would tear down the newer call.
+      if (attempt !== this.#attempt) return;
       this.#events.onError(describeError(err));
       this.#cleanup();
     }
@@ -153,22 +173,6 @@ export class VoiceClient {
       return;
     }
     this.#armTimer(CLOSE_TIMEOUT_MS, "No final `session.closed` event; usage may be unconfirmed.");
-  }
-
-  async #exchange(sdp: string): Promise<{ sdp: string; sessionId: string }> {
-    const response = await this.#transport.fetch("/api/session", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      // The client id ties this call to this page's event stream, so the bridge can hang up
-      // when the page is gone.
-      body: JSON.stringify({ sdp, clientId: this.#transport.clientId }),
-    });
-    const body: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-      const parsedError = errorResponseSchema.safeParse(body);
-      throw new Error(parsedError.success ? parsedError.data.error : `Session request failed (${String(response.status)}).`);
-    }
-    return sessionResponseSchema.parse(body);
   }
 
   #listen(channel: RTCDataChannel): void {
@@ -237,6 +241,8 @@ export class VoiceClient {
   /** Releases the microphone, channel and peer connection and returns to idle. */
   #cleanup(): void {
     this.#clearTimer();
+    this.#attempt?.abort();
+    this.#attempt = null;
     this.#microphone?.getTracks().forEach((track) => {
       track.stop();
     });

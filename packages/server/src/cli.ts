@@ -8,20 +8,22 @@
  *  - `voice-claude probe [--session …] <text>` posts one message into the session's inbox and
  *    prints any reply bytes. This is the feasibility probe for the undocumented inbox format.
  *
- * The OpenAI key comes from `OPENAI_API_KEY`, loaded from the nearest `.env` (current directory
- * upward, then the package root) when not already set.
+ * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
+ * nearest `.env` (current directory upward, then the package root) fills in any that the shell
+ * does not set.
  */
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { postToSession } from "./claude/inbox.js";
 import { boundSessionFromEnv, resolveSession } from "./claude/sessions.js";
 import { DEFAULT_CONFIG } from "./config.js";
+import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
+import { storeFromEnv } from "./mailbox/s3-store.js";
 import { VoiceClaudeServer } from "./server.js";
-import { formatSessionCode } from "@voice-claude/relay";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -38,29 +40,6 @@ function readVersion(): string {
     return typeof pkg.version === "string" ? pkg.version : "0.0.0";
   } catch {
     return "0.0.0";
-  }
-}
-
-/** Loads the first `.env` found walking up from `cwd`, then the package root; never throws. */
-function loadDotEnv(cwd: string): void {
-  if (process.env.OPENAI_API_KEY && process.env.OPENAI_PROJECT_ID) return;
-  const candidates: string[] = [];
-  let dir = cwd;
-  for (let depth = 0; depth < 6; depth += 1) {
-    candidates.push(join(dir, ".env"));
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  candidates.push(join(PACKAGE_ROOT, ".env"), join(PACKAGE_ROOT, "..", "..", ".env"));
-  for (const file of candidates) {
-    if (!existsSync(file)) continue;
-    try {
-      process.loadEnvFile(file);
-      return;
-    } catch {
-      // ignore unreadable env files and keep looking
-    }
   }
 }
 
@@ -82,7 +61,6 @@ Options:
   --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)})
   --voice <name>    GPT-Live voice (default ${DEFAULT_CONFIG.voice})
   --user <name>     how the voice agent addresses you (default ${DEFAULT_USER_NAME})
-  --relay <url>     also connect to a hosted relay (wss://host/bridge) and print a session code
   --no-open         do not open the browser
   --version, -v     print the version
   --help, -h        this help
@@ -100,7 +78,6 @@ interface ParsedCli {
   readonly voice: string;
   readonly user: string;
   readonly open: boolean;
-  readonly relay: string | undefined;
 }
 
 function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
@@ -117,7 +94,6 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
-      relay: { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -141,7 +117,6 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user ?? process.env.VOICE_CLAUDE_USER_NAME ?? DEFAULT_USER_NAME,
     open: values["no-open"] !== true,
-    relay: values.relay,
   };
 }
 
@@ -189,7 +164,8 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
-  loadDotEnv(cli.cwd);
+  const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
+  const mailbox = storeFromEnv(process.env);
   const server = new VoiceClaudeServer({
     config: {
       ...DEFAULT_CONFIG,
@@ -198,7 +174,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       openBrowser: cli.open,
       openaiApiKey: process.env.OPENAI_API_KEY ?? null,
       openaiProjectId: process.env.OPENAI_PROJECT_ID ?? null,
-      relayUrl: cli.relay ?? null,
+      mailbox,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     userName: cli.user,
@@ -209,10 +185,13 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const port = await server.listen();
   const url = `http://127.0.0.1:${String(port)}/`;
   log("info", `voice-claude ${readVersion()} listening at ${url}`);
-  const relay = server.relay;
-  if (relay !== null) {
-    log("info", `relay session code: ${formatSessionCode(relay.code)} (enter it on the relay page; expires with this process)`);
-  }
+  log("info", envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`);
+  log(
+    "info",
+    mailbox === null
+      ? "remote links: off (set VOICE_CLAUDE_MAILBOX_BUCKET and AWS_REGION)"
+      : `remote links: enabled (bucket ${mailbox.bucket})`,
+  );
   if (process.env.OPENAI_API_KEY === undefined || process.env.OPENAI_API_KEY === "") {
     log("warn", "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start");
   } else if (process.env.OPENAI_PROJECT_ID === undefined || process.env.OPENAI_PROJECT_ID === "") {

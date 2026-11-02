@@ -1,8 +1,10 @@
 /**
  * voice-claude status band: a one-line bar above the prompt that appears when the voice
  * command runs and stays while the call is live on this session. It opens the companion page
- * on request, says what the call is doing (connecting, listening, working on a
- * request, waiting for a permission answer) and hangs the call up from the terminal. The bridge
+ * on request, says what the call is doing (connecting, listening, working on a request,
+ * waiting for a permission answer) and hangs the call up from the terminal. It also shows
+ * while a disposable remote link waits for a phone; that link cannot be cancelled from here,
+ * so with no call up and nothing connecting the band offers no Disconnect. The bridge
  * is polled over HTTP every few seconds; when it is down, unbound, bound elsewhere, or the
  * call is over, the band draws nothing and the prompt looks as it always does.
  *
@@ -37,7 +39,8 @@ type BridgeState = {
   voiceMuted: boolean;
   activeDelegationId: string | null;
   pendingPermission: { toolName: string } | null;
-  relay: { code: string } | null;
+  /** Remote-link mailbox; null when the bridge has no bucket configured. */
+  mailbox: { pending: { id: string; link: string; expiresAt: string } | null; remoteLive: boolean } | null;
 };
 
 const OFFLINE: VoiceStatus = {
@@ -48,7 +51,7 @@ const OFFLINE: VoiceStatus = {
   muted: false,
   working: false,
   pendingTool: null,
-  relayCode: null,
+  remoteLink: "none",
 };
 
 function parseState(text: string): BridgeState | null {
@@ -61,21 +64,26 @@ function parseState(text: string): BridgeState | null {
   }
 }
 
-function formatCode(code: string): string {
-  return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
-}
-
 /** One-line description of the call, worded for a glance. */
 function describe(s: VoiceStatus, isArmed: boolean): { text: string; color: "green" | "yellow" | undefined } {
   if (!s.voiceConnected) {
+    if (s.remoteLink === "pending") return { text: "remote link ready · waiting for the phone", color: "yellow" };
     return isArmed
       ? { text: "opening the page and connecting…", color: "yellow" }
       : { text: "voice off", color: undefined };
   }
-  if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}`, color: "yellow" };
-  if (s.muted) return { text: "muted", color: "yellow" };
-  if (s.working) return { text: "listening · working on a request", color: "green" };
-  return { text: "listening", color: "green" };
+  // A link minted before this call started is still waiting, but a phone opening it now is told the
+  // laptop is busy; say so rather than calling it ready.
+  const remote =
+    s.remoteLink === "joined"
+      ? " · remote page joined"
+      : s.remoteLink === "pending"
+        ? " · remote link pending (busy until this call ends)"
+        : "";
+  if (s.pendingTool !== null) return { text: `waiting for permission: ${s.pendingTool}${remote}`, color: "yellow" };
+  if (s.muted) return { text: `muted${remote}`, color: "yellow" };
+  if (s.working) return { text: `listening · working on a request${remote}`, color: "green" };
+  return { text: `listening${remote}`, color: "green" };
 }
 
 /**
@@ -145,7 +153,11 @@ export const register: Register = (on) => {
                 muted: state.voiceMuted,
                 working: state.activeDelegationId !== null,
                 pendingTool: state.pendingPermission?.toolName ?? null,
-                relayCode: state.relay === null ? null : formatCode(state.relay.code),
+                remoteLink: state.mailbox?.remoteLive
+                  ? "joined"
+                  : state.mailbox?.pending != null
+                    ? "pending"
+                    : "none",
               };
       } catch {
         fresh = OFFLINE;
@@ -181,7 +193,8 @@ export const register: Register = (on) => {
     const armed = await read($, armedUntil);
     const isArmed = armed !== null && armed > (await $.clock.now());
     const isLive = s.reachable && s.boundHere && s.voiceConnected;
-    if (!isLive && !isArmed) return next(e);
+    const hasRemoteLink = s.reachable && s.boundHere && s.remoteLink !== "none";
+    if (!isLive && !isArmed && !hasRemoteLink) return next(e);
 
     const { Box, Text, Button } = $.ui.resolve(e);
     const { text, color } = describe(s, isArmed);
@@ -212,17 +225,18 @@ export const register: Register = (on) => {
         $.ui.toast("The voice bridge did not answer; hang up from the page.");
       });
     };
+    // Disconnect ends a call or the wait for one; it does nothing to a pending remote link.
+    const canDisconnect = s.voiceConnected || isArmed;
     return (
       <Box>
         <Text dimColor>voice · </Text>
         <Text color={color}>{text}</Text>
-        {s.relayCode !== null ? <Text dimColor> · relay code {s.relayCode}</Text> : null}
         <Text> </Text>
         <Button key="open" label="Open page" onPress={openPage} />
         <Text> </Text>
         {s.voiceConnected ? <Button key="mute" label={s.muted ? "Unmute" : "Mute"} onPress={toggleMute} /> : null}
         {s.voiceConnected ? <Text> </Text> : null}
-        <Button key="disconnect" label="Disconnect" onPress={disconnect} />
+        {canDisconnect ? <Button key="disconnect" label="Disconnect" onPress={disconnect} /> : null}
       </Box>
     );
   });

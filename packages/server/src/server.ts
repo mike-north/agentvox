@@ -1,7 +1,8 @@
 /**
  * `VoiceClaudeServer` assembles the whole bridge into one process: the HTTP surface (companion
  * page, hook endpoints, MCP tool proxy, `/api/*`), the bound Claude Code session, the live
- * GPT-Live session, and the {@link DelegationRouter} that connects them.
+ * GPT-Live session, the {@link DelegationRouter} that connects them, and (when a bucket is
+ * configured) the {@link MailboxService} that lets a phone join a call through S3.
  *
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes a
@@ -9,8 +10,9 @@
  *  - Delegates every cross-party decision to the router; this module only wires events.
  *  - Binds one Claude session at a time; a later `bind` replaces the earlier one.
  */
+import { readFile } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { postToSession } from "./claude/inbox.js";
 import { execRunCommand } from "./claude/run-command.js";
@@ -18,16 +20,16 @@ import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
-import type { BoundSession, ClaudeEvent, RelayStatus, ServerStatus, UiEvent, VoiceCommand } from "./core/contracts.js";
+import type { BoundSession, ClaudeEvent, ServerStatus, UiEvent, VoiceCommand } from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest } from "./http/api.js";
-import { VoiceUnavailableError, handleRelayRequest, registerApiRoutes } from "./http/api.js";
+import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession } from "./openai/live-session.js";
+import { MailboxService } from "./mailbox/mailbox.js";
+import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
-import { RelayClient } from "./relay/client.js";
-import { formatSessionCode } from "@voice-claude/relay";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
@@ -40,6 +42,12 @@ export interface VoiceClaudeServerOptions {
   readonly userName: string;
   readonly log?: Logger;
 }
+
+/**
+ * Call-owner prefix for calls answered through the mailbox. Such a phone has no event stream to
+ * this bridge, so its "page gone" signal never applies.
+ */
+const MAILBOX_OWNER_PREFIX = "mailbox:";
 
 /**
  * How long the bridge waits after the call's page loses its event stream before hanging up.
@@ -66,8 +74,8 @@ export class VoiceClaudeServer {
   /** Pending hang-up after the owning page's stream vanished; cancelled if it reconnects. */
   #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
-  /** Present only when started with a relay URL; mirrors every UI event to remote pages. */
-  readonly #relay: RelayClient | null;
+  /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
+  readonly #mailbox: MailboxService | null;
   #http: HttpServer | null = null;
   #bound: BoundSession | null = null;
   /** Whether the terminal asked for the microphone to be muted; reset per call. */
@@ -104,6 +112,27 @@ export class VoiceClaudeServer {
       },
     });
 
+    const mailboxConfig = opts.config.mailbox;
+    const mailbox =
+      mailboxConfig === null
+        ? null
+        : new MailboxService({
+            store: createS3Store(mailboxConfig),
+            // Read at mint time, so a page rebuilt while the bridge runs is picked up.
+            pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
+            answerOffer: async (sdp, clientId) =>
+              (await this.createVoiceSession(sdp, `${MAILBOX_OWNER_PREFIX}${clientId}`)).sdpAnswer,
+            isCallLive: () => this.#live !== null,
+            abortCall: () => this.endVoice(null).then(() => undefined),
+            onChanged: () => {
+              this.#publishStatus();
+            },
+            log: (level, message) => {
+              this.#log(level, `mailbox: ${message}`);
+            },
+          });
+    this.#mailbox = mailbox;
+
     this.#ui.register(this.#router);
     registerHookRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSession(sessionId),
@@ -124,38 +153,9 @@ export class VoiceClaudeServer {
       endVoice: (clientId) => this.endVoice(clientId),
       focusPage: () => this.focusPage(),
       setMuted: (muted) => this.setMuted(muted),
+      mintMailboxLink: mailbox === null ? null : () => mailbox.mint(),
     });
     this.#router.serveStatic(opts.publicDir);
-    const relayUrl = opts.config.relayUrl;
-    this.#relay =
-      relayUrl === null
-        ? null
-        : new RelayClient({
-            url: relayUrl,
-            handle: (request) =>
-              handleRelayRequest(
-                {
-                  createVoiceSession: (sdp, clientId) => this.createVoiceSession(sdp, clientId),
-                  getStatus: () => this.status(),
-                  endConversation: () => {
-                    this.#delegation.endConversation();
-                  },
-                  endVoice: (clientId) => this.endVoice(clientId),
-                },
-                request,
-              ),
-            onInfoChanged: () => {
-              this.#publishStatus();
-            },
-            log: (level, message) => {
-              this.#log(level, message);
-            },
-          });
-  }
-
-  /** The relay link, when configured. The CLI prints its code. */
-  get relay(): RelayClient | null {
-    return this.#relay;
   }
 
   /** Current merged status snapshot. */
@@ -166,7 +166,7 @@ export class VoiceClaudeServer {
       voiceConnected: this.#live !== null,
       voiceMuted: this.#live !== null && this.#muted,
       hooksSeen: this.#hooksSeen,
-      relay: this.#relayStatus(),
+      mailbox: this.#mailbox?.status() ?? null,
       ...this.#delegation.status(),
     };
   }
@@ -244,6 +244,7 @@ export class VoiceClaudeServer {
    * reconnects within moments, so the call is only hung up after a grace period.
    */
   #pageGone(clientId: string): void {
+    if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
     if (this.#live === null || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = setTimeout(() => {
@@ -256,6 +257,7 @@ export class VoiceClaudeServer {
   }
 
   #pageBack(clientId: string): void {
+    if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
     if (this.#callOwner === clientId) this.#clearOwnerGoneTimer();
   }
 
@@ -317,6 +319,7 @@ export class VoiceClaudeServer {
       if (this.#live !== live) return;
       this.#live = null;
       this.#delegation.onVoiceEnded();
+      this.#mailbox?.noteCallEnded();
       this.#log("info", `voice session ended (${why})`);
       this.#publishStatus();
     };
@@ -331,17 +334,8 @@ export class VoiceClaudeServer {
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
 
-  /**
-   * Starts listening on 127.0.0.1 and resolves with the bound port. When a relay is configured
-   * the outbound link is started too; it keeps retrying on its own, so a relay that is down at
-   * start only logs a warning instead of failing the local bridge.
-   */
+  /** Starts listening on 127.0.0.1 and resolves with the bound port. */
   listen(): Promise<number> {
-    if (this.#relay !== null) {
-      this.#relay.start().catch((err: unknown) => {
-        this.#log("warn", `relay: ${err instanceof Error ? err.message : String(err)}`);
-      });
-    }
     return new Promise((resolve, reject) => {
       const server = this.#router.createServer();
       this.#http = server;
@@ -362,7 +356,7 @@ export class VoiceClaudeServer {
   }
 
   async close(): Promise<void> {
-    this.#relay?.stop();
+    this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#ui.close();
     const http = this.#http;
@@ -410,18 +404,9 @@ export class VoiceClaudeServer {
     this.#broadcast({ kind: "status", status: this.status() });
   }
 
-  /** Sends a UI event to local pages and, through the relay, to remote ones. */
+  /** Sends a UI event to the local pages' event streams. */
   #broadcast(event: UiEvent): void {
     this.#ui.broadcast(event);
-    if (this.#relay === null) return;
-    const retain = event.kind === "status" || event.kind === "whiteboard" ? event.kind : undefined;
-    this.#relay.publish(event, retain);
-  }
-
-  #relayStatus(): RelayStatus | null {
-    if (this.#relay === null) return null;
-    const info = this.#relay.info();
-    return { code: formatSessionCode(info.code), pageUrl: info.pageUrl, connected: info.connected };
   }
 
   #log(level: LogLevel, message: string): void {

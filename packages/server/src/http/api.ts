@@ -2,7 +2,8 @@
  * The server's JSON API under `/api/*`: health and state for the companion page and the
  * `/voice` command, voice-session creation (SDP exchange), session (re)binding, and the
  * `say` / `present` tool endpoints that Claude reaches through the stdio MCP server or the
- * `voice-claude-tools` shell command.
+ * `voice-claude-tools` shell command, and minting the disposable remote link a phone uses to
+ * join a call through the S3 mailbox.
  *
  * This module is transport glue only. It validates requests at the trust boundary and hands
  * typed values to injected dependencies; it owns no session or delegation state.
@@ -22,6 +23,7 @@ import {
   presentShape,
   sayShape,
 } from "../mcp/tool-schemas.js";
+import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
 import { sendJson, type RequestContext, type Router } from "./router.js";
 
@@ -35,7 +37,7 @@ export class VoiceUnavailableError extends Error {
 
 /** Route the page or the terminal's bar posts to hang up the live call. */
 export const VOICE_END_PATH = "/api/voice/end";
-/** Route the terminal side posts `{ muted }` to; never forwarded through the relay. */
+/** Route the terminal side posts `{ muted }` to. */
 export const VOICE_MUTE_PATH = "/api/voice/mute";
 /**
  * Route that raises the browser tab already showing the page (the bar's "Open page", the start
@@ -53,6 +55,12 @@ const voiceEndRequestSchema = z.object({ clientId: z.string().min(1).max(128).op
 
 /** Route the page posts to when the user ends the conversation (not merely hangs up). */
 export const CONVERSATION_END_PATH = "/api/conversation/end";
+
+/**
+ * Route the local page posts to for a fresh disposable remote link (a presigned S3 page plus the
+ * sealing key in its fragment). Local only: minting hands out a way into the call.
+ */
+export const MAILBOX_LINK_PATH = "/api/mailbox/link";
 
 /** Target the server should (re)bind to, as posted by the `/voice` command. */
 export interface BindRequest {
@@ -87,6 +95,11 @@ export interface ApiDeps {
   readonly setMuted: (muted: boolean) => boolean;
   /** Raises the tab showing the page; resolves whether a browser confirmed it did. */
   readonly focusPage: () => Promise<boolean>;
+  /**
+   * Mints a disposable remote link, replacing any pending one; null when remote links are not
+   * configured. Rejects with {@link MailboxBusyError} while a call is live.
+   */
+  readonly mintMailboxLink: (() => Promise<MintedLink>) | null;
   /** Clock for whiteboard timestamps; injectable so tests are deterministic. */
   readonly now?: () => Date;
 }
@@ -175,15 +188,15 @@ async function parseBody<S extends z.ZodType>(
   return { ok: true, value: result.data };
 }
 
-/** Outcome of a session exchange, as HTTP status plus JSON body, shared by the local route and the relay. */
+/** Outcome of a session exchange, as HTTP status plus JSON body. */
 export interface ApiResult {
   readonly status: number;
   readonly body: unknown;
 }
 
 /**
- * Validates a `POST /api/session` body and performs the SDP exchange. Transport-neutral so the
- * relay client answers forwarded requests with exactly the local route's semantics.
+ * Validates a `POST /api/session` body and performs the SDP exchange. Returns the response as a
+ * value rather than writing it, so the status mapping is testable without a socket.
  */
 export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSession">, raw: unknown): Promise<ApiResult> {
   const result = sessionRequestSchema.safeParse(raw);
@@ -205,26 +218,16 @@ export async function handleSessionRequest(deps: Pick<ApiDeps, "createVoiceSessi
   }
 }
 
-/**
- * Answers a request forwarded by the hosted relay. Only the page's own surface is reachable this
- * way; hooks, binding and the MCP tool endpoints stay local-only by construction.
- */
-export async function handleRelayRequest(
-  deps: Pick<ApiDeps, "createVoiceSession" | "getStatus" | "endConversation" | "endVoice">,
-  request: { readonly method: "GET" | "POST"; readonly path: string; readonly body: unknown },
-): Promise<ApiResult> {
-  if (request.method === "GET" && request.path === "/api/state") return { status: 200, body: deps.getStatus() };
-  if (request.method === "POST" && request.path === "/api/session") return handleSessionRequest(deps, request.body);
-  if (request.method === "POST" && request.path === CONVERSATION_END_PATH) {
-    deps.endConversation();
-    return { status: 200, body: { ok: true } };
+/** Mints a remote link through `mint`, mapping "not configured" and "a call is live" to 503 / 409. */
+async function handleMailboxLinkRequest(mint: ApiDeps["mintMailboxLink"]): Promise<ApiResult> {
+  if (mint === null) return { status: 503, body: { error: "remote links are not configured" } };
+  try {
+    const { id, link, expiresAt } = await mint();
+    return { status: 200, body: { id, link, expiresAt } };
+  } catch (err) {
+    if (err instanceof MailboxBusyError) return { status: 409, body: { error: "a call is live" } };
+    return { status: 500, body: { error: err instanceof Error ? err.message : String(err) } };
   }
-  if (request.method === "POST" && request.path === VOICE_END_PATH) {
-    const parsed = voiceEndRequestSchema.safeParse(request.body ?? {});
-    if (!parsed.success) return { status: 400, body: { error: "clientId must be a non-empty string" } };
-    return { status: 200, body: { ok: true, wasLive: await deps.endVoice(parsed.data.clientId ?? null) } };
-  }
-  return { status: 404, body: { error: "not found" } };
 }
 
 /** Registers a POST route that first rejects non-local browser origins. */
@@ -297,6 +300,11 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
 
   onPost(router, PAGE_FOCUS_PATH, async (res) => {
     sendJson(res, 200, { ok: true, focused: await deps.focusPage() });
+  });
+
+  onPost(router, MAILBOX_LINK_PATH, async (res) => {
+    const result = await handleMailboxLinkRequest(deps.mintMailboxLink);
+    sendJson(res, result.status, result.body);
   });
 
   onPost(router, "/api/bind", async (res, ctx) => {

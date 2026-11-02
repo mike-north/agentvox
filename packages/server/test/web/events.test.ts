@@ -63,7 +63,7 @@ describe("parseUiEvent", () => {
     expect(parseUiEvent('{"kind":"whiteboard","board":null}')).toEqual({ kind: "whiteboard", board: null });
   });
 
-  it("parses a status event including a pending permission", () => {
+  it("parses a status event including a pending permission and a pending remote link", () => {
     const status = {
       boundSession: { label: "demo", cwd: null, sessionId: "s-1" },
       voiceConnected: true,
@@ -71,7 +71,10 @@ describe("parseUiEvent", () => {
       activeDelegationId: "d_1",
       pendingPermission: { requestId: "r1", toolName: "Bash", description: "run tests" },
       hooksSeen: true,
-      relay: null,
+      mailbox: {
+        pending: { id: "mb_1", link: "https://bucket.example/p#m=k", expiresAt: "2024-01-15T10:45:00.000Z" },
+        remoteLive: false,
+      },
     };
 
     expect(parseUiEvent(JSON.stringify({ kind: "status", status }))).toEqual({ kind: "status", status });

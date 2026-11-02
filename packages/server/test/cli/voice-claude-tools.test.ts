@@ -28,7 +28,7 @@ const STATUS: ServerStatus = {
   activeDelegationId: null,
   pendingPermission: null,
   hooksSeen: false,
-  relay: null,
+  mailbox: null,
 };
 
 interface RunResult {
@@ -53,6 +53,7 @@ beforeEach(async () => {
     endVoice: () => Promise.resolve(false),
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
+    mintMailboxLink: null,
     now: () => FIXED_NOW,
   });
   server = await listen(router);

@@ -26,9 +26,9 @@ phone copy has no link back to the bridge; it knows only what the WebRTC data ch
    - laptop bridge (only known on the local page: event stream alive; on the phone this node
      reads as "unknown" rather than "down")
    - Claude session (bound and hooks seen; local page only, same caveat)
-   Each node is an icon with a state (off, connecting, on, warning). No text beside it; a hover
-   or long-press reveals a one-line explanation. A broken link between two nodes is the
-   diagnosis, so the links between nodes should read as clearly as the nodes.
+     Each node is an icon with a state (off, connecting, on, warning). No text beside it; a hover
+     or long-press reveals a one-line explanation. A broken link between two nodes is the
+     diagnosis, so the links between nodes should read as clearly as the nodes.
 3. **Show that it is listening.** A live audio visualiser is the main surface of the page: it
    makes "the mic is open and the model is hearing me" and "the model is speaking" visible
    without words.

@@ -16,7 +16,7 @@ const STATUS: ServerStatus = {
   activeDelegationId: null,
   pendingPermission: null,
   hooksSeen: false,
-  relay: null,
+  mailbox: null,
 };
 const BOARD: Whiteboard = {
   title: "Plan",

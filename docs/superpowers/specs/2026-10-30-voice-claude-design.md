@@ -287,6 +287,8 @@ learn it is remote and asks for the code. The relay never holds the OpenAI key, 
 Hooks, binding and the MCP tool routes are not forwardable. See the README's "Hosted relay"
 section for deployment and the security model.
 
+Superseded by [the 2026-11-01 mailbox design](2026-11-01-mailbox-remote-design.md): the hosted relay was removed in favour of an S3 mailbox.
+
 ## Sources
 
 - https://developers.openai.com/api/docs/models/gpt-live-1
