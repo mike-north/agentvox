@@ -35,19 +35,6 @@ importers:
 
   packages/plugin: {}
 
-  packages/relay:
-    dependencies:
-      ws:
-        specifier: ^8.19.0
-        version: 8.22.0
-    devDependencies:
-      '@types/ws':
-        specifier: ^8.18.1
-        version: 8.18.2
-      tsx:
-        specifier: ^4.21.0
-        version: 4.23.15
-
   packages/server:
     dependencies:
       '@aws-sdk/client-s3':
@@ -59,9 +46,6 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.26.0
         version: 1.32.2(supports-color@8.1.1)(zod@4.6.7)
-      '@voice-claude/relay':
-        specifier: workspace:*
-        version: link:../relay
       openai:
         specifier: ^7.45.1
         version: 7.45.1(@aws-sdk/credential-provider-node@3.972.92)(@smithy/signature-v4@5.7.5)(ws@8.22.0)(zod@4.6.7)

@@ -1,20 +1,10 @@
 /**
- * Page-side relay transport: code resolution, header/query placement, and the protocol
- * constants pinned to the relay package so the two halves cannot drift.
+ * Page-side relay transport: code resolution and header/query placement.
  */
-import {
-  EVENTS_PATH as RELAY_EVENTS_PATH,
-  RELAY_INFO_PATH as RELAY_INFO,
-  SESSION_CODE_HEADER as RELAY_HEADER,
-  normalizeSessionCode as relayNormalize,
-} from "@voice-claude/relay";
 import { describe, expect, it } from "vitest";
 import {
-  EVENTS_PATH,
-  RELAY_INFO_PATH,
   SESSION_CODE_HEADER,
   localTransport,
-  normalizeSessionCode,
   relayTransport,
   rememberedSessionCode,
   servedByRelay,
@@ -26,20 +16,6 @@ class FakeStorage implements Pick<Storage, "getItem"> {
     return this.items[key] ?? null;
   }
 }
-
-describe("relay transport constants", () => {
-  it("match the relay package's protocol", () => {
-    expect(SESSION_CODE_HEADER).toBe(RELAY_HEADER);
-    expect(RELAY_INFO_PATH).toBe(RELAY_INFO);
-    expect(EVENTS_PATH).toBe(RELAY_EVENTS_PATH);
-  });
-
-  it("normalizes codes exactly like the relay", () => {
-    for (const input of ["abcd-efgh", " ABCD EFGH ", "ABCDEFG0", "short", "ABCDEFGHJ", "abcdefgh"]) {
-      expect(normalizeSessionCode(input)).toBe(relayNormalize(input));
-    }
-  });
-});
 
 describe("rememberedSessionCode", () => {
   it("prefers a valid code in the URL over storage", () => {
