@@ -16,7 +16,7 @@ import { CALL_OWNER, type SurfaceClient, type TransportHarness } from "./surface
 const DEFAULT_NEXT_TIMEOUT_MS = 2000;
 
 /** One surface's WebSocket, holding received envelopes until the suite takes them. */
-class WebSocketClient implements SurfaceClient {
+export class WebSocketClient implements SurfaceClient {
   readonly #ws: WebSocket;
   /** Envelopes received and not yet taken, oldest first. Heartbeats are framing, not envelopes. */
   readonly #inbox: BridgeEnvelope[] = [];

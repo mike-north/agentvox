@@ -1,7 +1,9 @@
 /**
- * The shared conformance suite every surface transport must pass (the WebSocket today; polling
- * and the phone's mailbox later). Each transport supplies a {@link TransportHarness}; the suite
- * drives it through the cycle every surface follows and checks what the surface sees.
+ * The shared conformance suite every surface transport must pass (the WebSocket, polling and the
+ * phone's mailbox). Each transport supplies a {@link TransportHarness}; the suite drives it through
+ * the cycle every surface follows and checks what the surface sees. The call's owner speaks the
+ * transport under test; the other surfaces of a case may reach the bridge over another one (the
+ * mailbox carries only the phone).
  *
  * The cases are the design's list: the mute round trip (instant local effect, a background sync
  * that never reverts the mic, then ack and recorded state), a mute from another surface reaching
@@ -36,15 +38,27 @@ export interface SurfaceClient {
 export interface TransportHarness {
   /** Connects as `surface` and completes the transport's handshake; the first `state` follows. */
   connect(surface: SurfaceIdentity): Promise<SurfaceClient>;
-  /** Starts a laptop call owned by {@link CALL_OWNER}, through the bridge, and waits until it is live. */
+  /** Starts a call owned by the suite's call owner, through the bridge, and waits until it is live. */
   startCall(): Promise<void>;
   /** Stops the bridge and starts a new one (a new `run`) where surfaces can reach it again. */
   restartBridge(): Promise<void>;
   close(): Promise<void>;
 }
 
-/** The media surface that owns the call {@link TransportHarness.startCall} starts. */
+/** The media surface that owns the call {@link TransportHarness.startCall} starts, by default. */
 export const CALL_OWNER: SurfaceIdentity = { host: "page", role: "media", id: "owner" };
+
+/** How a transport differs from the default the cases assume. */
+export interface TransportTraits {
+  /** The surface that holds the call's mic over this transport; {@link CALL_OWNER} by default. */
+  readonly callOwner?: SurfaceIdentity;
+  /**
+   * Whether the call owner's commands travel with their ids (true by default). The mailbox
+   * carries the phone's desired state, not commands, so a command id sent again cannot be said at
+   * all; its counterpart, a stale object read late, is one of the mailbox's own cases.
+   */
+  readonly ownerCommandIds?: boolean;
+}
 
 const OTHER_PAGE: SurfaceIdentity = { host: "page", role: "media", id: "other-page" };
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
@@ -87,7 +101,13 @@ function muteControlOn(client: SurfaceClient): {
 }
 
 /** Defines the conformance cases for the transport `name`. */
-export function describeSurfaceTransport(name: string, makeHarness: () => Promise<TransportHarness>): void {
+export function describeSurfaceTransport(
+  name: string,
+  makeHarness: () => Promise<TransportHarness>,
+  traits: TransportTraits = {},
+): void {
+  const owner = traits.callOwner ?? CALL_OWNER;
+  const ownerCommandIds = traits.ownerCommandIds ?? true;
   describe(`surface transport conformance: ${name}`, () => {
     let harness: TransportHarness;
 
@@ -101,15 +121,15 @@ export function describeSurfaceTransport(name: string, makeHarness: () => Promis
 
     it("mute round trip: the mic changes at once, then the ack and the recorded state settle the sync", async () => {
       await harness.startCall();
-      const owner = await harness.connect(CALL_OWNER);
-      await owner.next("state");
-      const { control, mic, order, acks } = muteControlOn(owner);
+      const client = await harness.connect(owner);
+      await client.next("state");
+      const { control, mic, order, acks } = muteControlOn(client);
 
       control.press();
       expect(order[0]).toBe("mic:true");
       expect(control.view()).toEqual({ muted: true, syncing: true });
 
-      const recorded = await owner.next("state", (s) => s.state.muted);
+      const recorded = await client.next("state", (s) => s.state.muted);
       control.onConfirmedState(recorded.state.muted, recorded.rev);
       await vi.waitFor(() => {
         expect(acks).toEqual([recorded.rev]);
@@ -120,9 +140,9 @@ export function describeSurfaceTransport(name: string, makeHarness: () => Promis
 
     it("mute from another surface: the mic holder applies it from state", async () => {
       await harness.startCall();
-      const owner = await harness.connect(CALL_OWNER);
-      const first = await owner.next("state");
-      const { control, mic } = muteControlOn(owner);
+      const client = await harness.connect(owner);
+      const first = await client.next("state");
+      const { control, mic } = muteControlOn(client);
       control.onConfirmedState(first.state.muted, first.rev);
       expect(control.view()).toEqual({ muted: false, syncing: false });
 
@@ -131,7 +151,7 @@ export function describeSurfaceTransport(name: string, makeHarness: () => Promis
       band.send({ type: "command", id: "band-mute", name: "call.setMuted", args: { muted: true } });
       await band.next("ack", (a) => a.commandId === "band-mute");
 
-      const muted = await owner.next("state", (s) => s.state.muted);
+      const muted = await client.next("state", (s) => s.state.muted);
       control.onConfirmedState(muted.state.muted, muted.rev);
       expect(mic).toEqual([true]);
       expect(control.view()).toEqual({ muted: true, syncing: false });
@@ -160,33 +180,33 @@ export function describeSurfaceTransport(name: string, makeHarness: () => Promis
 
     it("repeated command id: two identical acks and one state change", async () => {
       await harness.startCall();
-      const owner = await harness.connect(CALL_OWNER);
-      await owner.next("state");
+      const client = await harness.connect(owner);
+      await client.next("state");
       const command: SurfaceEnvelope = { type: "command", id: "same", name: "call.setMuted", args: { muted: true } };
-      owner.send(command);
-      owner.send(command);
-      const first = await owner.next("ack", (a) => a.commandId === "same");
-      const second = await owner.next("ack", (a) => a.commandId === "same");
+      client.send(command);
+      client.send(command);
+      const first = await client.next("ack", (a) => a.commandId === "same");
+      const second = await client.next("ack", (a) => a.commandId === "same");
       expect(second).toEqual(first);
-      await owner.next("state", (s) => s.state.muted);
-      await expect(owner.next("state", undefined, QUIET_MS)).rejects.toThrow();
+      await client.next("state", (s) => s.state.muted);
+      await expect(client.next("state", undefined, QUIET_MS)).rejects.toThrow();
     });
 
-    it("repeated command id: a repeat arriving after a later change is answered, not applied again", async () => {
+    it.runIf(ownerCommandIds)("repeated command id: a repeat arriving after a later change is answered, not applied again", async () => {
       await harness.startCall();
-      const owner = await harness.connect(CALL_OWNER);
-      await owner.next("state");
+      const client = await harness.connect(owner);
+      await client.next("state");
       const mute: SurfaceEnvelope = { type: "command", id: "mute", name: "call.setMuted", args: { muted: true } };
-      owner.send(mute);
-      const first = await owner.next("ack", (a) => a.commandId === "mute");
-      await owner.next("state", (s) => s.state.muted);
-      owner.send({ type: "command", id: "unmute", name: "call.setMuted", args: { muted: false } });
-      await owner.next("ack", (a) => a.commandId === "unmute");
-      await owner.next("state", (s) => !s.state.muted);
+      client.send(mute);
+      const first = await client.next("ack", (a) => a.commandId === "mute");
+      await client.next("state", (s) => s.state.muted);
+      client.send({ type: "command", id: "unmute", name: "call.setMuted", args: { muted: false } });
+      await client.next("ack", (a) => a.commandId === "unmute");
+      await client.next("state", (s) => !s.state.muted);
       // A retried send of the first command, delivered late.
-      owner.send(mute);
-      expect(await owner.next("ack", (a) => a.commandId === "mute")).toEqual(first);
-      await expect(owner.next("state", undefined, QUIET_MS)).rejects.toThrow();
+      client.send(mute);
+      expect(await client.next("ack", (a) => a.commandId === "mute")).toEqual(first);
+      await expect(client.next("state", undefined, QUIET_MS)).rejects.toThrow();
     });
 
     it("reconnect resync: a new hello gets the same run and the current state", async () => {
