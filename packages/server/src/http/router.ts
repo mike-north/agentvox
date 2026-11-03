@@ -9,7 +9,10 @@
  *  - the {@link isLocalOrigin} check, which refuses any request a browser page on another site
  *    sends (cross-site request forgery), whatever its method or body type,
  *  - the {@link MAX_BODY_BYTES} cap on request bodies, so no caller can make the bridge buffer
- *    an unbounded upload.
+ *    an unbounded upload. The router receives every body itself, bounded, before the route's
+ *    handler runs; a body over the cap is discarded as it arrives and answered by the route's
+ *    {@link RouteOptions.onOversizedBody} policy (413 unless the route says otherwise), so no
+ *    handler ever sees an oversized body or has to decide what to say about one.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
@@ -86,12 +89,25 @@ export function isLocalOrigin(origin: string | undefined): boolean {
   }
 }
 
-/** Thrown while reading a body that exceeds the router's cap; the request is destroyed with it. */
-export class BodyTooLargeError extends Error {
-  constructor(maxBytes: number) {
-    super(`request body exceeds ${String(maxBytes)} bytes`);
-    this.name = "BodyTooLargeError";
-  }
+/**
+ * Answers a request whose body exceeded the cap. By the time it runs the body has been discarded
+ * (the stream drains without being kept), so it only decides what the client hears about it.
+ */
+export type OversizedBodyResponder = (res: ServerResponse) => void;
+
+/** The default answer to an oversized body: the client sent too much and is told so. */
+export function refuseOversizedBody(res: ServerResponse): void {
+  sendJson(res, 413, { error: "request body too large" });
+}
+
+/** Per-route policies a route may set when it is registered with {@link Router.on}. */
+export interface RouteOptions {
+  /**
+   * What to answer when the body exceeds the cap, instead of the default 413. Exists for the hook
+   * endpoints, which must acknowledge whatever Claude Code sends: a hook that is answered with an
+   * error blocks or alarms the session, while a hook event the bridge never saw is merely lost.
+   */
+  readonly onOversizedBody?: OversizedBodyResponder;
 }
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -111,8 +127,14 @@ export interface RouterOptions {
   readonly maxBodyBytes?: number;
 }
 
+/** A registered route: its handler and the policies it set at registration. */
+interface Route {
+  readonly handler: Handler;
+  readonly onOversizedBody: OversizedBodyResponder;
+}
+
 export class Router {
-  readonly #routes = new Map<string, Handler>();
+  readonly #routes = new Map<string, Route>();
   readonly #maxBodyBytes: number;
   #staticDir: string | null = null;
 
@@ -121,8 +143,8 @@ export class Router {
   }
 
   /** Register an exact-path route. `method` is upper-case. */
-  on(method: string, path: string, handler: Handler): this {
-    this.#routes.set(`${method} ${path}`, handler);
+  on(method: string, path: string, handler: Handler, options: RouteOptions = {}): this {
+    this.#routes.set(`${method} ${path}`, { handler, onOversizedBody: options.onOversizedBody ?? refuseOversizedBody });
     return this;
   }
 
@@ -150,28 +172,32 @@ export class Router {
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }
-    // A body that declares itself over the cap is refused before any handler runs; one that
-    // does not declare its length is cut off by `readBody` the moment it passes the cap.
-    const declaredLength = Number(req.headers["content-length"]);
-    if (Number.isFinite(declaredLength) && declaredLength > this.#maxBodyBytes) {
-      sendJson(res, 413, { error: "request body too large" });
-      return;
-    }
     const url = new URL(req.url ?? "/", "http://localhost");
     const method = (req.method ?? "GET").toUpperCase();
-    const handler = this.#routes.get(`${method} ${url.pathname}`);
+    const route = this.#routes.get(`${method} ${url.pathname}`);
+    const received = await receiveBody(req, this.#maxBodyBytes);
+    if (received.outcome === "too-large") {
+      (route?.onOversizedBody ?? refuseOversizedBody)(res);
+      return;
+    }
+    if (received.outcome === "failed") {
+      // The client went away mid-body; there is nobody left to answer.
+      res.end();
+      return;
+    }
+    const { body } = received;
     const ctx: RequestContext = {
       url,
       contentType: mediaType(req.headers["content-type"]),
-      text: () => readBody(req, this.#maxBodyBytes),
-      json: async () => {
-        const raw = await readBody(req, this.#maxBodyBytes);
-        return raw.length === 0 ? undefined : (JSON.parse(raw) as unknown);
-      },
+      text: () => Promise.resolve(body),
+      json: () =>
+        new Promise((resolve) => {
+          resolve(body.length === 0 ? undefined : (JSON.parse(body) as unknown));
+        }),
     };
     try {
-      if (handler) {
-        await handler(req, res, ctx);
+      if (route) {
+        await route.handler(req, res, ctx);
         return;
       }
       if (method === "GET" && this.#staticDir) {
@@ -217,25 +243,43 @@ function mediaType(header: string | undefined): string | null {
 }
 
 /**
- * Buffers the request body as UTF-8, holding at most `maxBytes` of it: past the cap the request
- * is destroyed and the read rejects with {@link BodyTooLargeError}, so the connection drops
- * instead of the process growing.
+ * How receiving a request body ended: the whole body, or why none can be served. `too-large`
+ * means the body exceeded the cap, whether it said so up front or was found out while arriving;
+ * `failed` means the connection broke before the body was complete.
  */
-function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
+type ReceivedBody = { outcome: "body"; body: string } | { outcome: "too-large" } | { outcome: "failed" };
+
+/**
+ * Receives the request body as UTF-8, keeping at most `maxBytes` of it. A body known to be over
+ * the cap, from its declared length or from what has arrived so far, settles as `too-large`
+ * without waiting for the rest: what was kept is dropped and the stream is left draining, so the
+ * client can still be answered on an intact connection while the process holds none of the
+ * upload.
+ */
+function receiveBody(req: IncomingMessage, maxBytes: number): Promise<ReceivedBody> {
+  return new Promise((resolve) => {
+    let chunks: Buffer[] | null = [];
     let received = 0;
+    const discard = (outcome: "too-large" | "failed"): void => {
+      chunks = null;
+      resolve({ outcome });
+    };
+    const declaredLength = Number(req.headers["content-length"]);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) discard("too-large");
     req.on("data", (c: Buffer) => {
+      if (chunks === null) return;
       received += c.byteLength;
       if (received > maxBytes) {
-        req.destroy(new BodyTooLargeError(maxBytes));
+        discard("too-large");
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
-      resolve(Buffer.concat(chunks).toString("utf8"));
+      if (chunks !== null) resolve({ outcome: "body", body: Buffer.concat(chunks).toString("utf8") });
     });
-    req.on("error", reject);
+    req.on("error", () => {
+      if (chunks !== null) discard("failed");
+    });
   });
 }
