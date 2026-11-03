@@ -101,6 +101,7 @@ function fakeCommandHandlers(): CommandHandlers {
       return mintHandler();
     },
     "page.focus": () => Promise.resolve({ focused: false }),
+    "session.bind": none,
   };
 }
 

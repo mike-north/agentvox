@@ -42,6 +42,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "conversation.end": 0,
     "remoteLink.mint": 0,
     "page.focus": 0,
+    "session.bind": 0,
   };
   const base: CommandHandlers = {
     "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
@@ -51,6 +52,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": () =>
       Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
     "page.focus": () => Promise.resolve({ focused: true }),
+    "session.bind": () => Promise.resolve(undefined),
   };
   const merged = { ...base, ...overrides };
   const handlers: CommandHandlers = {
@@ -78,6 +80,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
       calls["page.focus"] += 1;
       return merged["page.focus"](s, a);
     },
+    "session.bind": (s, a) => {
+      calls["session.bind"] += 1;
+      return merged["session.bind"](s, a);
+    },
   };
   return { handlers, calls };
 }
@@ -94,18 +100,75 @@ function recordingSink(): { emit: EventSink; events: EmitInput<EventKind>[] } {
 describe("SURFACE_ALLOW_LIST", () => {
   it("gives each role the design's commands", () => {
     expect([...SURFACE_ALLOW_LIST.media].sort()).toEqual(
-      ["call.hangUp", "call.setMuted", "call.start", "conversation.end", "page.focus", "remoteLink.mint"].sort(),
+      [
+        "call.hangUp",
+        "call.setMuted",
+        "call.start",
+        "conversation.end",
+        "page.focus",
+        "remoteLink.mint",
+        "session.bind",
+      ].sort(),
     );
     expect([...SURFACE_ALLOW_LIST["remote-media"]].sort()).toEqual(
       ["call.hangUp", "call.setMuted", "conversation.end"].sort(),
     );
-    expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(["call.hangUp", "call.setMuted", "page.focus"].sort());
+    expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(
+      ["call.hangUp", "call.setMuted", "page.focus", "session.bind"].sort(),
+    );
     // `vox link` mints from the terminal as a launcher; the band and the phone still may not.
-    expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(["call.hangUp", "page.focus", "remoteLink.mint"].sort());
+    expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(
+      ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"].sort(),
+    );
   });
 
   it("marks the commands whose result carries a secret", () => {
     expect([...SECRET_RESULT_COMMANDS].sort()).toEqual(["call.start", "remoteLink.mint"]);
+  });
+});
+
+describe("CommandDispatcher: session.bind", () => {
+  const args = { sessionId: "s-new" };
+
+  it.each([
+    ["media", PAGE],
+    ["control", BAND],
+    ["launcher", LAUNCHER],
+  ])("lets a %s surface bind a session", async (_role, surface) => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3 });
+    const answer = await dispatcher.dispatch(surface, { id: "c1", name: "session.bind", args }, "connection");
+    expect(answer).toEqual({ type: "ack", commandId: "c1", rev: 3 });
+    expect(calls["session.bind"]).toBe(1);
+  });
+
+  it("refuses the phone (remote-media) as not-allowed, without calling the handler", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const phone: SurfaceIdentity = { host: "phone", role: "remote-media", id: "phone-1" };
+    const answer = await dispatcher.dispatch(phone, { id: "c1", name: "session.bind", args }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(calls["session.bind"]).toBe(0);
+  });
+
+  it("is allowed on a stored transport, since its result is not a secret", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
+    const answer = await dispatcher.dispatch(BAND, { id: "c1", name: "session.bind", args }, "stored");
+    expect(answer).toMatchObject({ type: "ack" });
+    expect(calls["session.bind"]).toBe(1);
+  });
+
+  it("rejects an empty session id as invalid-args", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(BAND, { id: "c1", name: "session.bind", args: { sessionId: " " } }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", reason: "invalid-args" });
+    expect(calls["session.bind"]).toBe(0);
+  });
+
+  it("keeps launcher's remoteLink.mint allowed alongside session.bind", () => {
+    expect(SURFACE_ALLOW_LIST.launcher).toContain("remoteLink.mint");
   });
 });
 
