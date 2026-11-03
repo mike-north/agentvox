@@ -34,8 +34,26 @@ claude plugin marketplace add mike-north/agentvox
 claude plugin install vox@agentvox -s user
 ```
 
-Agent Vox is not publicly released yet, so installing needs access to the `mike-north/agentvox`
-repository.
+This package is public on npm. The plugin's marketplace is the `mike-north/agentvox` GitHub
+repository, which is not public yet, so the two `claude plugin` steps need access to it.
+
+### Choose how Claude speaks: MCP tool or CLI
+
+Claude answers aloud in one of two ways, with the same text, limits and results. Pick one, and
+allow its permission rule (in the `permissions.allow` list of `~/.claude/settings.json`) so each
+spoken reply does not ask for approval:
+
+| Path         | Claude speaks with              | Set it up with                           | Permission rule   |
+| ------------ | ------------------------------- | ---------------------------------------- | ----------------- |
+| **MCP tool** | a native `say` tool             | `claude mcp add -s user vox -- vox mcp`  | `mcp__vox__say`   |
+| **CLI**      | `vox say "…"` via its Bash tool | nothing more; `vox` is already on `PATH` | `Bash(vox say:*)` |
+
+### Check the setup
+
+Without an OpenAI key or a microphone, `vox --version`, `claude plugin list` (shows
+`vox@agentvox` enabled) and, for the MCP path, `claude mcp list` (shows `vox` connected) confirm
+the install. The bridge starts from a Claude Code session with `/vox:voice`; its log,
+`~/.agentvox/server.log`, says what is still missing.
 
 ## Quick start
 
@@ -55,18 +73,21 @@ Allow microphone access and talk.
 
 ## The `vox` command
 
-| Command               | Does                                                                                               |
-| --------------------- | -------------------------------------------------------------------------------------------------- |
-| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                    |
-| `vox say <text>`      | Speaks one or two short sentences through the call. This is how Claude answers aloud.              |
-| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`. |
-| `vox probe <text>`    | Posts a message into a session's inbox and prints any reply, for diagnosing connections.           |
-| `vox --version`       | Prints the version.                                                                                |
+| Command               | Does                                                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                |
+| `vox say <text>`      | Speaks one or two short sentences (at most 400 characters) through the call. This is how Claude answers aloud. |
+| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.             |
+| `vox probe <text>`    | Posts `<text>` into a running session as a message and prints any reply, to check the connection.              |
+| `vox --version`       | Prints the version.                                                                                            |
+
+Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox mcp --help`).
 
 ## Requirements
 
 - Node.js 24 or later
-- Claude Code 2.1.224 or later, with messaging enabled
+- Claude Code 2.1.224 or later, with messaging enabled, and a running interactive session for
+  the bridge to bind to (`vox start` and `vox probe` stop with a message when there is none)
 - An OpenAI API key and project with GPT-Live access
 - A browser with microphone access
 - macOS is the tested platform
