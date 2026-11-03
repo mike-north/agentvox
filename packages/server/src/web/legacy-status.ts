@@ -47,5 +47,6 @@ export function bridgeStateFromStatus(status: ServerStatus, media: CallMedia): B
         ? null
         : { id: permission.requestId, toolName: permission.toolName, description: permission.description },
     remoteLink: pending === null ? null : { id: pending.id, expiresAt: pending.expiresAt },
+    features: { remoteLinks: status.mailbox !== null },
   };
 }

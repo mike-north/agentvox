@@ -36,6 +36,7 @@ const HEALTHY_STATE: BridgeState = {
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
+  features: { remoteLinks: false },
 };
 
 /** {@link HEALTHY_STATE} with the bound session changed. */

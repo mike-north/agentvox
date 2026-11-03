@@ -991,6 +991,7 @@ export class AgentVoxServer {
       lastEndedRequest: null,
       pendingPermission: status.pendingPermission,
       pendingLink: this.#mailbox?.status().pending ?? null,
+      remoteLinksConfigured: this.#mailbox !== null,
     });
   }
 

@@ -50,6 +50,7 @@ const LIVE_STATE: BridgeState = {
   agent: { requests: [{ id: "item_1", delivery: "delivered" }], lastEnded: null },
   permission: null,
   remoteLink: null,
+  features: { remoteLinks: true },
 };
 
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
@@ -202,6 +203,19 @@ describe("bridgeStateSchema", () => {
   it("accepts a state with remoteLink absent, as the phone sees it", () => {
     const { remoteLink: _remoteLink, ...phoneView } = LIVE_STATE;
     expect(bridgeStateSchema.parse(phoneView)).toEqual(phoneView);
+  });
+
+  it("says which features the bridge has configured, for every role, since the polling band gets no hello", () => {
+    expect(bridgeStateSchema.parse({ ...LIVE_STATE, features: { remoteLinks: false } }).features).toEqual({ remoteLinks: false });
+    const { remoteLink: _remoteLink, ...phoneView } = LIVE_STATE;
+    expect(bridgeStateSchema.parse(phoneView).features).toEqual({ remoteLinks: true });
+  });
+
+  it("refuses a state without features, or with a feature it does not define", () => {
+    const { features: _features, ...withoutFeatures } = LIVE_STATE;
+    expect(bridgeStateSchema.safeParse(withoutFeatures).success).toBe(false);
+    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { remoteLinks: true, voice: true } }).success).toBe(false);
+    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { remoteLinks: "yes" } }).success).toBe(false);
   });
 
   it("refuses a session that says hooksSeen instead of activitySeen", () => {

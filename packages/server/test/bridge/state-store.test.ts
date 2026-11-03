@@ -18,6 +18,7 @@ const IDLE: BridgeState = {
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
+  features: { remoteLinks: false },
 };
 
 const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop" } };

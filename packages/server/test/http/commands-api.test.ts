@@ -300,6 +300,7 @@ describe("the bridge state the server publishes", () => {
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
+      features: { remoteLinks: false },
     });
   });
 

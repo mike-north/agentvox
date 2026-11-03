@@ -322,6 +322,7 @@ describe("SurfaceSocket timing, mounted alone", () => {
     agent: { requests: [], lastEnded: null },
     permission: null,
     remoteLink: null,
+    features: { remoteLinks: false },
   };
   let running: RunningServer | null = null;
   let socket: SurfaceSocket | null = null;

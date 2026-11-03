@@ -24,6 +24,7 @@ const QUIET: BridgeStateInput = {
   lastEndedRequest: null,
   pendingPermission: null,
   pendingLink: null,
+  remoteLinksConfigured: false,
 };
 
 describe("deriveBridgeState", () => {
@@ -35,7 +36,13 @@ describe("deriveBridgeState", () => {
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
+      features: { remoteLinks: false },
     });
+  });
+
+  it("says remote links are a feature exactly when the bridge has them configured", () => {
+    expect(deriveBridgeState({ ...QUIET, remoteLinksConfigured: true }).features).toEqual({ remoteLinks: true });
+    expect(deriveBridgeState(QUIET).features).toEqual({ remoteLinks: false });
   });
 
   it("maps a phone-owned live call", () => {
