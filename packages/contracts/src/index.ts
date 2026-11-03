@@ -89,8 +89,10 @@ export {
 export {
   SURFACE_PROTOCOL,
   SURFACE_ROLES,
+  ackEnvelopeSchema,
   bridgeEnvelopeSchema,
   commandEnvelopeSchema,
+  rejectedEnvelopeSchema,
   surfaceEnvelopeSchema,
   surfaceEventBodySchema,
   surfaceIdentitySchema,

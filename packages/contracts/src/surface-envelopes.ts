@@ -137,15 +137,29 @@ export type BridgeEnvelope = StateEnvelope | AckEnvelope | RejectedEnvelope | Ev
 /** A state revision: a non-negative integer. */
 const revSchema = z.number().int().nonnegative();
 
+/**
+ * Runtime schema of an {@link AckEnvelope}. Exported on its own for transports that carry a
+ * command's answer inside their own framing (polling answers, the phone's mailbox object).
+ */
+export const ackEnvelopeSchema = z.strictObject({
+  type: z.literal("ack"),
+  commandId: z.string(),
+  rev: revSchema,
+  result: z.unknown().optional(),
+});
+
+/** Runtime schema of a {@link RejectedEnvelope}; exported for the same reason as {@link ackEnvelopeSchema}. */
+export const rejectedEnvelopeSchema = z.strictObject({
+  type: z.literal("rejected"),
+  commandId: z.string(),
+  reason: rejectReasonSchema,
+  message: z.string(),
+});
+
 /** Runtime schema of a {@link BridgeEnvelope}. */
 export const bridgeEnvelopeSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("state"), run: z.string(), rev: revSchema, state: bridgeStateSchema }),
-  z.strictObject({ type: z.literal("ack"), commandId: z.string(), rev: revSchema, result: z.unknown().optional() }),
-  z.strictObject({
-    type: z.literal("rejected"),
-    commandId: z.string(),
-    reason: rejectReasonSchema,
-    message: z.string(),
-  }),
+  ackEnvelopeSchema,
+  rejectedEnvelopeSchema,
   z.strictObject({ type: z.literal("event"), event: surfaceEventBodySchema }),
 ]);

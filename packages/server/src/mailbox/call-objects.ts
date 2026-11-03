@@ -1,0 +1,94 @@
+/**
+ * The two sealed objects a phone's call uses once it is set up, overwritten in place for the
+ * call's life: the bridge's state for the phone, and the phone's desired state for the bridge.
+ * Together they make the mailbox a `stored` surface transport carrying the shared envelopes.
+ *
+ * - The bridge writes `{ run, rev, state, acks }` (AAD role `status`): the shared bridge state as
+ *   `remote-media` may see it (never `remoteLink`), and the answers to the phone's objects. Each
+ *   ack answers one `seq` of the phone's object: the state at its `rev` reflects everything the
+ *   phone stated up to that `seq`, and `outcomes` holds, by command name, the shared ack or
+ *   rejection of each command the bridge derived from it (none when the object changed nothing).
+ * - The phone writes `{ seq, muted, call }` (AAD role `control`): a statement of facts (its mic's
+ *   mute, and whether it still wants its call), never a command. The bridge compares it with the
+ *   last one it applied and turns the difference into commands from the phone's own surface
+ *   identity, so the laptop never takes instructions from the bucket. `seq` is the phone's own
+ *   counter, not the bridge's `rev`.
+ *
+ * Both are sealed under the link key, so the bucket sees only ciphertext. Every seal draws a fresh
+ * nonce, so even a rewrite of an unchanged object changes its bytes: that is how the phone tells a
+ * heartbeat rewrite from a laptop that went quiet, without a field for it.
+ *
+ * Like `crypto.ts` and `link.ts` this module is isomorphic: no `node:` imports and no `Buffer`.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Step 5: the phone on the mailbox transport")
+ */
+import { ackEnvelopeSchema, bridgeStateSchema, rejectedEnvelopeSchema } from "@agtvox/contracts";
+import { z } from "zod";
+import { open, seal } from "./crypto.js";
+import { controlAad, statusAad } from "./link.js";
+
+/**
+ * The commands a desired-state object can give rise to, in the order the bridge applies them: a
+ * mute change first, then a hang-up, so "mute, then hang up" between two polls applies both.
+ */
+export const DESIRED_STATE_COMMANDS = ["call.setMuted", "call.hangUp"] as const;
+
+/** A command the bridge can derive from the phone's desired state. */
+export type DesiredStateCommand = (typeof DESIRED_STATE_COMMANDS)[number];
+
+/** The bridge's answer to one of the phone's objects: see the module comment. */
+const mailboxAckSchema = z.strictObject({
+  seq: z.number().int().positive(),
+  rev: z.number().int().nonnegative(),
+  outcomes: z.array(
+    z.strictObject({ name: z.enum(DESIRED_STATE_COMMANDS), answer: z.union([ackEnvelopeSchema, rejectedEnvelopeSchema]) }),
+  ),
+});
+
+/** One answer to the phone's object at `seq`. */
+export type MailboxAck = z.infer<typeof mailboxAckSchema>;
+
+/** Plaintext of the bridge's sealed object for the phone. */
+export const MAILBOX_STATE_SCHEMA = z.strictObject({
+  run: z.string().min(1),
+  rev: z.number().int().nonnegative(),
+  state: bridgeStateSchema,
+  acks: z.array(mailboxAckSchema),
+});
+
+/** The bridge's object for the phone, as both ends handle it. */
+export type MailboxState = z.infer<typeof MAILBOX_STATE_SCHEMA>;
+
+/**
+ * Plaintext of the phone's sealed desired-state object. `call` is `up` while the phone wants its
+ * call and `ended` once its user hung up. Strict, so nothing else, a command least of all, rides
+ * along.
+ */
+export const DESIRED_STATE_SCHEMA = z.strictObject({
+  seq: z.number().int().positive(),
+  muted: z.boolean(),
+  call: z.enum(["up", "ended"]),
+});
+
+/** The phone's statement of what it wants, as both ends handle it. */
+export type DesiredState = z.infer<typeof DESIRED_STATE_SCHEMA>;
+
+/** Seals the bridge's object for mailbox `id` under the link key. */
+export function sealMailboxState(key: Uint8Array, id: string, object: MailboxState): Promise<Uint8Array> {
+  return seal(key, statusAad(id), JSON.stringify(object));
+}
+
+/** Opens the bridge's object; throws when it does not open for this mailbox's status role or is not one. */
+export async function openMailboxState(key: Uint8Array, id: string, body: Uint8Array): Promise<MailboxState> {
+  return MAILBOX_STATE_SCHEMA.parse(JSON.parse(await open(key, statusAad(id), body)));
+}
+
+/** Seals the phone's desired state for mailbox `id` under the link key. */
+export function sealDesiredState(key: Uint8Array, id: string, desired: DesiredState): Promise<Uint8Array> {
+  return seal(key, controlAad(id), JSON.stringify(desired));
+}
+
+/** Opens the phone's desired state; throws when it does not open for this mailbox's control role or is not one. */
+export async function openDesiredState(key: Uint8Array, id: string, body: Uint8Array): Promise<DesiredState> {
+  return DESIRED_STATE_SCHEMA.parse(JSON.parse(await open(key, controlAad(id), body)));
+}

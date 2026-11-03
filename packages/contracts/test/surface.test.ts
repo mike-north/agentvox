@@ -15,13 +15,16 @@ import type { z } from "zod";
 import {
   SOCKET_CLOSE,
   SURFACE_PROTOCOL,
+  ackEnvelopeSchema,
   bridgeEnvelopeSchema,
   bridgeFrameSchema,
   bridgeStateSchema,
   commandArgsSchemas,
   commandResultSchemas,
+  rejectedEnvelopeSchema,
   surfaceEnvelopeSchema,
   surfaceIdentitySchema,
+  type AckEnvelope,
   type BridgeEnvelope,
   type BridgeFrame,
   type BridgeState,
@@ -29,6 +32,7 @@ import {
   type CommandName,
   type CommandResult,
   type RejectReason,
+  type RejectedEnvelope,
   type SurfaceEnvelope,
   type SurfaceEventBody,
   type SurfaceIdentity,
@@ -273,6 +277,24 @@ describe("bridgeStateSchema", () => {
   it("refuses a last-ended request that has not ended", () => {
     const state = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "delivered" } } };
     expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+});
+
+describe("ackEnvelopeSchema and rejectedEnvelopeSchema", () => {
+  it("describe exactly the ack and rejected envelope types", () => {
+    expectTypeOf<z.output<typeof ackEnvelopeSchema>>().toExtend<AckEnvelope>();
+    expectTypeOf<AckEnvelope>().toExtend<z.output<typeof ackEnvelopeSchema>>();
+    expectTypeOf<z.output<typeof rejectedEnvelopeSchema>>().toExtend<RejectedEnvelope>();
+    expectTypeOf<RejectedEnvelope>().toExtend<z.output<typeof rejectedEnvelopeSchema>>();
+  });
+
+  it("accept an ack and a rejection, each refusing the other's shape", () => {
+    const ack = { type: "ack", commandId: "c1", rev: 4 };
+    const rejected = { type: "rejected", commandId: "c1", reason: "not-allowed", message: "No." };
+    expect(ackEnvelopeSchema.parse(ack)).toEqual(ack);
+    expect(rejectedEnvelopeSchema.parse(rejected)).toEqual(rejected);
+    expect(ackEnvelopeSchema.safeParse(rejected).success).toBe(false);
+    expect(rejectedEnvelopeSchema.safeParse(ack).success).toBe(false);
   });
 });
 
