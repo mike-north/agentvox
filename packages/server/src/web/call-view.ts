@@ -42,6 +42,12 @@ export type VisualMode = "hearing" | "replying" | "quiet";
 /** Tone of the status line's dot. */
 export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem";
 
+/**
+ * Tone of the delivery line: `pending` while a request is on its way to Claude, `working` once
+ * Claude has taken it up, `problem` when the last request never arrived.
+ */
+export type RequestDeliveryTone = "pending" | "working" | "problem";
+
 /** Which full-page screen replaces the call view, if any. */
 export type Screen =
   | { readonly kind: "call" }
@@ -115,6 +121,13 @@ export interface CallView {
    * permission, and stays still when the bridge cannot be heard from or the session is gone.
    */
   readonly claudeWorking: boolean;
+  /**
+   * The secondary line answering "did Claude receive that?", about the oldest spoken request in
+   * flight; null when there is nothing to say, and always null while the bridge cannot be heard
+   * from, since a stale delivery state must not read as current. It sits beside the call's own
+   * {@link CallView.status}, never in place of it.
+   */
+  readonly requestDelivery: { readonly tone: RequestDeliveryTone; readonly text: string } | null;
   readonly visual: VisualMode;
   readonly status: { readonly text: string; readonly tone: StatusTone };
   /** Whether Mute and End can be pressed. */
@@ -263,6 +276,7 @@ export function deriveCallView(f: CallFacts): CallView {
     links,
     healthy: nodes.every((n) => n.state === "on"),
     claudeWorking: isClaudeWorking(f),
+    requestDelivery: requestDeliveryFor(f),
     ...visualAndStatus(f, nodes),
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",
@@ -279,6 +293,36 @@ function isClaudeWorking(f: CallFacts): boolean {
     state.agent.requests.length > 0 &&
     state.permission === null
   );
+}
+
+/**
+ * Reads only the bridge's published `agent` state. Requests queue and only a turn's Stop answers
+ * them, so the oldest in-flight request sets the line and later ones are counted. An `undelivered`
+ * end is kept as a warning until a later request enters flight; an answered end says nothing.
+ */
+function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
+  const state = f.bridge?.stream === "open" ? f.bridge.state : null;
+  if (state === null) return null;
+  const { requests, lastEnded } = state.agent;
+  const oldest = requests[0];
+  if (oldest === undefined) {
+    return lastEnded?.delivery === "undelivered"
+      ? { tone: "problem", text: "Claude did not receive the last request" }
+      : null;
+  }
+  const later = requests.length - 1;
+  const more = later > 0 ? ` · ${String(later)} more queued` : "";
+  switch (oldest.delivery) {
+    case "queued":
+      return { tone: "pending", text: `Sending your request to Claude${more}` };
+    case "delivered":
+      return { tone: "pending", text: `Waiting for Claude to receive your request${more}` };
+    case "taken-up":
+      return { tone: "working", text: `Claude is working${more}` };
+    default:
+      // `answered` and `undelivered` are terminal and never listed in `requests`.
+      return null;
+  }
 }
 
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {

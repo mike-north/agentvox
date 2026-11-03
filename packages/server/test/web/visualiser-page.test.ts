@@ -142,3 +142,25 @@ describe("transcript", () => {
     expect(assistant).toMatch(/text-align:\s*right/);
   });
 });
+
+describe("request delivery line", () => {
+  /** The opening tag of the element with `id`. */
+  const tagOf = (id: string): string => new RegExp(`<[a-z]+[^>]*\\bid="${id}"[^>]*>`).exec(html)?.[0] ?? "";
+
+  it("is a polite live region, separate from the call status", () => {
+    const tag = tagOf("request-status");
+    expect(tag).toMatch(/aria-live="polite"/);
+    expect(tag).toMatch(/\bhidden\b/);
+    expect(tagOf("status")).not.toBe("");
+  });
+
+  it("styles pending, working and problem tones distinctly", () => {
+    for (const tone of ["pending", "working", "problem"]) {
+      expect(css).toContain(`.request-status[data-tone="${tone}"]`);
+    }
+  });
+
+  it("keeps the mute control's selectors", () => {
+    expect(css).toContain("#mute[data-syncing=\"true\"]");
+  });
+});
