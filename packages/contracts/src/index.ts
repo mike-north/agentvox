@@ -33,13 +33,28 @@ export {
 export { serverStatusSchema, type MailboxStatus, type ServerStatus } from "./status.js";
 export {
   DELIVERY_STATES,
+  agentDescriptionSchema,
+  agentEventSchema,
   deliveryStateSchema,
   permissionDecisionSchema,
   spokenRequestSchema,
+  type AgentDescription,
+  type AgentEvent,
   type DeliveryState,
   type PermissionDecision,
   type SpokenRequest,
 } from "./agent.js";
+export {
+  REQUEST_DROPPED_REASON_MAX_CHARS,
+  requestClaimSchema,
+  requestClaimedSchema,
+  requestDeliveredSchema,
+  requestDroppedSchema,
+  type RequestClaim,
+  type RequestClaimed,
+  type RequestDelivered,
+  type RequestDropped,
+} from "./agent-envelopes.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {
   MAX_USER_NAME_CHARS,

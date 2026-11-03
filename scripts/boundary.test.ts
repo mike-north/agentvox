@@ -62,6 +62,56 @@ function contractsExportNames(): string[] {
   return checker.getExportsOfModule(moduleSymbol).map((symbol) => symbol.getName());
 }
 
+/**
+ * The exported types of `@agtvox/contracts` that have a function-typed member (a method or a
+ * callback property), as `Type.member`, read through the TypeScript checker. A function-typed
+ * member is a live port or a callback, not data that could cross a wire.
+ */
+function contractsFunctionMembers(): string[] {
+  const entry = join(ROOT, "packages/contracts/src/index.ts");
+  const program = ts.createProgram([entry], {
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    noEmit: true,
+    types: [],
+  });
+  const source = program.getSourceFile(entry);
+  const checker = program.getTypeChecker();
+  const moduleSymbol = source === undefined ? undefined : checker.getSymbolAtLocation(source);
+  if (moduleSymbol === undefined) throw new Error(`cannot read the exports of ${entry}`);
+  const found: string[] = [];
+  const visit = (type: ts.Type, path: string, seen: Set<ts.Type>): void => {
+    if (seen.has(type)) return;
+    seen.add(type);
+    if (type.isUnionOrIntersection()) {
+      for (const part of type.types) visit(part, path, seen);
+      return;
+    }
+    // Primitives and literals carry the apparent members of their wrappers; arrays and tuples
+    // carry Array's methods. Neither is a member the contract declared: read the element types.
+    if (!(type.flags & ts.TypeFlags.Object)) return;
+    if (checker.isArrayType(type) || checker.isTupleType(type)) {
+      for (const arg of checker.getTypeArguments(type as ts.TypeReference)) visit(arg, `${path}[]`, seen);
+      return;
+    }
+    for (const prop of checker.getPropertiesOfType(type)) {
+      const decl = prop.valueDeclaration ?? prop.declarations?.[0];
+      if (decl === undefined) continue;
+      const propType = checker.getTypeOfSymbolAtLocation(prop, decl);
+      const here = `${path}.${prop.getName()}`;
+      if (propType.getCallSignatures().length > 0) found.push(here);
+      else visit(propType, here, seen);
+    }
+  };
+  for (const symbol of checker.getExportsOfModule(moduleSymbol)) {
+    const resolved = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+    if (!(resolved.flags & ts.SymbolFlags.Type)) continue; // values (zod schemas) legitimately have methods
+    visit(checker.getDeclaredTypeOfSymbol(resolved), symbol.getName(), new Set());
+  }
+  return found;
+}
+
 /** Every source file under `dir`, skipping build output, installs and dot-directories. */
 function sourceFiles(dir: string): string[] {
   const files: string[] = [];
@@ -162,6 +212,20 @@ describe("workspace package boundaries", () => {
     const names = contractsExportNames();
     expect(names).toContain("SpokenRequest");
     expect(names).not.toContain("ClaudeEvent");
+  });
+
+  // The live port (methods, a subscription) belongs to the bridge; contracts own the data that
+  // crosses to it.
+  it("exports the agent data (AgentEvent, its schema) but not the live AgentAdapter port", () => {
+    const names = contractsExportNames();
+    expect(names).toContain("AgentEvent");
+    expect(names).toContain("agentEventSchema");
+    expect(names).not.toContain("AgentAdapter");
+    expect(names).not.toContain("AgentEventSource");
+  });
+
+  it("exports no type with a function-typed member", () => {
+    expect(contractsFunctionMembers()).toEqual([]);
   });
 
   it("keeps @agtvox/contracts publish-ready: zod as its only dependency and one entry point", () => {
