@@ -2,27 +2,31 @@
  * The phone side of a remote call's SDP exchange, carried through the S3 mailbox named by a
  * remote link.
  *
- * The page seals `{ sdp, clientId, user? }` under the link's key (AAD bound to the offer role) and PUTs
- * it to the presigned offer URL, then polls the presigned answer URL until the laptop has sealed
- * its answer there. The storage layer only ever sees ciphertext. The laptop answers either with
- * OpenAI's SDP or with a busy refusal; anything that does not open under the link's key for the
- * answer role is rejected rather than trusted. A link is one-shot on the page too: once its offer
- * has been uploaded, the exchange refuses to upload another. The failures a person can act on
+ * The page seals `{ attempt, sdp, clientId, user?, replyKey }` under the link's key (AAD bound to
+ * the offer role) and PUTs it to the presigned offer URL, then polls the presigned answer URL until
+ * the laptop has sealed its answer there. The storage layer only ever sees ciphertext. The answer
+ * names the `clientId` and attempt it is for: another phone's means the link was taken; this
+ * page's holds either OpenAI's SDP, sealed under the attempt's fresh reply key so no other holder
+ * of the link can read it, or a busy refusal. Anything that does not open under the expected key
+ * and role is rejected rather than trusted. A link carries one attempt on the page too: once its
+ * offer has been uploaded, the exchange refuses to upload another. The failures a person can act on
  * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
  * call the transport also watches the bridge's sealed status (`mailbox-status.ts`) and writes the
  * phone's own controls back (`mailbox-control.ts`). The `user` in the offer is the call's user
  * name sealed into the page copy when the link was minted (see `CALLER_META_NAME`), so the phone's
  * call addresses the same person as the laptop page that minted it.
  */
-import type { z } from "zod";
-import { open, seal } from "../mailbox/crypto.js";
+import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
+  ATTEMPTS_PER_LINK,
   answerAad,
   offerAad,
   openCaller,
+  openClaimantAnswer,
   openRoutes,
   type LinkTicket,
+  type MailboxAnswer,
   type MailboxLink,
 } from "../mailbox/link.js";
 import { controlReporter, type MuteReporter } from "./mailbox-control.js";
@@ -86,6 +90,17 @@ export class LinkUnreadableError extends Error {
   }
 }
 
+/**
+ * The laptop answered another phone's offer for this link: another holder of the link opened it
+ * first, so this phone cannot take the call. The answer said so by addressing another `clientId`.
+ */
+export class LinkTakenError extends Error {
+  constructor() {
+    super("This link is already in use on another phone. Ask for a new link on the laptop.");
+    this.name = "LinkTakenError";
+  }
+}
+
 /** The laptop answered with a refusal because another phone already holds the call. */
 export class LaptopBusyError extends Error {
   constructor() {
@@ -120,10 +135,15 @@ export interface PageSeals {
  * {@link AnswerUnreadableError}. Aborting the caller's signal stops the PUT or the poll at once and
  * rejects with the signal's reason.
  *
- * The returned exchange is one-shot: once it has sent the offer PUT, every later call rejects with
- * {@link LinkSpentError} without touching the network. A second offer to the same mailbox would go
- * unread (the laptop answers one offer per mailbox), and the answer the page then found would be
- * the first offer's, which cannot fit the second connection.
+ * Each call is one attempt: it seals `{ attempt, sdp, clientId, user?, replyKey }` with a fresh
+ * reply key, and reads only the answer addressed to this `clientId` and attempt, whose SDP it opens
+ * with that reply key. An answer to another `clientId` means another phone took the link
+ * ({@link LinkTakenError}); an answer to another attempt is not this one's and the poll keeps
+ * waiting. The exchange sends one offer per attempt and at most `ATTEMPTS_PER_LINK` attempts: once
+ * it has sent the last, every later call rejects with {@link LinkSpentError} without touching the
+ * network. A further offer to the same mailbox would go unread (the laptop stops reading a link
+ * once it has answered), and an answer the page then found would be an earlier attempt's, which
+ * cannot fit the new connection.
  */
 export function mailboxExchange(
   link: MailboxLink,
@@ -131,16 +151,22 @@ export function mailboxExchange(
   fetchFn: typeof fetch = (input, init) => fetch(input, init),
   timers: PollTimers = globalThis,
 ): SdpExchange {
-  /** Set just before the offer PUT goes out; from then on the link is spent for this page. */
-  let offerSent = false;
+  /** Attempts whose offer PUT has gone out; past `ATTEMPTS_PER_LINK` the link is spent for this page. */
+  let attemptsSent = 0;
   return async (sdp, clientId, signal) => {
     signal.throwIfAborted();
-    const plaintext = userName === null ? { sdp, clientId } : { sdp, clientId, user: userName };
-    const offer = await seal(link.key, offerAad(link.id), JSON.stringify(plaintext));
+    // A fresh key per attempt: only this attempt's offer carries it, so only this page can open
+    // the SDP answer, whoever else holds the link.
+    const replyKey = newKey();
+    const base = { attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
+    const offer = await seal(link.key, offerAad(link.id), JSON.stringify(userName === null ? base : { ...base, user: userName }));
     signal.throwIfAborted();
     // Checked after the seal so two attempts started together cannot both send an offer.
-    if (offerSent) throw new LinkSpentError();
-    offerSent = true;
+    // An attempt sealed under a number another call has since taken would be answered as that
+    // one, so it is refused rather than sent.
+    if (attemptsSent >= ATTEMPTS_PER_LINK || attemptsSent + 1 !== base.attempt) throw new LinkSpentError();
+    attemptsSent += 1;
+    const { attempt } = base;
     const put = await fetchFn(link.offerPutUrl, {
       method: "PUT",
       headers: { "content-type": "application/octet-stream" },
@@ -168,10 +194,13 @@ export function mailboxExchange(
         wait.signal.throwIfAborted();
         if (res?.ok === true) {
           const answer = await readAnswer(link, new Uint8Array(await res.arrayBuffer()));
-          if ("error" in answer) throw new LaptopBusyError();
-          return { sdp: answer.sdp };
-        }
-        if (res !== null && res.status !== 404 && res.status !== 403) {
+          if (answer.to !== clientId) throw new LinkTakenError();
+          if (answer.attempt === attempt) {
+            if ("refused" in answer.outcome) throw new LaptopBusyError();
+            return { sdp: await readClaimantSdp(link, replyKey, attempt, answer.outcome.accepted) };
+          }
+          // Another of this page's attempts: not this one's answer yet.
+        } else if (res !== null && res.status !== 404 && res.status !== 403) {
           throw new Error(`Fetching the call answer failed (${String(res.status)}).`);
         }
         await sleep(ANSWER_POLL_MS, wait.signal, timers);
@@ -184,9 +213,21 @@ export function mailboxExchange(
 }
 
 /** Opens and validates a sealed answer body; anything unusable is {@link AnswerUnreadableError}. */
-async function readAnswer(link: MailboxLink, body: Uint8Array): Promise<z.infer<typeof ANSWER_SCHEMA>> {
+async function readAnswer(link: MailboxLink, body: Uint8Array): Promise<MailboxAnswer> {
   try {
     return ANSWER_SCHEMA.parse(JSON.parse(await open(link.key, answerAad(link.id), body)));
+  } catch (err) {
+    throw new AnswerUnreadableError(err);
+  }
+}
+
+/**
+ * Opens the SDP of an accepted answer with this attempt's reply key; one that does not open (it
+ * was not sealed to this offer) is {@link AnswerUnreadableError}.
+ */
+async function readClaimantSdp(link: MailboxLink, replyKey: Uint8Array, attempt: number, sealed: string): Promise<string> {
+  try {
+    return (await openClaimantAnswer(replyKey, link.id, attempt, sealed)).sdp;
   } catch (err) {
     throw new AnswerUnreadableError(err);
   }

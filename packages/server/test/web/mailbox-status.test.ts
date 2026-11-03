@@ -15,7 +15,7 @@ import type { BridgeReading } from "../../src/web/transport-types.js";
 import type { ServerStatus } from "@agtvox/contracts";
 
 const LINK: MailboxLink = {
-  v: 2,
+  v: 3,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",

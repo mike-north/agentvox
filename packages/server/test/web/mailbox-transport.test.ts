@@ -6,7 +6,8 @@
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md (Answer, failure wording)
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { open, seal } from "../../src/mailbox/crypto.js";
+import type { z } from "zod";
+import { fromBase64Url, open, seal, toBase64Url } from "../../src/mailbox/crypto.js";
 import {
   CONTROL_SCHEMA,
   OFFER_SCHEMA,
@@ -14,6 +15,7 @@ import {
   controlAad,
   offerAad,
   sealCaller,
+  sealClaimantAnswer,
   sealRoutes,
   statusAad,
   type MailboxLink,
@@ -25,6 +27,7 @@ import {
   LaptopBusyError,
   LinkExpiredError,
   LinkSpentError,
+  LinkTakenError,
   LinkUnreadableError,
   NoAnswerError,
   mailboxExchange,
@@ -33,7 +36,7 @@ import {
 } from "../../src/web/mailbox-transport.js";
 
 const LINK: MailboxLink = {
-  v: 2,
+  v: 3,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
@@ -53,7 +56,7 @@ const live = (): AbortSignal => new AbortController().signal;
 /** A scripted `fetch`: the PUT gets `putStatus`; each GET takes the next scripted reply (last one repeats). */
 function scriptedFetch(
   putStatus: number,
-  answers: ((init: RequestInit | undefined) => Promise<Response>)[],
+  answers: ((init: RequestInit | undefined, calls: readonly Call[]) => Promise<Response>)[],
 ): { fetchFn: typeof fetch; calls: Call[] } {
   const calls: Call[] = [];
   let next = 0;
@@ -63,7 +66,7 @@ function scriptedFetch(
     const reply = answers[Math.min(next, answers.length - 1)];
     next += 1;
     if (reply === undefined) throw new Error("no scripted answer");
-    return reply(init);
+    return reply(init, calls);
   }) as typeof fetch;
   return { fetchFn, calls };
 }
@@ -80,10 +83,36 @@ const stalled = (init: RequestInit | undefined): Promise<Response> =>
 
 const notYet = (): Promise<Response> => Promise.resolve(new Response("<Error>NoSuchKey</Error>", { status: 404 }));
 
+/** A reply holding `plaintext` sealed as the outer answer, under the link key. */
 async function sealedAnswer(plaintext: unknown): Promise<Response> {
   const body = await seal(LINK.key, answerAad(LINK.id), JSON.stringify(plaintext));
   return new Response(body.slice(), { status: 200 });
 }
+
+/** The offer the page PUT, opened as the laptop would (the latest PUT in `calls`). */
+async function sentOffer(calls: readonly Call[]): Promise<z.infer<typeof OFFER_SCHEMA>> {
+  const put = calls.findLast((c) => c.init?.method === "PUT");
+  if (put === undefined) throw new Error("no offer was sent");
+  const sealed = new Uint8Array(await new Response(put.init?.body).arrayBuffer());
+  return OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
+}
+
+/**
+ * A reply accepting the page's offer as the laptop does: the outer answer addressed to the offer's
+ * `clientId` and attempt (unless `to` or `attempt` say otherwise), with `sdp` sealed under the
+ * offer's reply key.
+ */
+function accepted(sdp: string, address: { to?: string; attempt?: number } = {}) {
+  return async (_init: RequestInit | undefined, calls: readonly Call[]): Promise<Response> => {
+    const offer = await sentOffer(calls);
+    const attempt = address.attempt ?? offer.attempt;
+    const inner = await sealClaimantAnswer(fromBase64Url(offer.replyKey), LINK.id, attempt, { sdp });
+    return sealedAnswer({ attempt, to: address.to ?? offer.clientId, outcome: { accepted: inner } });
+  };
+}
+
+/** A busy refusal addressed to `to` for attempt 1. */
+const busy = (to = "phone-1") => (): Promise<Response> => sealedAnswer({ attempt: 1, to, outcome: { refused: "busy" } });
 
 /** How long, in real time, {@link requested} waits for a request before failing the test. */
 const REQUEST_WAIT_MS = 2000;
@@ -139,6 +168,7 @@ describe("error wording", () => {
     expect(new LinkExpiredError().message).toBe("This link has expired; ask the laptop for a fresh one.");
     expect(new NoAnswerError().message).toBe("The laptop did not answer; it may be asleep, restarted, or the link is stale.");
     expect(new LaptopBusyError().message).toBe("Another phone already has this call.");
+    expect(new LinkTakenError().message).toBe("This link is already in use on another phone. Ask for a new link on the laptop.");
     expect(new AnswerUnreadableError(new Error("x")).message).toBe(
       "The laptop's answer could not be read; ask for a fresh link.",
     );
@@ -147,7 +177,7 @@ describe("error wording", () => {
 
 describe("mailboxExchange", () => {
   it("PUTs the offer sealed for the offer role, as octet-stream, to the offer URL", async () => {
-    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
 
     const put = calls[0];
@@ -156,19 +186,22 @@ describe("mailboxExchange", () => {
     expect(new Headers(put?.init?.headers).get("content-type")).toBe("application/octet-stream");
     const sealed = new Uint8Array(await new Response(put?.init?.body).arrayBuffer());
     const plaintext = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
-    expect(plaintext).toEqual({ sdp: "offer-sdp", clientId: "phone-1" });
+    expect(plaintext).toEqual({ attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: expect.any(String) as string });
+    expect(fromBase64Url(plaintext.replyKey)).toHaveLength(32);
     // The offer must not open under the answer role (AAD binds the role).
     await expect(open(LINK.key, answerAad(LINK.id), sealed)).rejects.toThrow();
   });
 
   it("names the call's user in the sealed offer when the link's page carries a name", async () => {
-    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     await mailboxExchange(LINK, "Ada", fetchFn)("offer-sdp", "phone-1", live());
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     expect(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed))).toEqual({
+      attempt: 1,
       sdp: "offer-sdp",
       clientId: "phone-1",
       user: "Ada",
+      replyKey: expect.any(String) as string,
     });
   });
 
@@ -185,7 +218,7 @@ describe("mailboxExchange", () => {
 
   it("polls the answer URL uncached every second until the answer appears (third poll)", async () => {
     const forbidden = (): Promise<Response> => Promise.resolve(new Response(null, { status: 403 }));
-    const { fetchFn, calls } = scriptedFetch(200, [notYet, forbidden, () => sealedAnswer({ sdp: "answer" })]);
+    const { fetchFn, calls } = scriptedFetch(200, [notYet, forbidden, accepted("answer")]);
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     void result.then(() => (settled = true), () => (settled = true));
@@ -207,8 +240,64 @@ describe("mailboxExchange", () => {
   });
 
   it("reports a busy laptop when the sealed answer is the busy refusal", async () => {
-    const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ error: "busy" })]);
+    const { fetchFn } = scriptedFetch(200, [busy()]);
     await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LaptopBusyError);
+  });
+
+  it("makes a fresh 32-byte reply key for each link's attempt", async () => {
+    const first = scriptedFetch(200, [accepted("answer")]);
+    const second = scriptedFetch(200, [accepted("answer")]);
+    await mailboxExchange(LINK, null, first.fetchFn)("offer-sdp", "phone-1", live());
+    await mailboxExchange(LINK, null, second.fetchFn)("offer-sdp", "phone-1", live());
+    const [a, b] = [await sentOffer(first.calls), await sentOffer(second.calls)];
+    expect(a.replyKey).not.toBe(b.replyKey);
+    expect(a.replyKey).not.toBe(toBase64Url(LINK.key));
+  });
+
+  it("shows the link as taken when the answer is addressed to another phone's clientId", async () => {
+    const { fetchFn } = scriptedFetch(200, [accepted("answer", { to: "phone-2" })]);
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkTakenError);
+  });
+
+  it("shows the link as taken, not busy, when another phone's offer was the one refused", async () => {
+    const { fetchFn } = scriptedFetch(200, [busy("phone-2")]);
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkTakenError);
+  });
+
+  it("keeps waiting past an answer to another of its attempts, which cannot fit this connection", async () => {
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("stale", { attempt: 2 }), accepted("answer")]);
+    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
+    await polling(calls);
+    // Reading the stale answer runs WebCrypto outside the fake clock, so the next poll's sleep is
+    // armed at some unknown real moment: nudge the clock until the second GET has gone out.
+    const giveUp = performance.now() + REQUEST_WAIT_MS;
+    while (calls.length < 3 && performance.now() < giveUp) {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS / 10);
+    }
+    await expect(result).resolves.toEqual({ sdp: "answer" });
+    expect(calls.filter((c) => c.init?.method !== "PUT")).toHaveLength(2);
+  });
+
+  it("rejects an accepted answer whose inner layer was sealed under the link key, not the reply key", async () => {
+    const forged = async (_init: RequestInit | undefined, calls: readonly Call[]): Promise<Response> => {
+      const offer = await sentOffer(calls);
+      const inner = await sealClaimantAnswer(LINK.key, LINK.id, 1, { sdp: "forged" });
+      return sealedAnswer({ attempt: 1, to: offer.clientId, outcome: { accepted: inner } });
+    };
+    const { fetchFn } = scriptedFetch(200, [forged]);
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(
+      AnswerUnreadableError,
+    );
+  });
+
+  it("rejects a version-2 answer, which put the SDP in the outer layer", async () => {
+    const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(
+      AnswerUnreadableError,
+    );
   });
 
   // Regression: a tampered answer surfaced WebCrypto's "operation-specific reason" and a
@@ -344,7 +433,7 @@ describe("mailboxExchange one-shot link", () => {
   });
 
   it("stays spent after a completed call too", async () => {
-    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     const exchange = mailboxExchange(LINK, null, fetchFn);
     await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
     await expect(exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
@@ -352,7 +441,7 @@ describe("mailboxExchange one-shot link", () => {
   });
 
   it("is not spent by an attempt aborted before its offer was sent", async () => {
-    const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     const exchange = mailboxExchange(LINK, null, fetchFn);
     const aborted = new AbortController();
     aborted.abort();
@@ -385,7 +474,9 @@ describe("mailboxTransport", () => {
     const t = mailboxTransport(TICKET, { routes, caller }, "phone-1", fetchFn);
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
-    return JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed));
+    // The attempt and its fresh reply key are covered by the exchange's own tests.
+    const { attempt: _attempt, replyKey: _replyKey, ...rest } = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
+    return rest;
   }
 
   it("names the user sealed into the page copy in its offer, so the phone's call addresses them", async () => {

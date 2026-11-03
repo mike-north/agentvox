@@ -23,7 +23,7 @@ import {
 
 const VALID_HASH = `#${
   encodeLink("https://bucket.example/calls/abc/index.html", {
-    v: 2,
+    v: 3,
     id: "mailbox-1",
     key: new Uint8Array(32).fill(7),
   }).split("#")[1] ?? ""

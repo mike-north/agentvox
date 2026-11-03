@@ -95,7 +95,7 @@ browser, S3, OpenAI.
      `{ "user": <name> }` sealed with AAD `"<id>/caller"` in a `<meta name="voice-mailbox-caller">`
      tag, so the phone's call addresses the same person;
    - builds the link: the signed GET of `index.html` with a fragment
-     `#m=2.<id>.<base64url 32-byte key>`. Keeping the URLs out of the fragment shrinks the link
+     `#m=3.<id>.<base64url 32-byte key>` (version 3 since the offer and answer slots carry attempts and the reply key; a page copy of another version fails closed). Keeping the URLs out of the fragment shrinks the link
      from about 1,800 to about 500 characters, so its QR code can be scanned off a screen;
    - starts polling GET `offer` once a second until the link expires;
    - returns the link to the caller, which shows it (text + copy button on the local page, a
@@ -108,20 +108,28 @@ browser, S3, OpenAI.
    from the address bar (`history.replaceState`) and keeps the values in memory only. It opens
    the sealed routes from its `<meta>` tag with the key; routes that do not open under this
    mailbox's key fail the attempt ("This link could not be read").
-3. **Offer.** The page captures the microphone, builds the WebRTC offer, encrypts
-   `{ sdp, clientId, user? }` under the key with AAD `"<id>/offer"` (`user` is the sealed caller's
-   name, omitted when the copy has none or it does not open), and PUTs the ciphertext to the
-   offer URL with `Content-Type: application/octet-stream`.
+3. **Offer.** The page captures the microphone, builds the WebRTC offer, makes a fresh 32-byte
+   AES `replyKey` for this attempt, encrypts `{ attempt, sdp, clientId, user?, replyKey, claim? }`
+   under the key with AAD `"<id>/offer"` (`attempt` counts the page's tries at this link from 1;
+   `user` is the sealed caller's name, omitted when the copy has none or it does not open; `claim`
+   is the reconnect credential of a claimed link and is absent on a first attempt), and PUTs the
+   ciphertext to the offer URL with `Content-Type: application/octet-stream`. A link accepts one
+   attempt, and the page sends one offer per attempt.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
    page (`createVoiceSession({ sdpOffer, clientId, userName })` with the owner recorded as the mailbox rather than an
-   event-stream client), encrypts `{ sdp }` with AAD `"<id>/answer"`, PUTs it to the answer URL,
-   and stops polling. Any further offer object is ignored. If a laptop page holds a call when the
+   event-stream client), seals `{ sdp }` under the offer's `replyKey` with AAD
+   `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
+<base64url> } }` sealed under the link key with AAD `"<id>/answer"`, PUTs that to the answer URL,
+   and stops polling. Any further offer object is ignored. Every holder of the link can open the
+   outer layer and see which phone and attempt it answers; only the phone that sent the offer can
+   read the SDP. If a laptop page holds a call when the
    offer arrives, the bridge hands it over first: it tells that page the call moved (the page
    shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
    then answers the phone, whose new session is briefed with the retained conversation like any
-   new session. If another phone holds the call instead, the laptop answers `{ error: "busy" }`
-   and the phone says another phone has this call. The answer plaintext is therefore
-   `{ sdp } | { error }`. Moving a call back from the phone to the laptop is not supported yet.
+   new session. If another phone holds the call instead, the laptop answers with
+   `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
+   reads an answer addressed to another `clientId` knows another holder of the link took it, and
+   says "This link is already in use on another phone. Ask for a new link on the laptop." Moving a call back from the phone to the laptop is not supported yet.
 5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,
    applies the answer, and the call proceeds exactly as a local call: audio over WebRTC, captions
    over the data channel, mute and hang-up over the data channel (`session.input_audio.mute`,
@@ -159,8 +167,11 @@ gone.
 
 AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
 Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
-`"<mailbox id>/<role>"` with role `offer` or `answer`, so an offer cannot be replayed as an
-answer or across mailboxes. Plaintext is UTF-8 JSON.
+`"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status` or `control`,
+so an offer cannot be replayed as an answer or across mailboxes. The inner layer of an accepted
+answer is sealed under the offer's reply key with AAD `"<mailbox id>/claimant-answer/<attempt>"`,
+so it cannot be moved to another mailbox or replayed as another attempt's. Plaintext is UTF-8 JSON;
+a sealed layer inside another is carried as base64url text.
 
 ## Bridge configuration
 
