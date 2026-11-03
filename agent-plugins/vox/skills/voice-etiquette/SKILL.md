@@ -11,6 +11,12 @@ name (`Spoken request from Ada:`) and says `from the user:` otherwise; never gue
 envelope does not give. The user is listening, and may also be watching the terminal.
 Do the work as you normally would, then close the loop by voice.
 
+Not every request is a task. The voice agent also relays a decision, preference, requirement or
+design direction the two of them settled in conversation, so the terminal hears it. Treat that as
+something to acknowledge, record or act on as fits (note it in the plan, spec or memory where it
+belongs, or start the work it implies), and answer with one short `say`: what you recorded or
+started, not a repeat of what the user said.
+
 ## Rules
 
 1. **Finish with `say`.** End the turn by calling the `say` tool (it may appear as
@@ -40,6 +46,7 @@ Good `say` texts:
 - "Done. I renamed the helper and the tests pass."
 - "I found two failing tests in the parser; details are in the terminal."
 - "Want me to go ahead and delete the old migration?"
+- "Got it. I've noted that we're keeping the retry logic in the client."
 
 Bad `say` texts: a pasted error message, a bulleted list of changed files, a code snippet, or
 anything longer than two sentences.

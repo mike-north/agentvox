@@ -110,7 +110,11 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
    - `openai/prompt.ts`: the GPT-Live instructions (Backchannel / Interruption / Delegation
      policy template from OpenAI's prompting guide), listing Claude's capabilities and the
      `<|SpawnThinking|>` rules: delegate anything needing code, files, tools or facts about the
-     project; never guess results; brief acknowledgment then quiet; stop on interruption.
+     project; also delegate when the conversation settles a decision, preference, requirement or
+     direction (even when the voice model merely agrees), so the terminal hears what was agreed;
+     never say "I'll do that", "agreed" or "noted" without delegating that turn; delegate when
+     unsure; answering from the conversation is for questions only; never guess results; brief
+     acknowledgment then quiet; stop on interruption.
    - `core/turns.ts`: groups `input_transcript.delta` fragments into user turns using
      `start_ms/end_ms` gaps (no turn-complete event exists); on `session.delegation.created`,
      the request text = user turn(s) since the last delegation, with a short tail of assistant

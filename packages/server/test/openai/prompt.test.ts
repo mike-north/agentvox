@@ -129,6 +129,48 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/Never guess a result/);
   });
 
+  describe("delegation policy: decisions reach the terminal", () => {
+    // Expected phrases written by hand from the delegation-bias brief, not from the prompt.
+    const policy = text.slice(
+      text.indexOf("# Delegation policy"),
+      text.indexOf("How to behave around delegation:"),
+    );
+    const [whenList, doNotList] = policy.split("Do not generate <|SpawnThinking|> when:");
+
+    it("triggers when the conversation settles a decision, preference, requirement or direction", () => {
+      expect(whenList).toMatch(/settles something/);
+      expect(whenList).toMatch(/decision/);
+      expect(whenList).toMatch(/preference/);
+      expect(whenList).toMatch(/requirement/);
+      expect(whenList).toMatch(/design direction/);
+      expect(whenList).toMatch(/feature request/);
+    });
+
+    it("triggers even when the voice model agrees with the user", () => {
+      expect(whenList).toMatch(/even when you (simply )?agree/);
+    });
+
+    it("never agrees, accepts or notes something without delegating in that turn", () => {
+      expect(text).toContain('Never say "I\'ll do that", "agreed" or "noted" without generating');
+    });
+
+    it("delegates when unsure whether something belongs in the terminal", () => {
+      expect(text).toMatch(/When unsure whether something belongs in the terminal, delegate/);
+    });
+
+    it("no longer exempts decisions from delegation", () => {
+      expect(doNotList).not.toMatch(/answer from the conversation\.?$/m);
+      expect(doNotList).toMatch(/question/);
+      expect(doNotList).toMatch(/not a decision/);
+    });
+
+    it("still exempts chat, greetings, clarifications and repeats", () => {
+      expect(doNotList).toMatch(/greets you, thanks you, or makes small talk/);
+      expect(doNotList).toMatch(/brief clarification/);
+      expect(doNotList).toMatch(/repeat or rephrase/);
+    });
+  });
+
   it("stays within the 16k-character budget (limit is 16,384 tokens)", () => {
     expect(text.length).toBeLessThan(16_000);
   });
