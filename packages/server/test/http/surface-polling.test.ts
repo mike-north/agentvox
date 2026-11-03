@@ -26,7 +26,7 @@ import { SURFACE_SNAPSHOT_PATH, SurfacePolling, type PollingSnapshot } from "../
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore } from "../mailbox/fake-store.js";
-import { listen, postJson, type RunningServer } from "./helpers.js";
+import { getWithHost, listen, postJson, type RunningServer } from "./helpers.js";
 
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "page-1" };
@@ -159,6 +159,14 @@ describe("the polling surface transport", () => {
     it("refuses a request from a cross-site page, like every other route", async () => {
       const res = await fetch(snapshotUrl(base, BAND), { headers: { origin: "https://evil.example" } });
       expect(res.status).toBe(403);
+    });
+
+    it("refuses a foreign Host (DNS rebinding) with 403, and answers nothing from the state", async () => {
+      const url = new URL(snapshotUrl(base, BAND));
+      const path = `${url.pathname}${url.search}`;
+      const res = await getWithHost(base, path, "evil.example");
+      expect(res.status).toBe(403);
+      expect(JSON.parse(res.body)).toEqual({ error: "host not allowed" });
     });
   });
 
