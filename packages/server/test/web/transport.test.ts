@@ -8,18 +8,12 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandName } from "@agtvox/contracts";
-import * as api from "../../src/http/api.js";
 import * as commandsApi from "../../src/http/commands-api.js";
 import * as surfaceSocket from "../../src/http/surface-socket.js";
 import { encodeLink } from "../../src/mailbox/link.js";
 import {
-  CONVERSATION_END_PATH,
-  MAILBOX_LINK_PATH,
-  PAGE_FOCUS_PATH,
-  VOICE_END_PATH,
   SURFACE_COMMANDS_PATH,
   SURFACE_SOCKET_PATH,
-  VOICE_MUTE_PATH,
   localTransport,
   pageSurface,
   resolveTransport,
@@ -46,14 +40,6 @@ describe("mirrored route constants", () => {
   it("match the bridge's surface routes", () => {
     expect(SURFACE_SOCKET_PATH).toBe(surfaceSocket.SURFACE_SOCKET_PATH);
     expect(SURFACE_COMMANDS_PATH).toBe(commandsApi.SURFACE_COMMANDS_PATH);
-  });
-
-  it("match the bridge's routes", () => {
-    expect(VOICE_END_PATH).toBe(api.VOICE_END_PATH);
-    expect(VOICE_MUTE_PATH).toBe(api.VOICE_MUTE_PATH);
-    expect(PAGE_FOCUS_PATH).toBe(api.PAGE_FOCUS_PATH);
-    expect(CONVERSATION_END_PATH).toBe(api.CONVERSATION_END_PATH);
-    expect(MAILBOX_LINK_PATH).toBe(api.MAILBOX_LINK_PATH);
   });
 });
 

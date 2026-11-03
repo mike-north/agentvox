@@ -30,7 +30,7 @@ const BUSY_LIVE: ServerStatus = {
   pendingPermission: { requestId: "p-2", toolName: "Bash", description: "run tests" },
   hooksSeen: true,
   mailbox: {
-    pending: { id: "m-1", link: "https://example.test/r#not-a-real-key", expiresAt: "2026-11-02T10:05:00.000Z" },
+    pending: { id: "m-1", expiresAt: "2026-11-02T10:05:00.000Z" },
     remoteLive: false,
   },
 };
@@ -101,10 +101,8 @@ describe("bridgeStateFromStatus", () => {
     expect(bridgeStateFromStatus(BUSY_LIVE, "laptop").permission).toEqual({ id: "p-2", toolName: "Bash", description: "run tests" });
   });
 
-  it("maps a pending remote link to its id and expiry, never the link", () => {
-    const state = bridgeStateFromStatus(BUSY_LIVE, "laptop");
-    expect(state.remoteLink).toEqual({ id: "m-1", expiresAt: "2026-11-02T10:05:00.000Z" });
-    expect(JSON.stringify(state)).not.toContain("not-a-real-key");
+  it("maps a pending remote link to its id and expiry", () => {
+    expect(bridgeStateFromStatus(BUSY_LIVE, "laptop").remoteLink).toEqual({ id: "m-1", expiresAt: "2026-11-02T10:05:00.000Z" });
   });
 
   it("maps a mailbox with nothing pending to no remote link", () => {

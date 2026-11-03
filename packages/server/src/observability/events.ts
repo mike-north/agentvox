@@ -73,10 +73,6 @@ export interface EventCatalogue {
   "router.event-failed": { readonly event: string; readonly error: string };
 
   // ------------------------------------------------------------ surfaces (the page)
-  /** A page opened its event stream (`ids.surface` is its client id). */
-  "page.stream.opened": NoData;
-  /** A page's event stream closed; `holdsCall` says whether that page holds the call. */
-  "page.stream.closed": { readonly holdsCall: boolean };
   /** A surface id gained its first open surface socket (`ids.surface`). */
   "page.socket.opened": NoData;
   /** A surface id lost its last open surface socket; `holdsCall` says whether it holds the call. */

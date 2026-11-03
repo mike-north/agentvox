@@ -1,16 +1,16 @@
 /**
  * Read-side adapter from the bridge's legacy {@link ServerStatus} to the {@link BridgeState} the
  * page renders from. The page draws itself and makes its session decisions from domain state
- * only; this adapter lets it do so while its inputs are still the old status (the laptop page's
- * event stream, and the phone's sealed status in the mailbox).
+ * only; this adapter lets the phone do so while its input is still the old status (the sealed
+ * status in the mailbox).
  *
  * It is a translation, not a source of truth: what the status cannot say, the state reports
  * conservatively. The status names at most one spoken request and no delivery progress, so that
- * request reads as `delivered`; nothing renders delivery from it. The remote link's public half
- * (id and expiry) is carried; the link itself, whose fragment is its key, never is.
+ * request reads as `delivered`; nothing renders delivery from it. A pending remote link is carried
+ * by its id and expiry, all the status holds of it.
  *
- * Temporary by design: the laptop page stops needing it once it reads state off the bridge's
- * WebSocket, and the phone once it moves onto the shared envelopes through the mailbox.
+ * Temporary by design: the phone stops needing it once it moves onto the shared envelopes through
+ * the mailbox.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16, step 5)
  */

@@ -1,7 +1,7 @@
 /**
  * Tests for the router's loopback `Host` allowlist, the DNS-rebinding guard: a hostile page that
  * points its own name at 127.0.0.1 reaches the bridge with that name in `Host`, and must be refused
- * on every surface (API routes, the event stream, static files) before any handler runs.
+ * on every surface (API routes, static files) before any handler runs.
  *
  * @see https://www.rfc-editor.org/rfc/rfc9110#name-host-and-authority (Host carries host[:port])
  * @see https://en.wikipedia.org/wiki/DNS_rebinding
@@ -12,7 +12,6 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
-import { UiStream } from "../../src/http/ui-stream.js";
 import { getWithHost, listen, type RunningServer } from "./helpers.js";
 import type { ServerStatus } from "@agtvox/contracts";
 
@@ -29,7 +28,6 @@ const STATUS: ServerStatus = {
 
 let staticDir: string;
 let server: RunningServer;
-let stream: UiStream;
 let port: string;
 
 beforeAll(() => {
@@ -44,29 +42,23 @@ afterAll(() => {
 beforeEach(async () => {
   const router = new Router();
   registerApiRoutes(router, {
-    createVoiceSession: () => Promise.reject(new Error("unused")),
     getStatus: () => STATUS,
     say: () => "sent",
     bind: () => Promise.resolve(STATUS),
-    endConversation: () => undefined,
     endVoice: () => Promise.resolve(false),
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
-    mintMailboxLink: null,
   });
-  stream = new UiStream({ heartbeatMs: 60_000 });
-  stream.register(router);
   router.serveStatic(staticDir);
   server = await listen(router);
   port = new URL(server.baseUrl).port;
 });
 
 afterEach(async () => {
-  stream.close();
   await server.close();
 });
 
-const PATHS = ["/api/health", "/api/state", "/api/events", "/index.html"] as const;
+const PATHS = ["/api/health", "/api/state", "/index.html"] as const;
 
 describe("loopback Host allowlist (DNS-rebinding guard)", () => {
   for (const path of PATHS) {

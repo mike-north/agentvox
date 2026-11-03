@@ -18,7 +18,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson } from "./http/helpers.js";
+import { postJson, startCall } from "./http/helpers.js";
 
 /**
  * A sideband the test drives: it records what the bridge sends, lets the test emit events, and
@@ -112,7 +112,7 @@ async function untilEmitted(kind: EventKind): Promise<EmitInput<EventKind>> {
 
 describe("the bridge logs the hops that were silent", () => {
   it("records the voice session's creation with the page that asked and whether it named a user", async () => {
-    await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1", user: "Ada" });
+    await startCall(baseUrl, { clientId: "tab-1", user: "Ada" });
     const [started] = ofKind("voice.started");
     expect(started).toMatchObject({
       level: "info",
@@ -129,7 +129,7 @@ describe("the bridge logs the hops that were silent", () => {
   });
 
   it("records the inbox socket accepting a delegation's envelope, with size and timing", async () => {
-    await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
+    await startCall(baseUrl, { clientId: "tab-1" });
     sideband.emit({
       type: "session.input_transcript.delta",
       event_id: "e2",
@@ -166,7 +166,7 @@ describe("the bridge logs the hops that were silent", () => {
       expect.objectContaining({ level: "info", ids: expect.objectContaining({ session: BOUND_SESSION }) as unknown, data: {} }),
     ]);
 
-    await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
+    await startCall(baseUrl, { clientId: "tab-1" });
     sideband.emit({
       type: "session.input_transcript.delta",
       event_id: "e2",
@@ -237,12 +237,23 @@ describe("the bridge logs the hops that were silent", () => {
     ]);
   });
 
-  it("records a page's event stream opening and closing", async () => {
-    const controller = new AbortController();
-    const res = await fetch(`${baseUrl}/api/events?client=tab-9`, { signal: controller.signal });
-    expect(res.ok).toBe(true);
-    expect(await untilEmitted("page.stream.opened")).toMatchObject({ src: "surface", ids: { surface: "tab-9" } });
-    controller.abort();
-    expect(await untilEmitted("page.stream.closed")).toMatchObject({ src: "surface", ids: { surface: "tab-9" }, data: { holdsCall: false } });
+  it("records a page's surface socket connecting and closing", async () => {
+    const socket = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/api/surface`);
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener("open", () => {
+        resolve();
+      });
+      socket.addEventListener("error", () => {
+        reject(new Error("the surface socket did not open"));
+      });
+    });
+    socket.send(JSON.stringify({ type: "hello", protocol: 1, surface: { host: "page", role: "media", id: "tab-9" } }));
+    expect(await untilEmitted("surface.connected")).toMatchObject({
+      src: "surface",
+      ids: { surface: "tab-9" },
+      data: { host: "page", role: "media" },
+    });
+    socket.close(1000);
+    expect(await untilEmitted("surface.closed")).toMatchObject({ src: "surface", ids: { surface: "tab-9" }, data: { code: 1000 } });
   });
 });

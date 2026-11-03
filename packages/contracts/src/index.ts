@@ -31,7 +31,6 @@ export {
   type SayOutcome,
 } from "./tools.js";
 export { serverStatusSchema, type MailboxStatus, type ServerStatus } from "./status.js";
-export { parseUiEvent, uiEventSchema, type UiEvent } from "./ui-event.js";
 export {
   DELIVERY_STATES,
   deliveryStateSchema,

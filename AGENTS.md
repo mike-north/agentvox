@@ -27,7 +27,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `src/claude/`                          | Claude Code side: inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).                           |
 | `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                               |
 | `src/core/`                            | Transport-agnostic logic: the delegation router (all cross-party state), turns, triggers, the user's name in texts.                                                |
-| `src/http/`                            | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the UI event stream.                                                                            |
+| `src/http/`                            | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                          |
 | `src/observability/`                   | The event log: the typed event catalogue, JSONL files in `~/.agentvox/events/`, redaction at the sink.                                                             |
 | `src/mailbox/`                         | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                                                                   |
 | `src/mcp/`                             | The stdio MCP server (`vox mcp`) that gives Claude the `say` tool.                                                                                                 |

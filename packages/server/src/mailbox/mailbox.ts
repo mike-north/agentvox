@@ -173,7 +173,6 @@ function describeError(err: unknown): string {
 interface PendingMailbox {
   readonly id: string;
   readonly key: Uint8Array;
-  readonly link: string;
   readonly expiresAt: string;
   poll: ReturnType<typeof setInterval> | undefined;
   expiry: ReturnType<typeof setTimeout> | undefined;
@@ -289,7 +288,6 @@ export class MailboxService {
     const pending: PendingMailbox = {
       id,
       key,
-      link,
       expiresAt,
       poll: undefined,
       expiry: undefined,
@@ -312,11 +310,14 @@ export class MailboxService {
     return { id, link, expiresAt };
   }
 
-  /** Current pending link (if any) and whether a mailbox-answered call is live. */
+  /**
+   * The pending link's id and expiry (if one is pending) and whether a mailbox-answered call is
+   * live. Never the link: its fragment is the key, and only the minting surface receives it.
+   */
   status(): MailboxStatus {
     const p = this.#pending;
     return {
-      pending: p ? { id: p.id, link: p.link, expiresAt: p.expiresAt } : null,
+      pending: p ? { id: p.id, expiresAt: p.expiresAt } : null,
       remoteLive: this.#remoteLive,
     };
   }

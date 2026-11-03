@@ -74,18 +74,15 @@ beforeEach(async () => {
   sayOutcome = "sent";
   const router = new Router();
   registerApiRoutes(router, {
-    createVoiceSession: () => Promise.reject(new Error("unused")),
     getStatus: () => STATUS,
     say: (e) => {
       events.push(e);
       return sayOutcome;
     },
     bind: () => Promise.resolve(STATUS),
-    endConversation: () => undefined,
     endVoice: () => Promise.resolve(false),
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
-    mintMailboxLink: null,
   });
   server = await listen(router);
   port = Number(new URL(server.baseUrl).port);

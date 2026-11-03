@@ -1,7 +1,7 @@
 /**
  * The bridge status contract: the snapshot of bridge state that the bridge publishes and its
- * readers render. The companion page receives it on its event stream, `/api/state` answers with
- * it, and the phone reads it, sealed, from the mailbox.
+ * readers render. `/api/state` answers with it (the terminal's band polls it), and the phone reads
+ * it, sealed, from the mailbox.
  *
  * The type and its schema are defined side by side and must describe the same value; readers
  * that receive a status over a wire validate it with {@link serverStatusSchema}.
@@ -11,11 +11,12 @@ import { z } from "zod";
 /**
  * State of the S3 mailbox that lets a phone join a call without reaching the laptop directly.
  * `pending` is the one disposable link currently waiting for a phone's offer (null when none was
- * minted, it expired, or it was consumed); `remoteLive` is true while a call answered through the
- * mailbox is in progress.
+ * minted, it expired, or it was consumed), by its id and expiry only: the link's fragment is its
+ * key, so the link itself goes only to the surface that minted it. `remoteLive` is true while a
+ * call answered through the mailbox is in progress.
  */
 export interface MailboxStatus {
-  readonly pending: { readonly id: string; readonly link: string; readonly expiresAt: string } | null;
+  readonly pending: { readonly id: string; readonly expiresAt: string } | null;
   readonly remoteLive: boolean;
 }
 
@@ -53,7 +54,7 @@ export const serverStatusSchema = z.object({
   hooksSeen: z.boolean(),
   mailbox: z
     .object({
-      pending: z.object({ id: z.string(), link: z.string(), expiresAt: z.string() }).nullable(),
+      pending: z.object({ id: z.string(), expiresAt: z.string() }).nullable(),
       remoteLive: z.boolean(),
     })
     .nullable(),

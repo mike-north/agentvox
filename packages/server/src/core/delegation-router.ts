@@ -47,7 +47,7 @@ import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
 import { addressee, type Addressee } from "./user-name.js";
-import type { DeliveryState, PermissionDecision, ServerStatus, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
+import type { DeliveryState, PermissionDecision, ServerStatus, SpokenRequest, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { ClaudeEvent } from "../claude/events.js";
 import { renderDelegationEnvelope } from "../claude/envelope.js";
 import type { CorrelationIds } from "@agtvox/contracts";
@@ -81,8 +81,8 @@ export interface DelegationRouterDeps {
    * call is on (laptop page or phone). Claude's work in the terminal is left running.
    */
   readonly hangUp: () => Promise<void>;
-  /** Pushes an event to the browser companion. */
-  readonly ui: (event: UiEvent) => void;
+  /** Pushes a surface event (a caption or a log line) to every connected surface. */
+  readonly ui: (event: SurfaceEventBody) => void;
   /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
   readonly onStatusChanged?: () => void;
   /**
