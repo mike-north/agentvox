@@ -177,7 +177,6 @@ describe("the bound session's presence, from the system to the page's status", (
   /** What the scripted probe reports about the bound session's process. */
   const session = { alive: true };
   let presenceServer: AgentVoxServer;
-  let presenceUrl: string;
 
   beforeEach(async () => {
     session.alive = true;
@@ -189,7 +188,7 @@ describe("the bound session's presence, from the system to the page's status", (
         intervalMs: 20,
       },
     });
-    presenceUrl = `http://127.0.0.1:${String(await presenceServer.listen())}`;
+    await presenceServer.listen();
   });
 
   afterEach(async () => {
@@ -207,12 +206,12 @@ describe("the bound session's presence, from the system to the page's status", (
     });
   };
 
-  /** `/api/state`'s `sessionReachable`, once it equals `expected` or after a second. */
+  /** The published state's session `reachable` (false when unbound), once it equals `expected` or after a second. */
   async function reachableBecomes(expected: boolean): Promise<unknown> {
     const deadline = Date.now() + 1000;
     for (;;) {
-      const state = (await (await fetch(`${presenceUrl}/api/state`)).json()) as { sessionReachable?: unknown };
-      if (state.sessionReachable === expected || Date.now() > deadline) return state.sessionReachable;
+      const reachable = presenceServer.stateStore.state.session?.reachable ?? false;
+      if (reachable === expected || Date.now() > deadline) return reachable;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
@@ -257,10 +256,9 @@ function spokenCommentary(): string[] {
     .flatMap((e) => (e.type === "session.commentary.append" ? [e.content] : []));
 }
 
-/** The shared server's bound session id, as `/api/state` reports it. */
-async function boundSessionId(): Promise<unknown> {
-  const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as { boundSession?: { sessionId?: unknown } | null };
-  return state.boundSession?.sessionId;
+/** The shared server's bound session id, as its published state reports it (null when none is known). */
+function boundSessionId(): Promise<unknown> {
+  return Promise.resolve(server.stateStore.state.session?.id ?? null);
 }
 
 describe("B2: say is spoken only for the bound session", () => {

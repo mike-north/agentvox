@@ -1,9 +1,10 @@
 /**
- * The server's JSON API under `/api/*` for the terminal side: health and state for the band and
- * the `/voice` command, the band's call controls (hang up, mute, bring the page forward), session
- * (re)binding, and the `say` tool endpoint that Claude reaches through the stdio MCP server or the
- * `vox` shell command. Surfaces (the companion page, the phone) do not use these routes: they hold
- * the surface contract's WebSocket at `/api/surface` (see `surface-socket.ts`).
+ * The server's JSON API under `/api/*` for the terminal side: `GET /api/health` (the bridge is up,
+ * and its version, which `vox doctor` and the launcher read) and the `say` tool endpoint that
+ * Claude reaches through the stdio MCP server or the `vox` shell command. Everything that reads
+ * or controls the bridge's state goes through the surface contract instead (the WebSocket at
+ * `/api/surface`, the polling snapshot and `POST /api/surface/commands`): there is no second
+ * state or control route here.
  *
  * This module is transport glue only. It validates requests at the trust boundary and hands
  * typed values to injected dependencies; it owns no session or delegation state.
@@ -19,7 +20,7 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import { sayShape, type SayOutcome, type ServerStatus } from "@agtvox/contracts";
+import { sayShape, type SayOutcome } from "@agtvox/contracts";
 import { readPackageVersion } from "../package-version.js";
 import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";
 import type { ClaudeEvent } from "../claude/events.js";
@@ -32,68 +33,17 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
-/** Route the terminal's band posts to hang up the live call. */
-export const VOICE_END_PATH = "/api/voice/end";
-/** Route the terminal's band posts the call's mute state `{ muted }` to. */
-export const VOICE_MUTE_PATH = "/api/voice/mute";
-/**
- * Route that raises the browser tab already showing the page (the band's "Open page", the start
- * command); local only, since only this machine's browser can be asked.
- */
-export const PAGE_FOCUS_PATH = "/api/page/focus";
-
-const muteRequestSchema = z.object({ muted: z.boolean() });
-/**
- * A page hanging up names itself so a stale page's unload (a reload, say) cannot end the call a
- * newer page has since started; the terminal's bar omits it and ends whatever call is live.
- */
-const voiceEndRequestSchema = z.object({ clientId: z.string().min(1).max(128).optional() });
-
 /** A `say` tool call: the text to speak and the Claude Code session asking (null: unknown). */
 export type SayCall = Extract<ClaudeEvent, { kind: "say" }>;
 
-/** Target the server should (re)bind to, as posted by the `/voice` command. */
-export interface BindRequest {
-  readonly socketPath: string;
-  readonly token: string | null;
-  readonly sessionId: string | null;
-  readonly cwd: string | null;
-}
-
 /** Everything the API needs from the rest of the server. */
 export interface ApiDeps {
-  readonly getStatus: () => ServerStatus;
   /**
    * Takes a `say` call from Claude's tool (MCP server or shell command) and reports what became
    * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
    */
   readonly say: (call: SayCall) => SayOutcome;
-  readonly bind: (request: BindRequest) => Promise<ServerStatus>;
-  /**
-   * Ends the live voice call from the terminal side (the prompt's status bar): closes the
-   * GPT-Live session and tells the page the call is over. Resolves whether a call was up.
-   */
-  readonly endVoice: (clientId: string | null) => Promise<boolean>;
-  /**
-   * Sets the call's mute state from the terminal's band; false when no call is up.
-   */
-  readonly setMuted: (muted: boolean) => boolean;
-  /** Raises the tab showing the page; resolves whether a browser confirmed it did. */
-  readonly focusPage: () => Promise<boolean>;
 }
-
-/** Empty strings from shell scripts (unset env vars) are treated as "not provided". */
-const optionalString = z
-  .string()
-  .nullish()
-  .transform((v) => (v === undefined || v === null || v.trim() === "" ? null : v));
-
-const bindRequestSchema = z.object({
-  socketPath: z.string().trim().min(1),
-  token: optionalString,
-  sessionId: optionalString,
-  cwd: optionalString,
-});
 
 const sessionIdField = z.string().nullish();
 
@@ -156,51 +106,10 @@ export function registerLocalPost(
   });
 }
 
-/** Mounts the terminal side's `/api/*` routes; the surface routes mount themselves. */
+/** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
     sendJson(res, 200, { ok: true, version: readPackageVersion() });
-  });
-
-  router.on("GET", "/api/state", (_req, res) => {
-    sendJson(res, 200, deps.getStatus());
-  });
-
-  registerLocalPost(router, VOICE_END_PATH, async (res, ctx) => {
-    // The terminal's bar posts an empty body; a page posts `{ clientId }`.
-    let raw: unknown = {};
-    try {
-      raw = (await ctx.json()) ?? {};
-    } catch {
-      raw = {};
-    }
-    const parsed = voiceEndRequestSchema.safeParse(raw);
-    if (!parsed.success) {
-      sendJson(res, 400, { error: "clientId must be a non-empty string" });
-      return;
-    }
-    const wasLive = await deps.endVoice(parsed.data.clientId ?? null);
-    sendJson(res, 200, { ok: true, wasLive });
-  });
-
-  registerLocalPost(router, VOICE_MUTE_PATH, async (res, ctx) => {
-    const parsed = await parseBody(muteRequestSchema, res, ctx);
-    if (!parsed.ok) return;
-    sendJson(res, 200, { ok: true, wasLive: deps.setMuted(parsed.value.muted) });
-  });
-
-  registerLocalPost(router, PAGE_FOCUS_PATH, async (res) => {
-    sendJson(res, 200, { ok: true, focused: await deps.focusPage() });
-  });
-
-  registerLocalPost(router, "/api/bind", async (res, ctx) => {
-    const parsed = await parseBody(bindRequestSchema, res, ctx);
-    if (!parsed.ok) return;
-    try {
-      sendJson(res, 200, await deps.bind(parsed.value));
-    } catch (err) {
-      sendJson(res, 422, { error: `could not bind to the session: ${err instanceof Error ? err.message : String(err)}` });
-    }
   });
 
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {

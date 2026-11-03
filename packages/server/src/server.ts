@@ -1,18 +1,20 @@
 /**
  * `AgentVoxServer` assembles the whole Agent Vox bridge into one process: the HTTP surface (companion
- * page, hook endpoints, MCP tool proxy, `/api/*`), the bound Claude Code session, the live
+ * page, hook endpoints, MCP tool proxy, health, and the surface contract on both of its
+ * transports: the WebSocket and polling with `POST /api/surface/commands`), the bound Claude Code session, the live
  * GPT-Live session, the {@link DelegationRouter} that connects them, and (when a bucket is
  * configured) the {@link MailboxService} that lets a phone join a call through S3.
  *
  * Responsibilities and boundaries:
- *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes a
- *    merged {@link ServerStatus} to the browser, and the surface contract's revisioned
- *    `BridgeState` through its {@link BridgeStateStore}.
+ *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
+ *    surface contract's revisioned `BridgeState` through its {@link BridgeStateStore}, the one
+ *    state every surface reads. The merged {@link ServerStatus} it also builds feeds the phone's
+ *    mailbox until the phone moves onto the surface contract.
  *  - Handles surface commands (`bridge/commands.ts` dispatches them): what each command does to
  *    the call, the mute and the conversation is decided here, in one handler per command.
  *  - Delegates every cross-party decision to the router; this module only wires events.
  *  - Binds one Claude session at a time, through one {@link ClaudeCodeAdapter} (`claude/adapter.ts`):
- *    a later `bind` closes the earlier adapter (releasing anything it held) and creates the next.
+ *    a later `bindSession` closes the earlier adapter (releasing anything it held) and creates the next.
  *    The adapter owns everything Claude-specific: the one delivery path per spoken request (the
  *    session's own plugin's claim, else its inbox socket, never both), the request envelope, hook
  *    translation, held permissions and the session's description. The hook, request and `say`
@@ -35,11 +37,11 @@ import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
-import { boundSessionFromEnv, resolveSession, SessionResolutionError } from "./claude/sessions.js";
+import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
-import type { BindRequest, SayCall } from "./http/api.js";
+import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
 import { SurfacePolling } from "./http/surface-polling.js";
@@ -282,14 +284,7 @@ export class AgentVoxServer {
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
       dropped: (report) => this.#adapter?.dropped(report) ?? false,
     });
-    registerApiRoutes(this.#router, {
-      getStatus: () => this.status(),
-      say: (call) => this.#say(call),
-      bind: (request) => this.bind(request),
-      endVoice: (clientId) => this.endVoice(clientId),
-      focusPage: () => this.focusPage(),
-      setMuted: (muted) => this.setMuted(muted),
-    });
+    registerApiRoutes(this.#router, { say: (call) => this.#say(call) });
     const polling = new SurfacePolling({
       store: this.#stateStore,
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
@@ -319,22 +314,6 @@ export class AgentVoxServer {
       mailbox: this.#mailbox?.status() ?? null,
       ...this.#delegation.status(),
     };
-  }
-
-  /** Binds (or re-binds) the server to a Claude Code session described by the `/voice` command. */
-  async bind(request: BindRequest): Promise<ServerStatus> {
-    const session = await boundSessionFromEnv(
-      {
-        CLAUDE_CODE_MESSAGING_SOCKET: request.socketPath,
-        CLAUDE_CODE_MESSAGING_TOKEN: request.token ?? undefined,
-      },
-      {
-        ...(request.sessionId !== null ? { sessionId: request.sessionId } : {}),
-        ...(request.cwd !== null ? { cwd: request.cwd } : {}),
-      },
-    );
-    this.bindSession(session);
-    return this.status();
   }
 
   /**

@@ -13,11 +13,13 @@ session. Either is disruptive and cannot be undone.
 
 ## Rules
 
-1. **Check before touching it.** `curl -s http://127.0.0.1:7331/api/state` reports
-   `voiceConnected` and the bound session. If the request fails, no bridge is running.
+1. **Check before touching it.**
+   `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
+   (or `vox doctor`) reports the call's phase and the bound session. It is read-only: it does not
+   bind or disturb a call. If the request fails, no bridge is running.
 2. **Never stop, kill or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
-3. **Do not re-bind** (`/vox:voice` or `POST /api/bind`) from a session other than the one the user
+3. **Do not re-bind** (`/vox:voice`, or a `session.bind` surface command) from a session other than the one the user
    is talking to unless they asked for it.
 4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for
    `vox say`) runs a second bridge without disturbing the first. The plugin's hooks still report

@@ -1,37 +1,23 @@
 /**
  * Tests for the `/api/*` routes, exercised over real HTTP against a {@link Router} with fake deps.
  *
- * The page's own routes (`/api/session`, `/api/conversation/end`, `/api/mailbox/link`) are
- * retired: the page sends those commands over the surface socket, so they answer 404 here.
+ * The page's own routes (`/api/session`, `/api/conversation/end`, `/api/mailbox/link`) and the
+ * terminal's old state and control routes (`/api/state`, `/api/voice/mute`, `/api/voice/end`,
+ * `/api/page/focus`, `/api/bind`) are retired: surfaces use the surface contract (the socket, the
+ * snapshot and `/api/surface/commands`), so they answer 404 here.
  */
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome, type ServerStatus } from "@agtvox/contracts";
-import { registerApiRoutes, type ApiDeps, type BindRequest } from "../../src/http/api.js";
+import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome } from "@agtvox/contracts";
+import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
-const STATUS: ServerStatus = {
-  boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
-  sessionReachable: true,
-  voiceConnected: true,
-  voiceMuted: false,
-  activeDelegationId: "d_1",
-  pendingPermission: null,
-  hooksSeen: true,
-  mailbox: null,
-};
-
 interface Harness {
   readonly server: RunningServer;
   readonly events: ClaudeEvent[];
-  readonly binds: BindRequest[];
-  readonly voiceEnds: (string | null)[];
-  readonly mutes: boolean[];
-  readonly focuses: number[];
   readonly overrides: {
-    bind?: ApiDeps["bind"];
     /** What the server reports it did with a `say` call; `sent` when unset. */
     sayOutcome?: SayOutcome;
   };
@@ -41,42 +27,17 @@ let h: Harness;
 
 beforeEach(async () => {
   const events: ClaudeEvent[] = [];
-  const binds: BindRequest[] = [];
-  const voiceEnds: (string | null)[] = [];
-  const mutes: boolean[] = [];
-  const focuses: number[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
-    getStatus: () => STATUS,
     say: (e) => {
       events.push(e);
       return overrides.sayOutcome ?? "sent";
-    },
-    bind: (req) => {
-      binds.push(req);
-      return overrides.bind ? overrides.bind(req) : Promise.resolve(STATUS);
-    },
-    endVoice: (clientId) => {
-      voiceEnds.push(clientId);
-      return Promise.resolve(voiceEnds.length === 1);
-    },
-    setMuted: (muted) => {
-      mutes.push(muted);
-      return true;
-    },
-    focusPage: () => {
-      focuses.push(1);
-      return Promise.resolve(true);
     },
   });
   h = {
     server: await listen(router),
     events,
-    binds,
-    voiceEnds,
-    mutes,
-    focuses,
     overrides,
   };
 });
@@ -97,69 +58,25 @@ describe("GET /api/health", () => {
   });
 });
 
-describe("GET /api/state", () => {
-  it("returns the current server status", async () => {
-    const res = await fetch(url("/api/state"));
+/**
+ * The terminal's old state and control routes are gone: the band and the launcher use the surface
+ * contract, so a stale caller gets a plain 404 rather than a route that half-works.
+ */
+describe("retired terminal state and control routes", () => {
+  const RETIRED: readonly (readonly [string, string])[] = [
+    ["GET", "/api/state"],
+    ["POST", "/api/voice/mute"],
+    ["POST", "/api/voice/end"],
+    ["POST", "/api/page/focus"],
+    ["POST", "/api/bind"],
+  ];
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual(STATUS);
-  });
-});
-
-describe("POST /api/voice/end", () => {
-  it("hangs up through the server and reports whether a call was live", async () => {
-    const first = await postJson(url("/api/voice/end"), {});
-    expect(first.status).toBe(200);
-    expect(first.body).toEqual({ ok: true, wasLive: true });
-    const second = await postJson(url("/api/voice/end"), {});
-    expect(second.body).toEqual({ ok: true, wasLive: false });
-    expect(h.voiceEnds).toEqual([null, null]);
-  });
-
-  it("passes a page's client id through and tolerates an empty body from the terminal", async () => {
-    const page = await postJson(url("/api/voice/end"), { clientId: "tab-1" });
-    expect(page.status).toBe(200);
-    const bare = await fetch(url("/api/voice/end"), { method: "POST" });
-    expect(bare.status).toBe(200);
-    expect(h.voiceEnds).toEqual(["tab-1", null]);
-  });
-
-  it("rejects an empty client id", async () => {
-    const res = await postJson(url("/api/voice/end"), { clientId: "" });
-    expect(res.status).toBe(400);
-    expect(h.voiceEnds).toEqual([]);
-  });
-
-  it("refuses cross-site origins", async () => {
-    const evil = await postJson(url("/api/voice/end"), {}, { origin: "https://evil.example" });
-    expect(evil.status).toBe(403);
-  });
-});
-
-describe("POST /api/voice/mute", () => {
-  it("relays a boolean mute request and rejects a malformed body", async () => {
-    const res = await postJson(url("/api/voice/mute"), { muted: true });
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: true, wasLive: true });
-    expect(h.mutes).toEqual([true]);
-    const bad = await postJson(url("/api/voice/mute"), { muted: "yes" });
-    expect(bad.status).toBe(400);
-    expect(h.mutes).toEqual([true]);
-  });
-});
-
-describe("POST /api/page/focus", () => {
-  it("asks the host to raise the page's tab and reports the outcome", async () => {
-    const res = await fetch(url("/api/page/focus"), { method: "POST" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, focused: true });
-    expect(h.focuses).toHaveLength(1);
-  });
-
-  it("refuses cross-site origins", async () => {
-    const evil = await postJson(url("/api/page/focus"), {}, { origin: "https://evil.example" });
-    expect(evil.status).toBe(403);
-    expect(h.focuses).toHaveLength(0);
+  it.each(RETIRED)("no longer serves %s %s", async (method, path) => {
+    const res = await fetch(url(path), {
+      method,
+      ...(method === "POST" ? { headers: { "content-type": "application/json" }, body: "{}" } : {}),
+    });
+    expect(res.status).toBe(404);
   });
 });
 
@@ -176,42 +93,6 @@ describe("removed relay surface", () => {
   it("no longer serves the relay probe", async () => {
     const res = await fetch(url("/api/relay"));
     expect(res.status).toBe(404);
-  });
-});
-
-describe("POST /api/bind", () => {
-  it("binds with normalized values and returns the new status", async () => {
-    const res = await postJson(url("/api/bind"), {
-      socketPath: "/tmp/cc-socks/1.sock",
-      token: "",
-      sessionId: "s-9",
-      cwd: "/work/demo",
-    });
-
-    expect(res).toEqual({ status: 200, body: STATUS });
-    expect(h.binds).toEqual([{ socketPath: "/tmp/cc-socks/1.sock", token: null, sessionId: "s-9", cwd: "/work/demo" }]);
-  });
-
-  it("defaults omitted optional fields to null", async () => {
-    await postJson(url("/api/bind"), { socketPath: "/tmp/cc-socks/1.sock" });
-
-    expect(h.binds).toEqual([{ socketPath: "/tmp/cc-socks/1.sock", token: null, sessionId: null, cwd: null }]);
-  });
-
-  it("rejects a missing socketPath", async () => {
-    const res = await postJson(url("/api/bind"), { token: "t" });
-
-    expect(res.status).toBe(400);
-    expect(h.binds).toEqual([]);
-  });
-
-  it("answers 422 when binding fails", async () => {
-    h.overrides.bind = () => Promise.reject(new Error("socket not found"));
-
-    const res = await postJson(url("/api/bind"), { socketPath: "/nope" });
-
-    expect(res.status).toBe(422);
-    expect(res.body).toEqual({ error: "could not bind to the session: socket not found" });
   });
 });
 

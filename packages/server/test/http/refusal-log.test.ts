@@ -66,15 +66,15 @@ describe("the router records each refused request once, without its body", () =>
   });
 
   it("records a non-loopback Host", async () => {
-    const res = await getWithHost(server.baseUrl, "/api/state", "attacker.example");
+    const res = await getWithHost(server.baseUrl, "/api/health", "attacker.example");
     expect(res.status).toBe(403);
     expect(events).toEqual([
       {
         level: "warn",
         src: "bridge",
         kind: "http.refused",
-        msg: 'refused GET /api/state: Host "attacker.example" is not a loopback name',
-        data: { method: "GET", path: "/api/state", reason: "host" },
+        msg: 'refused GET /api/health: Host "attacker.example" is not a loopback name',
+        data: { method: "GET", path: "/api/health", reason: "host" },
       },
     ]);
   });
