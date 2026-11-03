@@ -26,8 +26,13 @@ import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
 import { sayInputSchema } from "./tool-schemas.js";
 
-/** Text returned (without `isError`) when nothing is listening; Claude should just continue. */
-export const BRIDGE_NOT_RUNNING_MESSAGE = "voice bridge is not running; start it with /voice";
+/**
+ * Text returned (without `isError`) when nothing is listening on `port`; Claude should just
+ * continue. `vox say` prints the same text (MCP and CLI parity).
+ */
+export function bridgeNotRunningMessage(port: number): string {
+  return `voice bridge is not running on port ${String(port)}; start it with /vox:voice`;
+}
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -83,7 +88,7 @@ export async function callBridge(
     if (err instanceof DOMException && err.name === "TimeoutError") {
       return textResult("voice bridge did not respond in time", true);
     }
-    if (isConnectionFailure(err)) return textResult(BRIDGE_NOT_RUNNING_MESSAGE);
+    if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port));
     return textResult(`voice bridge request failed: ${err instanceof Error ? err.message : String(err)}`, true);
   }
   if (!response.ok) {
