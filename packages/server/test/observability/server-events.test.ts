@@ -174,14 +174,26 @@ describe("the hops that were silent", () => {
     expect(done.data).toMatchObject({ connectMs: expect.any(Number) as unknown, totalMs: expect.any(Number) as unknown });
   });
 
-  it("records a say from the bound session against the active request, with the text's length", async () => {
+  it("records a say from the bound session against the request its turn took up, with the text's length", async () => {
     await handOverRequest();
     const url = await baseUrl();
+    // A say belongs to the turn that took the request up (architecture plan, Task 27).
+    expect(await postJson(`${url}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "[agentvox · request item_1] list the files" })).toBe(200);
     expect(await postJson(`${url}/api/tools/say`, { text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
     const received = events.filter((e) => e.kind === "tool.say.received");
     expect(received).toEqual([
       expect.objectContaining({ level: "info", src: "tool", ids: expect.objectContaining({ request: "item_1", session: SESSION_ID }) as unknown, data: { chars: 18, outcome: "sent" } }) as unknown,
     ]);
+  });
+
+  it("records a say heard before the request was taken up against no request: it is an earlier turn's", async () => {
+    await handOverRequest();
+    const url = await baseUrl();
+    // Mike's Q2 answer (queue): a request still waiting behind a turn is never a say's target.
+    expect(await postJson(`${url}/api/tools/say`, { text: "Earlier work done.", sessionId: SESSION_ID })).toBe(200);
+    const received = events.filter((e) => e.kind === "tool.say.received");
+    expect(received).toHaveLength(1);
+    expect(received[0]?.ids).not.toHaveProperty("request");
   });
 
   it("records hooks from a session the bridge is not bound to, by that session's id", async () => {
