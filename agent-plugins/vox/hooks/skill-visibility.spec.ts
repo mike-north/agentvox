@@ -1,0 +1,72 @@
+/**
+ * The `voice-etiquette` skill is guidance Claude loads when a message opens with
+ * `[agentvox · request`; it is never something a user runs, so it must stay out of the `/` menu
+ * while remaining loadable by the model.
+ *
+ * Two layers: the skill's own frontmatter, and `scripts/validate.mjs` (the check behind
+ * `pnpm check`) run as a subprocess against a copy of the plugin whose skill has drifted.
+ *
+ * @see https://code.claude.com/docs/en/skills (frontmatter reference: `user-invocable`,
+ *   `disable-model-invocation`)
+ */
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+const pluginRoot = resolve(import.meta.dirname, "..");
+const repoRoot = resolve(pluginRoot, "..", "..");
+const SKILL = join("skills", "voice-etiquette", "SKILL.md");
+
+describe("voice-etiquette skill visibility", () => {
+  it("is hidden from the / menu and still model-invocable", () => {
+    const text = readFileSync(join(pluginRoot, SKILL), "utf8");
+    const meta = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? "";
+    expect(meta).toMatch(/^user-invocable:\s*false\s*$/m);
+    expect(meta).not.toMatch(/^disable-model-invocation:/m);
+  });
+});
+
+describe("scripts/validate.mjs on a drifted skill", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Runs the validator on a throwaway copy of the plugin whose SKILL.md frontmatter is edited. */
+  function validateWith(edit: (frontmatterLines: string[]) => string[]) {
+    const root = mkdtempSync(join(tmpdir(), "vox-validate-"));
+    dirs.push(root);
+    const copy = join(root, "agent-plugins", "vox");
+    cpSync(pluginRoot, copy, {
+      recursive: true,
+      filter: (src) => !src.includes("node_modules"),
+    });
+    cpSync(join(repoRoot, ".claude-plugin"), join(root, ".claude-plugin"), { recursive: true });
+    const skillPath = join(copy, SKILL);
+    const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(readFileSync(skillPath, "utf8"));
+    if (!match) throw new Error("SKILL.md has no frontmatter");
+    const [, meta = "", body = ""] = match;
+    writeFileSync(skillPath, `---\n${edit(meta.split("\n")).join("\n")}\n---\n${body}`);
+    return spawnSync(process.execPath, [join(copy, "scripts", "validate.mjs")], {
+      encoding: "utf8",
+    });
+  }
+
+  it("passes on the shipped skill", () => {
+    expect(validateWith((lines) => lines).status).toBe(0);
+  });
+
+  it("rejects a skill that would appear in the / menu (user-invocable line missing)", () => {
+    const result = validateWith((lines) => lines.filter((l) => !l.startsWith("user-invocable")));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("user-invocable: false");
+  });
+
+  it("rejects a skill the model can no longer load (disable-model-invocation: true)", () => {
+    const result = validateWith((lines) => [...lines, "disable-model-invocation: true"]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("disable-model-invocation");
+  });
+});

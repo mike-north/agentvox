@@ -1,5 +1,6 @@
 ---
 name: voice-etiquette
+user-invocable: false
 description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most two spoken sentences, and put anything long or visual in the terminal.
 ---
 
