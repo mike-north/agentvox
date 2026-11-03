@@ -46,7 +46,7 @@ beforeEach(async () => {
   registerApiRoutes(router, {
     createVoiceSession: () => Promise.reject(new Error("unused")),
     getStatus: () => STATUS,
-    onEvent: () => undefined,
+    say: () => "sent",
     bind: () => Promise.resolve(STATUS),
     endConversation: () => undefined,
     endVoice: () => Promise.resolve(false),

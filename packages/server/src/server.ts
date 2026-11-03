@@ -13,10 +13,14 @@
  *    `claude/request-handoff.ts`) when that plugin is polling; otherwise it is posted to the
  *    session's inbox socket. Never both, so a request cannot run twice.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
+ *  - Speaks for the bound session only: a `say` or hook from any other session on the machine
+ *    is acknowledged and ignored (the plugin and the `say` tool are installed machine-wide).
+ *  - Carries one call at a time: call set-ups run one after another, and the latest start
+ *    replaces the call before it, so no GPT-Live session is ever left running unowned.
  */
 import { readFile } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { postToSession } from "./claude/inbox.js";
 import { RequestHandoff } from "./claude/request-handoff.js";
@@ -30,12 +34,13 @@ import type {
   BoundSession,
   ClaudeEvent,
   ServerStatus,
+  SpokenRequest,
   UiEvent,
   VoiceCallRequest,
   VoiceCommand,
 } from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
-import type { BindRequest } from "./http/api.js";
+import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
@@ -44,6 +49,7 @@ import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js
 import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
+import type { SayOutcome } from "./mcp/tool-schemas.js";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
@@ -74,12 +80,18 @@ const PAGE_GONE_GRACE_MS = 5000;
 
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
-  readonly #router = new Router();
+  readonly #router = new Router({
+    log: (level, message) => {
+      this.#log(level, `http: ${message}`);
+    },
+  });
   readonly #ui = new UiStream({
     onClientGone: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream closed${this.#callOwner === clientId ? " (it holds the call)" : ""}`);
       this.#pageGone(clientId);
     },
     onClientSeen: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream opened`);
       this.#pageBack(clientId);
     },
   });
@@ -100,10 +112,17 @@ export class AgentVoxServer {
   #hooksSeen = false;
   /** Spoken requests held for the bound session's plugin to claim. */
   readonly #handoff = new RequestHandoff();
+  /** When each request still held for the plugin was offered, so the log can say how long a claim took. */
+  readonly #offeredAt = new Map<string, number>();
   /** Whether the bound session is still running; see `claude/session-presence.ts`. */
   #sessionReachable = false;
   /** Stops watching the bound session's presence; set while a session is bound. */
   #stopPresence: (() => void) | null = null;
+  /**
+   * Settles once every call set-up started so far has finished (succeeded or failed). Each new
+   * set-up waits on it, so set-ups never overlap.
+   */
+  #callSetups: Promise<unknown> = Promise.resolve();
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
@@ -113,19 +132,28 @@ export class AgentVoxServer {
         if (bound === null) throw new Error("no Claude Code session is bound");
         if (bound.sessionId !== null && this.#handoff.isAttached(bound.sessionId)) {
           this.#handoff.offer(request);
-          this.#log("info", `delegation ${request.id}: offered to the session's plugin`);
+          this.#offeredAt.set(request.id, Date.now());
+          this.#log(
+            "info",
+            `delegation ${request.id}: offered to the session's plugin (${String(this.#handoff.pendingCount)} waiting to be claimed)`,
+          );
           return;
         }
-        await postToSession(bound, request.text);
+        await this.#postToInbox(bound, request.text, `delegation ${request.id}`);
         this.#log("info", `delegation ${request.id}: posted to the inbox socket (no plugin polling)`);
       },
       withdrawRequest: (requestId) => {
-        if (this.#handoff.withdraw(requestId)) this.#log("info", `delegation ${requestId}: withdrawn before any claim`);
+        const offeredAt = this.#offeredAt.get(requestId);
+        this.#offeredAt.delete(requestId);
+        if (this.#handoff.withdraw(requestId)) {
+          const waited = offeredAt === undefined ? "" : ` after ${String(Date.now() - offeredAt)} ms unclaimed`;
+          this.#log("info", `delegation ${requestId}: withdrawn before any claim${waited}`);
+        }
       },
       postToClaude: async (text) => {
         const bound = this.#bound;
         if (bound === null) throw new Error("no Claude Code session is bound");
-        await postToSession(bound, text);
+        await this.#postToInbox(bound, text, "message");
       },
       sendVoice: (command: VoiceCommand) => {
         if (this.#live === null) return false;
@@ -177,14 +205,17 @@ export class AgentVoxServer {
 
     this.#ui.register(this.#router);
     registerHookRoutes(this.#router, {
-      isBoundSession: (sessionId) => this.#isBoundSession(sessionId),
+      isBoundSession: (sessionId, cwd) => this.#isBoundSession(sessionId, cwd),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
+      },
+      log: (level, message) => {
+        this.#log(level, `hooks: ${message}`);
       },
     });
     registerRequestRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
-      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#handoff.claim(sessionId) : null),
+      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#claimRequest(sessionId) : null),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
       },
@@ -192,9 +223,7 @@ export class AgentVoxServer {
     registerApiRoutes(this.#router, {
       createVoiceSession: (call) => this.createVoiceSession(call),
       getStatus: () => this.status(),
-      onEvent: (event) => {
-        this.#onClaudeEvent(event);
-      },
+      say: (call) => this.#say(call),
       bind: (request) => this.bind(request),
       endConversation: () => {
         this.#delegation.endConversation();
@@ -243,6 +272,8 @@ export class AgentVoxServer {
     this.#hooksSeen = false;
     // Requests held for the previous session's plugin must not reach the new one.
     this.#handoff.clear();
+    this.#offeredAt.clear();
+    this.#delegation.onSessionBound();
     this.#watchPresence(session);
     this.#log(
       "info",
@@ -262,6 +293,7 @@ export class AgentVoxServer {
       if (this.#bound?.socketPath !== session.socketPath) return;
       this.#sessionReachable = reachable;
       this.#log(reachable ? "info" : "warn", `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`);
+      if (!reachable) this.#delegation.onSessionUnreachable();
       this.#publishStatus();
     }, this.#opts.presence ?? {});
   }
@@ -367,10 +399,22 @@ export class AgentVoxServer {
   }
 
   /**
-   * Starts the call a page asked for: exchanges its SDP offer for a GPT-Live session addressed to
-   * the call's user, and wires the session's events.
+   * Starts the call a page (or a phone, through the mailbox) asked for: exchanges its SDP offer
+   * for a GPT-Live session addressed to the call's user, and wires the session's events.
+   *
+   * A start that arrives while another call is still being set up (a page reloaded mid-connect,
+   * two tabs, a phone racing the laptop) waits for that set-up to finish and then replaces its
+   * call, exactly as a start after it would. The latest start wins; none is refused, because the
+   * newest request is the one a person is still looking at.
    */
-  async createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+  createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+    const setup = this.#callSetups.then(() => this.#startVoiceSession(call));
+    this.#callSetups = setup.catch(() => undefined);
+    return setup;
+  }
+
+  /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
+  async #startVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     const apiKey = this.#opts.config.openaiApiKey;
     if (apiKey === null || apiKey === "") {
@@ -382,6 +426,7 @@ export class AgentVoxServer {
       this.#live = null;
     }
     const bound = this.#bound;
+    const createStartedAt = Date.now();
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#opts.config.openaiProjectId,
@@ -401,6 +446,7 @@ export class AgentVoxServer {
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now(), userName);
     live.on("started", () => {
+      this.#log("info", `voice session ${live.sessionId}: session.started after ${String(Date.now() - createStartedAt)} ms`);
       this.#delegation.onVoiceReady();
     });
     live.on("delegation", (event) => {
@@ -434,7 +480,10 @@ export class AgentVoxServer {
     live.on("disconnected", () => {
       ended("disconnected");
     });
-    this.#log("info", `voice session ${live.sessionId} started`);
+    this.#log(
+      "info",
+      `voice session ${live.sessionId} started: created in ${String(Date.now() - createStartedAt)} ms for page ${clientId ?? "(unidentified)"}, user ${userName === null ? "unnamed" : "named"}, bound to ${bound?.label ?? "no session"}`,
+    );
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
@@ -479,12 +528,16 @@ export class AgentVoxServer {
   /**
    * Hooks fire for every Claude Code session once the plugin is installed. We only act on the
    * bound one. When the bound session's id is unknown (the `/voice` launch path when the
-   * `claude agents` lookup failed) we adopt the first session that reports in.
+   * `claude agents` lookup failed) we adopt the first session that reports in from the bound
+   * session's working directory: exactly that directory, not one inside it, since other sessions
+   * commonly run in worktrees nested in the repository. Hooks from elsewhere are ignored until
+   * then. When the bound directory is unknown too, the first session to report in is adopted.
    */
-  #isBoundSession(sessionId: string): boolean {
+  #isBoundSession(sessionId: string, cwd: string | null): boolean {
     const bound = this.#bound;
     if (bound === null) return false;
     if (bound.sessionId === null) {
+      if (bound.cwd !== null && (cwd === null || resolve(cwd) !== resolve(bound.cwd))) return false;
       this.#bound = { ...bound, sessionId };
       this.#log("info", `adopted session id ${sessionId} from first hook`);
       this.#hooksSeen = true;
@@ -494,9 +547,42 @@ export class AgentVoxServer {
     const matches = bound.sessionId === sessionId;
     if (matches && !this.#hooksSeen) {
       this.#hooksSeen = true;
+      this.#log("info", `first hook from the bound session ${sessionId}`);
       this.#publishStatus();
     }
     return matches;
+  }
+
+  /**
+   * Hands the bound session's plugin its next request, logging the plugin attaching (its first
+   * poll after a gap) and each claim with how long the request waited. Polls that find nothing
+   * are not logged: the plugin polls every second.
+   */
+  #claimRequest(sessionId: string): SpokenRequest | null {
+    const wasAttached = this.#handoff.isAttached(sessionId);
+    const request = this.#handoff.claim(sessionId);
+    if (!wasAttached) this.#log("info", `the plugin in session ${sessionId} is polling for spoken requests`);
+    if (request !== null) {
+      const offeredAt = this.#offeredAt.get(request.id);
+      this.#offeredAt.delete(request.id);
+      const waited = offeredAt === undefined ? "" : ` ${String(Date.now() - offeredAt)} ms after it was offered`;
+      this.#log("info", `delegation ${request.id}: claimed by the session's plugin${waited}`);
+    }
+    return request;
+  }
+
+  /**
+   * Posts `text` to the bound session's inbox socket and logs what the socket took. Accepted
+   * means the socket took the bytes, not that the session acted on them; `what` names the text
+   * for the log (a delegation, or a plain message).
+   */
+  async #postToInbox(bound: BoundSession, text: string, what: string): Promise<void> {
+    const startedAt = Date.now();
+    const result = await postToSession(bound, text);
+    this.#log(
+      "info",
+      `inbox: ${bound.socketPath} accepted ${what} (${String(Buffer.byteLength(text))} bytes) in ${String(Date.now() - startedAt)} ms (${String(result.reply.length)} reply bytes)`,
+    );
   }
 
   /**
@@ -505,6 +591,25 @@ export class AgentVoxServer {
    */
   #isBoundSessionStrict(sessionId: string): boolean {
     return this.#bound?.sessionId === sessionId;
+  }
+
+  /**
+   * Speaks a `say` call when it comes from the bound session. A call naming any other session (or
+   * naming one while nothing is bound) is not spoken. A call naming no session (`vox say` run
+   * where Claude Code set no session id) is spoken, as is any call while the bound id is still
+   * unknown: there is nothing to compare against, and a `say` carries no working directory to
+   * adopt an id by, so it never adopts one.
+   */
+  #say(call: SayCall): SayOutcome {
+    const bound = this.#bound;
+    const boundId = bound === null ? undefined : bound.sessionId;
+    const speaksForBound = call.sessionId === null || boundId === null || boundId === call.sessionId;
+    if (!speaksForBound) {
+      this.#log("info", `say from session ${call.sessionId} ignored: not the bound session`);
+      return "not-bound-session";
+    }
+    this.#onClaudeEvent(call);
+    return "sent";
   }
 
   #onClaudeEvent(event: ClaudeEvent): void {

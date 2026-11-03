@@ -7,10 +7,14 @@
  * Once the plugin is installed, hooks fire for *every* Claude Code session on the machine, so each
  * endpoint first checks that the payload's `session_id` belongs to the bound session and silently
  * acknowledges everything else. Payloads are validated defensively: a malformed or unexpected
- * payload must never produce an error response that Claude Code would surface to the user.
+ * payload must never produce an error response that Claude Code would surface to the user. That
+ * holds for a payload over the router's body cap too: it is discarded unread and acknowledged,
+ * never refused with 413, and the loss is logged once so it can be diagnosed.
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
- * hook is acknowledged immediately.
+ * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
+ * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
+ * reported as `permission_withdrawn` so the router stops waiting for a verdict nobody needs.
  *
  * @see https://code.claude.com/docs/en/hooks
  */
@@ -18,7 +22,7 @@ import { randomInt } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { basename, dirname } from "node:path";
 import { delegationIdOfPrompt, type ClaudeEvent, type PermissionDecision } from "../core/contracts.js";
-import { sendJson, type Handler, type Router } from "../http/router.js";
+import { sendJson, type Handler, type RouteOptions, type Router } from "../http/router.js";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
 export const DEFAULT_PERMISSION_HOLD_MS = 60_000;
@@ -35,12 +39,17 @@ const REQUEST_ID_LENGTH = 5;
 
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {
-  /** True when `sessionId` is the session this server is bound to. */
-  isBoundSession(sessionId: string): boolean;
+  /**
+   * True when `sessionId` is the session this server is bound to. `cwd` is the payload's working
+   * directory (null when absent), which lets a bound session whose id is unknown be recognised.
+   */
+  isBoundSession(sessionId: string, cwd: string | null): boolean;
   /** Receives every event from the bound session. Must not throw; failures are contained. */
   onEvent(event: ClaudeEvent): void;
   /** How long to hold a PermissionRequest response before falling through. */
   permissionHoldMs?: number;
+  /** Receives operational notes that are not events, such as a hook payload too large to read. */
+  log?: (level: "warn", message: string) => void;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -168,7 +177,11 @@ export function permissionResponseBody(decision: PermissionDecision): JsonObject
   }
 }
 
-/** Reads the body as a JSON object and applies the bound-session filter. */
+/**
+ * Reads the body as a JSON object and applies the bound-session filter. A body that is not JSON
+ * is acknowledged like any other payload the bridge cannot use: an error status would surface in
+ * Claude Code as a hook failure.
+ */
 async function readBoundPayload(
   ctx: Parameters<Handler>[2],
   res: ServerResponse,
@@ -178,11 +191,11 @@ async function readBoundPayload(
   try {
     body = await ctx.json();
   } catch {
-    sendJson(res, 400, { error: "request body is not valid JSON" });
+    sendJson(res, 200, {});
     return null;
   }
   const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
-  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId)) {
+  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
     sendJson(res, 200, {});
     return null;
   }
@@ -234,10 +247,14 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       clearTimeout(timer);
       sendJson(res, 200, permissionResponseBody(decision));
     }
-    // The client went away (hook timeout or session exit): nothing left to answer.
+    const requestId = generateRequestId();
+    // The client went away before an answer (terminal answered first, hook timeout or session
+    // exit): nothing left to answer, and the router must stop waiting for a verdict.
     res.on("close", () => {
+      if (answered) return;
       answered = true;
       clearTimeout(timer);
+      containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
     });
 
     const toolInput = bound.payload["tool_input"];
@@ -245,7 +262,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       deps.onEvent({
         kind: "permission_request",
         sessionId: bound.sessionId,
-        requestId: generateRequestId(),
+        requestId,
         toolName,
         description: describeToolRequest(toolName, toolInput),
         resolve: answer,
@@ -257,11 +274,30 @@ function permissionHandler(deps: HookRouteDeps): Handler {
 }
 
 /**
+ * The route policy every hook endpoint registers with: a payload over the body cap is
+ * acknowledged like any other payload the bridge cannot use. The bridge logs the first such loss
+ * and stays quiet about the rest, since one oversized payload is a sign worth reading and a
+ * stream of them is noise.
+ */
+function acknowledgeOversizedHookPayloads(deps: HookRouteDeps): RouteOptions {
+  let reported = false;
+  return {
+    onOversizedBody: (res) => {
+      sendJson(res, 200, {});
+      if (reported) return;
+      reported = true;
+      deps.log?.("warn", "a hook payload over the request body cap was discarded unread; later ones are discarded silently");
+    },
+  };
+}
+
+/**
  * Registers `POST /hooks/{stop,post-tool-use,permission-request,notification,user-prompt-submit}`
- * on `router`. Payloads from unbound sessions, or with missing required fields, are acknowledged
- * with `{}` and produce no event.
+ * on `router`. Payloads from unbound sessions, with missing required fields, or over the body cap
+ * are acknowledged with `{}` and produce no event.
  */
 export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
+  const policy = acknowledgeOversizedHookPayloads(deps);
   router.on(
     "POST",
     "/hooks/user-prompt-submit",
@@ -270,6 +306,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
       if (prompt === null) return null;
       return { kind: "prompt_submitted", sessionId, requestId: delegationIdOfPrompt(prompt) };
     }),
+    policy,
   );
   router.on(
     "POST",
@@ -280,6 +317,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
       lastAssistantMessage: str(p, "last_assistant_message") ?? "",
       stopHookActive: p["stop_hook_active"] === true,
     })),
+    policy,
   );
   router.on(
     "POST",
@@ -289,6 +327,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
       if (toolName === null) return null;
       return { kind: "tool_used", sessionId, toolName, summary: summarizeToolUse(toolName, p["tool_input"]) };
     }),
+    policy,
   );
   router.on(
     "POST",
@@ -303,6 +342,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
         message,
       };
     }),
+    policy,
   );
-  router.on("POST", "/hooks/permission-request", permissionHandler(deps));
+  router.on("POST", "/hooks/permission-request", permissionHandler(deps), policy);
 }

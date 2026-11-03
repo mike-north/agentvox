@@ -268,6 +268,57 @@ describe("resolveSession without a selector", () => {
     expect(message).toContain("one  cwd=/same  pid=28593");
     expect(message).toContain("two  cwd=/same  pid=28925");
   });
+
+  // Bug: sessions found in parent directories were described as running "in" the caller's cwd.
+  it("says the sessions run above the caller's cwd when only parent directories match", async () => {
+    const parents = JSON.stringify([
+      { kind: "interactive", pid: 28593, cwd: "/repo", sessionId: "aaaaaaaa", name: "lead" },
+      { kind: "interactive", pid: 28925, cwd: "/repo/wt", sessionId: "bbbbbbbb", name: "worker" },
+    ]);
+    const message = await resolveSession(undefined, {
+      cwd: "/repo/wt/deep",
+      socketDir,
+      runCommand: () => Promise.resolve(parents),
+      detectInterrupt: detectNone,
+    }).then(
+      () => "",
+      (e: unknown) => (e as Error).message,
+    );
+    expect(message).toContain("2 Claude Code sessions are running in or above /repo/wt/deep");
+  });
+});
+
+/**
+ * With no interactive session at all, a user who ran `vox start` by hand needs the way forward
+ * (start Claude Code, then `/vox:voice` in it), not a flag they cannot satisfy or an empty list.
+ */
+describe("resolveSession when no interactive session is running", () => {
+  const none = (selector: string | undefined) =>
+    resolveSession(selector, {
+      cwd: "/work/project",
+      socketDir,
+      runCommand: () => Promise.resolve("[]"),
+      detectInterrupt: detectNone,
+    }).then(
+      () => "",
+      (e: unknown) => (e as Error).message,
+    );
+
+  // Bug: the only hint was "pass --session <name|id|pid>", which cannot work with no session.
+  it("tells the user to start Claude Code and run /vox:voice there", async () => {
+    const message = await none(undefined);
+    expect(message).toContain("No interactive Claude Code sessions are running.");
+    expect(message).toContain("/vox:voice");
+  });
+
+  // Bug: a selector that matched nothing printed "Available sessions:" followed by nothing.
+  it("prints no empty session list for an unmatched selector", async () => {
+    const message = await none("nosuch");
+    expect(message).toContain('No interactive Claude Code session matches "nosuch"');
+    expect(message).not.toContain("Available sessions:");
+    expect(message).toContain("No interactive Claude Code sessions are running.");
+    expect(message).toContain("/vox:voice");
+  });
 });
 
 describe("pidFromSocketPath", () => {

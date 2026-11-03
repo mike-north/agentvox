@@ -10,18 +10,21 @@
  *
  * Requests that carry a browser `Origin` header from anywhere other than localhost are
  * rejected, so a web page on another site cannot drive the local bridge (CSRF / DNS rebinding).
- * Non-browser callers (curl, the MCP server) send no `Origin` and are unaffected. That check
- * matters most for the tool endpoints, which also take form-encoded bodies: a browser may send a
- * form post to another site without a CORS preflight, so the `Origin` check is what stops it.
+ * The router applies that check to every request at its entry point (see `router.ts`);
+ * {@link registerLocalPost} repeats it per route so a route tested on its own, or mounted on
+ * another router one day, still refuses. Non-browser callers (curl, the MCP server) send no
+ * `Origin` and are unaffected. The check matters most for the tool endpoints, which also take
+ * form-encoded bodies: a browser may send a form post to another site without a CORS preflight,
+ * so the `Origin` check is what stops it.
  */
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import type { ClaudeEvent, ServerStatus, VoiceCallRequest } from "../core/contracts.js";
 import { userNameSchema } from "../core/user-name.js";
-import { sayShape } from "../mcp/tool-schemas.js";
+import { sayShape, type SayOutcome } from "../mcp/tool-schemas.js";
 import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
-import { sendJson, type RequestContext, type Router } from "./router.js";
+import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";
 
 /** Thrown by `createVoiceSession` when voice is unavailable by configuration (e.g. no API key). */
 export class VoiceUnavailableError extends Error {
@@ -62,6 +65,9 @@ export const MAILBOX_LINK_PATH = "/api/mailbox/link";
 /** Body of a mint request: the page's own user name, when its URL carries one. */
 const mailboxLinkRequestSchema = z.object({ user: userNameSchema.optional() });
 
+/** A `say` tool call: the text to speak and the Claude Code session asking (null: unknown). */
+export type SayCall = Extract<ClaudeEvent, { kind: "say" }>;
+
 /** Target the server should (re)bind to, as posted by the `/voice` command. */
 export interface BindRequest {
   readonly socketPath: string;
@@ -79,8 +85,11 @@ export interface ApiDeps {
    */
   readonly createVoiceSession: (call: VoiceCallRequest) => Promise<{ sdpAnswer: string; sessionId: string }>;
   readonly getStatus: () => ServerStatus;
-  /** Receives `say` events produced by Claude's tool (MCP server or shell command). */
-  readonly onEvent: (event: ClaudeEvent) => void;
+  /**
+   * Takes a `say` call from Claude's tool (MCP server or shell command) and reports what became
+   * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
+   */
+  readonly say: (call: SayCall) => SayOutcome;
   readonly bind: (request: BindRequest) => Promise<ServerStatus>;
   /**
    * The user pressed "End conversation": forget the retained transcript so nothing said so far
@@ -136,19 +145,6 @@ const bindRequestSchema = z.object({
 const sessionIdField = z.string().nullish();
 
 const sayRequestSchema = z.object({ ...sayShape, sessionId: sessionIdField });
-
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** True when the request has no browser `Origin`, or the origin is a localhost page. */
-function isLocalOrigin(req: IncomingMessage): boolean {
-  const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  try {
-    return LOCAL_HOSTNAMES.has(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
-}
 
 /** Result of reading and validating a JSON request body. */
 type Parsed<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
@@ -256,7 +252,7 @@ export function registerLocalPost(
   handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
 ): void {
   router.on("POST", path, async (req, res, ctx) => {
-    if (!isLocalOrigin(req)) {
+    if (!isLocalOrigin(req.headers.origin)) {
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }
@@ -344,7 +340,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
-    deps.onEvent({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
-    sendJson(res, 200, { ok: true });
+    const outcome = deps.say({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
+    sendJson(res, 200, { ok: true, outcome });
   });
 }

@@ -6,27 +6,26 @@
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
- *    address, since the user's name belongs to each call, not to the bridge. When launched by the `/voice` command from inside a session, `--socket`/`--token`/
- *    `--cwd` bind directly.
+ *    address, since the user's name belongs to each call, not to the bridge. When launched by the
+ *    `/vox:voice` command from inside a session, `--socket`/`--token`/`--cwd` bind directly.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *
  * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
  * does not set.
+ *
+ * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
+ * command that runs them, so `--help` and `--version` answer without paying for them.
  */
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { postToSession } from "./claude/inbox.js";
-import { boundSessionFromEnv, resolveSession } from "./claude/sessions.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
-import { storeFromEnv } from "./mailbox/s3-store.js";
-import { AgentVoxServer } from "./server.js";
 import { MAX_USER_NAME_CHARS, parseUserName } from "./core/user-name.js";
 import { companionPageUrl } from "./page-url.js";
 
@@ -49,18 +48,24 @@ const HELP = `Agent Vox ${readVersion()}
 
 Usage:
   vox start [options]                 start the bridge and open the companion page
-  vox probe [options] <text>          post <text> into the session inbox and print the reply
+  vox probe [options] <text>          post <text> into the session as a message, as a
+                                      connection check, and print any reply
+
+The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
+inside that session, starts it for you; vox start is for starting it by hand.
 
 Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
-  --socket <path>           bind directly to an inbox socket (used by /voice)
+  --socket <path>           bind directly to an inbox socket (used by /vox:voice)
     --token <token>         messaging token exported by the session (optional on macOS)
     --session-id <uuid>     session id, when known
     --cwd <dir>             the session's working directory, when known
   (none)                    the single session running in the current directory
+                            (or, failing that, in a parent directory)
 
 Options:
-  --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)})
+  --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)}); the plugin's hooks report only to ${String(DEFAULT_CONFIG.port)},
+                    so a bridge on another port gets no hook events
   --voice <name>    GPT-Live voice (default ${DEFAULT_CONFIG.voice})
   --user <name>     name the voice agent calls you, added to the page address
                     as ?user=<name> (or set VOX_USER_NAME); without it, "the user"
@@ -128,6 +133,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
 }
 
 async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
+  const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (cli.socket !== undefined) {
     return boundSessionFromEnv(
       {
@@ -155,8 +161,12 @@ function openBrowser(url: string): void {
   });
 }
 
+/**
+ * Writes one log line. The stamp is the full UTC instant, not just the time of day: the log
+ * file is appended to across restarts and days, and a line must date itself.
+ */
 function log(level: "info" | "warn" | "error", message: string): void {
-  const stamp = new Date().toISOString().slice(11, 19);
+  const stamp = new Date().toISOString();
   const line = `${stamp} ${level.padEnd(5)} ${message}`;
   if (level === "error") process.stderr.write(`${line}\n`);
   else process.stdout.write(`${line}\n`);
@@ -166,6 +176,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
   if (cli.text.trim() === "") throw new Error("probe needs a message text");
   const session = await resolveBoundSession(cli);
   log("info", `posting to ${session.label} via ${session.socketPath}`);
+  const { postToSession } = await import("./claude/inbox.js");
   const result = await postToSession(session, cli.text);
   log("info", result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`);
 }
@@ -189,6 +200,7 @@ function pageUserName(flag: string | undefined): string | null {
 async function runServer(cli: ParsedCli): Promise<void> {
   const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
   const userName = pageUserName(cli.user);
+  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([import("./mailbox/s3-store.js"), import("./server.js")]);
   const mailbox = storeFromEnv(process.env);
   const server = new AgentVoxServer({
     config: {

@@ -107,7 +107,7 @@ data can tell the cases apart.
 | 6   | Hooks → bridge                        | plugin not installed; bridge port changed; hook from a different session (unbound id); `session_id` unknown and adopted from the wrong session; hook timeouts                        | `hooksSeen` only flips once. Ignored hooks are invisible, so "no hooks at all" and "hooks from the wrong session" look the same.                        |
 | 7   | `say` → bridge → commentary           | bridge down (tool reports it, bridge sees nothing); voice offline (append dropped, logged); `say` from an unbound session id; append rejected by GPT-Live                            | Dropped appends are logged; a `say` that arrived is not.                                                                                                |
 | 8   | Commentary → spoken → heard           | model does not speak it; page audio blocked; page gone (grace timer)                                                                                                                 | Nothing on the bridge side distinguishes "appended" from "heard". The output transcript is the only proxy, and it is not logged.                        |
-| 9   | Permission by voice                   | hold expires; verdict phrase never detected; another request pending; voice offline during the hold (today it still holds 60 s with nobody to answer)                                | Resolutions are logged; receipt and expiry are not.                                                                                                     |
+| 9   | Permission by voice                   | hold expires; verdict phrase never detected; another request pending; terminal answered first (reported as `permission_withdrawn`)                                                   | Resolutions are logged; receipt and expiry are not.                                                                                                     |
 | 10  | Phone via mailbox                     | link expired; offer never read; answer upload failed; status writes failing                                                                                                          | Mostly logged on the bridge; nothing from the phone side.                                                                                               |
 
 Hop 4 is where the test case failed, and it is the one hop with no success signal at all.
@@ -367,8 +367,8 @@ kept readable.
 
 **P2: the rest**
 
-6. Permission requests that arrive with no voice session fall through at once instead of holding
-   60 s with nobody to answer (observed in the live state during this investigation).
+6. Done: permission requests that arrive with no voice session now fall through at once instead of
+   holding 60 s with nobody to answer.
 7. Phone-side events through the mailbox; mailbox checks in the doctor.
 8. Persist the last ledger and status across restarts so a report after a crash still has them.
 

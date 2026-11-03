@@ -95,16 +95,34 @@ with the delegation id from the envelope tag, or null for any other prompt.
 
 ### Confirmation
 
-After handing a request over, the delegation router waits for one of these confirmations:
+The delegation router opens the confirmation window as it starts the hand-over, not after it: the
+inbox post resolves only when its reply window ends, and the session can take the request up and
+report it before then. It then waits for one of these confirmations:
 
 - UserPromptSubmit carrying the request's tag (either path).
 - The plugin's `delivered` report.
-- A `say` from the session.
+
+A `say` is not a confirmation. Claude may speak in the turn the request is queued behind, and
+that `say` says nothing about the request. The request's UserPromptSubmit always comes before
+anything Claude says in the request's own turn, so a `say` that arrives while the request is
+unconfirmed belongs to an earlier turn. It is spoken without the request's delegation id and does
+not count as the request's spoken answer.
 
 The window is 10 s of idle time (`DEFAULT_DELIVERY_CONFIRM_MS`). It renews while the session is
-busy: any tool use or prompt counts as busy until the next Stop. A Stop that arrives before the
-request is confirmed belongs to the previous turn. It restarts the window instead of ending the
-delegation.
+busy: any tool use or prompt counts as busy until the turn visibly ends. A Stop that arrives
+before the request is confirmed belongs to the previous turn. It restarts the window instead of
+ending the delegation.
+
+Claude Code sends no Stop for a turn the user interrupts, so other signals also end busy:
+
+- A voice stop whose Escape succeeded.
+- A Notification of type `idle_prompt` (Claude Code is waiting for input).
+- A re-bind (`/vox:voice`). It also withdraws a waiting request, ends the delegation with a
+  spoken explanation, and releases a held permission to the terminal.
+- The bound session becoming unreachable. A waiting request is then reported lost at once, and a
+  running delegation ends.
+- Ten minutes with no report from the session at all (`DEFAULT_BUSY_SILENCE_MS`, the longest a
+  single Bash call may run). This bounds the renewal when a Stop was missed for any other reason.
 
 When the window lapses, the router does the following:
 
@@ -112,6 +130,12 @@ When the window lapses, the router does the following:
 - Clears `activeDelegationId`.
 - Tells the voice model the request did not reach Claude Code, so it can tell the user and offer
   to try again.
+
+A voice stop also withdraws a request no one has claimed, so it cannot start after the user asked
+Claude to stop. Ending the call and a newer delegation do not withdraw it: the user still wants
+it, and hanging up leaves Claude working.
+
+A delegation with no captured speech hands nothing over and does not become the active one.
 
 A `dropped` report ends the delegation at once with the engine's reason.
 

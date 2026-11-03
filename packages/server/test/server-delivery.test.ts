@@ -52,16 +52,34 @@ class ScriptedSideband implements SidebandLike {
   }
 }
 
-/** A stand-in inbox socket that records every line written to it, then hangs up like the real one. */
+/**
+ * How the stand-in inbox treats a connection: `hang-up` closes it as soon as a line arrives;
+ * `hold-open` keeps it open and silent, as the real inbox does, so the bridge's post resolves only
+ * when its own reply window runs out (claude/inbox.DEFAULT_REPLY_WINDOW_MS).
+ */
+type InboxBehavior = "hang-up" | "hold-open";
+
+let inboxBehavior: InboxBehavior;
+/** Called for each line the inbox receives, while the posting connection is still open. */
+let onInboxLine: ((line: string) => void) | null;
+/** How many posting connections the bridge has closed (its post has resolved). */
+let inboxPostsFinished: number;
+
+/** A stand-in inbox socket that records every line written to it; see {@link InboxBehavior}. */
 async function listenInbox(path: string, lines: string[]): Promise<Server> {
   const inbox = createServer((socket) => {
     let buffered = "";
+    socket.on("close", () => {
+      inboxPostsFinished += 1;
+    });
     socket.on("data", (chunk: Buffer) => {
       buffered += chunk.toString("utf8");
       const parts = buffered.split("\n");
       buffered = parts.pop() ?? "";
-      lines.push(...parts.filter((line) => line !== ""));
-      socket.end();
+      const received = parts.filter((line) => line !== "");
+      lines.push(...received);
+      for (const line of received) onInboxLine?.(line);
+      if (inboxBehavior === "hang-up") socket.end();
     });
   });
   await new Promise<void>((resolve) => {
@@ -80,6 +98,9 @@ let inboxLines: string[];
 beforeEach(async () => {
   sideband = new ScriptedSideband();
   inboxLines = [];
+  inboxBehavior = "hang-up";
+  onInboxLine = null;
+  inboxPostsFinished = 0;
   const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
   inbox = await listenInbox(socketPath, inboxLines);
   const deps: LiveSessionDeps = {
@@ -209,6 +230,40 @@ describe("spoken-request delivery through the assembled bridge", () => {
     await runTurn('[agentvox · request d_push] Spoken request from the user:\n"check the build"');
 
     await eventually(delegationEnded);
+  });
+
+  // B4: the real inbox holds the connection open, so the post resolves about a second after the
+  // line was written; Claude Code takes the message up and its UserPromptSubmit arrives well inside
+  // that second. The confirmation used to be dropped, and the request's own Stop then read as some
+  // earlier turn's, leaving the delegation open and later reporting a finished request as lost.
+  it("B4: counts a UserPromptSubmit that arrives while the inbox post is still in flight", async () => {
+    inboxBehavior = "hold-open";
+    const submitted: Promise<unknown>[] = [];
+    onInboxLine = () => {
+      submitted.push(
+        postJson(`${baseUrl}/hooks/user-prompt-submit`, {
+          session_id: SESSION_ID,
+          prompt: '[agentvox · request d_held] Spoken request from the user:\n"check the build"',
+        }),
+      );
+    };
+    speakAndDelegate("d_held", "check the build");
+
+    await eventually(() => (inboxPostsFinished > 0 ? true : undefined));
+    expect(submitted).toHaveLength(1);
+    expect(await submitted[0]).toEqual({ status: 200, body: {} });
+
+    const stopped = await postJson(`${baseUrl}/hooks/stop`, {
+      session_id: SESSION_ID,
+      last_assistant_message: "Build is green.",
+      stop_hook_active: false,
+    });
+    expect(stopped.status).toBe(200);
+    await eventually(delegationEnded);
+    const lost = sideband.sent.filter(
+      (event) => "content" in event && typeof event.content === "string" && event.content.includes("did not reach Claude"),
+    );
+    expect(lost).toEqual([]);
   });
 
   it("keeps the delegation open across a Stop that came before the request entered the session", async () => {

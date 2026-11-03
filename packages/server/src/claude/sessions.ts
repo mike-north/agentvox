@@ -133,6 +133,14 @@ function listCandidates(agents: readonly InteractiveAgent[]): string {
   return agents.map((agent) => `  - ${describeAgent(agent)}`).join("\n");
 }
 
+/**
+ * The way forward when no interactive session exists at all: a selector cannot help, so the
+ * message names how a session gets a bridge in the first place.
+ */
+const NO_SESSIONS_RUNNING =
+  "No interactive Claude Code sessions are running. Start Claude Code and run /vox:voice in it, " +
+  "or run vox start from that session's directory.";
+
 /** True when `parent` equals `child` or is an ancestor directory of it. */
 function isSameOrParentDir(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -161,7 +169,9 @@ function matchSelector(selector: string, interactive: readonly InteractiveAgent[
     }
   }
   throw new SessionResolutionError(
-    `No interactive Claude Code session matches "${selector}". Available sessions:\n${listCandidates(interactive)}`,
+    interactive.length === 0
+      ? `No interactive Claude Code session matches "${selector}".\n${NO_SESSIONS_RUNNING}`
+      : `No interactive Claude Code session matches "${selector}". Available sessions:\n${listCandidates(interactive)}`,
   );
 }
 
@@ -176,15 +186,14 @@ function matchByCwd(cwd: string, interactive: readonly InteractiveAgent[]): Inte
   if (matches.length === 1 && matches[0]) return matches[0];
   if (matches.length > 1) {
     throw new SessionResolutionError(
-      `${String(matches.length)} Claude Code sessions are running in ${cwd}; pass --session to choose one:\n${listCandidates(matches)}`,
+      `${String(matches.length)} Claude Code sessions are running in ${exact.length > 0 ? "" : "or above "}${cwd}; pass --session to choose one:\n${listCandidates(matches)}`,
     );
   }
-  const hint =
-    interactive.length === 0
-      ? "No interactive Claude Code sessions are running."
-      : `Sessions running:\n${listCandidates(interactive)}`;
+  if (interactive.length === 0) {
+    throw new SessionResolutionError(`No Claude Code session found for ${cwd}.\n${NO_SESSIONS_RUNNING}`);
+  }
   throw new SessionResolutionError(
-    `No Claude Code session found for ${cwd}; pass --session <name|id|pid>.\n${hint}`,
+    `No Claude Code session found for ${cwd}; pass --session <name|id|pid>, or run /vox:voice in the session you want.\nSessions running:\n${listCandidates(interactive)}`,
   );
 }
 
