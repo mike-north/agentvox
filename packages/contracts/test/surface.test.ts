@@ -1,0 +1,327 @@
+/**
+ * The surface contract: the envelopes a surface and the bridge exchange, the bridge state every
+ * surface renders from, the commands a surface may send, and the WebSocket framing around them.
+ *
+ * Expected values follow the architecture design's envelope list, domain state and commands
+ * sections and the plan's Task 7 interface, written by hand.
+ *
+ * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The surface contract")
+ * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 7)
+ * @see https://www.rfc-editor.org/rfc/rfc6455#section-7.4.2 (application close codes 4000 to 4999)
+ * @see https://www.rfc-editor.org/rfc/rfc8866 (SDP; the offer is carried byte for byte)
+ */
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { z } from "zod";
+import {
+  SOCKET_CLOSE,
+  SURFACE_PROTOCOL,
+  bridgeEnvelopeSchema,
+  bridgeFrameSchema,
+  bridgeStateSchema,
+  commandArgsSchemas,
+  commandResultSchemas,
+  surfaceEnvelopeSchema,
+  surfaceIdentitySchema,
+  type BridgeEnvelope,
+  type BridgeFrame,
+  type BridgeState,
+  type CommandArgs,
+  type CommandName,
+  type CommandResult,
+  type RejectReason,
+  type SurfaceEnvelope,
+  type SurfaceEventBody,
+  type SurfaceIdentity,
+  type SurfaceRole,
+} from "../src/index.js";
+
+/** A bridge bound to a session, with a laptop call live and one spoken request delivered. */
+const LIVE_STATE: BridgeState = {
+  call: { phase: "live", media: "laptop" },
+  muted: false,
+  session: {
+    agent: "claude-code",
+    label: "demo",
+    cwd: "/work/demo",
+    id: "s-1",
+    reachable: true,
+    activitySeen: true,
+  },
+  agent: { requests: [{ id: "item_1", delivery: "delivered" }], lastEnded: null },
+  permission: null,
+  remoteLink: null,
+};
+
+const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
+
+describe("SURFACE_PROTOCOL and the surface identity", () => {
+  it("is protocol 1 with the four roles", () => {
+    expect(SURFACE_PROTOCOL).toBe(1);
+    expectTypeOf<SurfaceRole>().toEqualTypeOf<"media" | "control" | "remote-media" | "launcher">();
+    expectTypeOf<z.output<typeof surfaceIdentitySchema>>().toExtend<SurfaceIdentity>();
+    expectTypeOf<SurfaceIdentity>().toExtend<z.output<typeof surfaceIdentitySchema>>();
+  });
+
+  it("bounds host to 1 to 64 characters and id to 1 to 128", () => {
+    expect(surfaceIdentitySchema.safeParse({ host: "h".repeat(64), role: "media", id: "i".repeat(128) }).success).toBe(
+      true,
+    );
+    expect(surfaceIdentitySchema.safeParse({ host: "", role: "media", id: "p1" }).success).toBe(false);
+    expect(surfaceIdentitySchema.safeParse({ host: "h".repeat(65), role: "media", id: "p1" }).success).toBe(false);
+    expect(surfaceIdentitySchema.safeParse({ host: "page", role: "media", id: "" }).success).toBe(false);
+    expect(surfaceIdentitySchema.safeParse({ host: "page", role: "media", id: "i".repeat(129) }).success).toBe(false);
+  });
+});
+
+describe("surfaceEnvelopeSchema", () => {
+  it("describes exactly the SurfaceEnvelope type", () => {
+    expectTypeOf<z.output<typeof surfaceEnvelopeSchema>>().toExtend<SurfaceEnvelope>();
+    expectTypeOf<SurfaceEnvelope>().toExtend<z.output<typeof surfaceEnvelopeSchema>>();
+  });
+
+  it("accepts a protocol 1 hello from the page", () => {
+    const hello = { type: "hello", protocol: 1, surface: PAGE };
+    expect(surfaceEnvelopeSchema.parse(hello)).toEqual(hello);
+  });
+
+  it("accepts a hello from the start script as a launcher", () => {
+    const hello = { type: "hello", protocol: 1, surface: { host: "cli", role: "launcher", id: "start-1" } };
+    expect(surfaceEnvelopeSchema.parse(hello)).toEqual(hello);
+  });
+
+  it("accepts a hello from a host it has never heard of, since the role is what counts", () => {
+    const hello = { type: "hello", protocol: 1, surface: { host: "herdr", role: "control", id: "panel-1" } };
+    expect(surfaceEnvelopeSchema.parse(hello)).toEqual(hello);
+  });
+
+  it("rejects a hello for protocol 2", () => {
+    expect(surfaceEnvelopeSchema.safeParse({ type: "hello", protocol: 2, surface: PAGE }).success).toBe(false);
+  });
+
+  it("rejects a hello whose role is not one of the four", () => {
+    const surface = { host: "page", role: "terminal", id: "p1" };
+    expect(surfaceEnvelopeSchema.safeParse({ type: "hello", protocol: 1, surface }).success).toBe(false);
+  });
+
+  it("rejects a hello that carries the user's name, which belongs to the call", () => {
+    expect(surfaceEnvelopeSchema.safeParse({ type: "hello", protocol: 1, surface: PAGE, user: "Ada" }).success).toBe(
+      false,
+    );
+  });
+
+  it("accepts a command with an unknown name, so it can be rejected by id", () => {
+    const command = { type: "command", id: "c1", name: "nope", args: {} };
+    expect(surfaceEnvelopeSchema.parse(command)).toEqual(command);
+  });
+
+  it("rejects a command with no id, since there would be nothing to answer", () => {
+    expect(surfaceEnvelopeSchema.safeParse({ type: "command", name: "call.hangUp", args: {} }).success).toBe(false);
+  });
+});
+
+describe("commandArgsSchemas and commandResultSchemas", () => {
+  it("cover exactly the six commands", () => {
+    const names: CommandName[] = [
+      "call.start",
+      "call.setMuted",
+      "call.hangUp",
+      "conversation.end",
+      "remoteLink.mint",
+      "page.focus",
+    ];
+    expect(Object.keys(commandArgsSchemas).sort()).toEqual([...names].sort());
+    expect(Object.keys(commandResultSchemas).sort()).toEqual([...names].sort());
+  });
+
+  it("type each command's arguments and result as the design's table gives them", () => {
+    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string }>();
+    expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
+    expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
+    expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();
+    expectTypeOf<CommandResult<"remoteLink.mint">>().toEqualTypeOf<{ id: string; link: string; expiresAt: string }>();
+    expectTypeOf<CommandResult<"page.focus">>().toEqualTypeOf<{ focused: boolean }>();
+  });
+
+  it("rejects call.setMuted with a muted that is not a boolean", () => {
+    expect(commandArgsSchemas["call.setMuted"].safeParse({ muted: "yes" }).success).toBe(false);
+    expect(commandArgsSchemas["call.setMuted"].parse({ muted: true })).toEqual({ muted: true });
+  });
+
+  it("keeps call.start's SDP offer byte for byte, final CRLF included", () => {
+    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n" })).toEqual({ sdpOffer: "v=0\r\n" });
+  });
+
+  it("rejects a blank SDP offer", () => {
+    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: " \r\n" }).success).toBe(false);
+  });
+
+  it("trims call.start's user name and rejects an unusable one", () => {
+    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n", user: " Ada " })).toEqual({
+      sdpOffer: "v=0\r\n",
+      user: "Ada",
+    });
+    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: "v=0\r\n", user: "A\nB" }).success).toBe(false);
+  });
+
+  it("rejects extra arguments, so a command cannot smuggle fields", () => {
+    expect(commandArgsSchemas["call.hangUp"].safeParse({ force: true }).success).toBe(false);
+    expect(commandArgsSchemas["call.hangUp"].parse({})).toEqual({});
+  });
+
+  it("accepts remoteLink.mint with or without a user", () => {
+    expect(commandArgsSchemas["remoteLink.mint"].parse({})).toEqual({});
+    expect(commandArgsSchemas["remoteLink.mint"].parse({ user: "Ada" })).toEqual({ user: "Ada" });
+  });
+
+  it("accepts each result shape", () => {
+    expect(commandResultSchemas["call.start"].parse({ sdpAnswer: "v=0 answer" })).toEqual({ sdpAnswer: "v=0 answer" });
+    expect(commandResultSchemas["call.setMuted"].safeParse(undefined).success).toBe(true);
+    expect(commandResultSchemas["call.setMuted"].safeParse({}).success).toBe(false);
+    expect(commandResultSchemas["page.focus"].parse({ focused: false })).toEqual({ focused: false });
+  });
+});
+
+describe("bridgeStateSchema", () => {
+  it("describes exactly the BridgeState type", () => {
+    expectTypeOf<z.output<typeof bridgeStateSchema>>().toExtend<BridgeState>();
+    expectTypeOf<BridgeState>().toExtend<z.output<typeof bridgeStateSchema>>();
+  });
+
+  it("accepts a live state", () => {
+    expect(bridgeStateSchema.parse(LIVE_STATE)).toEqual(LIVE_STATE);
+  });
+
+  it("refuses a remote link that carries the link itself, so no key can slip into state", () => {
+    const state = {
+      ...LIVE_STATE,
+      remoteLink: { id: "m1", expiresAt: "2026-11-02T19:16:13.412Z", link: "https://b.example/p#m=key-not-real" },
+    };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+
+  it("accepts a state with remoteLink absent, as the phone sees it", () => {
+    const { remoteLink: _remoteLink, ...phoneView } = LIVE_STATE;
+    expect(bridgeStateSchema.parse(phoneView)).toEqual(phoneView);
+  });
+
+  it("refuses a session that says hooksSeen instead of activitySeen", () => {
+    const { activitySeen: _activitySeen, ...rest } = LIVE_STATE.session ?? { activitySeen: false };
+    const state = { ...LIVE_STATE, session: { ...rest, hooksSeen: true } };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+
+  it("accepts two requests in flight, since spoken requests queue", () => {
+    const state: BridgeState = {
+      ...LIVE_STATE,
+      agent: {
+        requests: [
+          { id: "item_1", delivery: "taken-up" },
+          { id: "item_2", delivery: "delivered" },
+        ],
+        lastEnded: { id: "item_0", delivery: "answered" },
+      },
+    };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+  });
+
+  it("refuses the old single activeRequestId", () => {
+    const state = { ...LIVE_STATE, agent: { activeRequestId: "item_1", lastEnded: null } };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+
+  it("refuses a request in a superseded state, which no longer exists", () => {
+    const state = { ...LIVE_STATE, agent: { requests: [{ id: "item_1", delivery: "superseded" }], lastEnded: null } };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+
+  it("refuses a last-ended request that has not ended", () => {
+    const state = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "delivered" } } };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+});
+
+describe("bridgeEnvelopeSchema", () => {
+  it("describes exactly the BridgeEnvelope type", () => {
+    expectTypeOf<z.output<typeof bridgeEnvelopeSchema>>().toExtend<BridgeEnvelope>();
+    expectTypeOf<BridgeEnvelope>().toExtend<z.output<typeof bridgeEnvelopeSchema>>();
+    expectTypeOf<RejectReason>().toEqualTypeOf<
+      "unknown-command" | "invalid-args" | "not-allowed" | "not-allowed-now" | "unavailable" | "failed"
+    >();
+  });
+
+  it("accepts a state envelope", () => {
+    const envelope = { type: "state", run: "r_0a1b2c", rev: 3, state: LIVE_STATE };
+    expect(bridgeEnvelopeSchema.parse(envelope)).toEqual(envelope);
+  });
+
+  it("refuses a state envelope whose state carries a link", () => {
+    const state = { ...LIVE_STATE, remoteLink: { id: "m1", expiresAt: "x", link: "https://b.example/p#m=k" } };
+    expect(bridgeEnvelopeSchema.safeParse({ type: "state", run: "r_0a1b2c", rev: 3, state }).success).toBe(false);
+  });
+
+  it("accepts an ack with and without a result", () => {
+    expect(bridgeEnvelopeSchema.parse({ type: "ack", commandId: "c1", rev: 4 })).toEqual({
+      type: "ack",
+      commandId: "c1",
+      rev: 4,
+    });
+    const withResult = { type: "ack", commandId: "c2", rev: 5, result: { sdpAnswer: "v=0 answer" } };
+    expect(bridgeEnvelopeSchema.parse(withResult)).toEqual(withResult);
+  });
+
+  it("accepts a rejection with each reason and refuses an unknown one", () => {
+    const reasons: RejectReason[] = [
+      "unknown-command",
+      "invalid-args",
+      "not-allowed",
+      "not-allowed-now",
+      "unavailable",
+      "failed",
+    ];
+    for (const reason of reasons) {
+      const rejected = { type: "rejected", commandId: "c1", reason, message: "no" };
+      expect(bridgeEnvelopeSchema.parse(rejected)).toEqual(rejected);
+    }
+    expect(
+      bridgeEnvelopeSchema.safeParse({ type: "rejected", commandId: "c1", reason: "nope", message: "no" }).success,
+    ).toBe(false);
+  });
+
+  it("accepts each event body", () => {
+    const bodies: SurfaceEventBody[] = [
+      { kind: "caption", role: "user", text: "hello", final: true },
+      { kind: "call.ended", by: "moved-to-phone" },
+      { kind: "log", level: "warn", message: "inbox slow" },
+    ];
+    for (const event of bodies) {
+      expect(bridgeEnvelopeSchema.parse({ type: "event", event })).toEqual({ type: "event", event });
+    }
+    expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by: "phone" } }).success).toBe(
+      false,
+    );
+  });
+
+  it("does not accept a heartbeat, which is WebSocket framing, not an envelope", () => {
+    expect(bridgeEnvelopeSchema.safeParse({ type: "heartbeat", everyMs: 15000 }).success).toBe(false);
+  });
+});
+
+describe("bridgeFrameSchema and SOCKET_CLOSE", () => {
+  it("accepts a bridge envelope or a heartbeat", () => {
+    expectTypeOf<z.output<typeof bridgeFrameSchema>>().toExtend<BridgeFrame>();
+    expectTypeOf<BridgeFrame>().toExtend<z.output<typeof bridgeFrameSchema>>();
+    expect(bridgeFrameSchema.parse({ type: "heartbeat", everyMs: 15000 })).toEqual({
+      type: "heartbeat",
+      everyMs: 15000,
+    });
+    expect(bridgeFrameSchema.parse({ type: "ack", commandId: "c1", rev: 1 })).toEqual({
+      type: "ack",
+      commandId: "c1",
+      rev: 1,
+    });
+  });
+
+  it("names the application close codes in the private range", () => {
+    expect(SOCKET_CLOSE).toEqual({ protocol: 4001, noHello: 4002, invalidFrame: 4003 });
+  });
+});

@@ -1,0 +1,151 @@
+/**
+ * The envelopes a surface and the bridge exchange, the same on every transport (WebSocket,
+ * polling, the phone's mailbox): a surface says `hello` and sends `command`s; the bridge answers
+ * with the full `state` (after `hello` and after every change), an `ack` or `rejected` for each
+ * command, and `event`s that enrich state but are never needed to render it.
+ *
+ * A surface is identified by `{ host, role, id }`. The role says what it is and is what the allow
+ * list and field visibility key on; the host only names where it runs, so a new host needs no
+ * change here. The user's name rides on the commands that start a call, never on `hello`.
+ *
+ * `run` names the bridge process run and `rev` counts state changes within it. A surface resyncs
+ * only on reconnect and when it sees a new `run`; a gap in `rev` needs nothing, since every
+ * `state` is complete. Transport framing (heartbeats, close codes) is not an envelope.
+ *
+ * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes")
+ */
+import { z } from "zod";
+import { rejectReasonSchema, type RejectReason } from "./surface-commands.js";
+import { bridgeStateSchema, type BridgeState } from "./surface-state.js";
+
+/** The surface protocol version a `hello` must name. */
+export const SURFACE_PROTOCOL = 1;
+
+/**
+ * What a surface is: `media` holds the mic on this machine (the laptop page); `control` shows
+ * state and sends controls without a mic (the band); `remote-media` holds the mic through the
+ * mailbox (the phone); `launcher` is a one-shot command-line caller (the start script).
+ */
+export const SURFACE_ROLES = ["media", "control", "remote-media", "launcher"] as const;
+export type SurfaceRole = (typeof SURFACE_ROLES)[number];
+
+/** Who is talking to the bridge: where it runs, what it is, and its own id. */
+export interface SurfaceIdentity {
+  /** Where the surface runs (`page`, `claude-code`, `phone`, `cli`, …); 1 to 64 characters. */
+  readonly host: string;
+  readonly role: SurfaceRole;
+  /** The surface's own id, made by the surface; 1 to 128 characters. */
+  readonly id: string;
+}
+
+/** Runtime schema of a {@link SurfaceIdentity}. */
+export const surfaceIdentitySchema = z.strictObject({
+  host: z.string().min(1).max(64),
+  role: z.enum(SURFACE_ROLES),
+  id: z.string().min(1).max(128),
+});
+
+/** The first envelope on a connection. */
+export interface HelloEnvelope {
+  readonly type: "hello";
+  readonly protocol: typeof SURFACE_PROTOCOL;
+  readonly surface: SurfaceIdentity;
+}
+
+/**
+ * An intent from a surface. `name` is any string, so an unknown command still parses and can be
+ * rejected by its `id`; `id` is unique per surface, and a repeated id is the same command.
+ */
+export interface CommandEnvelope {
+  readonly type: "command";
+  readonly id: string;
+  readonly name: string;
+  readonly args: unknown;
+}
+
+/** Runtime schema of a {@link CommandEnvelope}. */
+export const commandEnvelopeSchema = z.strictObject({
+  type: z.literal("command"),
+  id: z.string().min(1).max(128),
+  name: z.string(),
+  args: z.unknown(),
+});
+
+/** Anything a surface sends the bridge. */
+export type SurfaceEnvelope = HelloEnvelope | CommandEnvelope;
+
+/** Runtime schema of a {@link SurfaceEnvelope}. */
+export const surfaceEnvelopeSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("hello"), protocol: z.literal(SURFACE_PROTOCOL), surface: surfaceIdentitySchema }),
+  commandEnvelopeSchema,
+]);
+
+/** The bridge's full state at revision `rev` of run `run`; one shape for a snapshot and a change. */
+export interface StateEnvelope {
+  readonly type: "state";
+  readonly run: string;
+  readonly rev: number;
+  readonly state: BridgeState;
+}
+
+/**
+ * A command was applied, and the state at `rev` reflects it. `result` is what the command returns
+ * that state cannot, and goes only to the surface that sent the command.
+ */
+export interface AckEnvelope {
+  readonly type: "ack";
+  readonly commandId: string;
+  readonly rev: number;
+  readonly result?: unknown;
+}
+
+/** A command was not applied: a machine reason and a message a person can read. */
+export interface RejectedEnvelope {
+  readonly type: "rejected";
+  readonly commandId: string;
+  readonly reason: RejectReason;
+  readonly message: string;
+}
+
+/** Something that happened and is not state: a caption, how a call ended, a log line for a toast. */
+export type SurfaceEventBody =
+  | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
+  | { readonly kind: "call.ended"; readonly by: "terminal" | "agent" | "moved-to-phone" }
+  | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string };
+
+/** Runtime schema of a {@link SurfaceEventBody}. */
+export const surfaceEventBodySchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("caption"),
+    role: z.enum(["user", "assistant"]),
+    text: z.string(),
+    final: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal("call.ended"), by: z.enum(["terminal", "agent", "moved-to-phone"]) }),
+  z.strictObject({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
+]);
+
+/** An event, as an envelope. */
+export interface EventEnvelope {
+  readonly type: "event";
+  readonly event: SurfaceEventBody;
+}
+
+/** Anything the bridge sends a surface. */
+export type BridgeEnvelope = StateEnvelope | AckEnvelope | RejectedEnvelope | EventEnvelope;
+
+/** A state revision: a non-negative integer. */
+const revSchema = z.number().int().nonnegative();
+
+/** Runtime schema of a {@link BridgeEnvelope}. */
+export const bridgeEnvelopeSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("state"), run: z.string(), rev: revSchema, state: bridgeStateSchema }),
+  z.strictObject({ type: z.literal("ack"), commandId: z.string(), rev: revSchema, result: z.unknown().optional() }),
+  z.strictObject({
+    type: z.literal("rejected"),
+    commandId: z.string(),
+    reason: rejectReasonSchema,
+    message: z.string(),
+  }),
+  z.strictObject({ type: z.literal("event"), event: surfaceEventBodySchema }),
+]);
