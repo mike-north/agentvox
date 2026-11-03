@@ -24,6 +24,7 @@ import type { Duplex } from "node:stream";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
+import type { EventSink } from "../observability/events.js";
 
 export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RequestContext) => Promise<void> | void;
 
@@ -140,12 +141,12 @@ export interface RouterOptions {
   /** Overrides {@link MAX_BODY_BYTES}; exists so tests need not upload megabytes. */
   readonly maxBodyBytes?: number;
   /**
-   * Receives one line for each request a request-wide policy refused: a non-loopback `Host`, a
-   * cross-site `Origin`, or a body over the cap answered with the default 413 (a route with its
-   * own {@link RouteOptions.onOversizedBody} policy reports its own losses). Lines name the
-   * method, path and what was refused, never any of the body.
+   * Receives one `http.refused` event for each request a request-wide policy refused: a
+   * non-loopback `Host`, a cross-site `Origin`, or a body over the cap answered with the default
+   * 413 (a route with its own {@link RouteOptions.onOversizedBody} policy reports its own
+   * losses). Events name the method, path and what was refused, never any of the body.
    */
-  readonly log?: (level: "warn", message: string) => void;
+  readonly emit?: EventSink;
 }
 
 /** A registered route: its handler and the policies it set at registration. */
@@ -158,12 +159,12 @@ export class Router {
   readonly #routes = new Map<string, Route>();
   readonly #upgrades = new Map<string, UpgradeHandler>();
   readonly #maxBodyBytes: number;
-  readonly #log: (level: "warn", message: string) => void;
+  readonly #emit: EventSink;
   #staticDir: string | null = null;
 
   constructor(options: RouterOptions = {}) {
     this.#maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
-    this.#log = options.log ?? (() => undefined);
+    this.#emit = options.emit ?? (() => undefined);
   }
 
   /** Register an exact-path route. `method` is upper-case. */
@@ -208,14 +209,25 @@ export class Router {
    */
   #refusal(req: IncomingMessage, method: string, pathname: string): { error: string } | null {
     if (!isAllowedHost(req.headers.host)) {
-      this.#log("warn", `refused ${method} ${pathname}: Host ${quoteHeader(req.headers.host)} is not a loopback name`);
+      this.#refused(method, pathname, "host", `Host ${quoteHeader(req.headers.host)} is not a loopback name`);
       return { error: "host not allowed" };
     }
     if (!isLocalOrigin(req.headers.origin)) {
-      this.#log("warn", `refused ${method} ${pathname}: cross-site Origin ${quoteHeader(req.headers.origin)}`);
+      this.#refused(method, pathname, "origin", `cross-site Origin ${quoteHeader(req.headers.origin)}`);
       return { error: "cross-origin requests are not allowed" };
     }
     return null;
+  }
+
+  /** Records one refusal; `what` words what was refused, quoting at most a header. */
+  #refused(method: string, path: string, reason: "host" | "origin" | "body-too-large", what: string): void {
+    this.#emit({
+      level: "warn",
+      src: "bridge",
+      kind: "http.refused",
+      msg: `refused ${method} ${path}: ${what}`,
+      data: { method, path, reason },
+    });
   }
 
   #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -255,9 +267,11 @@ export class Router {
     const received = await receiveBody(req, this.#maxBodyBytes);
     if (received.outcome === "too-large") {
       if (route === undefined || route.onOversizedBody === refuseOversizedBody) {
-        this.#log(
-          "warn",
-          `refused ${method} ${url.pathname}: body over the ${String(this.#maxBodyBytes)}-byte cap (declared ${quoteHeader(req.headers["content-length"])} bytes), discarded unread`,
+        this.#refused(
+          method,
+          url.pathname,
+          "body-too-large",
+          `body over the ${String(this.#maxBodyBytes)}-byte cap (declared ${quoteHeader(req.headers["content-length"])} bytes), discarded unread`,
         );
       }
       (route?.onOversizedBody ?? refuseOversizedBody)(res);

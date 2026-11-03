@@ -17,6 +17,7 @@ import { registerHookRoutes } from "../../src/claude/hooks-receiver.js";
 import { MAX_BODY_BYTES, Router } from "../../src/http/router.js";
 import { listen, type RunningServer } from "./helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 /** A cap small enough for a test to exceed without allocating megabytes. */
 const CAP = 4096;
@@ -31,7 +32,7 @@ const HOOK_PATHS = [
 
 let server: RunningServer;
 let events: ClaudeEvent[];
-let logged: string[];
+let logged: EmitInput<EventKind>[];
 let handled: number;
 let largestBodySeen: number;
 
@@ -46,8 +47,8 @@ beforeEach(async () => {
     onEvent: (event) => {
       events.push(event);
     },
-    log: (_level, message) => {
-      logged.push(message);
+    emit: (event) => {
+      logged.push(event);
     },
   });
   router.on("POST", "/echo", async (_req, res, ctx) => {
@@ -161,13 +162,19 @@ describe("request body cap", () => {
       expect(events).toEqual([]);
     });
 
-    it("logs the first discarded hook payload and no later one", async () => {
+    it("records the first discarded hook payload and no later one", async () => {
       for (const path of ["/hooks/stop", "/hooks/post-tool-use", "/hooks/stop"]) {
         await fetch(`${server.baseUrl}${path}`, { method: "POST", body: stopPayload(CAP + 1) });
       }
 
       expect(logged).toEqual([
-        "a hook payload over the request body cap was discarded unread; later ones are discarded silently",
+        {
+          level: "warn",
+          src: "hooks",
+          kind: "hooks.payload-dropped",
+          msg: "a hook payload over the request body cap was discarded unread; later ones are discarded silently",
+          data: {},
+        },
       ]);
     });
   });

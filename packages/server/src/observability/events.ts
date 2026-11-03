@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds, RejectReason, SurfaceRole } from "@agtvox/contracts";
+import type { CorrelationIds, RejectReason, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -25,12 +25,226 @@ export type EventSource = "bridge" | "router" | "inbox" | "hooks" | "voice" | "t
 /** How much an event matters to someone reading the log. */
 export type EventLevel = "info" | "warn" | "error";
 
-/** Every event kind the bridge records, mapped to the type of its `data`. */
+/** `data` of an event whose kind and ids say everything. */
+type NoData = Record<string, never>;
+
+/** Who reported that a spoken request entered the session as a turn. */
+export type EntrySource = "hook" | "plugin";
+
+/** Why the bridge gave up on a spoken request nothing confirmed. */
+export type UndeliveredReason = "re-bound" | "session-gone" | "idle";
+
+/**
+ * Every event kind the bridge records, mapped to the type of its `data`. Grouped by the noun:
+ * the bridge process, HTTP, surfaces (the page), the bound session, spoken requests, the call
+ * and the voice model, permissions, interrupts and hang-ups, the inbox, hooks, tools and the
+ * mailbox. Durations in `data` are milliseconds; a span the event closes is in `durMs` instead.
+ */
 export interface EventCatalogue {
+  // ------------------------------------------------------------ bridge process (cli)
   /** The bridge process is serving: its package version, HTTP port and process id. */
   "bridge.started": { readonly version: string; readonly port: number; readonly pid: number };
   /** The bridge process is shutting down. */
-  "bridge.stopped": Record<string, never>;
+  "bridge.stopped": NoData;
+  /** The companion page's address, with the user's name if one was given (not a secret). */
+  "bridge.page-url": { readonly url: string };
+  /** Which `.env` file filled in the environment; null when none was found. */
+  "bridge.env-file": { readonly path: string | null };
+  /** Whether remote (phone) links can be minted, and through which bucket; null when off. */
+  "bridge.remote-links": { readonly bucket: string | null };
+  /** A setting voice needs is absent (named, never its value). */
+  "bridge.config-missing": { readonly name: "OPENAI_API_KEY" | "OPENAI_PROJECT_ID" };
+  /** `vox probe` is about to post into a session's inbox socket. */
+  "probe.posting": { readonly label: string; readonly socket: string };
+  /** `vox probe`'s post was taken by the socket; `msg` carries any reply. */
+  "probe.posted": { readonly replyBytes: number };
+
+  // ------------------------------------------------------------ HTTP
+  /**
+   * A request-wide policy refused a request or upgrade. Names the method and path, never any of
+   * the body; `msg` quotes the offending header.
+   */
+  "http.refused": {
+    readonly method: string;
+    readonly path: string;
+    readonly reason: "host" | "origin" | "body-too-large";
+  };
+  /** The bridge threw while handling an agent event; the hook was still answered. */
+  "router.event-failed": { readonly event: string; readonly error: string };
+
+  // ------------------------------------------------------------ surfaces (the page)
+  /** A page opened its event stream (`ids.surface` is its client id). */
+  "page.stream.opened": NoData;
+  /** A page's event stream closed; `holdsCall` says whether that page holds the call. */
+  "page.stream.closed": { readonly holdsCall: boolean };
+  /** A surface id gained its first open surface socket (`ids.surface`). */
+  "page.socket.opened": NoData;
+  /** A surface id lost its last open surface socket; `holdsCall` says whether it holds the call. */
+  "page.socket.closed": { readonly holdsCall: boolean };
+
+  // ------------------------------------------------------------ the bound session
+  /** The bridge was bound to a session: its label, inbox socket and interrupt path. */
+  "session.bound": { readonly label: string; readonly socketPath: string; readonly interrupt: string };
+  /** The bound session's id was unknown and was adopted from its first hook. */
+  "session.adopted": NoData;
+  /** The first hook from the bound session arrived. */
+  "session.first-hook": NoData;
+  /** The bound session became reachable again, or stopped being reachable. */
+  "session.reachability": { readonly label: string; readonly reachable: boolean };
+  /** The session submitted a prompt; `spoken` when it was a spoken request (`ids.request`). */
+  "session.prompt-submitted": { readonly spoken: boolean };
+  /** A turn ended while no spoken request was open. */
+  "session.turn-ended": NoData;
+  /** The session, counted busy, reported nothing for so long that it is treated as idle. */
+  "session.presumed-idle": { readonly silentMs: number };
+
+  // ------------------------------------------------------------ spoken requests
+  /** The voice model delegated, but no spoken request text was captured to hand over. */
+  "request.no-text": NoData;
+  /**
+   * A request arrived while `previous` was still open. The single-slot router follows only the
+   * newer one; queueing replaces this.
+   */
+  "request.overlapped": { readonly previous: string };
+  /** The request was handed to the session (`durMs`: how long the hand-over took). */
+  "request.handed-over": { readonly chars: number };
+  /** No path to the session accepted the request. */
+  "request.post-failed": { readonly error: string };
+  /** The request was held for the bound session's plugin to claim. */
+  "request.offered": { readonly waiting: number };
+  /** The request was posted to the session's inbox socket, since no plugin is polling. */
+  "request.posted": NoData;
+  /** The session's plugin is polling for requests (its first poll after a gap). */
+  "request.plugin-attached": NoData;
+  /** The plugin claimed the request; null when the offer time is unknown. */
+  "request.claimed": { readonly waitedMs: number | null };
+  /** A request held for the plugin was taken back before any claim. */
+  "request.withdrawn": { readonly unclaimedMs: number | null };
+  /** The session reported the request entered as a turn. */
+  "request.entered": { readonly via: EntrySource; readonly sinceHandoverMs: number };
+  /** The session reported a request entered after the bridge had stopped waiting for it. */
+  "request.entered-late": { readonly via: EntrySource };
+  /** The session's plugin refused the request. */
+  "request.refused": { readonly reason: string; readonly sinceHandoverMs: number };
+  /** The plugin refused a request after the bridge had stopped waiting for it. */
+  "request.refused-late": { readonly reason: string };
+  /** Unconfirmed when its window ran out, but the session is mid-turn: the window is renewed. */
+  "request.confirm-extended": { readonly sinceHandoverMs: number; readonly windowMs: number };
+  /** A turn ended before the request entered; the request may enter next. */
+  "request.queued-behind-turn": NoData;
+  /** Nothing confirmed the request; the bridge withdrew it and told the voice model. */
+  "request.undelivered": { readonly reason: UndeliveredReason; readonly sinceHandoverMs: number };
+  /** The bridge stopped following the request, leaving it to run. */
+  "request.unfollowed": { readonly why: "call-ended" | "re-bound"; readonly sinceHandoverMs: number | null };
+  /** The session went away while the request's turn was running. */
+  "request.session-gone": NoData;
+  /** The call ended while the request was open; its result will not be spoken. */
+  "request.voice-ended": NoData;
+  /** Claude used a tool during the request (`summary`, e.g. "read src/a.ts"). */
+  "request.tool-used": { readonly summary: string };
+  /** Claude called `say`; `earlierTurn` when it belongs to a turn before the request entered. */
+  "request.said": { readonly chars: number; readonly earlierTurn: boolean };
+  /** The request's turn ended; whether Claude spoke a summary or said nothing. */
+  "request.turn-ended": { readonly summary: "spoken" | "silent" };
+  /** The bridge briefed a resumed call with the retained conversation. */
+  "conversation.resumed": NoData;
+
+  // ------------------------------------------------------------ the call and the voice model
+  /** A call started: how long creating the voice session took, and whether the user is named. */
+  "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  /** The voice session is accepting appends (`session.started`). */
+  "voice.ready": { readonly sinceCreateMs: number };
+  /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
+  "voice.ended": { readonly reason: string };
+  /** The voice session reported an error, or its connection failed. */
+  "voice.error": { readonly source: "server" | "client"; readonly code: string | null; readonly message: string };
+  /** The bridge sent the voice model an append. */
+  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
+  /** No voice session was up to take an append. */
+  "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
+  /** The terminal, the call's page or the voice agent hung up. */
+  "call.ended": { readonly by: "terminal" | "page" | "agent" };
+  /** A hang-up from a page that no longer holds the call was ignored. */
+  "call.hang-up-ignored": NoData;
+  /** A new call is replacing the one still up (`ids.call` is the one being closed). */
+  "call.replaced": NoData;
+  /** A call's session opened after the call was hung up, so it is closed at once. */
+  "call.setup-cancelled": NoData;
+  /** Muting or unmuting at the voice model failed; the page's own mute still holds. */
+  "voice.mute-failed": { readonly muted: boolean; readonly error: string };
+  /** The laptop's call is moving to a phone. */
+  "call.moved-to-phone": NoData;
+  /** The page holding the call is gone past the grace period; the call is hung up. */
+  "call.page-gone": NoData;
+
+  // ------------------------------------------------------------ permissions
+  /** A permission is held for a voice verdict, for up to `holdMs`. */
+  "permission.held": { readonly tool: string; readonly holdMs: number };
+  /** A permission went straight to the terminal. */
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" };
+  /** No voice verdict came within the hold; the terminal prompt takes over. */
+  "permission.expired": { readonly holdMs: number };
+  /** The voice agent allowed or denied the permission. */
+  "permission.resolved": { readonly behavior: "allow" | "deny" };
+  /** Claude Code stopped waiting for a voice verdict. */
+  "permission.withdrawn": NoData;
+  /** The held permission was released to the terminal (`why`, e.g. "the call ended"). */
+  "permission.released": { readonly why: string };
+
+  // ------------------------------------------------------------ interrupts and hang-ups
+  /** The voice agent spoke the stop phrase; the bridge is interrupting Claude. */
+  "interrupt.requested": NoData;
+  /** The interrupt was sent by Escape, or (with no Escape path) as a queued stop message. */
+  "interrupt.sent": { readonly via: "escape" | "queued-message" };
+  /** Sending Escape failed. */
+  "interrupt.failed": { readonly error: string };
+  /** The voice agent spoke the hang-up phrase; the call ends after `delayMs`. */
+  "hangup.scheduled": { readonly delayMs: number };
+  /** Hanging up failed. */
+  "hangup.failed": { readonly error: string };
+
+  // ------------------------------------------------------------ agent, inbox, hooks, tools
+  /** Claude Code sent a notification (`type`, e.g. "idle_prompt"); `msg` carries its text. */
+  "agent.notification": { readonly type: string };
+  /** The inbox socket took a post. `what` is a spoken request or a plain message. */
+  "inbox.post.done": {
+    readonly what: "request" | "message";
+    readonly bytes: number;
+    readonly totalMs: number;
+    readonly replyBytes: number;
+  };
+  /** A hook payload over the body cap was acknowledged and discarded unread (logged once). */
+  "hooks.payload-dropped": NoData;
+  /** A `say` call arrived; `outcome` is what the bridge did with it. */
+  "tool.say.received": { readonly chars: number; readonly outcome: "not-bound-session" };
+
+  // ------------------------------------------------------------ mailbox (remote links)
+  /** A minted link expired without a phone sending an offer. */
+  "mailbox.expired": NoData;
+  /** The signing credential expires soon, so the link's lifetime was shortened. */
+  "mailbox.link-shortened": { readonly credentialExpiresAt: string; readonly lifetimeS: number };
+  /** Reading the phone's offer failed (logged once per link). */
+  "mailbox.offer-read-failed": { readonly error: string };
+  /** The phone's offer was unusable (logged once per link). */
+  "mailbox.offer-ignored": { readonly reason: string };
+  /** The laptop's call is moving to the phone that answered the link. */
+  "mailbox.handing-over": NoData;
+  /** A phone already holds the call, so the offer was answered busy. */
+  "mailbox.answered-busy": NoData;
+  /** The phone's offer was answered (`ids.surface` is the phone's client id). */
+  "mailbox.answered": NoData;
+  /** Uploading the answer failed, so the call it opened is ended. */
+  "mailbox.answer-upload-failed": { readonly error: string };
+  /** Answering the phone's offer failed. */
+  "mailbox.answer-failed": { readonly error: string };
+  /** Ending the call whose answer could not be uploaded failed too. */
+  "mailbox.abort-failed": { readonly error: string };
+  /** Publishing the bridge's status to the phone failed (logged once per call). */
+  "mailbox.status-write-failed": { readonly error: string };
+  /** The phone's control object was unusable (logged once per call). */
+  "mailbox.controls-ignored": { readonly error: string };
+
+  // ------------------------------------------------------------ surface commands
   /**
    * A surface sent a command the dispatcher had not seen (ids: `surface`, `command`). `name` is
    * as sent, so an unknown command shows up too. Its arguments are never recorded: `call.start`
@@ -46,6 +260,9 @@ export interface EventCatalogue {
   /** A greeted surface's WebSocket closed, with its close code (ids: `surface`). */
   "surface.closed": { readonly code: number };
 }
+
+/** The kinds of append the bridge sends the voice model. */
+export type VoiceCommandKind = VoiceCommand["kind"];
 
 /** The name of an event kind. */
 export type EventKind = keyof EventCatalogue;

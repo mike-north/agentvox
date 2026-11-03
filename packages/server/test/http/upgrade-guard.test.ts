@@ -19,6 +19,7 @@
 import { request } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Router, type UpgradeHandler } from "../../src/http/router.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { listen, type RunningServer } from "./helpers.js";
 
 /** The path the tests register an upgrade handler on. */
@@ -76,12 +77,12 @@ function upgrade(baseUrl: string, path: string, headers: { host?: string; origin
 }
 
 let server: RunningServer;
-let lines: { level: string; message: string }[];
+let events: EmitInput<EventKind>[];
 let handled: string[];
 let handler: UpgradeHandler;
 
 beforeEach(async () => {
-  lines = [];
+  events = [];
   handled = [];
   // Completes the handshake with a bare 101; the WebSocket protocol itself is not under test.
   handler = (req, socket) => {
@@ -89,8 +90,8 @@ beforeEach(async () => {
     socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
   };
   const router = new Router({
-    log: (level, message) => {
-      lines.push({ level, message });
+    emit: (event) => {
+      events.push(event);
     },
   });
   router.onUpgrade(SOCKET_PATH, (req, socket, head) => {
@@ -164,17 +165,33 @@ describe("WebSocket upgrades pass the Host and Origin guards before any handler"
 describe("a refused upgrade is reported through the router's refusal log", () => {
   it("logs a cross-site Origin once, naming the path and the origin", async () => {
     await upgrade(server.baseUrl, SOCKET_PATH, { origin: "https://evil.example" });
-    expect(lines).toEqual([{ level: "warn", message: 'refused GET /socket: cross-site Origin "https://evil.example"' }]);
+    expect(events).toEqual([
+      {
+        level: "warn",
+        src: "bridge",
+        kind: "http.refused",
+        msg: 'refused GET /socket: cross-site Origin "https://evil.example"',
+        data: { method: "GET", path: "/socket", reason: "origin" },
+      },
+    ]);
   });
 
   it("logs a non-loopback Host once, naming the path and the host", async () => {
     await upgrade(server.baseUrl, SOCKET_PATH, { host: "evil.example:7331" });
-    expect(lines).toEqual([{ level: "warn", message: 'refused GET /socket: Host "evil.example:7331" is not a loopback name' }]);
+    expect(events).toEqual([
+      {
+        level: "warn",
+        src: "bridge",
+        kind: "http.refused",
+        msg: 'refused GET /socket: Host "evil.example:7331" is not a loopback name',
+        data: { method: "GET", path: "/socket", reason: "host" },
+      },
+    ]);
   });
 
   it("logs nothing for an upgrade it accepts", async () => {
     await upgrade(server.baseUrl, SOCKET_PATH, { origin: "http://127.0.0.1:7331" });
-    expect(lines).toEqual([]);
+    expect(events).toEqual([]);
   });
 });
 

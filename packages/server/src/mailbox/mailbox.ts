@@ -24,6 +24,7 @@
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
+import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import {
   CONTROL_SCHEMA,
   LINK_VERSION,
@@ -109,8 +110,8 @@ export interface MailboxServiceOptions {
   readonly phoneMuted: (muted: boolean) => void;
   /** Called whenever {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
-  /** Diagnostic sink; silent when omitted. */
-  readonly log?: (level: "info" | "warn" | "error", message: string) => void;
+  /** Where the service records what happened to each link (`ids.mailbox`); silent when omitted. */
+  readonly emit?: EventSink;
   /** Wall clock in ms; defaults to `Date.now`. */
   readonly now?: () => number;
 }
@@ -302,7 +303,7 @@ export class MailboxService {
     // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
     // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
     pending.expiry = setTimeout(() => {
-      this.#log("info", `Mailbox ${id} expired without an offer`);
+      this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
       this.#close(pending);
     }, ttlMs + OFFER_POLL_MS);
     pending.expiry.unref();
@@ -401,7 +402,14 @@ export class MailboxService {
         } catch (err) {
           if (!remote.warnedWrite) {
             remote.warnedWrite = true;
-            this.#log("warn", `Mailbox ${remote.id}: publishing status to the phone failed: ${describeError(err)}`);
+            const error = describeError(err);
+            this.#emit({
+              level: "warn",
+              kind: "mailbox.status-write-failed",
+              msg: `publishing status to the phone failed: ${error}`,
+              ids: { mailbox: remote.id },
+              data: { error },
+            });
           }
           return;
         }
@@ -433,7 +441,14 @@ export class MailboxService {
       } catch (err) {
         if (!remote.warnedControl) {
           remote.warnedControl = true;
-          this.#log("warn", `Mailbox ${remote.id}: ignoring the phone's controls: ${describeError(err)}`);
+          const error = describeError(err);
+          this.#emit({
+            level: "warn",
+            kind: "mailbox.controls-ignored",
+            msg: `ignoring the phone's controls: ${error}`,
+            ids: { mailbox: remote.id },
+            data: { error },
+          });
         }
         return;
       }
@@ -461,10 +476,13 @@ export class MailboxService {
       throw new Error(`The AWS credential has expired (at ${expiry.toISOString()}); refresh it to mint a link`);
     }
     if (remaining < MAILBOX_URL_TTL_MS) {
-      this.#log(
-        "warn",
-        `AWS credential expires at ${expiry.toISOString()}; mailbox link lifetime shortened to ${String(Math.floor(remaining / 1000))}s`,
-      );
+      const lifetimeS = Math.floor(remaining / 1000);
+      this.#emit({
+        level: "warn",
+        kind: "mailbox.link-shortened",
+        msg: `AWS credential expires at ${expiry.toISOString()}; mailbox link lifetime shortened to ${String(lifetimeS)}s`,
+        data: { credentialExpiresAt: expiry.toISOString(), lifetimeS },
+      });
       return remaining;
     }
     return MAILBOX_URL_TTL_MS;
@@ -486,7 +504,14 @@ export class MailboxService {
         // S3 answers 403 rather than 404 for a missing key without s3:ListBucket; keep polling.
         if (!p.warnedRead) {
           p.warnedRead = true;
-          this.#log("warn", `Mailbox ${p.id}: reading the offer failed: ${describeError(err)}`);
+          const error = describeError(err);
+          this.#emit({
+            level: "warn",
+            kind: "mailbox.offer-read-failed",
+            msg: `reading the offer failed: ${error}`,
+            ids: { mailbox: p.id },
+            data: { error },
+          });
         }
         return;
       }
@@ -521,7 +546,13 @@ export class MailboxService {
   #warnOffer(p: PendingMailbox, reason: string): void {
     if (p.warnedOffer) return;
     p.warnedOffer = true;
-    this.#log("warn", `Mailbox ${p.id}: ignoring offer because ${reason}`);
+    this.#emit({
+      level: "warn",
+      kind: "mailbox.offer-ignored",
+      msg: `ignoring offer because ${reason}`,
+      ids: { mailbox: p.id },
+      data: { reason },
+    });
   }
 
   /**
@@ -531,14 +562,26 @@ export class MailboxService {
   async #answer(p: PendingMailbox, call: PhoneCallRequest): Promise<void> {
     try {
       if (this.#opts.liveCall() === "laptop") {
-        this.#log("info", `Mailbox ${p.id}: moving the laptop's call to the phone`);
+        this.#emit({
+          level: "info",
+          kind: "mailbox.handing-over",
+          msg: "moving the laptop's call to the phone",
+          ids: { mailbox: p.id },
+          data: {},
+        });
         await this.#opts.handOver();
       }
       // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
       // session still closing is fine, since opening the phone's session replaces it.
       if (this.#opts.liveCall() === "phone") {
         await this.#putAnswer(p, { error: "busy" });
-        this.#log("info", `Mailbox ${p.id}: answered busy; a phone already holds the call`);
+        this.#emit({
+          level: "info",
+          kind: "mailbox.answered-busy",
+          msg: "answered busy; a phone already holds the call",
+          ids: { mailbox: p.id },
+          data: {},
+        });
         return;
       }
       const answerSdp = await this.#opts.answerOffer(call);
@@ -547,15 +590,35 @@ export class MailboxService {
       try {
         await this.#putAnswer(p, { sdp: answerSdp });
       } catch (err) {
-        this.#log("error", `Mailbox ${p.id}: uploading the answer failed; ending the call: ${describeError(err)}`);
+        const error = describeError(err);
+        this.#emit({
+          level: "error",
+          kind: "mailbox.answer-upload-failed",
+          msg: `uploading the answer failed; ending the call: ${error}`,
+          ids: { mailbox: p.id },
+          data: { error },
+        });
         await this.#abortCall(p);
         this.#remoteLive = false;
         return;
       }
-      this.#log("info", `Mailbox ${p.id}: answered offer from ${call.clientId}`);
+      this.#emit({
+        level: "info",
+        kind: "mailbox.answered",
+        msg: `answered offer from ${call.clientId}`,
+        ids: { mailbox: p.id, surface: call.clientId },
+        data: {},
+      });
       this.#startRemote(p);
     } catch (err) {
-      this.#log("error", `Mailbox ${p.id}: answering the offer failed: ${describeError(err)}`);
+      const error = describeError(err);
+      this.#emit({
+        level: "error",
+        kind: "mailbox.answer-failed",
+        msg: `answering the offer failed: ${error}`,
+        ids: { mailbox: p.id },
+        data: { error },
+      });
     } finally {
       this.#changed();
     }
@@ -566,7 +629,14 @@ export class MailboxService {
     try {
       await this.#opts.abortCall();
     } catch (err) {
-      this.#log("error", `Mailbox ${p.id}: ending the unanswered call failed: ${describeError(err)}`);
+      const error = describeError(err);
+      this.#emit({
+        level: "error",
+        kind: "mailbox.abort-failed",
+        msg: `ending the unanswered call failed: ${error}`,
+        ids: { mailbox: p.id },
+        data: { error },
+      });
     }
   }
 
@@ -595,7 +665,7 @@ export class MailboxService {
     this.#opts.onChanged?.();
   }
 
-  #log(level: "info" | "warn" | "error", message: string): void {
-    this.#opts.log?.(level, message);
+  #emit<K extends EventKind>(event: Omit<EmitInput<K>, "src">): void {
+    this.#opts.emit?.({ ...event, src: "mailbox" });
   }
 }

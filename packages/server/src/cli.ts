@@ -17,6 +17,10 @@
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
  * does not set.
  *
+ * Both commands record what they do in the event log (`observability/event-log.ts`, in
+ * `~/.agentvox/events` unless `VOX_EVENTS_DIR` names another directory); the terminal shows each
+ * event as one human line, on stdout, or stderr for errors.
+ *
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
@@ -27,6 +31,8 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
+import { EventLog, eventsDirFromEnv, humanLine, newRunId } from "./observability/event-log.js";
+import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
@@ -97,9 +103,9 @@ It needs that session to be running (it finds one as below); it does not need th
 companion page or an OpenAI key, and it does not speak anything.
 
 ${SESSION_SELECTION_HELP}
-Output (stdout, two log lines):
-  ... posting to <session> via <socket path>
-  ... posted; no reply bytes        or   ... reply: <what the socket wrote back>
+Output (stdout, two log lines, also recorded in the event log):
+  ... probe.posting posting to <session> via <socket path>
+  ... probe.posted posted; no reply bytes   or   ... probe.posted reply: <what the socket wrote back>
 
 Exit status: 0 when the message was written to the socket; 1 when no session was found, the
 text is empty or the post failed, with the reason on stderr.
@@ -198,23 +204,47 @@ function openBrowser(url: string): void {
 }
 
 /**
- * Writes one log line. The stamp is the full UTC instant, not just the time of day: the log
- * file is appended to across restarts and days, and a line must date itself.
+ * Writes an event to the terminal as its human line. The line starts with the full UTC instant,
+ * not just the time of day: the launcher appends stdout to one file across restarts and days, and
+ * a line must date itself.
  */
-function log(level: "info" | "warn" | "error", message: string): void {
-  const stamp = new Date().toISOString();
-  const line = `${stamp} ${level.padEnd(5)} ${message}`;
-  if (level === "error") process.stderr.write(`${line}\n`);
-  else process.stdout.write(`${line}\n`);
+function printEvent(e: LoggedEvent): void {
+  const line = `${humanLine(e)}\n`;
+  if (e.level === "error") process.stderr.write(line);
+  else process.stdout.write(line);
+}
+
+/** The event log for this process: the events directory from the environment, printed as it goes. */
+function openEventLog(run: string): EventLog {
+  return new EventLog({ dir: eventsDirFromEnv(process.env), run, sinks: [printEvent] });
 }
 
 async function runProbe(cli: ParsedCli): Promise<void> {
   if (cli.text.trim() === "") throw new Error("probe needs a message text");
   const session = await resolveBoundSession(cli);
-  log("info", `posting to ${session.label} via ${session.socketPath}`);
-  const { postToSession } = await import("./claude/inbox.js");
-  const result = await postToSession(session, cli.text);
-  log("info", result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`);
+  const events = openEventLog(newRunId());
+  try {
+    events.emit({
+      level: "info",
+      src: "cli",
+      kind: "probe.posting",
+      msg: `posting to ${session.label} via ${session.socketPath}`,
+      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      data: { label: session.label, socket: session.socketPath },
+    });
+    const { postToSession } = await import("./claude/inbox.js");
+    const result = await postToSession(session, cli.text);
+    events.emit({
+      level: "info",
+      src: "cli",
+      kind: "probe.posted",
+      msg: result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`,
+      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      data: { replyBytes: Buffer.byteLength(result.reply) },
+    });
+  } finally {
+    await events.close();
+  }
 }
 
 /**
@@ -238,6 +268,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const userName = pageUserName(cli.user);
   const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([import("./mailbox/s3-store.js"), import("./server.js")]);
   const mailbox = storeFromEnv(process.env);
+  const run = newRunId();
+  const events = openEventLog(run);
   const server = new AgentVoxServer({
     config: {
       ...DEFAULT_CONFIG,
@@ -249,38 +281,72 @@ async function runServer(cli: ParsedCli): Promise<void> {
       mailbox,
     },
     publicDir: join(PACKAGE_ROOT, "public"),
-    log,
+    emit: events.emit,
+    run,
   });
-  const session = await resolveBoundSession(cli);
-  server.bindSession(session);
-  const port = await server.listen();
-  const url = companionPageUrl(port, userName);
-  log("info", `Agent Vox ${readVersion()} listening at http://127.0.0.1:${String(port)}/`);
-  log("info", `companion page: ${url}`);
-  log("info", envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`);
-  log(
-    "info",
-    mailbox === null
-      ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
-      : `remote links: enabled (bucket ${mailbox.bucket})`,
-  );
-  if (process.env["OPENAI_API_KEY"] === undefined || process.env["OPENAI_API_KEY"] === "") {
-    log("warn", "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start");
-  } else if (process.env["OPENAI_PROJECT_ID"] === undefined || process.env["OPENAI_PROJECT_ID"] === "") {
-    log(
-      "warn",
-      "OPENAI_PROJECT_ID is not set: GPT-Live refuses sessions without an explicit project header",
-    );
-  }
-  if (cli.open) openBrowser(url);
+  // Installed before anything is awaited, so a stop that arrives during start-up still records
+  // the bridge stopping and flushes the log.
   const shutdown = () => {
-    log("info", "shutting down");
-    void server.close().finally(() => {
-      process.exit(0);
-    });
+    events.emit({ level: "info", src: "cli", kind: "bridge.stopped", msg: "shutting down", data: {} });
+    void server
+      .close()
+      .then(() => events.close())
+      .finally(() => {
+        process.exit(0);
+      });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  const session = await resolveBoundSession(cli);
+  const port = await server.listen();
+  // Bound right after listening: no request is served before this continuation runs, and the
+  // log opens with the bridge starting rather than with the session it binds.
+  const version = readVersion();
+  events.emit({
+    level: "info",
+    src: "cli",
+    kind: "bridge.started",
+    msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
+    data: { version, port, pid: process.pid },
+  });
+  server.bindSession(session);
+  const url = companionPageUrl(port, userName);
+  events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
+  events.emit({
+    level: "info",
+    src: "cli",
+    kind: "bridge.env-file",
+    msg: envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`,
+    data: { path: envFile },
+  });
+  events.emit({
+    level: "info",
+    src: "cli",
+    kind: "bridge.remote-links",
+    msg:
+      mailbox === null
+        ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
+        : `remote links: enabled (bucket ${mailbox.bucket})`,
+    data: { bucket: mailbox?.bucket ?? null },
+  });
+  if (process.env["OPENAI_API_KEY"] === undefined || process.env["OPENAI_API_KEY"] === "") {
+    events.emit({
+      level: "warn",
+      src: "cli",
+      kind: "bridge.config-missing",
+      msg: "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start",
+      data: { name: "OPENAI_API_KEY" },
+    });
+  } else if (process.env["OPENAI_PROJECT_ID"] === undefined || process.env["OPENAI_PROJECT_ID"] === "") {
+    events.emit({
+      level: "warn",
+      src: "cli",
+      kind: "bridge.config-missing",
+      msg: "OPENAI_PROJECT_ID is not set: GPT-Live refuses sessions without an explicit project header",
+      data: { name: "OPENAI_PROJECT_ID" },
+    });
+  }
+  if (cli.open) openBrowser(url);
 }
 
 async function main(): Promise<void> {

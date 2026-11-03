@@ -50,6 +50,8 @@ import { addressee, type Addressee } from "./user-name.js";
 import type { DeliveryState, PermissionDecision, ServerStatus, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
 import type { ClaudeEvent } from "../claude/events.js";
 import { renderDelegationEnvelope } from "../claude/envelope.js";
+import type { CorrelationIds } from "@agtvox/contracts";
+import type { EmitInput, EntrySource, EventKind, EventSink, UndeliveredReason } from "../observability/events.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {
@@ -83,7 +85,12 @@ export interface DelegationRouterDeps {
   readonly ui: (event: UiEvent) => void;
   /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
   readonly onStatusChanged?: () => void;
-  readonly log?: (level: "info" | "warn" | "error", message: string) => void;
+  /**
+   * Where the router records what it decided and why, one typed event per decision, with the
+   * request and permission ids in scope. The caller adds the ids the router does not know (the
+   * bound session, the call).
+   */
+  readonly emit?: EventSink;
   /** Minimum spacing between tool-progress thinking appends. */
   readonly toolProgressThrottleMs?: number;
   /** Silence after the last assistant delta before the sentence buffer is flushed. */
@@ -280,7 +287,13 @@ export class DelegationRouter {
     if (text.trim() === "") {
       // Nothing is handed over, so nothing becomes active: a delegation already under way stays
       // the one Claude's progress is reported against.
-      this.#log("warn", `delegation ${id}: no spoken request text was captured; asking the voice to have it repeated`);
+      this.#emit({
+        level: "warn",
+        kind: "request.no-text",
+        msg: "no spoken request text was captured; asking the voice to have it repeated",
+        ids: { request: id },
+        data: {},
+      });
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -291,7 +304,13 @@ export class DelegationRouter {
     }
     const superseded = this.#activeDelegationId;
     if (superseded !== null && superseded !== id) {
-      this.#log("warn", `delegation ${id}: supersedes ${superseded}, which Claude never reported finishing`);
+      this.#emit({
+        level: "warn",
+        kind: "request.overlapped",
+        msg: `arrived while ${superseded} was still open, which Claude never reported finishing`,
+        ids: { request: id },
+        data: { previous: superseded },
+      });
     }
     this.#activeDelegationId = id;
     this.#saidThisTurn = false;
@@ -302,10 +321,15 @@ export class DelegationRouter {
     this.#awaitDeliveryConfirmation(id, startedAt);
     try {
       await this.#deps.deliverRequest({ id, text: renderDelegationEnvelope(id, text, this.#userName) });
-      this.#log(
-        "info",
-        `delegation ${id}: handed over in ${String(this.#now() - startedAt)} ms (${String(text.length)} chars) "${truncate(text, 80)}"; waiting for the session to confirm it`,
-      );
+      const handoverMs = this.#now() - startedAt;
+      this.#emit({
+        level: "info",
+        kind: "request.handed-over",
+        msg: `handed over in ${String(handoverMs)} ms (${String(text.length)} chars) "${truncate(text, 80)}"; waiting for the session to confirm it`,
+        ids: { request: id },
+        data: { chars: text.length },
+        durMs: handoverMs,
+      });
       if (this.#activeDelegationId !== id) return; // already finished, or superseded meanwhile
       this.#voice({
         kind: "thinking",
@@ -315,7 +339,13 @@ export class DelegationRouter {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.#log("error", `delegation ${id}: post failed: ${message}`);
+      this.#emit({
+        level: "error",
+        kind: "request.post-failed",
+        msg: `post failed: ${message}`,
+        ids: { request: id },
+        data: { error: message },
+      });
       if (this.#pendingDelivery?.requestId === id) this.#forgetDelivery();
       if (this.#activeDelegationId === id) {
         this.#activeDelegationId = null;
@@ -354,7 +384,13 @@ export class DelegationRouter {
     });
     if (recap === null) return;
     this.#voice({ kind: "instructions", delegationId: this.#activeDelegationId, content: recap });
-    this.#log("info", "resumed voice session briefed with the retained conversation");
+    this.#emit({
+      level: "info",
+      kind: "conversation.resumed",
+      msg: "resumed voice session briefed with the retained conversation",
+      ids: this.#requestIds(),
+      data: {},
+    });
   }
 
   /**
@@ -371,18 +407,24 @@ export class DelegationRouter {
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
     if (this.#activeDelegationId !== null) {
-      this.#log(
-        "warn",
-        `voice ended while delegation ${this.#activeDelegationId} was still open; Claude's result for it will not be spoken`,
-      );
+      this.#emit({
+        level: "warn",
+        kind: "request.voice-ended",
+        msg: "voice ended while the request was still open; Claude's result for it will not be spoken",
+        ids: { request: this.#activeDelegationId },
+        data: {},
+      });
     }
     this.#activeDelegationId = null;
     const pending = this.#pendingDelivery;
     if (pending !== null) {
-      this.#log(
-        "info",
-        `delegation ${pending.requestId}: the call ended ${this.#sinceHandover(pending)}, before the session confirmed it; left to run unfollowed`,
-      );
+      this.#emit({
+        level: "info",
+        kind: "request.unfollowed",
+        msg: `the call ended ${this.#sinceHandover(pending)}, before the session confirmed it; left to run unfollowed`,
+        ids: { request: pending.requestId },
+        data: { why: "call-ended", sinceHandoverMs: this.#msSinceHandover(pending) },
+      });
     }
     this.#forgetDelivery();
     this.#releasePermissionToTerminal("the call ended");
@@ -404,16 +446,25 @@ export class DelegationRouter {
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
     const pending = this.#pendingDelivery;
     if (pending !== null) {
-      this.#log(
-        "warn",
-        `delegation ${pending.requestId}: not confirmed ${this.#sinceHandover(pending)} when the bridge was re-bound; withdrawing it`,
-      );
+      this.#emit({
+        level: "warn",
+        kind: "request.undelivered",
+        msg: `not confirmed ${this.#sinceHandover(pending)} when the bridge was re-bound; withdrawing it`,
+        ids: { request: pending.requestId },
+        data: { reason: "re-bound", sinceHandoverMs: this.#msSinceHandover(pending) },
+      });
       this.#forgetDelivery();
       this.#deps.withdrawRequest?.(pending.requestId);
     }
     const active = this.#activeDelegationId;
     if (active !== null) {
-      this.#log("info", `delegation ${active}: no longer followed after a re-bind`);
+      this.#emit({
+        level: "info",
+        kind: "request.unfollowed",
+        msg: "no longer followed after a re-bind",
+        ids: { request: active },
+        data: { why: "re-bound", sinceHandoverMs: null },
+      });
       this.#endDelegationUndelivered(
         active,
         `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${this.#user().name} and offer to send it again.`,
@@ -434,13 +485,20 @@ export class DelegationRouter {
     const pending = this.#pendingDelivery;
     if (pending !== null) {
       this.#withdrawUndelivered(
-        pending.requestId,
+        pending,
+        "session-gone",
         "its session is no longer running",
         `The request did not reach Claude Code: its session is no longer running. Tell ${this.#user().name} it was not received.`,
       );
     } else if (this.#activeDelegationId !== null) {
       const active = this.#activeDelegationId;
-      this.#log("warn", `delegation ${active}: the session went away before its turn ended`);
+      this.#emit({
+        level: "warn",
+        kind: "request.session-gone",
+        msg: "the session went away before its turn ended",
+        ids: { request: active },
+        data: {},
+      });
       this.#endDelegationUndelivered(
         active,
         `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`,
@@ -484,14 +542,17 @@ export class DelegationRouter {
         return;
       case "prompt_submitted":
         this.#sessionBusy = true;
-        this.#log(
-          "info",
-          `prompt submitted in the session (${event.requestId === null ? "not a spoken request" : `request ${event.requestId}`})`,
-        );
-        if (event.requestId !== null) this.#onRequestReceived(event.requestId, "its UserPromptSubmit hook");
+        this.#emit({
+          level: "info",
+          kind: "session.prompt-submitted",
+          msg: `prompt submitted in the session (${event.requestId === null ? "not a spoken request" : `request ${event.requestId}`})`,
+          ids: this.#requestIds(event.requestId),
+          data: { spoken: event.requestId !== null },
+        });
+        if (event.requestId !== null) this.#onRequestReceived(event.requestId, "hook");
         return;
       case "request_received":
-        this.#onRequestReceived(event.requestId, "its plugin");
+        this.#onRequestReceived(event.requestId, "plugin");
         return;
       case "request_dropped":
         this.#onRequestDropped(event.requestId, event.reason);
@@ -518,7 +579,12 @@ export class DelegationRouter {
 
   /** How long ago `delivery` was handed over, worded for the log. */
   #sinceHandover(delivery: PendingDelivery): string {
-    return `${String(this.#now() - delivery.handedOverAt)} ms after handover`;
+    return `${String(this.#msSinceHandover(delivery))} ms after handover`;
+  }
+
+  /** How long ago `delivery` was handed over, in milliseconds. */
+  #msSinceHandover(delivery: PendingDelivery): number {
+    return this.#now() - delivery.handedOverAt;
   }
 
   /** Stops waiting for a confirmation, whichever way the wait ended. */
@@ -527,20 +593,33 @@ export class DelegationRouter {
     this.#pendingDelivery = null;
   }
 
-  /** `source` names who reported the request entered (its hook or its plugin), for the log. */
-  #onRequestReceived(requestId: string, source: string): void {
+  /** `via` names who reported the request entered: its UserPromptSubmit hook or its plugin. */
+  #onRequestReceived(requestId: string, via: EntrySource): void {
+    const source = via === "hook" ? "its UserPromptSubmit hook" : "its plugin";
     const pending = this.#pendingDelivery;
     if (pending?.requestId !== requestId) {
       // A second report for a request already confirmed is routine (hook and plugin both report).
       // One for a request the bridge stopped waiting on is not: it may be running after the user
       // was told it was lost.
       if (requestId !== this.#activeDelegationId) {
-        this.#log("warn", `delegation ${requestId}: ${source} reports it entered, but the bridge was no longer waiting for it`);
+        this.#emit({
+          level: "warn",
+          kind: "request.entered-late",
+          msg: `${source} reports it entered, but the bridge was no longer waiting for it`,
+          ids: { request: requestId },
+          data: { via },
+        });
       }
       return;
     }
     this.#forgetDelivery();
-    this.#log("info", `delegation ${requestId}: entered the session ${this.#sinceHandover(pending)}, per ${source}`);
+    this.#emit({
+      level: "info",
+      kind: "request.entered",
+      msg: `entered the session ${this.#sinceHandover(pending)}, per ${source}`,
+      ids: { request: requestId },
+      data: { via, sinceHandoverMs: this.#msSinceHandover(pending) },
+    });
     // The request moved from delivered to taken-up (see requestsInFlight).
     this.#statusChanged();
   }
@@ -548,11 +627,23 @@ export class DelegationRouter {
   #onRequestDropped(requestId: string, reason: string): void {
     const pending = this.#pendingDelivery;
     if (pending?.requestId !== requestId) {
-      this.#log("warn", `delegation ${requestId}: the session's plugin dropped it (${reason}), but the bridge was no longer waiting for it`);
+      this.#emit({
+        level: "warn",
+        kind: "request.refused-late",
+        msg: `the session's plugin dropped it (${reason}), but the bridge was no longer waiting for it`,
+        ids: { request: requestId },
+        data: { reason },
+      });
       return;
     }
     this.#forgetDelivery();
-    this.#log("warn", `delegation ${requestId}: the session refused the request ${this.#sinceHandover(pending)}: ${reason}`);
+    this.#emit({
+      level: "warn",
+      kind: "request.refused",
+      msg: `the session refused the request ${this.#sinceHandover(pending)}: ${reason}`,
+      ids: { request: requestId },
+      data: { reason, sinceHandoverMs: this.#msSinceHandover(pending) },
+    });
     this.#endDelegationUndelivered(
       requestId,
       `The request did not reach Claude Code: its session refused it (${truncate(reason, 120)}). Tell ${this.#user().name} and offer to try again.`,
@@ -566,34 +657,49 @@ export class DelegationRouter {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
       if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
         // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
-        this.#log(
-          "info",
-          `delegation ${requestId}: not confirmed ${this.#sinceHandover(pending)}, but the session is mid-turn; waiting another ${String(windowMs)} ms`,
-        );
+        this.#emit({
+          level: "info",
+          kind: "request.confirm-extended",
+          msg: `not confirmed ${this.#sinceHandover(pending)}, but the session is mid-turn; waiting another ${String(windowMs)} ms`,
+          ids: { request: requestId },
+          data: { sinceHandoverMs: this.#msSinceHandover(pending), windowMs },
+        });
         this.#awaitDeliveryConfirmation(requestId, pending.handedOverAt);
         return;
       }
       // A turn that reports nothing for this long has ended without a Stop.
-      this.#log(
-        "warn",
-        `delegation ${requestId}: session silent for ${String(silentMs)} ms while counted busy; treating it as idle`,
-      );
+      this.#emit({
+        level: "warn",
+        kind: "session.presumed-idle",
+        msg: `session silent for ${String(silentMs)} ms while counted busy; treating it as idle`,
+        ids: { request: requestId },
+        data: { silentMs },
+      });
       this.#sessionBusy = false;
     }
     this.#withdrawUndelivered(
-      requestId,
+      pending,
+      "idle",
       `not confirmed ${this.#sinceHandover(pending)} and the session is idle`,
       `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
     );
   }
 
   /**
-   * Gives up on a request nothing confirmed: takes it back so a late claim cannot run it, and
-   * ends its delegation with `content` for the voice model. `why` is for the log.
+   * Gives up on the request `pending` waits for, which nothing confirmed: takes it back so a late
+   * claim cannot run it, and ends its delegation with `content` for the voice model. `reason`
+   * classifies the loss and `why` words it, both for the log.
    */
-  #withdrawUndelivered(requestId: string, why: string, content: string): void {
+  #withdrawUndelivered(pending: PendingDelivery, reason: UndeliveredReason, why: string, content: string): void {
+    const { requestId } = pending;
     if (this.#pendingDelivery?.requestId === requestId) this.#forgetDelivery();
-    this.#log("warn", `delegation ${requestId}: ${why}; withdrawing it`);
+    this.#emit({
+      level: "warn",
+      kind: "request.undelivered",
+      msg: `${why}; withdrawing it`,
+      ids: { request: requestId },
+      data: { reason, sinceHandoverMs: this.#msSinceHandover(pending) },
+    });
     this.#deps.withdrawRequest?.(requestId);
     this.#endDelegationUndelivered(requestId, content);
   }
@@ -610,7 +716,13 @@ export class DelegationRouter {
 
   #onToolUsed(summary: string): void {
     if (this.#activeDelegationId === null) return;
-    this.#log("info", `delegation ${this.#activeDelegationId}: Claude ${summary}`);
+    this.#emit({
+      level: "info",
+      kind: "request.tool-used",
+      msg: `Claude ${summary}`,
+      ids: { request: this.#activeDelegationId },
+      data: { summary },
+    });
     const now = this.#now();
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
@@ -631,12 +743,15 @@ export class DelegationRouter {
     const pending = this.#pendingDelivery;
     const requestsOwnTurn = pending === null;
     if (requestsOwnTurn) this.#saidThisTurn = true;
-    this.#log(
-      "info",
-      requestsOwnTurn
-        ? `${this.#delegationLabel()}: say "${truncate(text, 80)}"`
-        : `delegation ${pending.requestId}: say from an earlier turn, before the request entered: "${truncate(text, 80)}"`,
-    );
+    this.#emit({
+      level: "info",
+      kind: "request.said",
+      msg: requestsOwnTurn
+        ? `say "${truncate(text, 80)}"`
+        : `say from an earlier turn, before the request entered: "${truncate(text, 80)}"`,
+      ids: requestsOwnTurn ? this.#requestIds() : { request: pending.requestId },
+      data: { chars: text.length, earlierTurn: !requestsOwnTurn },
+    });
     this.#voice({
       kind: "commentary",
       delegationId: requestsOwnTurn ? this.#activeDelegationId : null,
@@ -651,22 +766,28 @@ export class DelegationRouter {
     if (pending !== null) {
       // The request has not entered yet, so this turn was not its turn. A request queued behind
       // it enters now; give it a fresh idle window rather than ending the delegation.
-      this.#log(
-        "info",
-        `delegation ${pending.requestId}: a turn ended before the request entered; waiting for it to enter next`,
-      );
+      this.#emit({
+        level: "info",
+        kind: "request.queued-behind-turn",
+        msg: "a turn ended before the request entered; waiting for it to enter next",
+        ids: { request: pending.requestId },
+        data: {},
+      });
       this.#saidThisTurn = false;
       this.#awaitDeliveryConfirmation(pending.requestId, pending.handedOverAt);
       return;
     }
     if (this.#activeDelegationId === null) {
-      this.#log("info", "Claude finished a turn with no delegation open");
+      this.#emit({ level: "info", kind: "session.turn-ended", msg: "Claude finished a turn with no delegation open", data: {} });
       return;
     }
-    this.#log(
-      "info",
-      `delegation ${this.#activeDelegationId}: Claude finished (${this.#saidThisTurn ? "spoke a summary" : "said nothing"})`,
-    );
+    this.#emit({
+      level: "info",
+      kind: "request.turn-ended",
+      msg: `Claude finished (${this.#saidThisTurn ? "spoke a summary" : "said nothing"})`,
+      ids: { request: this.#activeDelegationId },
+      data: { summary: this.#saidThisTurn ? "spoken" : "silent" },
+    });
     if (!this.#saidThisTurn) {
       const excerpt = truncate(lastAssistantMessage.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
       this.#voice({
@@ -683,10 +804,13 @@ export class DelegationRouter {
   #onPermissionRequest(event: Extract<ClaudeEvent, { kind: "permission_request" }>): void {
     if (this.#pending !== null) {
       event.resolve({ behavior: "passthrough" });
-      this.#log(
-        "warn",
-        `permission ${event.requestId}: another request is pending; falling through to terminal`,
-      );
+      this.#emit({
+        level: "warn",
+        kind: "permission.fell-through",
+        msg: "another request is pending; falling through to terminal",
+        ids: { permission: event.requestId, ...this.#requestIds() },
+        data: { reason: "another-pending" },
+      });
       return;
     }
     const announced = this.#voice({
@@ -697,7 +821,13 @@ export class DelegationRouter {
     if (!announced) {
       // No voice session: nobody can say the phrase, so do not hold the terminal dialog's twin.
       event.resolve({ behavior: "passthrough" });
-      this.#log("info", `permission ${event.requestId}: no voice session; falling through to terminal`);
+      this.#emit({
+        level: "info",
+        kind: "permission.fell-through",
+        msg: "no voice session; falling through to terminal",
+        ids: { permission: event.requestId, ...this.#requestIds() },
+        data: { reason: "no-voice" },
+      });
       return;
     }
     const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#lastCodeword);
@@ -707,7 +837,13 @@ export class DelegationRouter {
       if (this.#pending?.requestId !== event.requestId) return;
       this.#pending = null;
       this.#statusChanged();
-      this.#log("info", `permission ${event.requestId}: no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`);
+      this.#emit({
+        level: "info",
+        kind: "permission.expired",
+        msg: `no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`,
+        ids: { permission: event.requestId, ...this.#requestIds() },
+        data: { holdMs },
+      });
       this.#permissionNowInTerminal(this.#activeDelegationId);
     }, holdMs);
     this.#pending = {
@@ -721,10 +857,13 @@ export class DelegationRouter {
     };
     this.#lastPermissionHandledAt = this.#now();
     this.#statusChanged();
-    this.#log(
-      "info",
-      `permission ${event.requestId} (${this.#delegationLabel()}): Claude wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
-    );
+    this.#emit({
+      level: "info",
+      kind: "permission.held",
+      msg: `Claude wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
+      ids: { permission: event.requestId, ...this.#requestIds() },
+      data: { tool: event.toolName, holdMs },
+    });
     this.#voice({
       kind: "instructions",
       delegationId: this.#activeDelegationId,
@@ -743,7 +882,13 @@ export class DelegationRouter {
     pending.cancelTimer();
     this.#pending = null;
     this.#statusChanged();
-    this.#log("info", `permission ${requestId}: Claude Code stopped waiting for a voice answer`);
+    this.#emit({
+      level: "info",
+      kind: "permission.withdrawn",
+      msg: "Claude Code stopped waiting for a voice answer",
+      ids: { permission: requestId, ...this.#requestIds(pending.delegationId) },
+      data: {},
+    });
     this.#voice({
       kind: "instructions",
       delegationId: pending.delegationId,
@@ -763,8 +908,13 @@ export class DelegationRouter {
     pending.resolve({ behavior: "passthrough" });
     this.#pending = null;
     this.#statusChanged();
-    const about = pending.delegationId === null ? "no delegation" : `delegation ${pending.delegationId}`;
-    this.#log("info", `permission ${pending.requestId} (${about}): released to the terminal because ${why}`);
+    this.#emit({
+      level: "info",
+      kind: "permission.released",
+      msg: `released to the terminal because ${why}`,
+      ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
+      data: { why },
+    });
     return pending;
   }
 
@@ -778,7 +928,13 @@ export class DelegationRouter {
   }
 
   #onNotification(type: string, message: string): void {
-    this.#log("info", `${this.#delegationLabel()}: notification ${type}: ${truncate(message, 120)}`);
+    this.#emit({
+      level: "info",
+      kind: "agent.notification",
+      msg: `notification ${type}: ${truncate(message, 120)}`,
+      ids: this.#requestIds(),
+      data: { type },
+    });
     if (type === "idle_prompt") {
       // Claude Code waits for the user's input: whatever turn was running is over, even one that
       // ended without a Stop (an interrupt in the terminal).
@@ -837,10 +993,17 @@ export class DelegationRouter {
       HANG_UP_MAX_SPEECH_WAIT_MS,
     );
     const delayMs = Math.round(speechLeftMs) + HANG_UP_PLAYOUT_TAIL_MS;
-    this.#log("info", `voice agent said the hang-up phrase; ending the call in ${String(delayMs)} ms`);
+    this.#emit({
+      level: "info",
+      kind: "hangup.scheduled",
+      msg: `voice agent said the hang-up phrase; ending the call in ${String(delayMs)} ms`,
+      ids: this.#requestIds(),
+      data: { delayMs },
+    });
     this.#cancelHangUp = this.#setTimer(() => {
       this.#deps.hangUp().catch((err: unknown) => {
-        this.#log("warn", `hang-up failed: ${err instanceof Error ? err.message : String(err)}`);
+        const error = err instanceof Error ? err.message : String(err);
+        this.#emit({ level: "warn", kind: "hangup.failed", msg: `hang-up failed: ${error}`, data: { error } });
       });
     }, delayMs);
   }
@@ -852,7 +1015,13 @@ export class DelegationRouter {
     pending.resolve(decision);
     this.#pending = null;
     this.#statusChanged();
-    this.#log("info", `permission ${pending.requestId}: ${decision.behavior} by voice`);
+    this.#emit({
+      level: "info",
+      kind: "permission.resolved",
+      msg: `${decision.behavior} by voice`,
+      ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
+      data: { behavior: decision.behavior === "allow" ? "allow" : "deny" },
+    });
     this.#voice({
       kind: "thinking",
       delegationId: pending.delegationId,
@@ -865,14 +1034,27 @@ export class DelegationRouter {
 
   async #stopClaude(): Promise<void> {
     const delegationId = this.#activeDelegationId;
-    this.#log("info", `${this.#delegationLabel()}: voice agent said the stop phrase; interrupting Claude`);
+    this.#emit({
+      level: "info",
+      kind: "interrupt.requested",
+      msg: "voice agent said the stop phrase; interrupting Claude",
+      ids: this.#requestIds(delegationId),
+      data: {},
+    });
     let interrupted = false;
     try {
       interrupted = await this.#deps.interruptClaude();
     } catch (err) {
-      this.#log("warn", `interrupt failed: ${err instanceof Error ? err.message : String(err)}`);
+      const error = err instanceof Error ? err.message : String(err);
+      this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(delegationId), data: { error } });
     }
-    this.#log("info", interrupted ? "Claude was interrupted with Escape" : "no Escape path; queueing a stop message instead");
+    this.#emit({
+      level: "info",
+      kind: "interrupt.sent",
+      msg: interrupted ? "Claude was interrupted with Escape" : "no Escape path; queueing a stop message instead",
+      ids: this.#requestIds(delegationId),
+      data: { via: interrupted ? "escape" : "queued-message" },
+    });
     if (interrupted) {
       this.#voice({
         kind: "thinking",
@@ -917,32 +1099,34 @@ export class DelegationRouter {
   }
 
   /**
-   * Sends an append to the voice model; false (and logged) when no voice session took it. The log
-   * line names the kind and the delegation, and quotes the text only for commentary and thinking:
-   * instructions are the bridge's own prompts, and a permission's carry its one-time codeword.
+   * Sends an append to the voice model; false (and recorded) when no voice session took it. The
+   * event carries the kind and the request it concerns, and its message quotes the text only for
+   * commentary and thinking: instructions are the bridge's own prompts, and a permission's carry
+   * its one-time codeword.
    */
   #voice(command: VoiceCommand): boolean {
-    const about = command.delegationId === null ? "no delegation" : `delegation ${command.delegationId}`;
     const quoted = command.kind === "instructions" ? "" : `: "${truncate(command.content, 80)}"`;
+    const ids = this.#requestIds(command.delegationId);
+    const data = { kind: command.kind, chars: command.content.length };
     if (!this.#deps.sendVoice(command)) {
-      this.#log("warn", `voice offline; dropped ${command.kind} (${about})${quoted}`);
+      this.#emit({ level: "warn", kind: "voice.command.dropped", msg: `voice offline; dropped ${command.kind}${quoted}`, ids, data });
       return false;
     }
-    this.#log("info", `voice <- ${command.kind} (${about})${quoted}`);
+    this.#emit({ level: "info", kind: "voice.command.sent", msg: `voice <- ${command.kind}${quoted}`, ids, data });
     return true;
   }
 
-  /** How log lines name the delegation in scope, so lines without one are still attributable. */
-  #delegationLabel(): string {
-    return this.#activeDelegationId === null ? "no delegation" : `delegation ${this.#activeDelegationId}`;
+  /** The `request` id for `requestId` (the open delegation by default), or none. */
+  #requestIds(requestId: string | null = this.#activeDelegationId): CorrelationIds {
+    return requestId === null ? {} : { request: requestId };
   }
 
   #statusChanged(): void {
     this.#deps.onStatusChanged?.();
   }
 
-  #log(level: "info" | "warn" | "error", message: string): void {
-    this.#deps.log?.(level, message);
+  #emit<K extends EventKind>(event: Omit<EmitInput<K>, "src">): void {
+    this.#deps.emit?.({ ...event, src: "router" });
   }
 
   #now(): number {

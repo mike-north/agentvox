@@ -25,6 +25,7 @@ import { basename, dirname } from "node:path";
 import { sendJson, type Handler, type RouteOptions, type Router } from "../http/router.js";
 import { delegationIdOfPrompt } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
+import type { EventSink } from "../observability/events.js";
 import type { PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
@@ -51,8 +52,8 @@ export interface HookRouteDeps {
   onEvent(event: ClaudeEvent): void;
   /** How long to hold a PermissionRequest response before falling through. */
   permissionHoldMs?: number;
-  /** Receives operational notes that are not events, such as a hook payload too large to read. */
-  log?: (level: "warn", message: string) => void;
+  /** Records what the receiver itself observed, such as a hook payload too large to read. */
+  emit?: EventSink;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -289,7 +290,13 @@ function acknowledgeOversizedHookPayloads(deps: HookRouteDeps): RouteOptions {
       sendJson(res, 200, {});
       if (reported) return;
       reported = true;
-      deps.log?.("warn", "a hook payload over the request body cap was discarded unread; later ones are discarded silently");
+      deps.emit?.({
+        level: "warn",
+        src: "hooks",
+        kind: "hooks.payload-dropped",
+        msg: "a hook payload over the request body cap was discarded unread; later ones are discarded silently",
+        data: {},
+      });
     },
   };
 }

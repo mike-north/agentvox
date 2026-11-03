@@ -48,10 +48,12 @@ import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
+import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
   BridgeState,
+  CorrelationIds,
   CallMedia,
   CallPhase,
   SayOutcome,
@@ -65,14 +67,21 @@ import type {
 import type { BoundSession } from "./claude/bound-session.js";
 import type { ClaudeEvent } from "./claude/events.js";
 
-export type LogLevel = "info" | "warn" | "error";
-export type Logger = (level: LogLevel, message: string) => void;
-
 export interface AgentVoxServerOptions {
   readonly config: ServerConfig;
   /** Directory holding the built companion page (`index.html`, `main.js`, `style.css`). */
   readonly publicDir: string;
-  readonly log?: Logger;
+  /**
+   * Where the bridge records what it does, one typed event at a time (see
+   * `observability/events.ts`); every event gets the bound session's and the live call's ids
+   * added. Nothing is recorded when omitted.
+   */
+  readonly emit?: EventSink;
+  /**
+   * This bridge process's run id, shared by its event log and its published state so both name
+   * the same run. A fresh one when omitted.
+   */
+  readonly run?: string;
   /** Network seams of the GPT-Live session; OpenAI's real API when omitted (tests replace it). */
   readonly liveSessionDeps?: LiveSessionDeps;
   /** How the bound session's presence is checked; the real system calls when omitted. */
@@ -134,18 +143,30 @@ function wasCancelled(setup: CallSetup): boolean {
 
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
-  readonly #router = new Router({
-    log: (level, message) => {
-      this.#log(level, `http: ${message}`);
-    },
-  });
+  /**
+   * Records an event with the ids the bridge has in scope added: the bound session and the live
+   * call. Ids the event names itself win (a `say` from another session names that session).
+   */
+  readonly #emit: EventSink = <K extends EventKind>(event: EmitInput<K>): void => {
+    const ids: CorrelationIds = { ...this.#scopeIds(), ...event.ids };
+    this.#opts.emit?.(Object.keys(ids).length === 0 ? event : { ...event, ids });
+  };
+  readonly #router = new Router({ emit: this.#emit });
   readonly #ui = new UiStream({
     onClientGone: (clientId) => {
-      this.#log("info", `page ${clientId}: event stream closed${this.#callOwner === clientId ? " (it holds the call)" : ""}`);
+      const holdsCall = this.#callOwner === clientId;
+      this.#emit({
+        level: "info",
+        src: "surface",
+        kind: "page.stream.closed",
+        msg: `event stream closed${holdsCall ? " (it holds the call)" : ""}`,
+        ids: { surface: clientId },
+        data: { holdsCall },
+      });
       this.#pageGone(clientId);
     },
     onClientSeen: (clientId) => {
-      this.#log("info", `page ${clientId}: event stream opened`);
+      this.#emit({ level: "info", src: "surface", kind: "page.stream.opened", msg: "event stream opened", ids: { surface: clientId }, data: {} });
       this.#pageBack(clientId);
     },
   });
@@ -196,27 +217,46 @@ export class AgentVoxServer {
         if (bound.sessionId !== null && this.#handoff.isAttached(bound.sessionId)) {
           this.#handoff.offer(request);
           this.#offeredAt.set(request.id, Date.now());
-          this.#log(
-            "info",
-            `delegation ${request.id}: offered to the session's plugin (${String(this.#handoff.pendingCount)} waiting to be claimed)`,
-          );
+          const waiting = this.#handoff.pendingCount;
+          this.#emit({
+            level: "info",
+            src: "bridge",
+            kind: "request.offered",
+            msg: `offered to the session's plugin (${String(waiting)} waiting to be claimed)`,
+            ids: { request: request.id },
+            data: { waiting },
+          });
           return;
         }
-        await this.#postToInbox(bound, request.text, `delegation ${request.id}`);
-        this.#log("info", `delegation ${request.id}: posted to the inbox socket (no plugin polling)`);
+        await this.#postToInbox(bound, request.text, { request: request.id });
+        this.#emit({
+          level: "info",
+          src: "bridge",
+          kind: "request.posted",
+          msg: "posted to the inbox socket (no plugin polling)",
+          ids: { request: request.id },
+          data: {},
+        });
       },
       withdrawRequest: (requestId) => {
         const offeredAt = this.#offeredAt.get(requestId);
         this.#offeredAt.delete(requestId);
         if (this.#handoff.withdraw(requestId)) {
-          const waited = offeredAt === undefined ? "" : ` after ${String(Date.now() - offeredAt)} ms unclaimed`;
-          this.#log("info", `delegation ${requestId}: withdrawn before any claim${waited}`);
+          const unclaimedMs = offeredAt === undefined ? null : Date.now() - offeredAt;
+          this.#emit({
+            level: "info",
+            src: "bridge",
+            kind: "request.withdrawn",
+            msg: `withdrawn before any claim${unclaimedMs === null ? "" : ` after ${String(unclaimedMs)} ms unclaimed`}`,
+            ids: { request: requestId },
+            data: { unclaimedMs },
+          });
         }
       },
       postToClaude: async (text) => {
         const bound = this.#bound;
         if (bound === null) throw new Error("no Claude Code session is bound");
-        await this.#postToInbox(bound, text, "message");
+        await this.#postToInbox(bound, text, null);
       },
       sendVoice: (command: VoiceCommand) => {
         if (this.#live === null) return false;
@@ -235,9 +275,7 @@ export class AgentVoxServer {
       onStatusChanged: () => {
         this.#publishStatus();
       },
-      log: (level, message) => {
-        this.#log(level, `router: ${message}`);
-      },
+      emit: this.#emit,
     });
 
     const mailboxConfig = opts.config.mailbox;
@@ -260,25 +298,33 @@ export class AgentVoxServer {
             onChanged: () => {
               this.#publishStatus();
             },
-            log: (level, message) => {
-              this.#log(level, `mailbox: ${message}`);
-            },
+            emit: this.#emit,
           });
     this.#mailbox = mailbox;
-    this.#stateStore = new BridgeStateStore(this.#deriveState(), newRunId());
+    this.#stateStore = new BridgeStateStore(this.#deriveState(), opts.run ?? newRunId());
     this.#dispatcher = new CommandDispatcher({
       handlers: this.#commandHandlers(),
       currentRev: () => this.#stateStore.rev,
+      emit: this.#emit,
     });
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      emit: this.#emit,
       onSurfaceSeen: (id) => {
-        this.#log("info", `page ${id}: surface socket opened`);
+        this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
         this.#pageBack(id);
       },
       onSurfaceGone: (id) => {
-        this.#log("info", `page ${id}: surface socket closed${this.#callOwner === id ? " (it holds the call)" : ""}`);
+        const holdsCall = this.#callOwner === id;
+        this.#emit({
+          level: "info",
+          src: "surface",
+          kind: "page.socket.closed",
+          msg: `surface socket closed${holdsCall ? " (it holds the call)" : ""}`,
+          ids: { surface: id },
+          data: { holdsCall },
+        });
         this.#pageGone(id);
       },
     });
@@ -290,9 +336,7 @@ export class AgentVoxServer {
       onEvent: (event) => {
         this.#onClaudeEvent(event);
       },
-      log: (level, message) => {
-        this.#log(level, `hooks: ${message}`);
-      },
+      emit: this.#emit,
     });
     registerRequestRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
@@ -364,10 +408,13 @@ export class AgentVoxServer {
     this.#offeredAt.clear();
     this.#delegation.onSessionBound();
     this.#watchPresence(session);
-    this.#log(
-      "info",
-      `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
-    );
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "session.bound",
+      msg: `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
+      data: { label: session.label, socketPath: session.socketPath, interrupt: session.interrupt.kind },
+    });
     this.#publishStatus();
   }
 
@@ -381,7 +428,13 @@ export class AgentVoxServer {
     this.#stopPresence = watchSessionPresence(session.socketPath, (reachable) => {
       if (this.#bound?.socketPath !== session.socketPath) return;
       this.#sessionReachable = reachable;
-      this.#log(reachable ? "info" : "warn", `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`);
+      this.#emit({
+        level: reachable ? "info" : "warn",
+        src: "bridge",
+        kind: "session.reachability",
+        msg: `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`,
+        data: { label: session.label, reachable },
+      });
       if (!reachable) this.#delegation.onSessionUnreachable();
       this.#publishStatus();
     }, this.#opts.presence ?? {});
@@ -428,7 +481,15 @@ export class AgentVoxServer {
       if (muted) live.mute();
       else live.unmute();
     } catch (err) {
-      this.#log("warn", `voice: could not ${muted ? "mute" : "unmute"} at the voice model: ${err instanceof Error ? err.message : String(err)}`);
+      const error = err instanceof Error ? err.message : String(err);
+      this.#emit({
+        level: "warn",
+        src: "voice",
+        kind: "voice.mute-failed",
+        msg: `could not ${muted ? "mute" : "unmute"} at the voice model: ${error}`,
+        ids: { call: live.sessionId },
+        data: { muted, error },
+      });
     }
   }
 
@@ -441,7 +502,14 @@ export class AgentVoxServer {
     const live = this.#live;
     if (live === null) return false;
     if (clientId !== null && this.#callOwner !== null && this.#callOwner !== clientId) {
-      this.#log("info", "ignoring a hang-up from a page that no longer holds the call");
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "call.hang-up-ignored",
+        msg: "ignoring a hang-up from a page that no longer holds the call",
+        ids: { surface: clientId },
+        data: {},
+      });
       return false;
     }
     await this.#hangUpLive(live, clientId === null ? "terminal" : "page");
@@ -451,7 +519,13 @@ export class AgentVoxServer {
   /** Ends `live` at a person's request, from the terminal (or another surface) or the page holding it. */
   async #hangUpLive(live: LiveVoiceSession, by: "terminal" | "page"): Promise<void> {
     this.#broadcast({ kind: "call", state: "ended-by-terminal" });
-    this.#log("info", by === "terminal" ? "voice session ended from the terminal" : "voice session ended by its page");
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "call.ended",
+      msg: by === "terminal" ? "voice session ended from the terminal" : "voice session ended by its page",
+      data: { by },
+    });
     await this.#closeLive(live);
   }
 
@@ -477,7 +551,13 @@ export class AgentVoxServer {
     const live = this.#live;
     if (live === null) return;
     this.#broadcast({ kind: "call", state: "ended-by-agent" });
-    this.#log("info", "voice session ended by the voice agent at the user's request");
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "call.ended",
+      msg: "voice session ended by the voice agent at the user's request",
+      data: { by: "agent" },
+    });
     await this.#closeLive(live);
   }
 
@@ -496,7 +576,7 @@ export class AgentVoxServer {
     const live = this.#live;
     if (live === null || this.#liveCall() !== "laptop") return;
     this.#broadcast({ kind: "call", state: "moved-to-phone" });
-    this.#log("info", "voice session moving to the phone");
+    this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moving to the phone", data: {} });
     await this.#closeLive(live);
   }
 
@@ -511,7 +591,14 @@ export class AgentVoxServer {
     this.#ownerGoneTimer = setTimeout(() => {
       this.#ownerGoneTimer = null;
       if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId)) return;
-      this.#log("info", "the page holding the call is gone; hanging up");
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "call.page-gone",
+        msg: "the page holding the call is gone; hanging up",
+        ids: { surface: clientId },
+        data: {},
+      });
       void this.endVoice();
     }, PAGE_GONE_GRACE_MS);
     this.#ownerGoneTimer.unref();
@@ -583,7 +670,7 @@ export class AgentVoxServer {
       throw new VoiceUnavailableError("OPENAI_API_KEY is not set; add it to .env and restart");
     }
     if (this.#live !== null) {
-      this.#log("info", "closing previous voice session");
+      this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#live.close();
       this.#live = null;
     }
@@ -602,7 +689,14 @@ export class AgentVoxServer {
       sdpOffer,
     }, this.#opts.liveSessionDeps);
     if (wasCancelled(setup)) {
-      this.#log("info", `voice session ${live.sessionId} opened after its call was hung up; closing it`);
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "call.setup-cancelled",
+        msg: `voice session ${live.sessionId} opened after its call was hung up; closing it`,
+        ids: { call: live.sessionId, ...(clientId === null ? {} : { surface: clientId }) },
+        data: {},
+      });
       await live.close();
       throw new CallSetupCancelledError();
     }
@@ -613,7 +707,15 @@ export class AgentVoxServer {
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now(), userName);
     live.on("started", () => {
-      this.#log("info", `voice session ${live.sessionId}: session.started after ${String(Date.now() - createStartedAt)} ms`);
+      const sinceCreateMs = Date.now() - createStartedAt;
+      this.#emit({
+        level: "info",
+        src: "voice",
+        kind: "voice.ready",
+        msg: `voice session ${live.sessionId}: session.started after ${String(sinceCreateMs)} ms`,
+        ids: { call: live.sessionId },
+        data: { sinceCreateMs },
+      });
       this.#delegation.onVoiceReady();
     });
     live.on("delegation", (event) => {
@@ -630,7 +732,17 @@ export class AgentVoxServer {
         error.source === "server"
           ? `${error.event.error.code}: ${error.event.error.message}`
           : error.error.message;
-      this.#log("error", `voice: ${message}`);
+      this.#emit({
+        level: "error",
+        src: "voice",
+        kind: "voice.error",
+        msg: `voice: ${message}`,
+        ids: { call: live.sessionId },
+        data:
+          error.source === "server"
+            ? { source: "server", code: error.event.error.code, message: error.event.error.message }
+            : { source: "client", code: null, message: error.error.message },
+      });
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${message}` });
     });
     const ended = (why: string) => {
@@ -638,7 +750,14 @@ export class AgentVoxServer {
       this.#live = null;
       this.#delegation.onVoiceEnded();
       this.#mailbox?.noteCallEnded();
-      this.#log("info", `voice session ended (${why})`);
+      this.#emit({
+        level: "info",
+        src: "voice",
+        kind: "voice.ended",
+        msg: `voice session ended (${why})`,
+        ids: { call: live.sessionId },
+        data: { reason: why },
+      });
       this.#publishStatus();
     };
     live.on("closed", (event) => {
@@ -647,10 +766,16 @@ export class AgentVoxServer {
     live.on("disconnected", () => {
       ended("disconnected");
     });
-    this.#log(
-      "info",
-      `voice session ${live.sessionId} started: created in ${String(Date.now() - createStartedAt)} ms for page ${clientId ?? "(unidentified)"}, user ${userName === null ? "unnamed" : "named"}, bound to ${bound?.label ?? "no session"}`,
-    );
+    const createMs = Date.now() - createStartedAt;
+    const user = userName === null ? "unnamed" : "named";
+    this.#emit({
+      level: "info",
+      src: "voice",
+      kind: "voice.started",
+      msg: `voice session ${live.sessionId} started: created in ${String(createMs)} ms for page ${clientId ?? "(unidentified)"}, user ${user}, bound to ${bound?.label ?? "no session"}`,
+      ids: clientId === null ? {} : { surface: clientId },
+      data: { createMs, user, boundTo: bound?.label ?? null },
+    });
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
@@ -708,7 +833,14 @@ export class AgentVoxServer {
     if (bound.sessionId === null) {
       if (bound.cwd !== null && (cwd === null || resolve(cwd) !== resolve(bound.cwd))) return false;
       this.#bound = { ...bound, sessionId };
-      this.#log("info", `adopted session id ${sessionId} from first hook`);
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "session.adopted",
+        msg: `adopted session id ${sessionId} from first hook`,
+        ids: { session: sessionId },
+        data: {},
+      });
       this.#hooksSeen = true;
       this.#publishStatus();
       return true;
@@ -716,7 +848,14 @@ export class AgentVoxServer {
     const matches = bound.sessionId === sessionId;
     if (matches && !this.#hooksSeen) {
       this.#hooksSeen = true;
-      this.#log("info", `first hook from the bound session ${sessionId}`);
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "session.first-hook",
+        msg: `first hook from the bound session ${sessionId}`,
+        ids: { session: sessionId },
+        data: {},
+      });
       this.#publishStatus();
     }
     return matches;
@@ -730,28 +869,51 @@ export class AgentVoxServer {
   #claimRequest(sessionId: string): SpokenRequest | null {
     const wasAttached = this.#handoff.isAttached(sessionId);
     const request = this.#handoff.claim(sessionId);
-    if (!wasAttached) this.#log("info", `the plugin in session ${sessionId} is polling for spoken requests`);
+    if (!wasAttached) {
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "request.plugin-attached",
+        msg: `the plugin in session ${sessionId} is polling for spoken requests`,
+        ids: { session: sessionId },
+        data: {},
+      });
+    }
     if (request !== null) {
       const offeredAt = this.#offeredAt.get(request.id);
       this.#offeredAt.delete(request.id);
-      const waited = offeredAt === undefined ? "" : ` ${String(Date.now() - offeredAt)} ms after it was offered`;
-      this.#log("info", `delegation ${request.id}: claimed by the session's plugin${waited}`);
+      const waitedMs = offeredAt === undefined ? null : Date.now() - offeredAt;
+      this.#emit({
+        level: "info",
+        src: "bridge",
+        kind: "request.claimed",
+        msg: `claimed by the session's plugin${waitedMs === null ? "" : ` ${String(waitedMs)} ms after it was offered`}`,
+        ids: { request: request.id, session: sessionId },
+        data: { waitedMs },
+      });
     }
     return request;
   }
 
   /**
-   * Posts `text` to the bound session's inbox socket and logs what the socket took. Accepted
-   * means the socket took the bytes, not that the session acted on them; `what` names the text
-   * for the log (a delegation, or a plain message).
+   * Posts `text` to the bound session's inbox socket and records what the socket took. Accepted
+   * means the socket took the bytes, not that the session acted on them; `ids` names the spoken
+   * request the text carries, or is null for a plain message.
    */
-  async #postToInbox(bound: BoundSession, text: string, what: string): Promise<void> {
+  async #postToInbox(bound: BoundSession, text: string, ids: { readonly request: string } | null): Promise<void> {
     const startedAt = Date.now();
     const result = await postToSession(bound, text);
-    this.#log(
-      "info",
-      `inbox: ${bound.socketPath} accepted ${what} (${String(Buffer.byteLength(text))} bytes) in ${String(Date.now() - startedAt)} ms (${String(result.reply.length)} reply bytes)`,
-    );
+    const totalMs = Date.now() - startedAt;
+    const bytes = Buffer.byteLength(text);
+    const replyBytes = Buffer.byteLength(result.reply);
+    this.#emit({
+      level: "info",
+      src: "inbox",
+      kind: "inbox.post.done",
+      msg: `${bound.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms (${String(replyBytes)} reply bytes)`,
+      ...(ids === null ? {} : { ids }),
+      data: { what: ids === null ? "message" : "request", bytes, totalMs, replyBytes },
+    });
   }
 
   /**
@@ -774,7 +936,14 @@ export class AgentVoxServer {
     const boundId = bound === null ? undefined : bound.sessionId;
     const speaksForBound = call.sessionId === null || boundId === null || boundId === call.sessionId;
     if (!speaksForBound) {
-      this.#log("info", `say from session ${call.sessionId} ignored: not the bound session`);
+      this.#emit({
+        level: "info",
+        src: "tool",
+        kind: "tool.say.received",
+        msg: `say from session ${call.sessionId} ignored: not the bound session`,
+        ids: { session: call.sessionId },
+        data: { chars: call.text.length, outcome: "not-bound-session" },
+      });
       return "not-bound-session";
     }
     this.#onClaudeEvent(call);
@@ -785,7 +954,14 @@ export class AgentVoxServer {
     try {
       this.#delegation.onClaudeEvent(event);
     } catch (err) {
-      this.#log("error", `event ${event.kind} failed: ${err instanceof Error ? err.message : String(err)}`);
+      const error = err instanceof Error ? err.message : String(err);
+      this.#emit({
+        level: "error",
+        src: "bridge",
+        kind: "router.event-failed",
+        msg: `event ${event.kind} failed: ${error}`,
+        data: { event: event.kind, error },
+      });
     }
   }
 
@@ -907,8 +1083,11 @@ export class AgentVoxServer {
     if (surfaceEvent !== null) this.#surfaces.broadcastEvent(surfaceEvent);
   }
 
-  #log(level: LogLevel, message: string): void {
-    this.#opts.log?.(level, message);
+  /** The ids every event gets: the bound session's (when known) and the live call's. */
+  #scopeIds(): CorrelationIds {
+    const session = this.#bound?.sessionId ?? null;
+    const call = this.#live?.sessionId ?? null;
+    return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }
 

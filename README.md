@@ -149,6 +149,8 @@ that session, so it does not start without one; until a session runs, the checks
 there is to run. The start-up log says what is still missing, for example `OPENAI_API_KEY is not
 set: hooks and the page work, but voice cannot start`. `/vox:voice` writes it to
 `~/.agentvox/server.log`; a bridge started by hand with `vox start` prints it in its terminal.
+Every bridge also records the same events, one JSON object per line with the ids of the call and
+request they concern, in `~/.agentvox/events/` (set `VOX_EVENTS_DIR` to move it), kept for 14 days.
 
 ## Quick start
 

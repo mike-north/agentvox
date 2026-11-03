@@ -1,8 +1,9 @@
 /**
- * The bridge's log is the only durable record of a call, so the assembled server must leave a
- * line for every hop that is otherwise silent: the inbox socket taking the envelope, the first
- * hook from the bound session, and the voice session's creation. Real routes on loopback, a real
- * Unix socket standing in for the Claude Code inbox, and a scripted sideband in place of OpenAI.
+ * The bridge's event log is the only durable record of a call, so the assembled server must emit
+ * an event for every hop that is otherwise silent: the inbox socket taking the envelope, the first
+ * hook from the bound session, and the voice session's creation, each with the correlation ids in
+ * scope. Real routes on loopback, a real Unix socket standing in for the Claude Code inbox, and a
+ * scripted sideband in place of OpenAI.
  *
  * @see ../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, the silent hops)
  * @see https://code.claude.com/docs/en/cross-session-messaging
@@ -15,6 +16,7 @@ import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/li
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson } from "./http/helpers.js";
 
@@ -54,7 +56,7 @@ let socketPath: string;
 let server: AgentVoxServer;
 let baseUrl: string;
 let sideband: ScriptedSideband;
-let logs: { level: string; message: string }[];
+let events: EmitInput<EventKind>[];
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agentvox-log-"));
@@ -67,16 +69,16 @@ beforeEach(async () => {
   });
   await new Promise<void>((ready) => inbox.listen(socketPath, ready));
 
-  logs = [];
+  events = [];
   sideband = new ScriptedSideband();
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
-    log: (level, message) => {
-      logs.push({ level, message });
+    emit: (event) => {
+      events.push(event);
     },
     // The stand-in socket's name carries no live pid; report the session present so its
-    // presence watch adds no lines of its own.
+    // presence watch adds no events of its own.
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
       createSession: () =>
@@ -94,12 +96,16 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const logged = (level: string, fragment: string): boolean => logs.some((l) => l.level === level && l.message.includes(fragment));
+/** The events of `kind` recorded so far. */
+const ofKind = (kind: EventKind): EmitInput<EventKind>[] => events.filter((e) => e.kind === kind);
 
-async function untilLogged(fragment: string): Promise<void> {
+/** Waits (up to 2 s) for an event of `kind`, and returns the first. */
+async function untilEmitted(kind: EventKind): Promise<EmitInput<EventKind>> {
   const deadline = Date.now() + 2000;
-  while (!logs.some((l) => l.message.includes(fragment))) {
-    if (Date.now() > deadline) throw new Error(`no log line containing "${fragment}"; got:\n${logs.map((l) => l.message).join("\n")}`);
+  for (;;) {
+    const found = events.find((e) => e.kind === kind);
+    if (found !== undefined) return found;
+    if (Date.now() > deadline) throw new Error(`no ${kind} event; got:\n${events.map((e) => e.kind).join("\n")}`);
     await new Promise((r) => setTimeout(r, 10));
   }
 }
@@ -107,11 +113,19 @@ async function untilLogged(fragment: string): Promise<void> {
 describe("the bridge logs the hops that were silent", () => {
   it("records the voice session's creation with the page that asked and whether it named a user", async () => {
     await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1", user: "Ada" });
-    expect(logged("info", "voice session live_1 started: created in")).toBe(true);
-    expect(logged("info", "for page tab-1, user named, bound to proj")).toBe(true);
+    const [started] = ofKind("voice.started");
+    expect(started).toMatchObject({
+      level: "info",
+      src: "voice",
+      ids: { call: "live_1", surface: "tab-1", session: BOUND_SESSION },
+      data: { user: "named", boundTo: "proj" },
+    });
+    expect((started?.data as { createMs: number }).createMs).toBeGreaterThanOrEqual(0);
 
     sideband.emit({ type: "session.started", event_id: "e1", session: { id: "live_1" } } as ConnectServerEvent);
-    expect(logged("info", "voice session live_1: session.started after")).toBe(true);
+    expect(ofKind("voice.ready")).toEqual([
+      expect.objectContaining({ level: "info", ids: expect.objectContaining({ call: "live_1" }) as unknown, data: { sinceCreateMs: expect.any(Number) as unknown } }),
+    ]);
   });
 
   it("records the inbox socket accepting a delegation's envelope, with size and timing", async () => {
@@ -130,17 +144,27 @@ describe("the bridge logs the hops that were silent", () => {
       delegation: { id: "item_1", target: "client", type: "delegation" },
     });
 
-    await untilLogged("router: delegation item_1: handed over in");
-    expect(logs.find((l) => l.message.startsWith("inbox:"))?.message).toMatch(
-      new RegExp(`^inbox: ${socketPath} accepted delegation item_1 \\(\\d+ bytes\\) in \\d+ ms \\(0 reply bytes\\)$`),
-    );
-    expect(logged("info", "delegation item_1: posted to the inbox socket (no plugin polling)")).toBe(true);
+    await untilEmitted("request.handed-over");
+    const [post] = ofKind("inbox.post.done");
+    expect(post).toMatchObject({
+      level: "info",
+      src: "inbox",
+      ids: { request: "item_1", session: BOUND_SESSION, call: "live_1" },
+      data: { what: "request", replyBytes: 0 },
+    });
+    expect(post?.msg).toContain(socketPath);
+    const data = post?.data as { bytes: number; totalMs: number };
+    expect(data.bytes).toBeGreaterThan("list the files".length);
+    expect(data.totalMs).toBeGreaterThanOrEqual(0);
+    expect(ofKind("request.posted")).toEqual([expect.objectContaining({ ids: expect.objectContaining({ request: "item_1" }) as unknown })]);
   });
 
   it("records the plugin attaching, the offer, and the claim with how long the request waited", async () => {
-    // The plugin's first poll attaches it; polls that find nothing leave no further lines.
+    // The plugin's first poll attaches it; polls that find nothing leave no further events.
     for (let i = 0; i < 3; i++) await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
-    expect(logs.filter((l) => l.message === `the plugin in session ${BOUND_SESSION} is polling for spoken requests`)).toHaveLength(1);
+    expect(ofKind("request.plugin-attached")).toEqual([
+      expect.objectContaining({ level: "info", ids: expect.objectContaining({ session: BOUND_SESSION }) as unknown, data: {} }),
+    ]);
 
     await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
     sideband.emit({
@@ -156,29 +180,35 @@ describe("the bridge logs the hops that were silent", () => {
       offset_ms: 700,
       delegation: { id: "item_2", target: "client", type: "delegation" },
     });
-    await untilLogged("delegation item_2: offered to the session's plugin (1 waiting to be claimed)");
-    expect(logs.some((l) => l.message.startsWith("inbox:"))).toBe(false);
+    expect(await untilEmitted("request.offered")).toMatchObject({ ids: { request: "item_2" }, data: { waiting: 1 } });
+    expect(ofKind("inbox.post.done")).toEqual([]);
 
     const claimed = await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
     expect(claimed.body).toMatchObject({ request: { id: "item_2" } });
-    expect(logs.find((l) => l.message.includes("claimed by"))?.message).toMatch(
-      /^delegation item_2: claimed by the session's plugin \d+ ms after it was offered$/,
-    );
+    const [claim] = ofKind("request.claimed");
+    expect(claim).toMatchObject({ ids: { request: "item_2", session: BOUND_SESSION } });
+    expect((claim?.data as { waitedMs: number }).waitedMs).toBeGreaterThanOrEqual(0);
 
     await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: BOUND_SESSION, requestId: "item_2" });
-    expect(logs.find((l) => l.message.includes("entered the session"))?.message).toMatch(
-      /^router: delegation item_2: entered the session \d+ ms after handover, per its plugin$/,
-    );
+    expect(ofKind("request.entered")).toEqual([
+      expect.objectContaining({
+        src: "router",
+        ids: expect.objectContaining({ request: "item_2", call: "live_1", session: BOUND_SESSION }) as unknown,
+        data: expect.objectContaining({ via: "plugin" }) as unknown,
+      }),
+    ]);
   });
 
   it("records the first hook from the bound session, and nothing for other sessions", async () => {
     await postJson(`${baseUrl}/hooks/stop`, { session_id: "sess-other", last_assistant_message: "x" });
-    expect(logged("info", "first hook from the bound session")).toBe(false);
+    expect(ofKind("session.first-hook")).toEqual([]);
 
     await postJson(`${baseUrl}/hooks/stop`, { session_id: BOUND_SESSION, last_assistant_message: "x" });
     await postJson(`${baseUrl}/hooks/stop`, { session_id: BOUND_SESSION, last_assistant_message: "y" });
-    expect(logs.filter((l) => l.message === `first hook from the bound session ${BOUND_SESSION}`)).toHaveLength(1);
-    expect(logged("info", "router: Claude finished a turn with no delegation open")).toBe(true);
+    expect(ofKind("session.first-hook")).toEqual([
+      expect.objectContaining({ level: "info", ids: expect.objectContaining({ session: BOUND_SESSION }) as unknown }),
+    ]);
+    expect(ofKind("session.turn-ended")).not.toEqual([]);
   });
 
   it("records a request the bridge refused for its cross-site Origin, and a say from another session", async () => {
@@ -188,18 +218,31 @@ describe("the bridge logs the hops that were silent", () => {
       body: JSON.stringify({ text: "hello" }),
     });
     expect(refused.status).toBe(403);
-    expect(logs).toContainEqual({ level: "warn", message: 'http: refused POST /api/tools/say: cross-site Origin "https://evil.example"' });
+    expect(ofKind("http.refused")).toEqual([
+      expect.objectContaining({
+        level: "warn",
+        msg: 'refused POST /api/tools/say: cross-site Origin "https://evil.example"',
+        data: { method: "POST", path: "/api/tools/say", reason: "origin" },
+      }),
+    ]);
 
     await postJson(`${baseUrl}/api/tools/say`, { text: "not mine", sessionId: "sess-other" });
-    expect(logs).toContainEqual({ level: "info", message: "say from session sess-other ignored: not the bound session" });
+    expect(ofKind("tool.say.received")).toEqual([
+      expect.objectContaining({
+        level: "info",
+        src: "tool",
+        ids: expect.objectContaining({ session: "sess-other" }) as unknown,
+        data: { chars: 8, outcome: "not-bound-session" },
+      }),
+    ]);
   });
 
   it("records a page's event stream opening and closing", async () => {
     const controller = new AbortController();
     const res = await fetch(`${baseUrl}/api/events?client=tab-9`, { signal: controller.signal });
     expect(res.ok).toBe(true);
-    await untilLogged("page tab-9: event stream opened");
+    expect(await untilEmitted("page.stream.opened")).toMatchObject({ src: "surface", ids: { surface: "tab-9" } });
     controller.abort();
-    await untilLogged("page tab-9: event stream closed");
+    expect(await untilEmitted("page.stream.closed")).toMatchObject({ src: "surface", ids: { surface: "tab-9" }, data: { holdsCall: false } });
   });
 });
