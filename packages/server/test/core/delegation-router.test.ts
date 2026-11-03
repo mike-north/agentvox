@@ -55,6 +55,8 @@ interface Harness {
    * session reporting in while the inbox post waits out its reply window.
    */
   duringHandOver: ((request: SpokenRequest) => void) | null;
+  /** How many times the router said its slice of the bridge state changed. */
+  statusChanges: number;
 }
 
 function harness(): Harness {
@@ -73,6 +75,7 @@ function harness(): Harness {
     nowMs: 1_000_000,
     voiceUp: true,
     duringHandOver: null,
+    statusChanges: 0,
     router: undefined as unknown as DelegationRouter,
   };
   h.router = new DelegationRouter({
@@ -104,6 +107,9 @@ function harness(): Harness {
     },
     ui: (event) => {
       h.ui.push(event);
+    },
+    onStatusChanged: () => {
+      h.statusChanges += 1;
     },
     log: (level, message) => {
       h.logs.push({ level, message });
@@ -352,6 +358,42 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onVoiceEnded();
       expect(confirmTimer(h)).toBeUndefined();
+    });
+
+    describe("requestsInFlight", () => {
+      it("is empty before any spoken request", () => {
+        expect(harness().router.requestsInFlight()).toEqual([]);
+      });
+
+      it("lists a handed-over request as delivered while its confirmation window is open", async () => {
+        const h = harness();
+        await delegate(h);
+        expect(h.router.requestsInFlight()).toEqual([{ id: "d_1", delivery: "delivered" }]);
+      });
+
+      it("marks it taken-up once its UserPromptSubmit arrives, and says the state changed", async () => {
+        const h = harness();
+        await delegate(h);
+        const before = h.statusChanges;
+        h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+        expect(h.router.requestsInFlight()).toEqual([{ id: "d_1", delivery: "taken-up" }]);
+        expect(h.statusChanges).toBeGreaterThan(before);
+      });
+
+      it("drops a request nothing confirmed once its window closes", async () => {
+        const h = harness();
+        await delegate(h);
+        confirmTimer(h)?.fn();
+        expect(h.router.requestsInFlight()).toEqual([]);
+      });
+
+      it("drops a taken-up request once Claude finishes its turn", async () => {
+        const h = harness();
+        await delegate(h);
+        h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+        h.router.onClaudeEvent({ kind: "stop", sessionId: "s1", lastAssistantMessage: "Done.", stopHookActive: false });
+        expect(h.router.requestsInFlight()).toEqual([]);
+      });
     });
 
     it("confirms the request when its envelope enters the session (UserPromptSubmit)", async () => {

@@ -47,7 +47,7 @@ import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
 import { addressee, type Addressee } from "./user-name.js";
-import type { PermissionDecision, ServerStatus, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
+import type { DeliveryState, PermissionDecision, ServerStatus, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
 import type { ClaudeEvent } from "../claude/events.js";
 import { renderDelegationEnvelope } from "../claude/envelope.js";
 
@@ -213,6 +213,18 @@ export class DelegationRouter {
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
+  }
+
+  /**
+   * The spoken requests in flight, oldest first, each with how far its delivery has got: what
+   * the bridge state's `agent.requests` shows. With one request tracked at a time this holds at
+   * most one entry: the active request, `delivered` while its confirmation window is open and
+   * `taken-up` once the session confirmed it entered.
+   */
+  requestsInFlight(): readonly { id: string; delivery: DeliveryState }[] {
+    const id = this.#activeDelegationId;
+    if (id === null) return [];
+    return [{ id, delivery: this.#pendingDelivery?.requestId === id ? "delivered" : "taken-up" }];
   }
 
   /** Router-owned slice of {@link ServerStatus}. The server merges in connection state. */
@@ -529,6 +541,8 @@ export class DelegationRouter {
     }
     this.#forgetDelivery();
     this.#log("info", `delegation ${requestId}: entered the session ${this.#sinceHandover(pending)}, per ${source}`);
+    // The request moved from delivered to taken-up (see requestsInFlight).
+    this.#statusChanged();
   }
 
   #onRequestDropped(requestId: string, reason: string): void {
