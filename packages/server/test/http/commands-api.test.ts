@@ -12,7 +12,7 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 10)
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
@@ -21,7 +21,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
 import { postJson } from "./helpers.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
@@ -53,6 +55,9 @@ class FakeSideband implements SidebandLike {
 const P1: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "s1" };
+/** `vox link`: a one-shot command-line caller with a fresh id per run. */
+const LINK_CLI: SurfaceIdentity = { host: "cli", role: "launcher", id: "link-run-1" };
+const PHONE: SurfaceIdentity = { host: "phone", role: "remote-media", id: "phone-1" };
 
 let server: AgentVoxServer;
 let baseUrl: string;
@@ -287,6 +292,96 @@ describe("POST /api/surface/commands", () => {
   it("refuses remoteLink.mint as unavailable when remote links are not configured", async () => {
     const res = await send(P1, "remoteLink.mint");
     expect(res.body).toMatchObject({ type: "rejected", reason: "unavailable" });
+  });
+
+  it("refuses a launcher's remoteLink.mint as unavailable, not not-allowed, when remote links are not configured", async () => {
+    const res = await send(LINK_CLI, "remoteLink.mint");
+    expect(res).toEqual({
+      status: 200,
+      body: { type: "rejected", commandId: "c1", reason: "unavailable", message: expect.any(String) as unknown },
+    });
+  });
+});
+
+/**
+ * `remoteLink.mint` from `vox link` on a bridge with remote links configured: the real mailbox
+ * service, with only the S3 store replaced by the in-memory fake.
+ */
+describe("POST /api/surface/commands with remote links configured", () => {
+  let linkServer: AgentVoxServer;
+  let linkBaseUrl: string;
+  let store: FakeStore;
+  /** Every event the bridge emitted, as its sink received it. */
+  let logged: EmitInput<EventKind>[];
+
+  beforeEach(async () => {
+    store = fakeStore();
+    logged = [];
+    const publicDir = mkdtempSync(join(tmpdir(), "agentvox-public-"));
+    writeFileSync(join(publicDir, "remote.html"), "<!doctype html><html><head></head><body></body></html>");
+    linkServer = new AgentVoxServer({
+      config: {
+        ...DEFAULT_CONFIG,
+        port: 0,
+        openBrowser: false,
+        openaiApiKey: "test-key-not-real",
+        openaiProjectId: "test-project",
+        mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" },
+      },
+      publicDir,
+      mailboxStore: store.store,
+      emit: (event) => {
+        logged.push(event);
+      },
+      presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    });
+    linkBaseUrl = `http://127.0.0.1:${String(await linkServer.listen())}`;
+  });
+
+  afterEach(async () => {
+    await linkServer.close();
+  });
+
+  function mint(surface: SurfaceIdentity, id: string): Promise<{ status: number; body: unknown }> {
+    return postJson(`${linkBaseUrl}${SURFACE_COMMANDS_PATH}`, {
+      surface,
+      command: { type: "command", id, name: "remoteLink.mint", args: {} },
+    });
+  }
+
+  it("acks a launcher's mint with the link, its id and expiry, and publishes only the id and expiry", async () => {
+    const res = await mint(LINK_CLI, "mint-1");
+
+    expect(res.status).toBe(200);
+    const body = res.body as { type: string; commandId: string; result: { id: string; link: string; expiresAt: string } };
+    expect(body).toMatchObject({ type: "ack", commandId: "mint-1" });
+    // The link is the presigned page URL with the key in its fragment (docs/phone-link.md).
+    const link = new URL(body.result.link);
+    expect(link.origin).toBe("https://fake.s3");
+    expect(link.hash.startsWith("#m=")).toBe(true);
+    expect(store.objects.size).toBeGreaterThan(0);
+    // State carries `{ id, expiresAt }` and never the link (design, "Commands").
+    expect(linkServer.stateStore.state.remoteLink).toEqual({ id: body.result.id, expiresAt: body.result.expiresAt });
+  });
+
+  it("never lets the minted link or its key reach an event (review focus 2)", async () => {
+    const res = await mint(LINK_CLI, "mint-1");
+    const { link } = (res.body as { result: { link: string } }).result;
+    const key = new URL(link).hash.slice("#m=".length);
+    expect(key.length).toBeGreaterThan(0);
+
+    const kinds = logged.map((e) => e.kind);
+    expect(kinds).toContain("surface.command");
+    expect(kinds).toContain("surface.ack");
+    const everything = JSON.stringify(logged);
+    expect(everything).not.toContain(key);
+    expect(everything).not.toContain(link);
+  });
+
+  it("still refuses a mint from the band (control) or the phone (remote-media) as not-allowed", async () => {
+    expect((await mint(BAND, "mint-band")).body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect((await mint(PHONE, "mint-phone")).body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(store.objects.size).toBe(0);
   });
 });
 

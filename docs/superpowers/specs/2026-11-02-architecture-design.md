@@ -149,7 +149,7 @@ Surface to bridge:
   mic on this machine: the laptop page, later a native app), `control` (shows state and sends
   controls without a mic: the band, a Herdr panel, an MCP app), `remote-media` (holds the mic
   through the mailbox: the phone) and `launcher` (a one-shot command-line caller such as the start
-  script, Mike's `cli` kind). `host` only names where it runs (`page`, `claude-code`, `phone`,
+  script or `vox link`, Mike's `cli` kind). `host` only names where it runs (`page`, `claude-code`, `phone`,
   `cli`, `herdr`, …), so a new host needs no contract change (architecture review S1). The user's
   name rides on `call.start`, not `hello`.
 - `command { id, name, args }`: an intent. `id` is unique per surface; the bridge treats a repeated
@@ -205,7 +205,8 @@ Each surface role has an allow list of commands; anything else is `rejected` wit
 `reason: "not-allowed"`. `media` may send every command. `remote-media` (the phone) may send
 `call.setMuted`, `call.hangUp` and `conversation.end`, not `remoteLink.mint`, `page.focus` or
 `session.bind` (it gains a way to express `conversation.end` in a fast follow after step 5).
-`launcher` may send `session.bind`, `page.focus` and `call.hangUp`. `control` may send
+`launcher` may send `session.bind`, `page.focus`, `call.hangUp` and `remoteLink.mint` (`vox link`,
+the person at the terminal asking for a phone link; its answer comes back on the same request). `control` may send
 `call.setMuted`, `call.hangUp`, `page.focus`, and `session.bind` only as the result of the user's
 explicit "bind here" action in that band, never automatically: every band polls the bridge, and a
 band rebinds the bridge only when the user asks it to there (Mike, Q3). Commands whose result
@@ -327,16 +328,16 @@ no `taken-up` within 10 s → `undelivered`, spoken aloud.
 Today: `packages/server` (npm `agentvox`) holds everything above, and the plugin directory holds
 the Claude Code packaging. Target:
 
-| Package             | Holds                                                                                                                                                                                                                                                                                                           |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`).                                                                                                                                                                                                                        |
-| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.                                                                                                                                                                                                                                    |
-| `voice-gpt-live`    | The conversation engine.                                                                                                                                                                                                                                                                                        |
-| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                                                                                                                                                                                                                                              |
-| `agent-codex`       | Later, per the agent adapters design.                                                                                                                                                                                                                                                                           |
-| `web-media`         | WebRTC, audio meter, mute enforcement.                                                                                                                                                                                                                                                                          |
-| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.                                                                                                                                                                                                                               |
-| `agentvox`          | The composition root and the one published package: wires every package into the `vox start` process, and holds `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity for agent capabilities (today `say`); `start`, `probe` and `watch` are surface infrastructure with no MCP twin. |
+| Package             | Holds                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`).                                                                                                                                                                                                                                                                                                                          |
+| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.                                                                                                                                                                                                                                                                                                                                      |
+| `voice-gpt-live`    | The conversation engine.                                                                                                                                                                                                                                                                                                                                                                                          |
+| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                                                                                                                                                                                                                                                                                                                                                |
+| `agent-codex`       | Later, per the agent adapters design.                                                                                                                                                                                                                                                                                                                                                                             |
+| `web-media`         | WebRTC, audio meter, mute enforcement.                                                                                                                                                                                                                                                                                                                                                                            |
+| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.                                                                                                                                                                                                                                                                                                                                 |
+| `agentvox`          | The composition root and the one published package: wires every package into the `vox start` process, and holds `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity for agent capabilities (today `say`); `start`, `probe`, `link` and `watch` are surface infrastructure with no MCP twin (`link` stays human-only, since a link Claude minted would put its key in the transcript). |
 
 The plugin directory stays the Claude Code packaging (the band mod as a surface, hooks config, the
 etiquette skill). npm `agentvox` remains the one published package and bundles the internal ones
@@ -411,7 +412,8 @@ before step 1 (Decided).
   expected once surfaces other than Claude Code mods are in scope, so boundaries stay
   publish-ready (Mike, 2026-11-02).
 - One-shot command-line callers such as the start script are a `cli` surface kind (the `launcher`
-  role), allowed `session.bind` (Mike, 2026-11-02). Every band, in every session where the plugin
+  role), allowed `session.bind` (Mike, 2026-11-02), and `remoteLink.mint` for `vox link` (Mike,
+  2026-11-02: "Yes, add vox link"). Every band, in every session where the plugin
   is enabled, polls the bridge cheaply, and a band may also send `session.bind`, but only from the
   user's explicit "bind here" action in it; only the bound session's band opens a stream (Mike,
   Q3, 2026-11-02).

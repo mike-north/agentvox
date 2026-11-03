@@ -100,7 +100,8 @@ describe("SURFACE_ALLOW_LIST", () => {
       ["call.hangUp", "call.setMuted", "conversation.end"].sort(),
     );
     expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(["call.hangUp", "call.setMuted", "page.focus"].sort());
-    expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(["call.hangUp", "page.focus"].sort());
+    // `vox link` mints from the terminal as a launcher; the band and the phone still may not.
+    expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(["call.hangUp", "page.focus", "remoteLink.mint"].sort());
   });
 
   it("marks the commands whose result carries a secret", () => {
@@ -122,6 +123,36 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
     const answer = await dispatcher.dispatch(BAND, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
     expect(answer).toMatchObject({ type: "rejected", commandId: "c1", reason: "not-allowed" });
+    expect(calls["remoteLink.mint"]).toBe(0);
+  });
+
+  it("lets a launcher mint a remote link over a connection transport, as vox link does", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3 });
+    const answer = await dispatcher.dispatch(LAUNCHER, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    expect(answer).toEqual({
+      type: "ack",
+      commandId: "c1",
+      rev: 3,
+      result: { id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" },
+    });
+    expect(calls["remoteLink.mint"]).toBe(1);
+  });
+
+  it("still refuses a launcher's remoteLink.mint on a stored transport, since the link is a secret", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(LAUNCHER, { id: "c1", name: "remoteLink.mint", args: {} }, "stored");
+    expect(answer).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(calls["remoteLink.mint"]).toBe(0);
+  });
+
+  it("rejects remoteLink.mint from the phone (remote-media) as not-allowed", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const phone: SurfaceIdentity = { host: "phone", role: "remote-media", id: "phone-1" };
+    const answer = await dispatcher.dispatch(phone, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", reason: "not-allowed" });
     expect(calls["remoteLink.mint"]).toBe(0);
   });
 

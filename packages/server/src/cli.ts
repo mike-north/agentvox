@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Node side of the `vox` command line (`bin/vox` hands `vox start` and `vox probe` to this
- * module). Two commands:
+ * Node side of the `vox` command line (`bin/vox` hands `vox start`, `vox probe` and `vox link` to
+ * this module). Three commands:
  *
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
@@ -10,6 +10,8 @@
  *    `/vox:voice` command from inside a session, `--socket`/`--token`/`--cwd` bind directly.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
+ *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
+ *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no `.env`.
  *
  * Each command has its own `--help` page.
  *
@@ -17,7 +19,7 @@
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
  * does not set.
  *
- * Both commands record what they do in the event log (`observability/event-log.ts`, in
+ * `start` and `probe` record what they do in the event log (`observability/event-log.ts`, in
  * `~/.agentvox/events` unless `VOX_EVENTS_DIR` names another directory); the terminal shows each
  * event as one human line, on stdout, or stderr for errors.
  *
@@ -34,6 +36,8 @@ import { loadDotEnv } from "./env-file.js";
 import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
+import { bridgePortFromEnv } from "./bridge-port.js";
+import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
 
@@ -70,6 +74,8 @@ Usage:
   vox start [options]                 start the bridge and open the companion page
   vox probe [options] <text>          post <text> into the session as a message, as a
                                       connection check, and print any reply (vox probe --help)
+  vox link [options]                  mint a link for one phone call through the running
+                                      bridge and print it (vox link --help)
 
 The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
 inside that session, starts it for you; vox start is for starting it by hand.
@@ -350,8 +356,37 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (cli.open) openBrowser(url);
 }
 
+/**
+ * `vox link`: prints the minted link, or the reason there is none, and sets the exit status. A
+ * usage error prints the link usage and exits 2, as `vox say`'s do.
+ */
+async function runLink(argv: readonly string[]): Promise<void> {
+  let request;
+  try {
+    request = parseLinkArgs(argv, process.env);
+  } catch (err) {
+    if (!(err instanceof LinkUsageError)) throw err;
+    process.stderr.write(`vox: ${err.message}\n${LINK_HELP}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (request.help) {
+    process.stdout.write(LINK_HELP);
+    return;
+  }
+  const outcome = await mintLink(bridgePortFromEnv(process.env), request.user);
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  process.exitCode = outcome.code;
+}
+
 async function main(): Promise<void> {
-  const parsed = parseCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "link") {
+    await runLink(argv.slice(1));
+    return;
+  }
+  const parsed = parseCli(argv);
   if (parsed === "version") {
     process.stdout.write(`${readVersion()}\n`);
     return;

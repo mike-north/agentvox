@@ -17,13 +17,18 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
  *  - `remote-media` (holds the mic through the mailbox) may mute, hang up and end the
  *    conversation, but not mint links or focus the laptop's page;
  *  - `control` (shows state, no mic) may mute, hang up and bring the page forward;
- *  - `launcher` (a one-shot command-line caller) may hang up and bring the page forward.
+ *  - `launcher` (a one-shot command-line caller) may hang up, bring the page forward and mint a
+ *    remote link: `vox link` is the person at the terminal asking for one, and its answer comes
+ *    back on the same request, so the link reaches only that caller.
+ *
+ * The band (`control`) and the phone (`remote-media`) may not mint: a link's fragment is its key,
+ * and neither is where a person asks for a new link.
  */
 export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandName[]>> = {
   media: ["call.start", "call.setMuted", "call.hangUp", "conversation.end", "remoteLink.mint", "page.focus"],
   "remote-media": ["call.setMuted", "call.hangUp", "conversation.end"],
   control: ["call.setMuted", "call.hangUp", "page.focus"],
-  launcher: ["call.hangUp", "page.focus"],
+  launcher: ["call.hangUp", "page.focus", "remoteLink.mint"],
 };
 
 /**

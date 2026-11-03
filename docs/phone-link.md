@@ -92,9 +92,12 @@ them. On start it logs which `.env` it read and whether remote links are enabled
 
 ## Using it
 
-Press **New remote link** on the local page. Open the link it shows (or scan its QR code) on the
-phone and the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The phone page tries the link once: after that attempt, whether
+Press **New remote link** on the local page, or run `vox link` in a terminal, which prints the
+link and when it expires (`vox link --user Ada` names you on the phone, as a named page does).
+Open the link (or scan the page's QR code) on the phone and the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
+mint another for the next call. The link's `#m=` fragment is its key, so treat it like a
+password until it expires: run `vox link` yourself rather than asking Claude to, so the link
+stays out of the session's transcript. The phone page tries the link once: after that attempt, whether
 it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
 for a fresh link.
 
