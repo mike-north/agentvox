@@ -177,7 +177,7 @@ class ClaudeCodeHarness implements AgentHarness {
       pickups: this.#pickups,
       requestsInFlight: router.requestsInFlight(),
       lastEnded: router.lastEndedRequest(),
-      pendingPermission: router.status().pendingPermission,
+      pendingPermission: router.pendingPermission(),
     };
   }
 

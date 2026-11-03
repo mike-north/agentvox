@@ -21,11 +21,10 @@ import type {
   DeliveryState,
   EndedDelivery,
   PermissionDecision,
-  ServerStatus,
   VoiceCommand,
 } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/core/delegation-router.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS, type HeldPermission } from "../../src/core/delegation-router.js";
 import { approvalPhrase } from "../../src/openai/prompt.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
@@ -79,7 +78,7 @@ export interface AgentRun {
   /** The router's view once the replay (and every timer it left running) has finished. */
   readonly requestsInFlight: readonly { readonly id: string; readonly delivery: DeliveryState }[];
   readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
-  readonly pendingPermission: ServerStatus["pendingPermission"];
+  readonly pendingPermission: HeldPermission | null;
 }
 
 /** A platform's adapter, composed with the router, ready to replay its recordings. */
