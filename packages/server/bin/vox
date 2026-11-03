@@ -14,8 +14,9 @@
 #
 # Exit status of `say`: 0 when the call was delivered, and also when no bridge is running (so
 # Claude simply carries on in the terminal, as the MCP tool does); 1 when the bridge rejected the
-# call or did not answer. Usage errors exit 2. The Node subcommands exit with their program's
-# status, or 1 when the package has not been built.
+# call or did not answer. Usage errors exit 2. `say -h`/`--help` prints help and sends nothing; a
+# leading `--` marks the rest as text, so text that looks like an option can still be spoken. The
+# Node subcommands exit with their program's status, or 1 when the package has not been built.
 #
 # Environment: VOX_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
 # its Bash tool runs, identifies the speaking session.
@@ -24,7 +25,8 @@ set -uo pipefail
 PORT="${VOX_PORT:-7331}"
 BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
-NOT_RUNNING="voice bridge is not running; start it with /voice"
+# Same text as the MCP tool's BRIDGE_NOT_RUNNING_MESSAGE (mcp/voice-tools.ts): MCP and CLI parity.
+NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voice"
 TIMEOUT_SECONDS=5
 
 usage() {
@@ -35,6 +37,42 @@ Usage:
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox mcp                    run the stdio MCP server that gives Claude the `say` tool
   vox --version              print the version
+
+Run `vox say --help`, `vox start --help` or `vox mcp --help` for a subcommand's details.
+
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
+USAGE
+}
+
+say_usage() {
+  cat <<'USAGE'
+Usage:
+  vox say <text...>          speak one or two short sentences through the voice call
+  vox say -- <text...>       the same, for text that starts with "--"
+  ... | vox say              read the text from stdin
+
+The text is at most 400 characters; code, paths and lists belong in the terminal. To let Claude
+run this without an approval prompt each time, allow the permission rule Bash(vox say:*).
+
+Exit status: 0 when the bridge took the text, and also when no bridge is running (Claude carries
+on in the terminal); 1 when the bridge rejected the text or did not answer; 2 for a usage error.
+
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
+USAGE
+}
+
+mcp_usage() {
+  cat <<'USAGE'
+Usage:
+  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+
+Claude Code starts this server itself; you register it once:
+  claude mcp add -s user vox -- vox mcp
+For a bridge on another port, pass the port to the server:
+  claude mcp add -s user -e VOX_PORT=<port> vox -- vox mcp
+
+The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
+for approval. The tool takes the same text, with the same 400-character limit, as `vox say`.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
@@ -71,6 +109,11 @@ post() {
 }
 
 cmd_say() {
+  case ${1:-} in
+    -h | --help) say_usage; exit 0 ;;
+    --) shift ;;
+    --?*) usage_error "say: unknown option $1 (put -- before text that starts with a dash)" ;;
+  esac
   local text="$*"
   # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
   if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
@@ -109,7 +152,11 @@ case ${1:-} in
   say) shift; cmd_say "$@" ;;
   start) shift; run_node dist/cli.js start "$@" ;;
   probe) shift; run_node dist/cli.js probe "$@" ;;
-  mcp) shift; run_node dist/mcp/voice-tools.js "$@" ;;
+  mcp)
+    shift
+    case ${1:-} in -h | --help) mcp_usage; exit 0 ;; esac
+    run_node dist/mcp/voice-tools.js "$@"
+    ;;
   -v | --version) run_node dist/cli.js --version ;;
   -h | --help | help) usage ;;
   "") usage_error "missing command" ;;

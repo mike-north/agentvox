@@ -129,12 +129,15 @@ describe("vox MCP server", () => {
   });
 
   it("returns the not-running message (not an error) when the bridge is down", async () => {
-    const client = await connectHost({ VOX_PORT: String(await closedPort()) });
+    const port = await closedPort();
+    const client = await connectHost({ VOX_PORT: String(port) });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Anyone there?" } });
 
     expect(result.isError).toBe(false);
-    expect(textOf(result)).toBe("voice bridge is not running; start it with /voice");
+    // Bug: the message named `/voice`, but the plugin's command is `/vox:voice`; it also did not
+    // say which port it tried, which matters when VOX_PORT points somewhere else.
+    expect(textOf(result)).toBe(`voice bridge is not running on port ${String(port)}; start it with /vox:voice`);
   });
 
   it("reports an error result when the bridge rejects the call", async () => {
