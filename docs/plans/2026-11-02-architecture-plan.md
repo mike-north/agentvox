@@ -4,15 +4,18 @@
 > (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use
 > checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Carry out the architecture design's "Order of work": steps 1 and 2 task by task, steps 3
-to 7 as scoped sections to be detailed when they come up.
+**Goal:** Carry out the architecture design's "Order of work": steps 1 and 2, step 3a and step 4
+task by task; keep 3b, 4b, 4c and steps 5 to 7 as scoped sections until their turn.
 
 **Architecture:** One bridge process as today, with explicit seams. Step 1 moves the shared types
 and schemas into a private workspace package, `@agtvox/contracts`, which is bundled into the one
 published package, `agentvox`. Step 2 gives the bridge a revisioned state store and a command
 dispatcher, and carries both over a loopback WebSocket that the laptop page moves onto. It adds
 the observability design's structured event log with correlation ids, and the shared transport
-conformance suite.
+conformance suite. Step 3a adds the polling transport, moves both Claude Code hosts and the
+launcher onto the surface contract, and removes duplicate routes. Step 4 introduces the
+agent-adapter seam and a per-request ledger so concurrent spoken requests queue and terminate
+independently.
 
 **Tech stack:** TypeScript (strict), Node 24, pnpm workspaces, zod 4, `ws` 8 (already a
 dependency) on the bridge, the browser's and Node 24's global `WebSocket` as clients, esbuild
@@ -20,7 +23,10 @@ dependency) on the bridge, the browser's and Node 24's global `WebSocket` as cli
 
 **Spec:** [`docs/superpowers/specs/2026-11-02-architecture-design.md`](../superpowers/specs/2026-11-02-architecture-design.md),
 with [`2026-11-02-observability-design.md`](../superpowers/specs/2026-11-02-observability-design.md)
-as the spec for the event log (its §3.1, §3.2, §3.4). Executors read both.
+as the spec for the event log (its §3.1, §3.2, §3.4) and
+[`2026-11-02-idle-session-delivery.md`](../superpowers/specs/2026-11-02-idle-session-delivery.md)
+as the accepted account of Claude Code's claim leg and confirmation window. Executors read the
+documents their task names.
 
 ## Global constraints
 
@@ -204,6 +210,49 @@ The design's "my calls", as this plan carries them:
 8. **The desired-state object cannot express "end the conversation".** The phone's allow list
    includes `conversation.end`, but its mailbox object is `{ seq, muted, call }`. Decided: step 5
    ships without it, and follow-up 5a adds it right after.
+9. **Step 2 shipped `BridgeState.features`.** Task 7's exact shape omitted the design's grouped
+   optional-capabilities field, but the implementation on `main` includes
+   `features: { remoteLinks: boolean }` in `surface-state.ts` and `derive-state.ts`. That is the
+   better contract: every surface can decide whether to offer a configured feature without
+   inferring it from `remoteLink`, which is absent for some roles. Tasks 20, 21, 22 and 29 use and
+   preserve the field rather than following Task 7's stale shape.
+10. **`/api/surface/commands` is already a connection transport.** The 3a outline describes
+    polling commands and their answers together as a stored transport, but `commands-api.ts` on
+    `main` returns the dispatcher's answer on the POST itself. `vox link` now relies on that path
+    to return the secret-bearing result of `remoteLink.mint`, which a stored transport must
+    reject. Task 20 preserves connection response as the default and adds an explicit
+    `answer: "poll"` wrapper field for polling callers; it does not silently change the existing
+    route's security semantics.
+11. **A state revision cannot acknowledge every polling answer.** The outline says an ack is kept
+    until a poll's `since` reaches the ack's `rev`. A no-op command can ack at the revision the
+    caller already has, and a `rejected` envelope has no revision at all. Treating either as seen
+    from `since` can discard it before it has appeared in any successful response. Task 20 adds a
+    per-surface answer sequence and a separate `seen` cursor; `since` remains only the state
+    cursor. This is transport framing, so the ack and rejection envelopes themselves stay
+    unchanged.
+12. **The live `AgentAdapter` is a bridge port, not contract data.** The step 4 outline says the
+    adapter shape enters `@agtvox/contracts`, but Task 1 deliberately made that package data-only
+    and `scripts/boundary.test.ts` enforces the rule. Task 24 puts the pure-data `AgentEvent`,
+    adapter description and agent-leg envelopes in contracts, and puts the interface with
+    methods and subscriptions in `packages/server/src/bridge/agent-adapter.ts`. This follows the
+    architecture's dependency rule that the bridge exposes live port types while contracts owns
+    wire data.
+13. **The adapter outline omits two operations the merged delivery behavior requires.** On `main`,
+    the router's `withdrawRequest` prevents an offer whose confirmation window expired from being
+    claimed late, and `postToClaude` queues a plain stop request when no direct interrupt exists.
+    Moving `RequestHandoff` and the inbox behind `ClaudeCodeAdapter` without those operations
+    would either lose that safety or leave a Claude-specific delivery path in the router. Task 24
+    adds `withdraw(requestId)` and `postMessage(text)` to the live port; neither enters the data
+    contracts.
+14. **`vox doctor` is not exempt from MCP/CLI parity.** The 3a outline names it as the supported
+    diagnostic read, the observability design calls it a capability an agent will use, and the
+    standing invariant exempts `start`, `probe`, `link` and `watch` but not `doctor`. Task 22 uses
+    one read-only snapshot inspector for both `vox doctor` and the MCP `doctor` tool, with the
+    same no-argument schema and report.
+15. **A ledger timer handle is private mutable state, not a public record field.** The step 4
+    outline includes `window` in `RequestRecord`, but returning its `cancel()` method would let a
+    callback silently break the ledger's ownership invariant. Task 26 keeps the handle on its
+    private entry and returns read-only records containing only durable request state and history.
 
 ## The "log every hop" commit
 
@@ -257,34 +306,46 @@ T6 are in `server.ts` only, not in what they depend on.
 ### After step 2 (review C9, decided)
 
 With step 3 ordered polling-first (Mike's answer to Q1), steps 3a, 4 and 5 depend only on step 2
-and run in parallel worktrees, which shortens how long the phone keeps `ServerStatus` and
-`legacy-status.ts`. The real dependencies:
+and run in parallel worktrees, which shortens how long the phone keeps `ServerStatus`. Tasks 19
+to 29 detail 3a and 4; 3b, 4b and 4c remain follow-up outlines. The real dependencies:
 
 ```
-step 2 ─┬─ 3a (polling, band, launcher) ──┬─ 3b (vox watch) ──┐
-        │                                 │                   ├─ 4c (request.offered nudge)
-        ├─ 4 (ledger, AgentEvent) ────────┼───────────────────┤
-        │                                 └─ 4b (band shows delivery state)
+step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
+        │                └─ T22 ──┴─ T23 (3a) ── 3b ────────┐
+        ├─ T24 ──┬─ T25 ──┐                                │
+        │         └─ T26 ──┴─ T27 ──┬─ T28                 ├─ 4c
+        │                            └─ T29 (4) ─────────────┤
+        │                 T21 + T27 ───── 4b ────────────────┤
         └─ 5 (phone on the mailbox) ─┬─ 5a (phone ends the conversation)
                                      └─ 5b (reconnect; after Mike approves its design)
 3a, 3b, 4, 4b, 4c, 5, 5a, 5b ── step 6 ── step 7
 ```
 
-| Piece | Needs                                                | Why                                                                                                                         |
-| ----- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| 3a    | Step 2 (Tasks 7 to 10)                               | The polling read and `POST /api/surface/commands` sit on the dispatcher and the state store.                                |
-| 3b    | 3a, Task 12                                          | `vox watch` relays the WebSocket; the band already renders from state on polling.                                           |
-| 4     | Step 1 (`DeliveryState`), step 2 (Tasks 4, 5, 7, 10) | `BridgeState.agent.requests` and `requestsInFlight()` exist from step 2, so the ledger changes no schema any surface reads. |
-| 4b    | 3a, 4                                                | The band renders the delivery state only once it renders from surface state.                                                |
-| 4c    | 3b, 4                                                | The nudge goes only to a streaming bound band; until then the band claims on its one-second poll.                           |
-| 5     | Step 2 (Tasks 9, 15, 16)                             | The mailbox transport reuses the dispatcher, `MuteControl` and the follower; it does not touch the band or the router.      |
-| 5a/5b | 5                                                    | Both change the objects step 5 defines. 5b also waits for Mike's approval of its design.                                    |
-| 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b                         | Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.       |
+| Piece | Needs                               | Why                                                                                                                                       |
+| ----- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 3a    | Step 2, then Tasks 19 to 23         | The polling read and stored answers sit on the dispatcher and state store; callers move before their legacy routes are removed.           |
+| 3b    | 3a, Task 12                         | `vox watch` relays the WebSocket; the band already renders from state on polling.                                                         |
+| 4     | Step 1, step 2, then Tasks 24 to 29 | `BridgeState.agent.requests` already has the queue-shaped schema, so the adapter and ledger change behavior without another state schema. |
+| 4b    | Tasks 21 and 27                     | The band must render surface state, and the ledger must publish real per-request delivery states.                                         |
+| 4c    | 3b and Task 27                      | The nudge goes only to a streaming bound band; until then the band claims on its one-second poll.                                         |
+| 5     | Step 2 (Tasks 9, 15, 16)            | The mailbox transport reuses the dispatcher, `MuteControl` and the follower; it does not touch the band or router.                        |
+| 5a/5b | 5                                   | Both change the objects step 5 defines. 5b also waits for Mike's approval of its design.                                                  |
+| 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.                     |
 
-Files the parallel pieces share: `server.ts` (3a, 4, 5: each adds wiring; whichever lands later
-rebases), the plugin's hooks module (3a, 3b, 4b, 4c: sequential, in that order), and
-`src/web/main.ts` (step 4's page display and step 5's phone page: whichever lands later rebases).
-5a and 5b share `mailbox/mailbox.ts`, so whichever lands second rebases.
+| Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                    |
+| ---- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G    | T19, T24, step 5                                                     | T19 and T24 each add exports to `packages/contracts/src/index.ts`; T19 and step 5 also edit `packages/server/src/server.ts`.                                                        |
+| H    | T20 (after T19), T25 and T26 (after T24), step 5                     | T20, T25 and step 5 edit `packages/server/src/server.ts`; T25 and T26 otherwise do not overlap.                                                                                     |
+| I    | T21 and T22 (after T20), T27 (after T25 and T26), step 5             | T21 owns the hooks module. T22 owns the launcher/CLI/MCP files. T27 and step 5 edit `packages/server/src/server.ts`; T22's contracts exports rebase over T24's earlier additions.   |
+| J    | T23 (after T21 and T22), T28 and T29 (after T27), step 5             | T23 and step 5 edit `packages/server/src/server.ts`; T29 and step 5 edit `packages/server/src/web/main.ts` and `call-view.ts`. T28 adds only conformance fixtures and tests.        |
+| K    | 3b (after T23), 4b (after T21 and T27), 5a and approved 5b (after 5) | 3b and 4b both edit `agent-plugins/vox/hooks/register.tsx`, so they are sequential. 5a and 5b share `packages/server/src/mailbox/mailbox.ts`, so whichever lands second rebases it. |
+
+Across the parallel pieces, `server.ts` is the deliberate composition-root conflict: Tasks 19,
+20, 23, 25 and 27 and step 5 each add or remove wiring, but none consumes another worktree's
+private implementation. `packages/contracts/src/index.ts` has the small T19/T24 export conflict.
+The plugin's hooks module stays sequential (T21, then 3b, then 4b, then 4c), and
+`src/web/call-view.ts` / `src/web/main.ts` are shared by T29 and step 5, so whichever lands later
+rebases. These file conflicts do not change C9: 3a, 4 and 5 remain behaviorally independent.
 
 ---
 
@@ -1657,53 +1718,445 @@ session's band, off the critical path (Mike's answer to Q1; review S3). The step
 
 ### 3a: polling, the band in both hosts, and the start script as a launcher
 
-**Scope.** A new polling transport: `GET /api/surface/snapshot?since=<rev>` answers
-`{ run, rev, state }` and the caller's pending acks, results excluded for secret-result commands
-(which a `stored` transport may not send; Task 9). When `since` is the current `rev` and the run
-matches, the answer carries no state, so an idle poll stays small. Acks are kept for a sender
-until a poll arrives with `since` at or past the ack's `rev`, so a lost response does not lose a
-result. Commands go by `$.http.fetch` to `POST /api/surface/commands`. The band's plugin runs in
-every session where the `vox` plugin is enabled, and every band, in the terminal and the desktop
-app alike, renders from the polled state: a slow interval when unbound, today's one-second claim
-loop when bound. The band is not the mic holder: its mute follows the normal cycle (pending until
-acked), and the device holding the mic applies the change from state.
+The implementation is Tasks 19 to 23. My calls for 3a, made where the design leaves transport
+framing to the builder:
 
-**The band's surface id** is per band instance, not the session id: a random id the band makes
-when its hooks module loads, `{ host: "claude-code", role: "control", id: <that id> }`. `/clear`
-and resume change the session id under a running band, so a session id would go stale as an
-identity; the bridge never needs it as one (the allow list keys on role, and whether this band is
-the bound one is a comparison the band makes against `state.session.id`). The session id travels
-as data where a command needs it: `session.bind { sessionId }` and the request claim. In 3b the
-band passes its id to the `vox watch` child (`vox watch --surface-id <id>`), so the band keeps one
-identity, and one set of pending acks, whether it polls or streams. This is the review's
-per-connection id, with a band's polling and its stream counted as one connection.
+- A polling POST opts in with wrapper field `answer: "poll"`; omitting it preserves the current
+  response-on-this-request behavior used by `vox link` ("cannot follow" item 10).
+- State and answers have independent cursors. `since` names the state revision; `seen` names the
+  highest per-surface answer sequence the caller processed (item 11). A response wraps each
+  unchanged `ack` or `rejected` envelope as `{ seq, envelope }`.
+- A bound band polls each second (the existing claim cadence); an unbound band polls every five
+  seconds. The hooks module uses one one-second timer and skips network reads until the applicable
+  deadline, because Claude Code's mod clock exposes a fixed `every`, not a reschedulable timeout.
+- `session.bind { sessionId }` resolves that exact interactive session through the existing
+  `resolveSession`, rather than carrying the old route's socket path and messaging token in a
+  surface command. A session that disappeared is `not-allowed-now`.
+- `doctor` remains an agent capability rather than being silently classified as surface
+  infrastructure. `vox doctor` and MCP `doctor` share one no-argument schema and one snapshot
+  inspector (my call; "cannot follow" item 14).
 
-`session.bind` joins the command catalogue and two allow-list rows. `launcher` (the start
-script, `{ host: "cli", role: "launcher", id }`) sends it as today's `/api/bind` does. `control`
-may send it only as the result of the user's explicit "bind here" action in that band, never
-automatically: a band rebinds the bridge only when the user asks it to in that band. The start
-script moves from `/api/bind`, `/api/page/focus` and `/api/voice/end` to commands.
-`GET /api/surface/snapshot` is also the diagnostic read (`vox doctor`), so `/api/state` retires
-here with the other shared routes from "cannot follow" item 4 once nothing calls them; the
-`live-bridge.md` rule's `curl` check moves to it. The surface conformance suite runs on polling.
+### Task 19: `session.bind` in the surface contract and bridge
 
-**Exit criteria.** Every band renders only from the latest state and never polls `/api/state`; a
-band in an unbound session binds the bridge only through its "bind here" control; the band keeps
-its surface id across `/clear`; the band's mute shows pending until acked; the conformance suite
-passes on polling; `/api/state`, `/api/voice/*`, `/api/page/focus` and `/api/bind` are gone; the
-plugin and `agentvox` both carry `minor` changesets.
+**Goal:** Make binding an ordinary surface command, without changing any caller yet. Preserve the
+actual allow list on `main`, including `launcher`'s already-landed `remoteLink.mint` row.
 
-**Known risks.**
+**Files:**
 
-- **The mod cannot import `@agtvox/contracts` at runtime** unless aipm bundles the hooks module.
-  If it cannot, the plugin keeps a mirrored schema that a plugin test pins to the contracts
-  package, the way `transport.test.ts` pins route constants today.
-- **`session.bind` is the most powerful command, and the bridge cannot see a click.** The
-  allow list lets any `control` surface send it, so "only on the user's action" is enforced in the
-  band: a plugin test pins that the band sends `session.bind` only from the "bind here" handler,
-  and the bridge logs every bind with the surface that asked.
-- **Polling from every session** must stay cheap: a small response when nothing changed, and a
-  slow interval for unbound bands.
+- Modify: `packages/contracts/src/surface-commands.ts`, `packages/contracts/src/index.ts`
+- Modify: `packages/server/src/bridge/allow-list.ts`, `packages/server/src/server.ts`
+- Test: `packages/contracts/test/surface.test.ts`, `packages/server/test/bridge/commands.test.ts`,
+  `packages/server/test/http/commands-api.test.ts`
+
+**Interfaces:**
+
+- Adds command `session.bind`, args `{ sessionId: string }` (trimmed, 1 to 128 characters), no
+  result. `media` still has every command; `control` and `launcher` gain it;
+  `remote-media` does not. `SECRET_RESULT_COMMANDS` stays exactly `call.start` and
+  `remoteLink.mint`.
+- `AgentVoxServerOptions` gains optional test seam
+  `resolveBoundSession?: (sessionId: string) => Promise<BoundSession>`. The default calls
+  `resolveSession(sessionId, { cwd: process.cwd() })`; the exact id selector wins before cwd.
+- The handler resolves, calls `bindSession(session, { surfaceId: surface.id })`, and acks only
+  after the new session is published. The optional context preserves existing CLI start-up calls.
+  `SessionResolutionError` becomes `CommandRefusal("not-allowed-now", message)`; an unexpected
+  error remains `failed`. `session.bound` carries `ids.surface` for a command bind and otherwise
+  keeps its current diagnostic data. The command envelope and command/ack events carry no socket
+  path or token, and no event ever logs the messaging token.
+- The allow list cannot enforce a human click. Task 21 is the enforcement point for `control`:
+  only its `bind-here` button sends this command. `launcher` may send it programmatically because
+  the human invoked `/vox:voice`.
+
+- [ ] **Step 1: Write the failing tests**
+
+Contracts: `session.bind` accepts `{ sessionId: "s-1" }`, trims surrounding whitespace, rejects
+an empty id and an extra field, and has no result. Dispatcher: it is allowed for `media`,
+`control` and `launcher`, refused `not-allowed` for `remote-media`; `launcher` is still allowed
+`remoteLink.mint`; a stored `session.bind` is allowed because its result is not secret.
+
+Real command route with injected resolution: a `control` command binds `s-new`, acks at the
+revision containing `state.session.id === "s-new"`, and records one `session.bound`; a missing
+session is `not-allowed-now` and leaves the old binding unchanged. Assert no serialized event
+contains a fake token supplied by the resolved `BoundSession`, and the successful bind event has
+the control surface id.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter @agtvox/contracts exec vitest run test/surface.test.ts && pnpm --filter agentvox exec vitest run test/bridge/commands.test.ts test/http/commands-api.test.ts`
+Expected: FAIL, `session.bind` is unknown.
+
+- [ ] **Step 3: Implement** the contract, exact allow-list rows, resolver seam and handler. Update
+      the relevant module comments with the command's meaning and the no-secret boundary.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS.
+
+- [ ] **Step 5: Changeset (empty: no shipped caller sends it yet) and commit** "Add session binding
+      to the surface command contract".
+
+### Task 20: The polling surface transport and its conformance harness
+
+**Goal:** Add a cheap, loss-tolerant polling read and a stored-answer mode for commands while
+leaving the connection-response route and WebSocket unchanged.
+
+**Files:**
+
+- Create: `packages/server/src/http/surface-visibility.ts`,
+  `packages/server/src/http/surface-polling.ts`
+- Modify: `packages/server/src/http/surface-socket.ts`,
+  `packages/server/src/http/commands-api.ts`, `packages/server/src/server.ts`
+- Create: `packages/server/test/conformance/polling-harness.ts`,
+  `packages/server/test/conformance/polling.conformance.test.ts`
+- Test: `packages/server/test/http/surface-polling.test.ts`,
+  `packages/server/test/http/commands-api.test.ts`,
+  `packages/server/test/http/surface-socket.test.ts`
+
+**Interfaces:**
+
+- Produces `SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot"` and
+  `class SurfacePolling { constructor(deps: { store: BridgeStateStore; dispatch:
+CommandDispatcher["dispatch"]; maxPendingAnswers?: number }); registerSnapshot(router: Router):
+void; dispatch(surface: SurfaceIdentity, command: IncomingCommand): Promise<void> }`.
+  `maxPendingAnswers` defaults to 1,024 globally, matching the dispatcher's bounded idempotency
+  store. Entries are keyed by `(surface.id, command.id)`, so retrying an unacknowledged POST does
+  not allocate another answer.
+- A surface poll is
+  `GET /api/surface/snapshot?host=<host>&role=<role>&surfaceId=<id>&run=<run>&since=<rev>&seen=<seq>`.
+  `host`, `role` and `surfaceId` are required and validated as a `SurfaceIdentity`; `run`,
+  `since` and `seen` are optional on the first poll. Invalid values answer `400 { error }`.
+- Produces transport framing (local to `surface-polling.ts`):
+
+  ```ts
+  interface PollingAnswer {
+    readonly seq: number;
+    readonly envelope: AckEnvelope | RejectedEnvelope;
+  }
+  interface PollingSnapshot {
+    readonly run: string;
+    readonly rev: number;
+    readonly state?: BridgeState;
+    readonly answers: readonly PollingAnswer[];
+  }
+  ```
+
+  State is omitted only when `run` equals the store's run and `since` equals its current rev.
+  Otherwise the full role-filtered state is present. `remote-media` never sees `remoteLink`;
+  `surface-visibility.ts` owns that rule for both WebSocket and polling.
+
+- `seen` is honored only when the caller's `run` equals the current run; answers through that
+  sequence are dropped before the response is built. Every remaining answer is returned, so a
+  lost HTTP response is harmless. The next sequence is per surface and per bridge run. If the
+  global cap evicts an unseen answer, retrying the same command id requeues the dispatcher's
+  identical remembered outcome.
+- `POST /api/surface/commands`'s strict wrapper becomes `{ surface, command, answer?:
+"response" | "poll" }`, default `"response"`. Response mode keeps today's `200` answer and
+  dispatches as `connection`. Poll mode dispatches through `SurfacePolling` as `stored`, queues
+  the answer, and returns `202 { ok: true }`; a secret-result command is therefore queued as a
+  `not-allowed` rejection, never with its result.
+- The shared `describeSurfaceTransport` suite runs against a polling client. Its `send` posts with
+  `answer: "poll"`; its `next` polls until the wanted envelope arrives. Events are not part of
+  polling, as the surface contract requires state alone to render.
+
+- [ ] **Step 1: Write the failing tests**
+
+HTTP integration, with a real `AgentVoxServer`:
+
+- the first valid poll returns `{ run, rev: 0, state, answers: [] }`; a second poll with that
+  `run`, `since: 0`, `seen: 0` has no `state` key;
+- after a state change, the old `since` gets the full new state; a wrong run or a `since` ahead of
+  the bridge also gets the full state;
+- a `remote-media` poll has no `remoteLink` key, while `features.remoteLinks` remains present;
+- a missing `surfaceId`, invalid role, negative `since` or negative `seen` answers 400;
+- a polling `call.setMuted` POST answers 202; the next poll gets one sequenced ack and the new
+  state. Repeating the poll without advancing `seen` repeats the identical answer; advancing
+  `seen` removes it;
+- a no-op `call.setMuted` ack whose rev equals the caller's existing `since` is still returned
+  until `seen` advances; a rejection (no rev) has the same loss behavior;
+- `call.start` in poll mode queues `not-allowed` and no serialized response contains the SDP;
+  `remoteLink.mint` without `answer` still returns its ack and link directly, proving `vox link`
+  was not changed;
+- with a small answer cap, eviction is global and oldest-first; reposting the evicted command id
+  obtains the dispatcher's identical outcome under a fresh sequence;
+- the existing WebSocket visibility tests still pass after extracting `visibleState`.
+
+Add the polling conformance harness and run the existing cases unchanged.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter agentvox exec vitest run test/http/surface-polling.test.ts test/http/commands-api.test.ts test/conformance/polling.conformance.test.ts`
+Expected: FAIL, `surface-polling.ts` and the route do not exist.
+
+- [ ] **Step 3: Implement** the answer store, snapshot route, explicit POST mode and shared field
+      visibility. Do not add long polling: each request answers immediately and cheaply.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS, with both WebSocket and polling conformance suites green.
+
+- [ ] **Step 5: Changeset (empty: no shipped surface polls it yet) and commit** "Add the polling
+      surface transport".
+
+### Task 21: Every Claude Code band polls and controls the surface contract
+
+**Goal:** Move the terminal and desktop bands from `ServerStatus` and one-off routes to the same
+`BridgeState` and command envelopes as the page, including explicit bind-here and pending command
+states.
+
+**Files:**
+
+- Create: `agent-plugins/vox/hooks/surface.ts`,
+  `agent-plugins/vox/hooks/surface-contract.test.ts`
+- Modify: `agent-plugins/vox/hooks/register.tsx`,
+  `agent-plugins/vox/types/index.d.ts`, `agent-plugins/vox/hooks/band.test.tsx`,
+  `agent-plugins/vox/hooks/register.test.tsx`,
+  `agent-plugins/vox/hooks/requests.test.tsx`, `agent-plugins/vox/package.json`, `pnpm-lock.yaml`
+
+**Interfaces:**
+
+- `hooks/surface.ts` is a dependency-free runtime mirror of the subset of
+  `@agtvox/contracts` the mod needs: `BridgeState`, `StateEnvelope`, ack/rejection envelopes,
+  polling framing, strict parsers, `SURFACE_SNAPSHOT_URL`, `SURFACE_COMMANDS_URL`, and builders for
+  `call.setMuted`, `call.hangUp`, `page.focus` and `session.bind`. The test-only dev dependency on
+  `@agtvox/contracts` pins its roles, command names and accepted state fields to the canonical
+  package. Runtime code does not import the package, because aipm does not promise to bundle a
+  workspace dependency into the hooks module.
+- One random `BAND_SURFACE_ID` is made when the module loads. The identity is always
+  `{ host: "claude-code", role: "control", id: BAND_SURFACE_ID }`; it is not stored under the
+  session id, so `/clear` and resume keep it. Task 3b reuses it for `vox watch`.
+- The band stores the latest `{ run, rev, state }`, its answer cursor, and pending commands by id.
+  A one-second clock tick polls every second while `state.session.id` equals the fresh
+  `$.session.id()`, otherwise every five seconds. A new bridge run resets `since`, `seen` and
+  pending outcomes before rendering its state.
+- Every click sends `{ surface, command, answer: "poll" }`. A pending command is retried with the
+  same id after a failed POST or until its answer appears. An ack clears pending only after the
+  latest state rev is at least the ack rev; a rejection clears it and toasts its message. State,
+  not the optimistic click, remains what the band draws.
+- The mute button shows the state value and a pending cue from click through matching ack/state;
+  unlike the mic holder it never changes the displayed mute before the bridge confirms it.
+  Hang-up and page focus use `call.hangUp` and `page.focus`. A false `page.focus` result keeps the
+  current fallback to `$.process.run(["open", PAGE_URL])`.
+- When no session is bound, or another session is bound, the band shows a `bind-here` button. Its
+  `onPress` reads `$.session.id()` and sends `session.bind`; no timer, session start or state
+  transition sends that command. This is the testable enforcement of Mike's explicit-action
+  rule. Once bound, the existing claim loop remains once per second and continues to use
+  `/api/requests/*` until step 4 changes its data contract.
+- `BridgeState.features.remoteLinks`, `call.media`, `agent.requests`, `permission` and
+  `remoteLink` replace the old `mailbox`, `activeDelegationId`, `pendingPermission` and
+  `voiceConnected` in the band. At this step `agent.requests.length > 0` still drives only the
+  wheel; 4b adds per-request delivery wording.
+
+- [ ] **Step 1: Write the failing plugin tests first** (each behavior on both `terminal` and
+      `desktop` surfaces)
+
+- the initial poll uses `/api/surface/snapshot` with the module's one surface id, and no fetch
+  ever uses `/api/state`, `/api/voice/*`, `/api/page/focus` or `/api/bind`;
+- a changed state redraws the band; an unchanged response without `state` leaves it alone; a new
+  `run` replaces the old state even when its rev is lower;
+- bound polls occur each second, unbound polls only at 0 and 5 seconds, while request claims still
+  occur each second only when bound here;
+- a `/clear` change in `$.session.id()` changes `boundHere` but not the polling surface id;
+- mute, hang-up and focus send the exact command envelopes with `answer: "poll"`; mute remains at
+  its old glyph with a pending cue until an ack and state at its rev arrive; a rejection toasts
+  and restores no optimistic state;
+- `bind-here` appears for unbound/other-bound state, and only pressing it sends
+  `session.bind { sessionId: <fresh id> }`; ordinary polls and `session.start` never send it;
+- a phone-owned call and `features.remoteLinks` map to the existing remote-link wording without
+  reading legacy mailbox fields;
+- malformed polling JSON makes the band offline and never becomes a partly trusted state;
+- the contract pin test fails if the mirrored roles, command names or state fields drift from
+  `@agtvox/contracts`.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter @agtvox/plugin test`
+Expected: FAIL against the legacy URLs and state shape.
+
+- [ ] **Step 3: Implement** the dependency-free transport/parser module, polling state machine,
+      explicit controls and rendering. Update module comments and `VoiceStatus`'s durable meaning;
+      do not mention this migration as progress in code comments.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS. Do not start or rebind a bridge for this task; the plugin harness covers both
+hosts without port 7331.
+
+- [ ] **Step 5: Changeset and commit**
+
+`@agtvox/plugin: minor`: "The voice band now reads the shared bridge state in terminal and
+desktop Claude Code. Its controls wait for acknowledged state, and an unbound band can bind this
+session only when you press Bind here." Commit "Move the Claude Code band onto surface polling".
+
+### Task 22: The launcher and parity-safe `doctor` use the surface routes
+
+**Goal:** Make `/vox:voice`'s shell launcher a `launcher` surface when it talks to an existing
+bridge, and make the polling snapshot the supported diagnostic read on both agent surfaces.
+
+**Files:**
+
+- Create: `packages/server/src/doctor-command.ts`
+- Modify: `packages/contracts/src/tools.ts`, `packages/contracts/src/index.ts`,
+  `packages/contracts/test/tools.test.ts`
+- Modify: `packages/server/src/cli.ts`, `packages/server/bin/vox`,
+  `packages/server/src/mcp/voice-tools.ts`, `README.md`
+- Test: `packages/server/test/cli/vox.test.ts`,
+  `packages/server/test/mcp/voice-tools.test.ts`
+- Modify: `agent-plugins/vox/scripts/voice-start.sh`,
+  `agent-plugins/vox/scripts/validate.mjs`
+- Test: `packages/server/test/cli/voice-start.test.ts`
+
+**Interfaces:**
+
+- `doctorInputSchema` is a strict empty object in `@agtvox/contracts`. Both agent surfaces use it:
+  `vox doctor` has no data options, and MCP registers `doctor` with that schema. This diagnostic
+  is an agent capability under the parity invariant, not one of its explicit surface-
+  infrastructure exemptions ("cannot follow" item 14).
+- `inspectBridge(port, fetchImpl?)` makes one launcher-identity poll of
+  `/api/surface/snapshot`, validates the response, and returns the stable report both surfaces
+  present: bridge run/revision, call phase and media, bound session
+  label/id/reachability/activity, requests in flight by delivery state, pending permission, and
+  whether remote links are configured. It never prints a link or secret. `vox doctor` exits 0
+  for a valid snapshot, 1 when the bridge is absent or its answer is invalid, and 2 for usage;
+  `--help` is its only option. MCP returns the identical report text and marks an unavailable or
+  invalid bridge as an error result.
+- `packages/server/bin/vox` dispatches `doctor` to `dist/cli.js`; the root and Node help list it.
+  `doctor-command.ts` owns `DOCTOR_HELP`, parsing, response validation and wording, as
+  `link-command.ts` does for `vox link`. `voice-tools.ts` imports the same inspector; it does not
+  maintain a second report formatter or call a different bridge route. README's optional MCP and
+  CLI setup paths list the matching diagnostic surfaces without making either mandatory.
+- `voice-start.sh` makes one fresh launcher id per invocation. If a bridge is already healthy it
+  sends `session.bind { sessionId: CLAUDE_CODE_SESSION_ID }` to
+  `/api/surface/commands` and requires an ack. After either rebind or start-up it sends
+  `page.focus` through the same route and reads `result.focused`; only a false result opens a new
+  page. Starting a new bridge still passes `--socket`, optional `--token`, `--session-id` and
+  `--cwd` to `vox start`, because there is no running bridge to command yet.
+- A healthy-bridge rebind now requires `CLAUDE_CODE_SESSION_ID`; the script prints one precise
+  error if Claude Code did not export it. It never puts the messaging socket or token in a
+  surface command, output or log. The current script never calls `/api/voice/end`; Task 21, not
+  this script, moves the band hang-up to `call.hangUp`.
+
+- [ ] **Step 1: Write the failing tests**
+
+Contract and MCP/CLI parity: the strict empty schema rejects extra fields; the MCP tool list
+contains exactly `say` and `doctor`; invoking `doctor` and `vox doctor` against the same fake
+snapshot produces the same report text. A refused connection or malformed response is an MCP
+error and CLI exit 1, without a stack; neither output contains a supplied link, socket path or
+token.
+
+CLI UAT: a real snapshot route produces the exact report and exit 0; idle/unbound, live phone
+call, two requests and unreachable session are worded field by field; help and unknown options
+have the same subcommand discipline as `link`.
+
+Shell UAT with fake `curl`, `vox`, `open` and environment (never a real bridge): a healthy bridge
+gets one `session.bind` then one `page.focus`, both from the same `{ host: "cli", role:
+"launcher", id }`; no request uses `/api/bind` or `/api/page/focus`; bind rejection exits 1 and
+does not open; focused false opens the autostart URL; a newly started bridge receives no bind
+command but still receives the focus command; missing session id on the healthy path is a clear
+failure; fake socket/token values appear in neither captured POST body nor output.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter @agtvox/contracts exec vitest run test/tools.test.ts && pnpm --filter agentvox exec vitest run test/cli/vox.test.ts test/cli/voice-start.test.ts test/mcp/voice-tools.test.ts`
+Expected: FAIL, `doctor` is unknown on both agent surfaces and the launcher posts legacy routes.
+
+- [ ] **Step 3: Implement** the shared schema and inspector, both agent surfaces, dispatch/help,
+      docs and shell command helper. Keep the script Bash syntax valid and its server-resolution
+      order unchanged.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS.
+
+- [ ] **Step 5: Changesets and commit**
+
+`agentvox: minor`: "Added matching `vox doctor` and MCP `doctor` diagnostics, which report the
+running bridge from the shared surface snapshot without printing secrets." Empty plugin
+changeset (the `/vox:voice` experience is unchanged). Commit "Move the launcher onto surface
+commands and add doctor".
+
+### Task 23: Retire the shared legacy state and control routes
+
+**Goal:** Once the band and launcher have moved, remove the last duplicate HTTP model so every
+surface state/control path is the surface contract.
+
+**Files:**
+
+- Modify: `packages/server/src/http/api.ts`, `packages/server/src/http/router.ts`,
+  `packages/server/src/server.ts`, `packages/contracts/src/status.ts`
+- Modify: `packages/server/test/http/api.test.ts`,
+  `packages/server/test/http/host-guard.test.ts`,
+  `packages/server/test/http/origin-guard.test.ts`,
+  `packages/server/test/http/refusal-log.test.ts`, `packages/server/test/server.test.ts`,
+  `packages/server/test/server-delivery.test.ts`,
+  `packages/server/test/http/commands-api.test.ts`,
+  `packages/server/test/mailbox/mailbox.test.ts`, `packages/contracts/test/status.test.ts`
+- Modify: `.claude/rules/live-bridge.md`, `AGENTS.md`, `CONTRIBUTING.md`
+
+**Interfaces:**
+
+- Remove `GET /api/state`, `POST /api/voice/mute`, `POST /api/voice/end`,
+  `POST /api/page/focus`, `POST /api/bind`, their constants, `BindRequest`, and the corresponding
+  `ApiDeps`. Delete `AgentVoxServer.bind`; `bindSession` remains for CLI start-up and adapters.
+- Keep `GET /api/health`, `POST /api/tools/say`, `/api/requests/*`, `/hooks/*`,
+  `/api/surface`, `/api/surface/commands` and `/api/surface/snapshot`.
+- `ServerStatus` and `status()` stay internal for the phone mailbox until step 5; update their
+  comments so they no longer claim `/api/state` is a consumer. Do not delete `status.ts` or the
+  mailbox adapter early.
+- The live-bridge diagnostic becomes
+  `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
+  (or `vox doctor` for a person). It remains read-only and does not bind or disturb a call.
+
+- [ ] **Step 1: Write the failing integration tests**
+
+- each retired route answers 404; the snapshot and command routes still pass Host/Origin guards;
+- the snapshot replaces every test that read `/api/state`, using its actual `BridgeState` fields;
+- `GET /api/health` and `POST /api/tools/say` are unchanged;
+- server delivery tests inspect `stateStore` or snapshot, never `ServerStatus` over HTTP;
+- a source scan finds no retired path under `packages/`, `agent-plugins/`, `.claude/rules/` or
+  current contributor guidance (`AGENTS.md`, `CONTRIBUTING.md`); historical design docs, plans
+  and changelogs are allowed.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter agentvox exec vitest run test/http test/server.test.ts test/server-delivery.test.ts`
+Expected: FAIL, the legacy routes still answer.
+
+- [ ] **Step 3: Remove** the routes, server glue and stale contract/docs claims. Update the
+      `api.ts` module comment to its remaining health/tool responsibility and the `server.ts`
+      comment to name polling beside WebSocket.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS. Then run:
+
+```bash
+rg -n '/api/state|/api/voice/(mute|end)|/api/page/focus|/api/bind' \
+  packages agent-plugins .claude/rules AGENTS.md CONTRIBUTING.md
+```
+
+Expected: no matches.
+
+- [ ] **Step 5: Changeset and commit**
+
+`agentvox: minor` (breaking for direct callers): "Removed the old state, mute, hang-up, focus and
+bind routes. Surface callers use `/api/surface/snapshot` and surface commands." Commit "Retire the
+legacy surface state and control routes".
+
+**3a exit criteria.** Every band renders only the latest `BridgeState`; an unbound band binds only
+from its explicit button; its surface id survives `/clear`; pending commands survive a lost poll;
+the polling conformance suite passes; `vox doctor` and MCP `doctor` share the diagnostic read and
+report; and no shipped caller or rule names the retired routes.
+
+**3a risks preserved for implementation.** The mod's runtime contract is mirrored and pinned,
+not imported. The bridge cannot prove a click caused `session.bind`, so the plugin test is the
+enforcement evidence. Every enabled session polls, so the unchanged response must omit state and
+unbound cadence must stay five seconds. The answer store is bounded; dispatcher idempotency and
+same-id retry are the recovery path after extreme eviction.
 
 ### 3b: `vox watch` for the bound session's band
 
@@ -1730,92 +2183,497 @@ the JSONL relay; `minor` changesets for the plugin and `agentvox` (`vox watch` i
 
 ## Step 4: delivery acknowledgment as a contract, and the request ledger
 
-**Scope.** The agent contract enters `@agtvox/contracts`: the `AgentAdapter` shape from the agent
-adapters design (`post`, `interrupt`, `events`, `answerPermission(id, decision)`, `describe`), and
-a pure-data `AgentEvent` union that replaces `ClaudeEvent` (which Task 3 kept in `claude/`): the
-permission hold is answered through `answerPermission`, never a callback on the event. Delivery
-uses Task 3's five `DeliveryState` names. The agent-leg envelopes (delivered, dropped) are defined
-in contracts beside the surface envelopes. The claim stays the only hand-out of a spoken request:
-`POST /api/requests/claim` is the one place ownership moves, and `RequestHandoff` is unchanged.
+Tasks 24 to 29 implement the agent seam, Claude Code adapter, ledger, queue, conformance evidence
+and laptop-page display. My calls for step 4:
 
-**Spoken requests queue** (Mike's answer to Q2; review B2). A second request spoken before the
-first is confirmed does not replace it: both are tracked by id, each with its own confirmation
-window, and each ends in a terminal state, `answered` or `undelivered`. None is superseded or
-forgotten. This is a deliberate behavior change from `main`, whose router keeps one in-flight
-request and silently drops the earlier one's confirmation, so the step does not restate the merged
-work; it replaces the single slot.
+- Only data enters `@agtvox/contracts`; the live adapter interface is a bridge port ("cannot
+  follow" item 12).
+- Agent event kinds use domain names (`turn.started`, `turn.finished`, `tool.used`,
+  `permission.requested`, `permission.withdrawn`, `agent.idle`, `agent.notice`, `agent.changed`,
+  `say`, `request.taken-up`, `request.dropped`). Claude hook names stay inside `claude/`.
+- A `say` is terminal for the request it is attributed to: the first one marks that request
+  `answered`; a later Stop answers the other still-open requests assigned to the turn.
+- The page gets a secondary delivery line rather than replacing its audio-health status: it shows
+  the oldest in-flight request and a count of later ones, and retains an `undelivered` warning
+  until a later request enters flight or ends. Task 29 pins the exact wording.
 
-- **The ledger.** `#requests: Map<string, RequestRecord>` holds every request not yet terminal,
-  in hand-over order, where `RequestRecord` is `{ id, state: DeliveryState, handedOverAt,
-transitions: { state, at }[], window: { cancel(): void } | null, turn: number | null }`. Each
-  record has its own idle window (the merged 10 s, renewing while the session is busy, so a
-  request queued behind a running turn is not reported lost). `delivered`, `taken-up`, `answered`
-  and `undelivered` are matched by request id, never by "the current one". A terminal record
-  leaves the map for a ring of the last 50 (the ledger a report reads) and becomes
-  `BridgeState.agent.lastEnded`. Every transition emits `request.<state>` with `durMs` since
-  hand-over.
-- **Hand-over.** Each request is handed over at once, as today; the agent orders them (Claude
-  Code's input queue runs them one turn after another), and the bridge does not hold one back.
-  When a request is handed over while another is in flight, the voice's note says it is queued
-  behind the one still running, which is what the prompt already tells the voice model.
-- **Turns.** The router tracks the session's current turn: it opens at UserPromptSubmit and
-  closes at Stop. A request joins the turn that takes it up (its UserPromptSubmit carries the
-  request id, or the plugin reports it submitted during the turn). Stop marks every request that
-  turn took up `answered`. The terminal and failure paths on `main` (post failed, the plugin
-  dropped it, the session went away, the bridge was re-bound, the window expired idle) each end
-  the one request they name as `undelivered`, and the voice is told aloud for each.
-- **`say` attribution.** A `say` belongs to the current turn's most recently taken-up request,
-  and the first `say` for a request marks it `answered`. A `say` while no spoken request is in
-  the current turn (a typed prompt, or a request still waiting behind a running turn) is
-  attributed to none, as `main` already does for a `say` before its request entered. So with A
-  running and B queued, A's `say` is attributed to A, not to B; `main` attributes it to B because
-  B replaced the active delegation id. Tool progress and permission holds follow the same rule.
-- **State.** `requestsInFlight()` (Task 10) and `BridgeState.agent.requests` now list every
-  record in the map, so the schema step 2 shipped does not change. The `request.overlapped` event
-  (Task 5) goes, since overlapping requests are now the normal case.
+### Task 24: Agent data contracts and the live adapter port
 
-Where the bound band streams (3b), the bridge sends it a payload-free surface event,
-`{ kind: "request.offered" }`, and the band claims at once instead of waiting for its next
-one-second poll; the stream never carries a request (4c in "Dependencies"). The band and the page
-show each request's delivery state from `agent.requests` and `agent.lastEnded` (4b for the band).
+**Goal:** Define one agent-neutral data vocabulary and one live port without moving Claude Code
+behavior yet.
 
-The agent conformance suite runs on recorded harness fixtures: taken up, never taken up (the idle
-case), an interrupt, a permission answered by voice, one answered in the terminal first, an offer
-withdrawn before a late claim, and **two requests in flight**: request A handed over, request B
-spoken before A is confirmed; A is taken up, says something and ends its turn, then B is taken up
-and answers. Both end `answered`, in that order, A's `say` is attributed to A, and nothing ends
-without a terminal state. A variant where B is never taken up ends A `answered` and B
-`undelivered`, with the voice told about B alone.
+**Files:**
 
-**Exit criteria.** "Claude never answered" reads from the event log as `request.handed-over →
-request.delivered → no request.taken-up within 10 s → request.undelivered`, and the voice model is
-told aloud; two requests spoken back to back both reach a terminal state, each reported on its own;
-a `say` during A's turn reaches the voice attributed to A while B waits; the band and the page show
-the delivery state; the suite passes for Claude Code; `agentvox` `minor` changeset (a behavior
-change, and the project is on 0.x): "A second spoken request now queues behind the first instead
-of replacing it; each is confirmed, answered or reported lost on its own."
+- Create: `packages/contracts/src/agent-envelopes.ts`,
+  `packages/server/src/bridge/agent-adapter.ts`
+- Modify: `packages/contracts/src/agent.ts`, `packages/contracts/src/index.ts`,
+  `scripts/boundary.test.ts`
+- Test: `packages/contracts/test/agent.test.ts`
 
-**Known risks.**
+**Interfaces:**
 
-- **The observability design's ledger differs** (see "cannot follow" item 7); the architecture's
-  states and the merged 10 s window win, and the observability doc should be marked superseded on
-  that point, including its `superseded` state, which the queue removes.
-- **Claude Code may run two queued prompts in one turn.** If a prompt queued while a turn runs is
-  folded into that turn, B's UserPromptSubmit may not fire. The plugin's claim then marks B taken
-  up in the current turn; later `say`s go to B, and Stop answers both. Spike this with a real
-  session (a bridge on another port) before writing the attribution tests, and record what
-  Claude Code does as a fixture.
-- **Replacing `ClaudeEvent` touches the router and its large test file**; the hold's `resolve`
-  moves behind the adapter's `answerPermission`, so the router's tests of permission holds move
-  with it, unchanged in what they assert. The tests that pin `main`'s single slot (a second
-  delegation replacing the first) change on purpose; each changed assertion cites Mike's answer
-  to Q2.
-- **Recording fixtures needs real Claude Code sessions,** run against a bridge on another port,
-  never 7331.
-- **"Answered in the terminal first"** needs a signal that the hold was resolved outside the
-  bridge; the PermissionRequest hook may not give one. Spike before writing that case.
-- **The router still renders the envelope** (from `claude/envelope.ts` after Task 3); moving it
-  behind `AgentAdapter.post` changes the router's dependency shape and its 849-line test file.
+- `AgentEvent` is a strict pure-data union, with `agentEventSchema`:
+
+  | Kind                   | Data                                                     |
+  | ---------------------- | -------------------------------------------------------- |
+  | `turn.started`         | `{ requestId: string \| null }`                          |
+  | `turn.finished`        | `{ finalText: string }`                                  |
+  | `tool.used`            | `{ toolName: string; summary: string }`                  |
+  | `permission.requested` | `{ id: string; toolName: string; description: string }`  |
+  | `permission.withdrawn` | `{ id: string }`                                         |
+  | `agent.idle`           | `{ reason: string }`                                     |
+  | `agent.notice`         | `{ category: "permission" \| "other"; message: string }` |
+  | `agent.changed`        | `{ description: AgentDescription }`                      |
+  | `say`                  | `{ text: string }`                                       |
+  | `request.taken-up`     | `{ requestId: string }`                                  |
+  | `request.dropped`      | `{ requestId: string; reason: string }`                  |
+
+  The union carries no `sessionId`: an `AgentAdapter` represents one bound session and filters
+  host-global hook traffic before it emits. `turn.started.requestId` is null for typed prompts.
+  `agent.notice` preserves the current terminal-permission announcement and ordinary surface log
+  notices without leaking Claude Code's notification type names. `agent.changed` makes
+  reachability, first activity and adopted session identity observable to the composition root
+  and router.
+
+- `AgentDescription` and schema contain `{ platform, session: { id, label, cwd, reachable,
+activitySeen }, capabilities: { interrupt, permissionsByVoice } }`; session `id` and `cwd` are
+  nullable, and all fields are data.
+- `agent-envelopes.ts` owns the current claim-leg wire data and strict schemas:
+  `RequestClaim { sessionId }`, `RequestClaimed { request: SpokenRequest | null }`,
+  `RequestDelivered { sessionId, requestId }`, `RequestDropped { sessionId, requestId, reason }`.
+  Export the current 500-character dropped-reason limit so the plugin and route share it.
+- The live port stays in the server package:
+
+  ```ts
+  interface AgentEventSource {
+    subscribe(listener: (event: AgentEvent) => void): () => void;
+  }
+  interface AgentAdapter {
+    post(request: SpokenRequest): Promise<void>;
+    postMessage(text: string): Promise<void>;
+    withdraw(requestId: string): boolean;
+    interrupt(): Promise<boolean>;
+    readonly events: AgentEventSource;
+    answerPermission(id: string, decision: PermissionDecision): boolean;
+    describe(): AgentDescription;
+    close(): void;
+  }
+  ```
+
+  `post` resolves when an adapter path accepted the request, not when its turn began.
+  `postMessage` sends an unattributed plain user message, used for the current queued-stop
+  fallback; it never adds a spoken-request envelope. `withdraw` returns true only when the
+  adapter still held that request and took it back before the agent could start it ("cannot
+  follow" item 13).
+  `answerPermission` returns false when the hold was already withdrawn or unknown.
+
+- The boundary test continues to prove contracts imports only zod and now also proves
+  `AgentAdapter` is not exported from it.
+
+- [ ] **Step 1: Write the failing contract tests**
+
+Every event variant parses with its hand-written fields; callbacks, a `sessionId` on an event,
+unknown kinds and extra fields fail. `agent.changed` validates its nested description, and notice
+categories are closed. Every claim/delivered/dropped envelope parses, a 501-character reason
+fails, and `RequestClaimed` accepts null. `AgentDescription` accepts a null session id/cwd but
+requires both capabilities. A compile-time port fixture implements `postMessage` and `withdraw`;
+the boundary test expects `AgentEvent` and its schema from contracts and no `AgentAdapter` export.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter @agtvox/contracts exec vitest run test/agent.test.ts && pnpm test:scripts`
+Expected: FAIL, the data contracts and port do not exist.
+
+- [ ] **Step 3: Implement** strict schemas, exports, port comments and boundary assertions.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS.
+
+- [ ] **Step 5: Changeset (empty: behavior and wire routes are unchanged) and commit** "Define the
+      agent data contract and adapter port".
+
+### Task 25: Put Claude Code behind `AgentAdapter`
+
+**Goal:** Make `ClaudeCodeAdapter` the only owner of Claude-specific delivery, event translation,
+permission callbacks and request envelopes, with no behavior change.
+
+**Files:**
+
+- Create: `packages/server/src/claude/adapter.ts`
+- Modify: `packages/server/src/claude/events.ts`,
+  `packages/server/src/claude/request-handoff.ts`,
+  `packages/server/src/http/requests-api.ts`,
+  `packages/server/src/core/delegation-router.ts`, `packages/server/src/server.ts`
+- Test: `packages/server/test/claude/adapter.test.ts`,
+  `packages/server/test/http/requests-api.test.ts`,
+  `packages/server/test/core/delegation-router.test.ts`,
+  `packages/server/test/server-delivery.test.ts`
+
+**Interfaces:**
+
+- `class ClaudeCodeAdapter implements AgentAdapter` takes one `BoundSession` and injected seams:
+  inbox post, request handoff, interrupt, presence, clock and event sink. It renders
+  `renderDelegationEnvelope` inside `post`; chooses plugin offer or inbox exactly as `server.ts`
+  does on `main`; owns offer/claim timing; implements `withdraw` against an unclaimed offer and
+  `postMessage` as a plain inbox post; and exposes route methods `claim`, `delivered`, `dropped`,
+  `acceptHookEvent` and `acceptSay` for the composition root.
+- `ClaudeEvent` remains private input from `hooks-receiver.ts` because its permission event has a
+  callback. The adapter stores that callback by permission id and emits data-only
+  `permission.requested`; `answerPermission` removes and resolves it. A
+  `permission_withdrawn` removes it and emits `permission.withdrawn`. Other variants translate
+  to the Task 24 domain kinds: the plugin's `request_received` becomes `request.taken-up` (its
+  route name is wire history; `$.prompt.submit` has begun the turn), idle and permission
+  notifications become their semantic events, and other notifications become `agent.notice`.
+  Presence, first bound activity and session-id adoption emit `agent.changed`. Events from a
+  session other than this adapter's bound id are ignored and acknowledged as today.
+- `DelegationRouter` consumes `AgentEvent`, and `DelegationRouterDeps` replaces
+  `deliverRequest`, `withdrawRequest`, `postToClaude`, `interruptClaude` and permission callbacks
+  with an `agent()` accessor that returns `AgentAdapter | null`. The router passes raw
+  `{ id, text }` to `post`, uses `withdraw` on an expired unclaimed request and `postMessage` for
+  the queued-stop fallback; it never imports `claude/envelope.ts`. Permission verdicts call
+  `answerPermission` rather than a callback carried by an event.
+- `AgentVoxServer` owns at most one adapter. `bindSession` closes/unsubscribes the old adapter,
+  creates the new one, subscribes the router, and publishes initial and changed descriptions into
+  the same `BridgeState.session` fields. Router handling of an unreachable `agent.changed`
+  preserves the current terminal behavior. Hook, request and say routes hand input to the current
+  adapter. `close()` closes it.
+- The existing `/api/requests/*` paths and bodies do not change; `requests-api.ts` validates with
+  the shared Task 24 schemas. The claim remains the only hand-out.
+
+- [ ] **Step 1: Write the failing tests**
+
+Adapter unit tests pin: attached plugin offer vs inbox (never both), FIFO claims, late-claim
+prevention after withdrawal, a plain `postMessage` with no request envelope, foreign-session
+filtering, hook-to-domain event mapping (including semantic notices), one-shot permission
+resolution and withdrawal, `say` filtering/outcome, interrupt delegation, `agent.changed` plus
+`describe()` updates for reachability/activity/adoption, envelope rendering only inside the
+adapter, and close releasing a held permission to passthrough.
+
+Router regression tests keep every current permission, notification, stop, queued-stop fallback,
+idle-timeout, tool-progress, reachability and speech outcome with `AgentEvent` inputs. Server
+integration proves bind replacement closes the old adapter, stale hooks/claims cannot enter the
+new one, description changes publish state, and one request still follows exactly one
+plugin-or-inbox path.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter agentvox exec vitest run test/claude/adapter.test.ts test/http/requests-api.test.ts test/core/delegation-router.test.ts test/server-delivery.test.ts`
+Expected: FAIL, `ClaudeCodeAdapter` does not exist and the router imports `ClaudeEvent`.
+
+- [ ] **Step 3: Implement** the adapter and rewire the composition root. Preserve current event
+      names at the observability boundary; this task changes the in-process contract, not the
+      user's delivery behavior.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS. Then:
+
+```bash
+rg -n 'ClaudeEvent|renderDelegationEnvelope' packages/server/src/core packages/server/src/bridge
+```
+
+Expected: no matches.
+
+- [ ] **Step 5: Changeset (empty: seam only) and commit** "Put Claude Code behind the agent
+      adapter contract".
+
+### Task 26: The request ledger state machine and bounded history
+
+**Goal:** Build the transport- and adapter-free record that guarantees every spoken request has
+its own state, window, turn and terminal history.
+
+**Files:**
+
+- Create: `packages/server/src/bridge/request-ledger.ts`
+- Test: `packages/server/test/bridge/request-ledger.test.ts`
+
+**Interfaces:**
+
+- Produces `RequestTransition { state: DeliveryState; at: number }` and public
+  `RequestRecord { id, state, handedOverAt, transitions, turn }`, with the outline's meanings.
+  The mutable entry adds a private `window: { cancel(): void } | null`; records returned to
+  callers are read-only copies with no timer handle ("cannot follow" item 15).
+- Produces `class RequestLedger` with constructor `{ now?: () => number; historyLimit?: number;
+onTransition?: (record: RequestRecord, transition: RequestTransition) => void }`, with a default
+  history limit of 50, and operations `queue`, `delivered`, `takenUp(requestId, turn)`,
+  `setWindow`, `clearWindow`, `answer`, `undeliver`, `inFlight`, `lastEnded`, `recent`,
+  `openForTurn(turn)` and `mostRecentlyTakenUp(turn)`.
+
+- Legal progress is `queued → delivered → taken-up → answered`, with `undelivered` terminal from
+  any nonterminal state. If `takenUp` arrives while still `queued` (the session reported before
+  an inbox post promise settled), the ledger records `delivered` then `taken-up` at that event's
+  time so the required chain is not lost. A later post failure or delivered report cannot move a
+  terminal/taken-up request backward. `queue` throws for a duplicate id; every other transition
+  returns false rather than changing an absent, terminal or illegally ordered record.
+- `setWindow` cancels and replaces that record's earlier handle; `clearWindow` cancels and clears
+  it. Both return false after the record is terminal. No callback or returned record can cancel a
+  window behind the ledger's back.
+- A request id can be queued only once while present in flight or history. Terminal transition
+  cancels its window, removes it from the insertion-ordered map, appends it to the bounded ring
+  and updates `lastEnded`. Each transition calls `onTransition` after the state is updated.
+
+- [ ] **Step 1: Write the failing unit tests**
+
+- two queued records stay insertion ordered and carry independent cancel functions and turn ids;
+- every legal transition records exact fixed-clock times and calls `onTransition` once;
+- illegal, late and unknown-id transitions return false without callbacks or history changes;
+- taken-up-before-delivered synthesizes the two transitions in order; late delivered/failure
+  cannot regress it;
+- replacing and clearing a window cancels exactly the previous handle, while returned records and
+  transition callbacks expose no handle;
+- `answer` and `undeliver` cancel only that record's window, move only it to history, and update
+  `lastEnded`;
+- answering every `openForTurn(7)` leaves a request assigned to turn 8 alone;
+- `mostRecentlyTakenUp(7)` chooses the later request in that turn and none for an unrelated turn;
+- 51 terminal records keep the newest 50, oldest first, while duplicate ids are rejected.
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `pnpm --filter agentvox exec vitest run test/bridge/request-ledger.test.ts`
+Expected: FAIL, module not found.
+
+- [ ] **Step 3: Implement** the state machine with injected clock and no timers of its own; the
+      router decides when a window renews, while the ledger owns which cancel handle belongs to
+      which request.
+
+- [ ] **Step 4: Verify** with the same command, expected PASS, then full
+      `pnpm build && pnpm check && pnpm test`.
+
+- [ ] **Step 5: Changeset (empty) and commit** "Add the per-request delivery ledger".
+
+### Task 27: Queue spoken requests and attribute each turn to its requests
+
+**Goal:** Replace the router's single active/pending slots with the ledger so back-to-back spoken
+requests are handed over immediately, tracked by id and independently answered or reported lost.
+
+**Files:**
+
+- Modify: `packages/server/src/core/delegation-router.ts`,
+  `packages/server/src/observability/events.ts`,
+  `packages/server/src/server.ts`, `packages/server/src/openai/prompt.ts`
+- Test: `packages/server/test/core/delegation-router.test.ts`,
+  `packages/server/test/server-delivery.test.ts`,
+  `packages/server/test/observability/server-events.test.ts`,
+  `packages/server/test/server-log.test.ts`
+- Modify: `docs/superpowers/specs/2026-11-02-observability-design.md` (mark its old ledger states,
+  20-second timeout and `superseded` behavior superseded by this plan and design)
+
+**Interfaces:**
+
+- `DelegationRouter` owns one `RequestLedger`. `requestsInFlight()` keeps Task 10's signature and
+  returns every ledger record oldest first; new `lastEndedRequest()` returns the ledger's latest
+  terminal `{ id, delivery }`. `server.ts` passes both to `deriveBridgeState`; no surface-state
+  schema changes.
+- On delegation with text, queue the record and arm its own 10-second idle window before calling
+  `agent.post`. A successful post moves that id to `delivered`; a failure undelivers only that id
+  unless it was already taken up. Every request is posted at once; the bridge never waits for an
+  older one. The voice instruction says it is queued behind work already in flight when the
+  ledger was nonempty.
+- The router owns a monotonically increasing turn number. `turn.started` opens the next turn only
+  when none is open; another start signal before `turn.finished` joins the current turn. A
+  non-null request id marks that record taken up in it. A plugin `request.taken-up` does the same;
+  if no turn is open it opens one, matching `$.prompt.submit`'s guarantee that the turn has begun
+  when it resolves. If Claude Code folds a second queued prompt into the open turn, both records
+  may share that turn. `turn.finished` answers every still-open record assigned to it, then closes
+  it.
+- A `say`, tool event or permission belongs to the current turn's most recently taken-up open
+  request. A `say` with one marks that request answered before sending its text to the voice; one
+  with no request is sent unattributed. A request still `delivered` behind the turn is never the
+  attribution target. Permission state keeps that request id so a later verdict/withdrawal does
+  not drift to another request.
+- Each confirmation window renews independently while a turn is busy. Plugin drop, post failure,
+  idle expiry and late claim name one request. Idle expiry calls `agent.withdraw(id)` before the
+  ledger records `undelivered`, so an offer still held for the plugin cannot be claimed later;
+  false means the adapter had already handed it out and the late-report path remains observable.
+  Rebind or an unreachable `agent.changed` undelivers every open request separately and tells the
+  voice separately when a voice session remains. Ending the voice no longer forgets requests:
+  Claude may still finish, and each ledger record still reaches a terminal state even though no
+  speech can be heard.
+- Add transition events `request.queued`, `request.delivered`, `request.taken-up` and
+  `request.answered`; keep `request.undelivered`, all with `ids.request` and `durMs` since handover.
+  `request.handed-over` remains the path timing event. Remove `request.overlapped`; overlap is
+  normal. Retain detailed failure/late-report events where they explain why a transition occurred.
+- `#say` in `server.ts` no longer reads `status().activeDelegationId`; the router/ledger adds the
+  correct request id to the event after turn attribution. `ServerStatus.activeDelegationId`
+  remains a legacy internal projection for the phone until step 5: the most recently taken-up
+  open request in the current turn, else the oldest in-flight request, else null.
+
+- [ ] **Step 1: Rewrite the single-slot assertions as failing queue tests** (cite Mike's Q2
+      answer beside every deliberately changed assertion)
+
+- A and B spoken before either confirms both appear in `requestsInFlight()` in order and both are
+  posted; neither emits `request.overlapped`;
+- A taken up, `say` and Stop answers A while B remains delivered; B then taken up and `say`
+  answers B. Events and voice commands attribute each text to the right id and terminal history
+  is A then B;
+- with A running and B waiting, A's tool and permission events name A, and answering its
+  permission cannot resolve B's future hold;
+- if A and B are taken up in one turn, a `say` answers the most recently taken-up open request and
+  Stop answers the other; each ends once;
+- if B is never taken up, A answers and B alone becomes undelivered after its own idle window;
+  the voice is told about B alone and `lastEndedRequest()` is B undelivered;
+- post failure, plugin drop and offer withdrawal affect the named id only; a late claim/report
+  cannot resurrect it;
+- rebind and unreachable `agent.changed` terminalize every open id, while ending voice leaves
+  them tracked until agent events finish them;
+- `BridgeState.agent.requests` exposes all in-flight states and `lastEnded` changes on each
+  terminal request; the page's existing reel remains true while any request is open;
+- event-log assertions show `request.handed-over → request.delivered → request.taken-up →
+request.answered`, or delivered then undelivered after 10 idle seconds, with no superseded or
+  overlapped event.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter agentvox exec vitest run test/core/delegation-router.test.ts test/server-delivery.test.ts test/observability/server-events.test.ts test/server-log.test.ts`
+Expected: FAIL: B replaces A in the current single-slot router.
+
+- [ ] **Step 3: Implement** the ledger integration, per-id timers, turn model, attribution and
+      event catalogue. Delete the obsolete single-slot fields rather than keeping two truths.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS.
+
+- [ ] **Step 5: Changeset and commit**
+
+`agentvox: minor`: "A second spoken request now queues behind the first instead of replacing it.
+Each request is confirmed, answered or reported lost on its own." Commit "Track every spoken
+request through its own delivery ledger".
+
+### Task 28: Claude Code agent conformance fixtures and suite
+
+**Goal:** Preserve evidence that the adapter and router contract matches real Claude Code turn,
+claim, interrupt and permission behavior, including two requests in flight.
+
+**Files:**
+
+- Create: `packages/server/test/conformance/agent-adapter-suite.ts`,
+  `packages/server/test/conformance/claude-code-agent.conformance.test.ts`
+- Create: `packages/server/test/fixtures/agent/claude-code/*.jsonl`
+- Create: `packages/server/test/fixtures/agent/README.md`
+
+**Interfaces:**
+
+- `AgentHarness` drives a real adapter/router composition with fake voice and fixed clock, and
+  replays recorded external inputs into `ClaudeCodeAdapter`. `describeAgentAdapter(name,
+makeHarness)` contains the contract assertions; later Codex runs the same suite with its fixtures.
+- Fixture JSONL contains sanitized Claude hook/plugin input and ordering only, never expected
+  output, snapshots, paths, tokens or transcript secrets. The README names Claude Code version,
+  terminal vs desktop host, recording date, scenario and the exact sanitization. Expected states,
+  event ids and voice commands stay hand-written in the test.
+- Record on a scratch Claude session with Remote Control enabled and verified, and a bridge on a
+  non-7331 port. Do not start, stop, bind or probe port 7331. If desktop plugin submit still cannot
+  be observed, record terminal evidence and label desktop coverage absent rather than claiming it.
+
+- [ ] **Step 1: Record and sanitize fixtures, then write the suite**
+
+Cases: request taken up; never taken up while idle; interrupt; permission answered by voice;
+permission answered in the terminal first (`permission_withdrawn`); offer withdrawn before a late
+claim; A handed over, B spoken before A confirms, then A and B taken up and answered in order; and
+the variant where B never starts. The two-request cases assert both terminal states, A's `say`
+attribution while B waits, and the voice loss notice for B alone.
+
+- [ ] **Step 2: Run the suite**
+
+Run: `pnpm --filter agentvox exec vitest run test/conformance/claude-code-agent.conformance.test.ts`
+Expected: PASS against Tasks 25 and 27. If the real ordering contradicts Task 27, update the
+router's event interpretation and hand-written assertions together; do not edit the sanitized
+input to fit the implementation.
+
+- [ ] **Step 3: Verify fixture hygiene**
+
+Run: `pnpm build && pnpm check && pnpm test`, expected PASS. Search the fixture directory for the
+real scratch cwd, session ids, socket paths, tokens and user speech used while recording; expected
+no matches.
+
+- [ ] **Step 4: Changeset (none: tests and evidence only) and commit** "Add Claude Code agent
+      contract fixtures and conformance tests".
+
+### Task 29: The companion page shows request delivery without hiding call health
+
+**Goal:** Give the laptop page a direct, state-only answer to "did Claude receive that?" while
+keeping its existing listening/replying/mute line about the call itself.
+
+**Files:**
+
+- Modify: `packages/server/src/web/call-view.ts`, `packages/server/src/web/main.ts`,
+  `packages/server/public/index.html`, `packages/server/public/style.css`
+- Test: `packages/server/test/web/call-view.test.ts`,
+  `packages/server/test/web/visualiser-page.test.ts`
+
+**Interfaces:**
+
+- `CallView` gains a nullable `requestDelivery` with shape
+  `{ tone: "pending" | "working" | "problem"; text: string }`, derived only from
+  `BridgeState.agent` when the bridge stream is open.
+- Exact wording (my call): oldest `queued` → "Sending your request to Claude"; oldest
+  `delivered` → "Waiting for Claude to receive your request"; oldest `taken-up` → "Claude is
+  working". With later records append ` · N more queued`. With no in-flight record and
+  `lastEnded.delivery === "undelivered"`, show "Claude did not receive the last request" in
+  problem tone. `answered` and `undelivered` never appear in `requests`, and an answered
+  `lastEnded` produces no line.
+- `main.ts` renders it in new `#request-status`, an `aria-live="polite"` secondary line. It does
+  not replace `#status`, the pipeline, transcript, mute cue or reel. The line hides when null and
+  when the bridge is lost (stale delivery must not be presented as current).
+
+- [ ] **Step 1: Write the failing tests**
+
+Derivation tests cover every wording/tone, two and three requests, undelivered vs answered
+`lastEnded`, permission pending (delivery line remains but reel pauses), and lost bridge (null).
+Structural test requires the polite live region and distinct pending/working/problem selectors;
+the existing status element and mute selectors remain.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `pnpm --filter agentvox exec vitest run test/web/call-view.test.ts test/web/visualiser-page.test.ts`
+Expected: FAIL, `requestDelivery` and `#request-status` do not exist.
+
+- [ ] **Step 3: Implement** the pure derivation and thin DOM rendering. Keep all request decisions
+      in `call-view.ts`; `main.ts` only applies the view.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm build && pnpm check && pnpm test`
+Expected: PASS. Preview the built page through the `preview-companion-page` skill without starting
+or rebinding port 7331; check the secondary line at narrow and wide sizes.
+
+- [ ] **Step 5: Changeset and commit**
+
+`agentvox: minor`: "The companion page now shows whether a spoken request is being sent, waiting
+for Claude, in progress or not received." Commit "Show spoken-request delivery on the companion
+page".
+
+**Step 4 exit criteria.** The event log reads `request.handed-over → request.delivered →
+request.taken-up → request.answered`, or ends the named request `undelivered` after its own idle
+window; two back-to-back requests both reach terminal states; A's `say` stays with A while B waits;
+the page reports delivery from state; and the Claude Code conformance suite passes with explicit
+coverage gaps. The band follows in 4b.
+
+**Step 4 risks preserved for implementation.** The observability design's earlier ledger is
+explicitly superseded. `ClaudeCodeAdapter` and the router's existing large test file change in
+separate tasks. Real fixture work uses a secondary bridge and reports absent desktop coverage.
+If Claude folds queued prompts into one turn, the ledger assigns both to that turn and Stop
+answers both; the fixture, not an assumption, determines which events establish that fact.
+
+### 4b: the band shows request delivery state
+
+**Outline only.** After Tasks 21 and 27, extend the band's state-derived view from a binary wheel
+to the same queued/delivered/taken-up/last-undelivered meanings as Task 29, with compact wording
+that fits both hosts and a count for later queued requests. It changes no transport or claim
+logic. Detail it into numbered tasks after 3a and step 4 land.
+
+### 4c: `request.offered` nudges the streaming bound band
+
+**Outline only.** After 3b and Task 27, add payload-free `{ kind: "request.offered" }` to
+`SurfaceEventBody`. The bridge broadcasts it only as a nudge when `RequestHandoff` receives an
+offer; the bound band immediately calls the existing claim route. The event never carries request
+text or ownership, and polling remains the fallback and the only path in desktop Claude Code.
+Run the streaming conformance path and prove a late nudge cannot claim a withdrawn request. Detail
+it into numbered tasks only after `vox watch` exists.
 
 ## Step 5: the phone on the mailbox transport
 
