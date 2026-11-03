@@ -75,9 +75,8 @@ const HOST_PORT = /^(\[[^\]]*\]|[^:[\]]*)(?::\d*)?$/;
 /**
  * The DNS-rebinding guard: whether a request's `Host` header names a loopback host. A hostile web
  * page can point a name it controls at 127.0.0.1 and then reach the bridge as same-origin, reading
- * `/api/state` (which carries the pending remote link and its key) or the event stream. Its
- * requests still carry the hostile name in `Host`, so only exact loopback names, with any port
- * stripped, are accepted. A missing header is refused. This complements, not replaces, the
+ * `/api/state` or driving the surface routes. Its requests still carry the hostile name in `Host`,
+ * so only exact loopback names, with any port stripped, are accepted. A missing header is refused. This complements, not replaces, the
  * `Origin` check on state-changing routes in `api.ts`.
  */
 export function isAllowedHost(host: string | undefined): boolean {

@@ -45,7 +45,6 @@ import { registerCommandRoutes } from "./http/commands-api.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
-import { UiStream } from "./http/ui-stream.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
@@ -61,7 +60,6 @@ import type {
   ServerStatus,
   SpokenRequest,
   SurfaceEventBody,
-  UiEvent,
   VoiceCallRequest,
   VoiceCommand,
 } from "@agtvox/contracts";
@@ -90,13 +88,13 @@ export interface AgentVoxServerOptions {
 }
 
 /**
- * Call-owner prefix for calls answered through the mailbox. Such a phone has no event stream to
- * this bridge, so its "page gone" signal never applies.
+ * Call-owner prefix for calls answered through the mailbox. Such a phone has no socket to this
+ * bridge, so its "page gone" signal never applies.
  */
 const MAILBOX_OWNER_PREFIX = "mailbox:";
 
 /**
- * How long the bridge waits after the call's page loses its event stream before hanging up.
+ * How long the bridge waits after the call's page loses its surface socket before hanging up.
  * Long enough for a reload or a brief network blip to reconnect, short enough that a closed tab
  * does not leave the microphone open.
  */
@@ -153,29 +151,11 @@ export class AgentVoxServer {
     this.#opts.emit?.(Object.keys(ids).length === 0 ? event : { ...event, ids });
   };
   readonly #router = new Router({ emit: this.#emit });
-  readonly #ui = new UiStream({
-    onClientGone: (clientId) => {
-      const holdsCall = this.#callOwner === clientId;
-      this.#emit({
-        level: "info",
-        src: "surface",
-        kind: "page.stream.closed",
-        msg: `event stream closed${holdsCall ? " (it holds the call)" : ""}`,
-        ids: { surface: clientId },
-        data: { holdsCall },
-      });
-      this.#pageGone(clientId);
-    },
-    onClientSeen: (clientId) => {
-      this.#emit({ level: "info", src: "surface", kind: "page.stream.opened", msg: "event stream opened", ids: { surface: clientId }, data: {} });
-      this.#pageBack(clientId);
-    },
-  });
   /** Port actually bound, known once {@link listen} resolves; the page's address derives from it. */
   #port: number | null = null;
-  /** Page (event-stream client id) that owns the live call, when it told us. */
+  /** Surface (the page's id, or a mailbox phone's prefixed id) that owns the live call, when known. */
   #callOwner: string | null = null;
-  /** Pending hang-up after the owning page's stream vanished; cancelled if it reconnects. */
+  /** Pending hang-up after the owning page's socket vanished; cancelled if it reconnects. */
   #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
   /** Reports hook arrivals as events, rate-limiting sessions other than the bound one. */
@@ -333,7 +313,6 @@ export class AgentVoxServer {
       },
     });
 
-    this.#ui.register(this.#router);
     this.#surfaces.register(this.#router);
     registerHookRoutes(this.#router, {
       isBoundSession: (sessionId, cwd) => this.#isBoundSession(sessionId, cwd),
@@ -353,17 +332,12 @@ export class AgentVoxServer {
       },
     });
     registerApiRoutes(this.#router, {
-      createVoiceSession: (call) => this.createVoiceSession(call),
       getStatus: () => this.status(),
       say: (call) => this.#say(call),
       bind: (request) => this.bind(request),
-      endConversation: () => {
-        this.#delegation.endConversation();
-      },
       endVoice: (clientId) => this.endVoice(clientId),
       focusPage: () => this.focusPage(),
       setMuted: (muted) => this.setMuted(muted),
-      mintMailboxLink: mailbox === null ? null : (userName) => mailbox.mint(userName),
     });
     registerCommandRoutes(this.#router, {
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
@@ -454,8 +428,8 @@ export class AgentVoxServer {
   /**
    * Records the call's mute state and mutes or unmutes at the voice model; false when no call is
    * up. The page holding the microphone is what keeps audio from leaving the device: a change
-   * from the terminal reaches it through the status this publishes (the laptop page's event
-   * stream, the phone's mailbox status), and a change pressed on a page is reported here, so the
+   * from the terminal reaches it through the state this publishes (the laptop page's surface
+   * socket, the phone's mailbox status), and a change pressed on a page is reported here, so the
    * band, the laptop page and the phone show one mute state. Muting at the model as well covers
    * the moment before the page has caught up.
    */
@@ -525,7 +499,7 @@ export class AgentVoxServer {
 
   /** Ends `live` at a person's request, from the terminal (or another surface) or the page holding it. */
   async #hangUpLive(live: LiveVoiceSession, by: "terminal" | "page"): Promise<void> {
-    this.#broadcast({ kind: "call", state: "ended-by-terminal" });
+    this.#broadcast({ kind: "call.ended", by: "terminal" });
     this.#emit({
       level: "info",
       src: "bridge",
@@ -557,7 +531,7 @@ export class AgentVoxServer {
   async #endVoiceForAgent(): Promise<void> {
     const live = this.#live;
     if (live === null) return;
-    this.#broadcast({ kind: "call", state: "ended-by-agent" });
+    this.#broadcast({ kind: "call.ended", by: "agent" });
     this.#emit({
       level: "info",
       src: "bridge",
@@ -582,13 +556,13 @@ export class AgentVoxServer {
   async #moveCallToPhone(): Promise<void> {
     const live = this.#live;
     if (live === null || this.#liveCall() !== "laptop") return;
-    this.#broadcast({ kind: "call", state: "moved-to-phone" });
+    this.#broadcast({ kind: "call.ended", by: "moved-to-phone" });
     this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moving to the phone", data: {} });
     await this.#closeLive(live);
   }
 
   /**
-   * The page owning the call lost its last event stream. A reload or a brief network blip
+   * The page owning the call lost its last surface socket. A reload or a brief network blip
    * reconnects within moments, so the call is only hung up after a grace period.
    */
   #pageGone(clientId: string): void {
@@ -611,9 +585,9 @@ export class AgentVoxServer {
     this.#ownerGoneTimer.unref();
   }
 
-  /** Whether the page holds an event stream or a surface socket. */
+  /** Whether the page holds a surface socket. */
   #pagePresent(clientId: string): boolean {
-    return this.#ui.hasClient(clientId) || this.#surfaces.hasSurface(clientId);
+    return this.#surfaces.hasSurface(clientId);
   }
 
   #pageBack(clientId: string): void {
@@ -827,7 +801,6 @@ export class AgentVoxServer {
     this.#stopPresence = null;
     this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
-    this.#ui.close();
     this.#surfaces.close();
     const http = this.#http;
     if (http !== null) {
@@ -995,7 +968,6 @@ export class AgentVoxServer {
   }
 
   #publishStatus(): void {
-    this.#broadcast({ kind: "status", status: this.status() });
     this.#mailbox?.noteStatusChanged();
     this.#publishState();
   }
@@ -1106,11 +1078,9 @@ export class AgentVoxServer {
     };
   }
 
-  /** Sends a UI event to the local pages' event streams, and its surface event to the surface socket. */
-  #broadcast(event: UiEvent): void {
-    this.#ui.broadcast(event);
-    const surfaceEvent = toSurfaceEvent(event);
-    if (surfaceEvent !== null) this.#surfaces.broadcastEvent(surfaceEvent);
+  /** Sends a surface event to every connected surface. */
+  #broadcast(event: SurfaceEventBody): void {
+    this.#surfaces.broadcastEvent(event);
   }
 
   /** The ids every event gets: the bound session's (when known) and the live call's. */
@@ -1120,30 +1090,6 @@ export class AgentVoxServer {
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }
-
-/**
- * The surface contract's event for a page event, or null when it has none: status is state, not
- * an event, and the stream's heartbeat is the event stream's own framing.
- */
-function toSurfaceEvent(event: UiEvent): SurfaceEventBody | null {
-  switch (event.kind) {
-    case "caption":
-      return { kind: "caption", role: event.role, text: event.text, final: event.final };
-    case "log":
-      return { kind: "log", level: event.level, message: event.message };
-    case "call":
-      return { kind: "call.ended", by: CALL_ENDED_BY[event.state] };
-    default:
-      return null;
-  }
-}
-
-/** Who ended a call, by the page event's wording. */
-const CALL_ENDED_BY = {
-  "ended-by-terminal": "terminal",
-  "ended-by-agent": "agent",
-  "moved-to-phone": "moved-to-phone",
-} as const;
 
 /** Human label for a session when only its working directory is known. */
 export function labelForCwd(cwd: string): string {

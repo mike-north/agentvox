@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson } from "./http/helpers.js";
+import { postJson, startCall } from "./http/helpers.js";
 import type { ServerStatus, SpokenRequest } from "@agtvox/contracts";
 
 const SESSION_ID = "sess-delivery";
@@ -128,8 +128,8 @@ beforeEach(async () => {
     cwd: null,
     interrupt: { kind: "none" },
   });
-  const call = await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
-  expect(call.status).toBe(200);
+  const call = await startCall(baseUrl, { clientId: "tab-1" });
+  expect(call.body).toMatchObject({ type: "ack" });
 });
 
 afterEach(async () => {

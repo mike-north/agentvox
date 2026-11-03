@@ -1,9 +1,10 @@
 /**
- * Shared helpers for HTTP-level tests: start a {@link Router} on an ephemeral port and read
- * Server-Sent Event streams with `fetch`.
+ * Shared helpers for HTTP-level tests: start a {@link Router} on an ephemeral port, post JSON, and
+ * start a call on an assembled bridge the way the companion page does.
  */
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { Router } from "../../src/http/router.js";
 
 export interface RunningServer {
@@ -42,53 +43,35 @@ export async function postJson(
   return { status: res.status, body: (await res.json()) };
 }
 
-/** Incremental reader over an SSE response body. */
-export class SseReader {
-  readonly #reader: ReadableStreamDefaultReader<Uint8Array>;
-  readonly #decoder = new TextDecoder();
-  #buffer = "";
+/** Distinguishes the command ids {@link startCall} sends. */
+let startCallCount = 0;
 
-  constructor(res: Response) {
-    if (!res.body) throw new Error("response has no body");
-    this.#reader = res.body.getReader();
-  }
-
-  /** Reads until `predicate` accepts the accumulated text, or fails after `timeoutMs`. */
-  async readUntil(predicate: (text: string) => boolean, timeoutMs = 2000): Promise<string> {
-    const deadline = Date.now() + timeoutMs;
-    while (!predicate(this.#buffer)) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error(`timed out waiting for stream content; got: ${this.#buffer}`);
-      const chunk = await Promise.race([
-        this.#reader.read(),
-        new Promise<null>((resolve) => setTimeout(() => {
-          resolve(null);
-        }, remaining)),
-      ]);
-      if (chunk === null) continue;
-      if (chunk.done) break;
-      this.#buffer += this.#decoder.decode(chunk.value, { stream: true });
-    }
-    return this.#buffer;
-  }
-
-  /** Parsed `data:` JSON payloads seen so far. */
-  dataEvents(): unknown[] {
-    return this.#buffer
-      .split("\n\n")
-      .filter((f) => f.startsWith("data: "))
-      .map((f) => JSON.parse(f.slice("data: ".length)) as unknown);
-  }
-
-  async cancel(): Promise<void> {
-    await this.#reader.cancel();
-  }
+/**
+ * Starts a call on the bridge at `baseUrl` as the laptop page `clientId` does: `call.start` from
+ * the page's media surface, posted to the surface command route. Resolves the HTTP status and the
+ * bridge's answer (an `ack` whose `result` holds the SDP answer, or a `rejected`).
+ */
+export function startCall(
+  baseUrl: string,
+  call: { readonly clientId: string; readonly sdpOffer?: string; readonly user?: string },
+): Promise<{ status: number; body: unknown }> {
+  const sdpOffer = call.sdpOffer ?? "v=0 offer";
+  startCallCount += 1;
+  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+    surface: { host: "page", role: "media", id: call.clientId },
+    command: {
+      type: "command",
+      id: `start-${String(startCallCount)}`,
+      name: "call.start",
+      args: call.user === undefined ? { sdpOffer } : { sdpOffer, user: call.user },
+    },
+  });
 }
 
 /**
  * GETs `path` with an explicit `Host` header (or none, when `host` is null) and resolves to the
  * status and body text. Uses `node:http` because `fetch` always derives `Host` from the URL. The
- * body is read only for non-2xx responses, so a long-lived event stream is closed after its headers.
+ * body is read only for non-2xx responses.
  */
 export function getWithHost(
   baseUrl: string,

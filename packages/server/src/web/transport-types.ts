@@ -24,8 +24,9 @@ export interface Transport {
   /** `local`: served by the bridge on this machine. `mailbox`: a page served for a remote link. */
   readonly mode: "local" | "mailbox";
   /**
-   * Identity of this page load, sent with the SDP offer (and on the event stream when there is
-   * one) so the bridge can tell which page owns the call and notice when that page is gone.
+   * Identity of this page load: the laptop page's surface id on the bridge's socket, and the
+   * phone's client id in its sealed offer, so the bridge can tell which page owns the call and
+   * notice when that page is gone.
    */
   readonly clientId: string;
   /**

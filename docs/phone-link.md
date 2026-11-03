@@ -92,9 +92,8 @@ them. On start it logs which `.env` it read and whether remote links are enabled
 
 ## Using it
 
-Press **New remote link** on the local page, or run
-`curl -X POST http://127.0.0.1:7331/api/mailbox/link`. Open the returned link on the phone and
-the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
+Press **New remote link** on the local page. Open the link it shows (or scan its QR code) on the
+phone and the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
 mint another for the next call. The phone page tries the link once: after that attempt, whether
 it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
 for a fresh link.

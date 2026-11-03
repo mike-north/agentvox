@@ -13,8 +13,8 @@
  * Either way the offer names the call's user when the page knows one: the local page from its
  * own `?user=`, a remote link's page from the name sealed into its copy when the link was minted.
  *
- * The route constants mirror the bridge's (`http/surface-socket.ts`, `http/commands-api.ts`,
- * `http/api.ts`), which this browser-side module cannot import since they carry Node types;
+ * The route constants mirror the bridge's (`http/surface-socket.ts`, `http/commands-api.ts`),
+ * which this browser-side module cannot import since they carry Node types;
  * `transport.test.ts` pins them together so they cannot drift.
  */
 import type { SurfaceIdentity } from "@agtvox/contracts";
@@ -29,21 +29,6 @@ export type { PageSeals } from "./mailbox-transport.js";
 export const SURFACE_SOCKET_PATH = "/api/surface";
 /** Where one command is posted without a connection; mirrors `http/commands-api.ts`. */
 export const SURFACE_COMMANDS_PATH = "/api/surface/commands";
-/** The bridge's event stream route. */
-export const EVENTS_PATH = "/api/events";
-/** Route the local page posts its SDP offer to; the bridge answers with OpenAI's SDP. */
-export const SESSION_PATH = "/api/session";
-/** Route the page posts to when the user ends the conversation; mirrors `http/api.ts`. */
-export const CONVERSATION_END_PATH = "/api/conversation/end";
-/** Route the page posts to hang up (also used by the terminal's bar); mirrors `http/api.ts`. */
-export const VOICE_END_PATH = "/api/voice/end";
-/** Route the page posts its call's mute state `{ muted }` to; mirrors `http/api.ts`. */
-export const VOICE_MUTE_PATH = "/api/voice/mute";
-/** Route a duplicate tab posts to raise the tab that holds the call; mirrors `http/api.ts`. */
-export const PAGE_FOCUS_PATH = "/api/page/focus";
-/** Route the local page posts to for a fresh disposable remote link; mirrors `http/api.ts`. */
-export const MAILBOX_LINK_PATH = "/api/mailbox/link";
-
 /** How the laptop page names itself to the bridge: it holds the call's mic, on this machine. */
 export function pageSurface(clientId: string): SurfaceIdentity {
   return { host: "page", role: "media", id: clientId };

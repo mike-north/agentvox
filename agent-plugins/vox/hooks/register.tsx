@@ -83,7 +83,7 @@ interface BridgeState {
   pendingPermission: { toolName: string } | null;
   /** Remote-link mailbox; null when the bridge has no bucket configured. */
   mailbox: {
-    pending: { id: string; link: string; expiresAt: string } | null;
+    pending: { id: string; expiresAt: string } | null;
     remoteLive: boolean;
   } | null;
 }

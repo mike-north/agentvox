@@ -45,7 +45,6 @@ beforeEach(async () => {
   registerHookRoutes(router, { isBoundSession: (id) => id === BOUND, onEvent, permissionHoldMs: 50 });
   registerRequestRoutes(router, { isBoundSession: (id) => id === BOUND, claimRequest: () => null, onEvent });
   registerApiRoutes(router, {
-    createVoiceSession: () => Promise.resolve({ sdpAnswer: "answer", sessionId: "s" }),
     getStatus: () => STATUS,
     say: (call) => {
       onEvent(call);
@@ -55,11 +54,9 @@ beforeEach(async () => {
       binds += 1;
       return Promise.resolve(STATUS);
     },
-    endConversation: () => undefined,
     endVoice: () => Promise.resolve(false),
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
-    mintMailboxLink: null,
   });
   server = await listen(router);
 });

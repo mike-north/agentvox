@@ -67,7 +67,7 @@ interface Harness {
   readonly phoneMuted: ReturnType<typeof vi.fn<(muted: boolean) => void>>;
 }
 
-/** A bridge bound to a session, idle, with a pending link the phone must never be sent. */
+/** A bridge bound to a session, idle, with a pending link whose mailbox state the phone must never be sent. */
 const BRIDGE_STATUS: ServerStatus = {
   boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
   sessionReachable: true,
@@ -76,7 +76,7 @@ const BRIDGE_STATUS: ServerStatus = {
   activeDelegationId: null,
   pendingPermission: null,
   hooksSeen: true,
-  mailbox: { pending: { id: "next", link: "https://fake.s3/secret#m=2.next.key", expiresAt: "x" }, remoteLive: true },
+  mailbox: { pending: { id: "next", expiresAt: "x" }, remoteLive: true },
 };
 
 /** Every service a test built, stopped after it so no poll or status heartbeat outlives the test. */
@@ -187,9 +187,20 @@ describe("MailboxService.mint", () => {
     expect(link.answerGetUrl).toBe(`https://fake.s3/calls/${id}/answer?m=GET&ttl=900000`);
     expect(minted.expiresAt).toBe("2026-11-01T10:15:00.000Z");
     expect(h.service.status()).toEqual({
-      pending: { id, link: minted.link, expiresAt: "2026-11-01T10:15:00.000Z" },
+      pending: { id, expiresAt: "2026-11-01T10:15:00.000Z" },
       remoteLive: false,
     });
+    h.service.stop();
+  });
+
+  it("never puts the link in its status, which /api/state serves: the fragment is the key", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    const status = h.service.status();
+    expect(status.pending).not.toBeNull();
+    expect(Object.hasOwn(status.pending ?? {}, "link")).toBe(false);
+    expect(JSON.stringify(status)).not.toContain("#m=");
+    expect(JSON.stringify(status)).not.toContain(minted.link);
     h.service.stop();
   });
 

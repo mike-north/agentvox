@@ -25,7 +25,7 @@ import {
   queuedStopMessage,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
-import type { PermissionDecision, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
+import type { PermissionDecision, SpokenRequest, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 import { renderDelegationEnvelope } from "../../src/claude/envelope.js";
 
@@ -41,7 +41,7 @@ interface Harness {
   /** Request ids the router withdrew after nothing confirmed them. */
   readonly withdrawn: string[];
   readonly voice: VoiceCommand[];
-  readonly ui: UiEvent[];
+  readonly ui: SurfaceEventBody[];
   readonly timers: { fn: () => void; ms: number; cancelled: boolean }[];
   readonly events: EmitInput<EventKind>[];
   interruptResult: boolean;

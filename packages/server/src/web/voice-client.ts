@@ -4,7 +4,7 @@
  * Owns the microphone, the `RTCPeerConnection`, and the `oai-events` data channel, following
  * OpenAI's recommended sequence: get the mic, add its track, create the data channel and register
  * listeners BEFORE creating the offer, wait for ICE gathering, trade the SDP through the injected
- * {@link SdpExchange} (the local bridge's `POST /api/session`, or the sealed mailbox when the page
+ * {@link SdpExchange} (the local bridge's `call.start` command, or the sealed mailbox when the page
  * was opened from a remote link; either way the API key stays on the laptop), apply the answer,
  * and treat the session as live only once `session.started` arrives. The SDP exchange starts the session,
  * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
