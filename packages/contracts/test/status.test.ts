@@ -1,6 +1,6 @@
 /**
- * Tests for the bridge status contract: the `ServerStatus` the bridge publishes (to `/api/state`
- * and the phone's mailbox) and the schema every reader validates it
+ * Tests for the bridge status contract: the `ServerStatus` the bridge builds for the phone's
+ * mailbox and the schema every reader validates it
  * with. The type and the schema must describe the same value, in both directions.
  *
  * @see https://zod.dev/api#objects (unknown keys are stripped; every declared key is required)

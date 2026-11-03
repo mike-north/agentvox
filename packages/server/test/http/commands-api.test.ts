@@ -179,8 +179,6 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    const legacy = await fetch(`${baseUrl}/api/state`);
-    expect(await legacy.json()).toMatchObject({ voiceConnected: true });
     expect(state().call).toEqual({ phase: "live", media: "laptop" });
   });
 

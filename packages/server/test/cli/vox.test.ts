@@ -34,7 +34,6 @@ import {
   type BridgeState,
   type CommandResult,
   type SayOutcome,
-  type ServerStatus,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
@@ -52,17 +51,6 @@ const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
  */
 const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
 const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx", VOX_EVENTS_DIR: EVENTS_DIR };
-const STATUS: ServerStatus = {
-  boundSession: null,
-  sessionReachable: false,
-  voiceConnected: false,
-  voiceMuted: false,
-  activeDelegationId: null,
-  pendingPermission: null,
-  hooksSeen: false,
-  mailbox: null,
-};
-
 interface RunResult {
   readonly code: number | null;
   readonly stdout: string;
@@ -158,15 +146,10 @@ beforeEach(async () => {
     else sendJson(res, snapshotAnswer.status, snapshotAnswer.body);
   });
   registerApiRoutes(router, {
-    getStatus: () => STATUS,
     say: (e) => {
       events.push(e);
       return sayOutcome;
     },
-    bind: () => Promise.resolve(STATUS),
-    endVoice: () => Promise.resolve(false),
-    setMuted: () => false,
-    focusPage: () => Promise.resolve(false),
   });
   // The real surface command route and dispatcher (with its real allow list), fake handlers.
   const dispatcher = new CommandDispatcher({ handlers: fakeCommandHandlers(), currentRev: () => 7 });

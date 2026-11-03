@@ -59,7 +59,8 @@ What to do after a change depends on what you changed:
   does not need a restart. Reloading ends the current call.
 - **Bridge code** (anything else under the server's `src/`): run `pnpm build`, then restart the
   bridge and run `/vox:voice` again. Restarting drops any call in progress, so check first
-  (`curl -s http://127.0.0.1:7331/api/state` shows `"voiceConnected": true` during a call).
+  (`vox doctor`, or `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`,
+  shows `"phase":"live"` during a call).
 - **`bin/vox`**: no build step; the next invocation uses the new script.
 - **Plugin** (the plugin directory named in AGENTS.md): installed plugins are copied into Claude
   Code's cache, so reinstall the plugin from the local marketplace and start a new Claude Code

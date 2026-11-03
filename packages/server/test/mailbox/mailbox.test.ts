@@ -217,7 +217,7 @@ describe("MailboxService.mint", () => {
     h.service.stop();
   });
 
-  it("never puts the link in its status, which /api/state serves: the fragment is the key", async () => {
+  it("never puts the link in its status, which the bridge's state is built from: the fragment is the key", async () => {
     const h = harness();
     const minted = await h.service.mint();
     const status = h.service.status();
