@@ -11,7 +11,8 @@
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
- * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
+ * can mint remote links: opening the remote-link card mints one at once when none of this page's own
+ * is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened on a phone from a remote link (`body.mailbox`) it has no bridge
  * to reach: it strips the link from the address bar, starts the call at once through the
  * mailbox, and during the call follows the bridge's state and sends its call's commands through
  * the transport's call connection over the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
@@ -35,6 +36,7 @@
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
+import { RemoteLinkControl } from "./remote-link-control.js";
 import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
@@ -178,8 +180,24 @@ function update(patch: Partial<CallFacts>): void {
 
 // ---------- Rendering ----------
 
-/** A mint request is in flight; New link stays disabled until it settles. */
-let minting = false;
+/**
+ * Decides when this page mints a remote link and holds the one it minted (see
+ * {@link RemoteLinkControl}). Declared before the first `render()` since rendering reads it.
+ */
+const remoteLinkControl = new RemoteLinkControl({
+  // The link's call addresses the same person this page does.
+  mint: async () => {
+    if (bridge === null) return { ok: false, message: "No connection to the bridge." };
+    return bridge.send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName });
+  },
+  canMint: () => bridge !== null && view.remoteLink.canMint,
+  onChange: () => {
+    render();
+  },
+  onFailure: (message) => {
+    remoteNote.textContent = `New remote link failed: ${message}`;
+  },
+});
 
 function render(): void {
   const screen = view.screen;
@@ -244,7 +262,7 @@ function render(): void {
   muteLabel.textContent = facts.muted ? "Muted" : "Mute";
   muteButton.dataset["syncing"] = String(view.muteSyncing);
   endButton.disabled = !view.canEnd;
-  remoteNewButton.disabled = minting || !view.remoteLink.canMint;
+  remoteNewButton.disabled = remoteLinkControl.minting || !view.remoteLink.canMint;
   remoteBusy.hidden = view.remoteLink.hint === null;
   remoteBusy.textContent = view.remoteLink.hint ?? "";
   if (view.visual === "quiet") restBars();
@@ -574,13 +592,6 @@ function onBridgeEvent(event: SurfaceEventBody): void {
 
 // ---------- Remote link (local page) ----------
 
-/**
- * The link this page minted, kept in memory only: the bridge's state names the pending link by id
- * and expiry, never the link itself (its fragment is the key), so only the page that minted it can
- * show it. Shown while the state's pending link is this one; a reloaded page offers a new one.
- */
-let mintedLink: { readonly id: string; readonly link: string; readonly expiresAt: string } | null = null;
-
 /** The link the QR code currently shows, so a state with the same link does not redraw it. */
 let qrLink: string | null = null;
 
@@ -609,12 +620,12 @@ function renderRemoteLink(state: BridgeState): void {
   const pending = state.remoteLink ?? null;
   // Used, expired or replaced: this page's link is no longer the one waiting. (The bridge
   // publishes a mint's state before it acks, so a fresh link is already pending when its ack lands.)
-  if (mintedLink !== null && pending?.id !== mintedLink.id) mintedLink = null;
-  const shown = pending !== null ? mintedLink : null;
+  remoteLinkControl.observePending(pending?.id ?? null);
+  const shown = pending !== null ? remoteLinkControl.link : null;
   if (shown !== null) {
     remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
   } else if (pending !== null) {
-    remoteNote.textContent = "A remote link is waiting, made before this page loaded. Make a new one to show it here.";
+    remoteNote.textContent = "A remote link made before this page loaded is waiting, but only the page that made it can show it. New link replaces it.";
   } else {
     const phoneHasCall = state.call.phase !== "idle" && state.call.media === "phone";
     remoteNote.textContent = phoneHasCall ? "The phone has joined." : "No remote link yet.";
@@ -629,7 +640,16 @@ remoteToggle.addEventListener("click", () => {
   const open = remoteCard.hidden;
   remoteCard.hidden = !open;
   remoteToggle.setAttribute("aria-expanded", String(open));
+  // Opening the card assumes a link is wanted; closing it leaves the link alone.
+  if (open) void mintAndShow(remoteLinkControl.ensureLink());
 });
+
+/** Waits for a mint to settle, then draws the link it produced (a failure leaves its note). */
+async function mintAndShow(mint: Promise<void>): Promise<void> {
+  await mint;
+  const state = facts.bridge?.state;
+  if (remoteLinkControl.link !== null && state !== null && state !== undefined) renderRemoteLink(state);
+}
 
 remoteCopyButton.addEventListener("click", () => {
   const link = qrLink;
@@ -648,25 +668,7 @@ remoteCopyButton.addEventListener("click", () => {
 });
 
 remoteNewButton.addEventListener("click", () => {
-  if (bridge === null) return;
-  minting = true;
-  render();
-  void bridge
-    // The link's call addresses the same person this page does.
-    .send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName })
-    .then((outcome) => {
-      if (!outcome.ok) {
-        remoteNote.textContent = `New remote link failed: ${outcome.message}`;
-        return;
-      }
-      mintedLink = outcome.result;
-      const state = facts.bridge?.state;
-      if (state !== null && state !== undefined) renderRemoteLink(state);
-    })
-    .finally(() => {
-      minting = false;
-      render();
-    });
+  void mintAndShow(remoteLinkControl.replaceLink());
 });
 
 // ---------- Page lifecycle: ended, duplicate ----------
