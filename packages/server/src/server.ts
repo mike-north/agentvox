@@ -8,8 +8,7 @@
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
  *    surface contract's revisioned `BridgeState` through its {@link BridgeStateStore}, the one
- *    state every surface reads. The merged {@link ServerStatus} it also builds feeds the phone's
- *    mailbox until the phone moves onto the surface contract.
+ *    state every surface reads.
  *  - Handles surface commands (`bridge/commands.ts` dispatches them): what each command does to
  *    the call, the mute and the conversation is decided here, in one handler per command.
  *  - Delegates every cross-party decision to the router; this module only wires events.
@@ -62,7 +61,6 @@ import type {
   CallMedia,
   CallPhase,
   SayOutcome,
-  ServerStatus,
   SurfaceEventBody,
   SurfaceIdentity,
   SurfaceRole,
@@ -330,20 +328,6 @@ export class AgentVoxServer {
   /** The surface contract's published state, with its run and revision. */
   get stateStore(): BridgeStateStore {
     return this.#stateStore;
-  }
-
-  /** Current merged status snapshot. */
-  status(): ServerStatus {
-    const session = this.#adapter?.describe().session ?? null;
-    return {
-      boundSession: session ? { label: session.label, cwd: session.cwd, sessionId: session.id } : null,
-      sessionReachable: session?.reachable ?? false,
-      voiceConnected: this.#live !== null,
-      voiceMuted: this.#live !== null && this.#muted,
-      hooksSeen: session?.activitySeen ?? false,
-      mailbox: this.#mailbox?.status() ?? null,
-      ...this.#delegation.status(),
-    };
   }
 
   /**
@@ -824,7 +808,6 @@ export class AgentVoxServer {
 
   #deriveState(): BridgeState {
     const agent = this.#adapter?.describe() ?? null;
-    const status = this.#delegation.status();
     return deriveBridgeState({
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
       bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id },
@@ -835,7 +818,7 @@ export class AgentVoxServer {
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),
-      pendingPermission: status.pendingPermission,
+      pendingPermission: this.#delegation.pendingPermission(),
       pendingLink: this.#mailbox?.status().pending ?? null,
       remoteLinksConfigured: this.#mailbox !== null,
     });

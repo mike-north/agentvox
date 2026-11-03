@@ -51,7 +51,7 @@ import {
   sealRoutes,
 } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
-import type { MailboxStatus, SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
+import type { SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
 export const MAILBOX_URL_TTL_MS = 15 * 60_000;
@@ -153,6 +153,17 @@ export interface MintedLink {
   readonly link: string;
   /** ISO-8601 instant at which the link's URLs expire and the poll stops. */
   readonly expiresAt: string;
+}
+
+/**
+ * What the bridge knows of the mailbox. `pending` is the one disposable link currently waiting for
+ * a phone's offer (null when none was minted, it expired, or it was consumed), by its id and
+ * expiry only: the link's fragment is its key, so the link itself goes only to the surface that
+ * minted it. `remoteLive` is true while a call answered through the mailbox is in progress.
+ */
+export interface MailboxStatus {
+  readonly pending: { readonly id: string; readonly expiresAt: string } | null;
+  readonly remoteLive: boolean;
 }
 
 /** A phone's validated offer, as handed to the bridge: always from a known phone client. */

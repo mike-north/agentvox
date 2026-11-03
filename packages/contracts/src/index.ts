@@ -31,7 +31,6 @@ export {
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";
-export { serverStatusSchema, type MailboxStatus, type ServerStatus } from "./status.js";
 export {
   DELIVERY_STATES,
   agentDescriptionSchema,
