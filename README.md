@@ -151,6 +151,8 @@ set: hooks and the page work, but voice cannot start`. `/vox:voice` writes it to
 `~/.agentvox/server.log`; a bridge started by hand with `vox start` prints it in its terminal.
 Every bridge also records the same events, one JSON object per line with the ids of the call and
 request they concern, in `~/.agentvox/events/` (set `VOX_EVENTS_DIR` to move it), kept for 14 days.
+The log never leaves the laptop, so it keeps what was said in full: your requests, what Claude had
+spoken and what the voice model said. Set `VOX_LOG_TRANSCRIPT=off` to keep only their lengths.
 
 ## Quick start
 

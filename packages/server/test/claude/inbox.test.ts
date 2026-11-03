@@ -85,7 +85,7 @@ describe("postToSession", () => {
     expect(await inbox.received()).toBe(
       '{"type":"user","message":{"role":"user","content":"hello there"}}\n',
     );
-    expect(result).toEqual({ reply: "" });
+    expect(result).toMatchObject({ reply: "", replyBytes: 0 });
   });
 
   it("writes the auth line first when a token is present", async () => {
@@ -107,6 +107,18 @@ describe("postToSession", () => {
       replyWindowMs: 100,
     });
     expect(result.reply).toBe('{"type":"ack"}\n');
+  });
+
+  it("reports how long the connect and the whole post took, and how many bytes came back", async () => {
+    const inbox = await startFakeInbox((socket) => {
+      socket.end("ok\n");
+    });
+    const result = await postToSession({ socketPath: inbox.socketPath, token: null }, "ping", {
+      replyWindowMs: 1000,
+    });
+    expect(result.replyBytes).toBe(3);
+    expect(result.connectMs).toBeGreaterThanOrEqual(0);
+    expect(result.connectMs).toBeLessThanOrEqual(result.totalMs);
   });
 
   it("resolves as soon as the peer closes, without waiting out the reply window", async () => {

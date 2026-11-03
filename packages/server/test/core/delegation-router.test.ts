@@ -61,7 +61,8 @@ interface Harness {
   statusChanges: number;
 }
 
-function harness(): Harness {
+/** `logTranscript: false` stands for `VOX_LOG_TRANSCRIPT=off`: events keep lengths, not words. */
+function harness(opts: { logTranscript?: boolean } = {}): Harness {
   const h: Harness = {
     posted: [],
     delivered: [],
@@ -127,6 +128,7 @@ function harness(): Harness {
     pickCodeword: () => "maple",
     toolProgressThrottleMs: 5_000,
     permissionHoldMs: 20_000,
+    ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
   });
   return h;
 }
@@ -1498,3 +1500,61 @@ describe("DelegationRouter", () => {
     });
   });
 });
+
+describe("what the voice model said", () => {
+  it("records each sentence the voice model spoke, in full", () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta("Sure, Claude's on it. Anything else? ", 100, 900));
+    expect(h.events.filter((e) => e.kind === "voice.said").map((e) => [e.src, e.level, e.data])).toEqual([
+      ["router", "info", { text: "Sure, Claude's on it." }],
+      ["router", "info", { text: "Anything else?" }],
+    ]);
+    expect(h.events.some((e) => e.kind === "voice.trigger")).toBe(false);
+  });
+
+  it("records a trigger phrase after the sentence that carried it", () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
+    const kinds = h.events.map((e) => e.kind);
+    expect(kinds.indexOf("voice.said")).toBeLessThan(kinds.indexOf("voice.trigger"));
+    expect(h.events.find((e) => e.kind === "voice.trigger")?.data).toEqual({ trigger: "stop" });
+  });
+
+  it("records the hang-up trigger once, even though it acts before the quiet flush", () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 2000, 2500));
+    for (const t of h.timers.filter((x) => !x.cancelled && x.ms === 700)) t.fn();
+    expect(h.events.filter((e) => e.kind === "voice.trigger").map((e) => e.data)).toEqual([{ trigger: "hangUp" }]);
+    expect(h.events.filter((e) => e.kind === "voice.said")).toHaveLength(1);
+  });
+
+  it("masks the pending permission's codeword in the sentence that approves it", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+    await h.router.onDelegation(delegation("d_1", 700));
+    h.router.onClaudeEvent(permissionEvent("p_1", []));
+    h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 800, 1200));
+    const said = h.events.filter((e) => e.kind === "voice.said").map((e) => e.data);
+    expect(said).toEqual([{ text: `${approvalPhrase("[codeword]")}.` }]);
+    expect(h.events.find((e) => e.kind === "voice.trigger")).toMatchObject({ ids: { permission: "p_1", request: "d_1" }, data: { trigger: "approve" } });
+  });
+
+  it("keeps only lengths, never the words, when the transcript is off", async () => {
+    const h = harness({ logTranscript: false });
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onInputTranscript(inputDelta("list the secret files", 100, 600));
+    await h.router.onDelegation({
+      type: "session.delegation.created",
+      event_id: "d1",
+      offset_ms: 700,
+      delegation: { id: "item_1", target: "client", type: "delegation" },
+    });
+    h.router.onClaudeEvent({ kind: "say", sessionId: null, text: "Found the secret files." });
+    h.router.onOutputTranscript(outputDelta("Sure, the secret files. ", 800, 1200));
+    const said = h.events.find((e) => e.kind === "voice.said");
+    expect(said?.data).toEqual({ chars: 23 });
+    const everything = JSON.stringify(h.events);
+    expect(everything).not.toContain("secret");
+  });
+});
+

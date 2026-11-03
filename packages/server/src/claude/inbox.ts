@@ -24,10 +24,19 @@ export interface PostOptions {
   readonly replyWindowMs?: number;
 }
 
-/** Outcome of a post: whatever the session wrote back (usually nothing). */
+/** Outcome of a post: whatever the session wrote back (usually nothing), and how long it took. */
 export interface PostResult {
   /** Raw response text from the socket; empty when the session said nothing. */
   readonly reply: string;
+  /** Size of {@link reply} in UTF-8 bytes. */
+  readonly replyBytes: number;
+  /** Whole milliseconds from starting the post until the socket accepted the connection. */
+  readonly connectMs: number;
+  /**
+   * Whole milliseconds from starting the post until it finished: the connect, the write and the
+   * reply window (cut short when the session closes the socket). Never less than `connectMs`.
+   */
+  readonly totalMs: number;
 }
 
 /**
@@ -67,6 +76,8 @@ export function postToSession(
   const { socketPath, token } = session;
 
   return new Promise<PostResult>((resolve, reject) => {
+    const startedAt = performance.now();
+    let connectMs = 0;
     const socket = connect(socketPath);
     const chunks: Buffer[] = [];
     let settled = false;
@@ -94,10 +105,11 @@ export function postToSession(
       if (settled) return;
       settled = true;
       cleanup();
-      const reply = Buffer.concat(chunks).toString("utf8");
+      const replyBuffer = Buffer.concat(chunks);
+      const totalMs = Math.max(Math.round(performance.now() - startedAt), connectMs);
       socket.end();
       socket.destroy();
-      resolve({ reply });
+      resolve({ reply: replyBuffer.toString("utf8"), replyBytes: replyBuffer.length, connectMs, totalMs });
     }
 
     socket.on("data", (chunk: Buffer) => {
@@ -109,6 +121,7 @@ export function postToSession(
       fail(new Error(`Could not post to Claude Code inbox socket ${socketPath}: ${error.message}`, { cause: error }));
     });
     socket.on("connect", () => {
+      connectMs = Math.round(performance.now() - startedAt);
       clearTimeout(connectTimer);
       connectTimer = undefined;
       const payload = (token === null ? "" : encodeInboxAuth(token)) + encodeInboxUserMessage(text);

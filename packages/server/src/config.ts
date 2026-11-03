@@ -30,6 +30,11 @@ export interface ServerConfig {
    * local page can mint a disposable link that lets a phone join the call from anywhere.
    */
   readonly mailbox: S3StoreOptions | null;
+  /**
+   * Whether the event log records spoken text in full: what the user asked for, what Claude had
+   * spoken and what the voice model said. False (`VOX_LOG_TRANSCRIPT=off`) keeps only lengths.
+   */
+  readonly logTranscript: boolean;
 }
 
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
@@ -38,4 +43,5 @@ export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectI
   voice: "marin",
   openBrowser: true,
   mailbox: null,
+  logTranscript: true,
 };

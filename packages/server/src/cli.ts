@@ -31,7 +31,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
-import { EventLog, eventsDirFromEnv, humanLine, newRunId } from "./observability/event-log.js";
+import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
 import type { BoundSession } from "./claude/bound-session.js";
@@ -209,9 +209,9 @@ function openBrowser(url: string): void {
  * a line must date itself.
  */
 function printEvent(e: LoggedEvent): void {
-  const line = `${humanLine(e)}\n`;
-  if (e.level === "error") process.stderr.write(line);
-  else process.stdout.write(line);
+  const stream = terminalStream(e.level);
+  if (stream === null) return;
+  (stream === "stderr" ? process.stderr : process.stdout).write(`${humanLine(e)}\n`);
 }
 
 /** The event log for this process: the events directory from the environment, printed as it goes. */
@@ -279,6 +279,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       openaiApiKey: process.env["OPENAI_API_KEY"] ?? null,
       openaiProjectId: process.env["OPENAI_PROJECT_ID"] ?? null,
       mailbox,
+      logTranscript: transcriptLoggingFromEnv(process.env),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     emit: events.emit,

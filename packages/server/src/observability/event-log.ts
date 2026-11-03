@@ -26,7 +26,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CorrelationIds } from "@agtvox/contracts";
-import type { EmitInput, EventKind, EventSink, LoggedEvent } from "./events.js";
+import type { EmitInput, EventKind, EventLevel, EventSink, LoggedEvent } from "./events.js";
 import { redact } from "./redact.js";
 
 /** Where the event files live unless `VOX_EVENTS_DIR` names another directory. */
@@ -61,6 +61,26 @@ export function newRunId(): string {
 export function eventsDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {
   const dir = env["VOX_EVENTS_DIR"];
   return dir === undefined || dir === "" ? DEFAULT_EVENTS_DIR : dir;
+}
+
+/**
+ * Whether the log may hold spoken text in full (true, the default) or only its length (false,
+ * when `VOX_LOG_TRANSCRIPT` is `off`). The log stays on the user's laptop, so the words are kept
+ * unless they ask otherwise.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, "Transcripts")
+ */
+export function transcriptLoggingFromEnv(env: NodeJS.ProcessEnv): boolean {
+  return env["VOX_LOG_TRANSCRIPT"]?.trim().toLowerCase() !== "off";
+}
+
+/**
+ * Where the terminal shows an event: errors on stderr, warnings and information on stdout, and
+ * `debug` events nowhere (they are in the file).
+ */
+export function terminalStream(level: EventLevel): "stdout" | "stderr" | null {
+  if (level === "debug") return null;
+  return level === "error" ? "stderr" : "stdout";
 }
 
 /**

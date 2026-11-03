@@ -82,7 +82,7 @@ the install. The bridge binds to a running Claude Code session and starts from i
 `~/.agentvox/server.log` (or the terminal, for a bridge started by hand with `vox start`), says
 what is still missing. The bridge also records each of those lines as a JSON event, with the ids
 of the call and request it concerns, in `~/.agentvox/events/` (or `VOX_EVENTS_DIR`), kept for 14
-days.
+days. It keeps spoken text in full; `VOX_LOG_TRANSCRIPT=off` keeps only its length.
 
 ### Another port
 

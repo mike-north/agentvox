@@ -4,7 +4,8 @@
  * message text, since reports match on those.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.1, correlation ids)
- * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 5)
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, the silent hops)
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Tasks 5 and 6)
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server as NetServer } from "node:net";
@@ -49,6 +50,30 @@ let server: AgentVoxServer;
 let sideband: FakeSideband;
 let events: EmitInput<EventKind>[];
 
+/** Builds the bridge under test; `logTranscript: false` is the `VOX_LOG_TRANSCRIPT=off` policy. */
+function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
+  return new AgentVoxServer({
+    config: {
+      ...DEFAULT_CONFIG,
+      port: 0,
+      openBrowser: false,
+      openaiApiKey: "sk-test-not-real",
+      openaiProjectId: "p",
+      ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
+    },
+    publicDir: dir,
+    run: "r_0a1b2c",
+    emit: (event) => {
+      events.push(event);
+    },
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
+    liveSessionDeps: {
+      createSession: () => Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+      connect: () => sideband,
+    },
+  });
+}
+
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agentvox-events-"));
   socketPath = join(dir, "4242.sock");
@@ -61,19 +86,7 @@ beforeEach(async () => {
   await new Promise<void>((ready) => inbox.listen(socketPath, ready));
   events = [];
   sideband = new FakeSideband();
-  server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "sk-test-not-real", openaiProjectId: "p" },
-    publicDir: dir,
-    run: "r_0a1b2c",
-    emit: (event) => {
-      events.push(event);
-    },
-    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
-    liveSessionDeps: {
-      createSession: () => Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
-      connect: () => sideband,
-    },
-  });
+  server = makeServer();
 });
 
 afterEach(async () => {
@@ -84,6 +97,31 @@ afterEach(async () => {
 
 function bindFixture(): void {
   server.bindSession({ sessionId: SESSION_ID, socketPath, token: null, label: "proj", cwd: "/x/proj", interrupt: { kind: "none" } });
+}
+
+/** Starts a voice call on the bound fixture session and hands one spoken request to Claude. */
+async function handOverRequest(): Promise<void> {
+  bindFixture();
+  await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+  sideband.emit({ type: "session.input_transcript.delta", event_id: "e1", delta: "list the files", start_ms: 100, end_ms: 600 });
+  sideband.emit({
+    type: "session.delegation.created",
+    event_id: "e2",
+    offset_ms: 700,
+    delegation: { id: "item_1", target: "client", type: "delegation" },
+  });
+  await until("request.handed-over");
+}
+
+/** Listens on a free loopback port and returns the bridge's base URL. */
+async function baseUrl(): Promise<string> {
+  return `http://127.0.0.1:${String(await server.listen())}`;
+}
+
+async function postJson(url: string, body: unknown): Promise<number> {
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  await res.arrayBuffer();
+  return res.status;
 }
 
 async function until(kind: EventKind): Promise<EmitInput<EventKind>> {
@@ -125,5 +163,82 @@ describe("the bridge's events carry the ids in scope", () => {
       delegation: { id: "item_1", target: "client", type: "delegation" },
     });
     expect((await until("request.handed-over")).ids).toMatchObject({ request: "item_1", call: "live_1", session: SESSION_ID });
+  });
+});
+
+describe("the hops that were silent", () => {
+  it("reports how long the inbox connect took on inbox.post.done", async () => {
+    await handOverRequest();
+    const done = await until("inbox.post.done");
+    expect(done.ids).toMatchObject({ request: "item_1", session: SESSION_ID });
+    expect(done.data).toMatchObject({ connectMs: expect.any(Number) as unknown, totalMs: expect.any(Number) as unknown });
+  });
+
+  it("records a say from the bound session against the active request, with the text's length", async () => {
+    await handOverRequest();
+    const url = await baseUrl();
+    expect(await postJson(`${url}/api/tools/say`, { text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
+    const received = events.filter((e) => e.kind === "tool.say.received");
+    expect(received).toEqual([
+      expect.objectContaining({ level: "info", src: "tool", ids: expect.objectContaining({ request: "item_1", session: SESSION_ID }) as unknown, data: { chars: 18, outcome: "sent" } }) as unknown,
+    ]);
+  });
+
+  it("records hooks from a session the bridge is not bound to, by that session's id", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    expect(await postJson(`${url}/hooks/stop`, { session_id: "sess-elsewhere-9", hook_event_name: "Stop" })).toBe(200);
+    expect(await until("hooks.received")).toMatchObject({ src: "hooks", ids: { session: "sess-elsewhere-9" }, data: { hook: "stop", bound: false } });
+  });
+
+  it("records a hook from the bound session as bound", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    await postJson(`${url}/hooks/stop`, { session_id: SESSION_ID, hook_event_name: "Stop", last_assistant_message: "" });
+    expect(await until("hooks.received")).toMatchObject({ ids: { session: SESSION_ID }, data: { hook: "stop", bound: true } });
+  });
+
+  it("joins a voice model error to the command it answered", async () => {
+    await handOverRequest();
+    sideband.emit({
+      type: "error",
+      event_id: "e9",
+      client_event_id: "vc_1",
+      error: { type: "invalid_request_error", code: "delegation_not_found", message: "no such delegation" },
+    });
+    expect((await until("voice.error")).data).toMatchObject({ code: "delegation_not_found", clientEventId: "vc_1" });
+  });
+
+  it("records the reason the voice model's session closed", async () => {
+    bindFixture();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.closed", event_id: "e7", reason: "expired", session: { id: "live_1" }, usage: {} } as unknown as ConnectServerEvent);
+    expect(await until("voice.closed")).toMatchObject({ src: "voice", ids: { call: "live_1" }, data: { reason: "expired" } });
+  });
+
+  it("records what the voice model said, in full by default", async () => {
+    bindFixture();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.output_transcript.delta", event_id: "o1", delta: "Sure, Claude's on it. ", start_ms: 0, end_ms: 900 });
+    expect(await until("voice.said")).toMatchObject({ ids: { call: "live_1" }, data: { text: "Sure, Claude's on it." } });
+  });
+
+  it("keeps only the length of what the voice model said when the transcript is off", async () => {
+    await server.close();
+    server = makeServer({ logTranscript: false });
+    bindFixture();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.output_transcript.delta", event_id: "o1", delta: "Sure, Claude's on it. ", start_ms: 0, end_ms: 900 });
+    const said = await until("voice.said");
+    expect(said.data).toEqual({ chars: 21 });
+    expect(said.msg).not.toContain("Claude's on it");
+  });
+
+  it("keeps the user's words out of the handover's message when the transcript is off", async () => {
+    await server.close();
+    server = makeServer({ logTranscript: false });
+    await handOverRequest();
+    const text = JSON.stringify(events);
+    expect(text).not.toContain("list the files");
   });
 });
