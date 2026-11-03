@@ -352,7 +352,7 @@ export class AgentVoxServer {
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
       emit: this.#emit,
       userName: () => this.#delegation.callUserName(),
-      requestInScope: () => this.#delegation.status().activeDelegationId,
+      requestInScope: () => this.#delegation.requestInScope(),
     });
     this.#adapter = adapter;
     this.#unsubscribeAdapter = adapter.events.subscribe((event) => {
@@ -779,7 +779,7 @@ export class AgentVoxServer {
     const adapter = this.#adapter;
     if (adapter !== null) return adapter.acceptSay(call);
     const outcome: SayOutcome = call.sessionId === null ? "sent" : "not-bound-session";
-    this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.status().activeDelegationId : null));
+    this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
     if (outcome === "sent") this.#onAgentEvent({ kind: "say", text: call.text });
     return outcome;
   }
@@ -826,7 +826,7 @@ export class AgentVoxServer {
       callMedia: this.#callMedia(),
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
-      lastEndedRequest: null,
+      lastEndedRequest: this.#delegation.lastEndedRequest(),
       pendingPermission: status.pendingPermission,
       pendingLink: this.#mailbox?.status().pending ?? null,
       remoteLinksConfigured: this.#mailbox !== null,

@@ -101,7 +101,7 @@ data can tell the cases apart.
 | --- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | Mic → page → WebRTC → GPT-Live        | mic denied; ICE never completes; peer `disconnected`/`failed`; audio output blocked by autoplay; data channel closes                                                                 | Page only: the pipeline node and `console.warn`. Nothing reaches the bridge or a report.                                                                |
 | 2   | Bridge ⇄ GPT-Live (create + sideband) | `POST /v1/live/sessions` 403/5xx; `session.started` never arrives; sideband drops while WebRTC stays up (appends silently lost); `error` events for a bad append (`client_event_id`) | Create failures reach the page as HTTP 5xx; `started` latency and sideband disconnects are not logged; `error` is logged without the offending command. |
-| 3   | Transcript → delegation text          | fragments late or out of order; empty request text (model delegated before speech landed); wrong turn boundary; delegation while another is active (supersede)                       | `thinking` append tells the voice to ask again, but the log says nothing; superseding is not logged.                                                    |
+| 3   | Transcript → delegation text          | fragments late or out of order; empty request text (model delegated before speech landed); wrong turn boundary; delegation while another is active (supersede; now queued, see §3.3) | `thinking` append tells the voice to ask again, but the log says nothing; superseding is not logged.                                                    |
 | 4   | Envelope → inbox socket               | socket missing (session exited); connect timeout; write error; **accepted and dropped** (idle desktop session); queued behind a running turn                                         | Only connect/write failures are logged. "Posted" means bytes were written, not delivered. The test-case failure lives here and is invisible.            |
 | 5   | Claude turn                           | never starts; starts but takes minutes; stopped by Escape; ends without `say`; permission prompt held                                                                                | `stop` without `say` is turned into a thinking append but not logged; a turn that never starts looks the same as one that is still running.             |
 | 6   | Hooks → bridge                        | plugin not installed; bridge port changed; hook from a different session (unbound id); `session_id` unknown and adopted from the wrong session; hook timeouts                        | `hooksSeen` only flips once. Ignored hooks are invisible, so "no hooks at all" and "hooks from the wrong session" look the same.                        |
@@ -181,6 +181,17 @@ The report bundle (§3.6) leaves transcripts out unless `--with-transcript` is p
 
 ### 3.3 Delegation ledger and per-hop timing
 
+> **Superseded.** The states below, the proposed 20-second `ACCEPT_TIMEOUT_MS` and the
+> `superseded` outcome were replaced by the architecture plan's delivery ledger
+> ([`docs/plans/2026-11-02-architecture-plan.md`](../../plans/2026-11-02-architecture-plan.md),
+> Tasks 26 and 27). Each spoken request goes `queued → delivered → taken-up → answered`, or ends
+> `undelivered` from any earlier state. Each request has its own 10-second idle confirmation
+> window, renewed while a turn runs. A later request queues behind an earlier one and never
+> supersedes it. Only the end of the turn that took a request up answers it. The events are
+> `request.queued`, `request.delivered`, `request.taken-up`, `request.answered` and
+> `request.undelivered`, each timed from the handover. The rest of this section is kept as the
+> design history.
+
 The router keeps a bounded ledger (last 50) of delegations, each a small state machine with a
 timestamp per transition:
 
@@ -242,8 +253,8 @@ desktop-app | terminal | unknown` from the process ancestry) because the desktop
 - **`say` (hop 7).** `tool.say.received {session, delegation, chars, bound: bool}`.
 - **UI stream.** `ui.client.connected / gone {client}` with the subscriber count; `call.owner`
   changes.
-- **Router decisions.** Supersede, empty-request, throttle drops, recap sent: each becomes a
-  kind.
+- **Router decisions.** Supersede (since replaced by queueing, §3.3), empty-request, throttle
+  drops, recap sent: each becomes a kind.
 
 ### 3.5 Page events shipped to the bridge
 
