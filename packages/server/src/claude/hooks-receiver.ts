@@ -10,7 +10,9 @@
  * payload must never produce an error response that Claude Code would surface to the user.
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
- * hook is acknowledged immediately.
+ * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
+ * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
+ * reported as `permission_withdrawn` so the router stops waiting for a verdict nobody needs.
  *
  * @see https://code.claude.com/docs/en/hooks
  */
@@ -168,7 +170,11 @@ export function permissionResponseBody(decision: PermissionDecision): JsonObject
   }
 }
 
-/** Reads the body as a JSON object and applies the bound-session filter. */
+/**
+ * Reads the body as a JSON object and applies the bound-session filter. A body that is not JSON
+ * is acknowledged like any other payload the bridge cannot use: an error status would surface in
+ * Claude Code as a hook failure.
+ */
 async function readBoundPayload(
   ctx: Parameters<Handler>[2],
   res: ServerResponse,
@@ -178,7 +184,7 @@ async function readBoundPayload(
   try {
     body = await ctx.json();
   } catch {
-    sendJson(res, 400, { error: "request body is not valid JSON" });
+    sendJson(res, 200, {});
     return null;
   }
   const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
@@ -234,10 +240,14 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       clearTimeout(timer);
       sendJson(res, 200, permissionResponseBody(decision));
     }
-    // The client went away (hook timeout or session exit): nothing left to answer.
+    const requestId = generateRequestId();
+    // The client went away before an answer (terminal answered first, hook timeout or session
+    // exit): nothing left to answer, and the router must stop waiting for a verdict.
     res.on("close", () => {
+      if (answered) return;
       answered = true;
       clearTimeout(timer);
+      containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
     });
 
     const toolInput = bound.payload["tool_input"];
@@ -245,7 +255,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       deps.onEvent({
         kind: "permission_request",
         sessionId: bound.sessionId,
-        requestId: generateRequestId(),
+        requestId,
         toolName,
         description: describeToolRequest(toolName, toolInput),
         resolve: answer,

@@ -195,6 +195,13 @@ default because `block` would turn a timeout into a deny. The `Notification(perm
 event fires about 6 s after the prompt opens and only if the hook has not already answered;
 the router uses it as a fallback announcement, not the primary one.
 
+The hold is only kept while someone can answer it by voice. A request that arrives with no voice
+session, or one still pending when the call ends or the bridge is re-bound, is answered with no
+decision at once, so the terminal dialog alone decides. When Claude Code closes the held request
+first (the terminal dialog was answered, the hook timed out, or the session ended), the hook
+receiver reports `permission_withdrawn` and the router tells the voice model to stop offering the
+phrases.
+
 ### Whiteboard and the voice model
 
 `present({title, summary, markdown?, mermaid?})` requires a `summary` (≤ 2 sentences). The
