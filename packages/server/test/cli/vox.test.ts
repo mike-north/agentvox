@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
+import { SAY_RESULT_TEXT, type SayOutcome } from "../../src/mcp/tool-schemas.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 
@@ -53,14 +54,20 @@ interface RunResult {
 let server: RunningServer;
 let events: ClaudeEvent[];
 let port: number;
+/** What the fake bridge reports it did with each `say` call. */
+let sayOutcome: SayOutcome;
 
 beforeEach(async () => {
   events = [];
+  sayOutcome = "sent";
   const router = new Router();
   registerApiRoutes(router, {
     createVoiceSession: () => Promise.reject(new Error("unused")),
     getStatus: () => STATUS,
-    onEvent: (e) => events.push(e),
+    say: (e) => {
+      events.push(e);
+      return sayOutcome;
+    },
     bind: () => Promise.resolve(STATUS),
     endConversation: () => undefined,
     endVoice: () => Promise.resolve(false),
@@ -111,8 +118,17 @@ describe("vox say", () => {
   it("speaks the arguments as one text, tagged with the calling session", async () => {
     const res = await run(["say", "All", "done."]);
 
-    expect(res).toEqual({ code: 0, stdout: "Sent to the voice agent.\n", stderr: "" });
+    expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
     expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "All done." }]);
+  });
+
+  it("B2: tells Claude, with exit status 0, that a call from a session the bridge is not bound to was not spoken", async () => {
+    sayOutcome = "not-bound-session";
+
+    const res = await run(["say", "Not my call."]);
+
+    // The same text the MCP tool returns for this outcome (MCP/CLI parity).
+    expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT["not-bound-session"]}\n`, stderr: "" });
   });
 
   it("delivers characters the shell and form encoding treat specially, unchanged", async () => {
