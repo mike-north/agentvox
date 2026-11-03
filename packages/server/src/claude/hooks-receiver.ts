@@ -35,8 +35,11 @@ const REQUEST_ID_LENGTH = 5;
 
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {
-  /** True when `sessionId` is the session this server is bound to. */
-  isBoundSession(sessionId: string): boolean;
+  /**
+   * True when `sessionId` is the session this server is bound to. `cwd` is the payload's working
+   * directory (null when absent), which lets a bound session whose id is unknown be recognised.
+   */
+  isBoundSession(sessionId: string, cwd: string | null): boolean;
   /** Receives every event from the bound session. Must not throw; failures are contained. */
   onEvent(event: ClaudeEvent): void;
   /** How long to hold a PermissionRequest response before falling through. */
@@ -182,7 +185,7 @@ async function readBoundPayload(
     return null;
   }
   const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
-  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId)) {
+  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
     sendJson(res, 200, {});
     return null;
   }

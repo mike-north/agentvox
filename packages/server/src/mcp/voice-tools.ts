@@ -24,7 +24,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { sayInputSchema } from "./tool-schemas.js";
+import { SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "./tool-schemas.js";
 
 /** Text returned (without `isError`) when nothing is listening; Claude should just continue. */
 export const BRIDGE_NOT_RUNNING_MESSAGE = "voice bridge is not running; start it with /voice";
@@ -62,7 +62,8 @@ function isConnectionFailure(err: unknown): boolean {
 
 /**
  * POSTs one tool call to the local server and converts the outcome into a tool result.
- * Unreachable server → informational non-error result; server rejection or timeout → error result.
+ * Unreachable server, or a call from a session the bridge is not bound to → informational
+ * non-error result; server rejection or timeout → error result.
  */
 export async function callBridge(
   tool: "say",
@@ -90,7 +91,17 @@ export async function callBridge(
     const detail = await response.text().catch(() => "");
     return textResult(`voice bridge rejected the call (${String(response.status)}): ${detail}`, true);
   }
-  return textResult("Sent to the voice agent.");
+  return textResult(SAY_RESULT_TEXT[await sayOutcomeOf(response)]);
+}
+
+/**
+ * The outcome a bridge reported for an accepted call. A body without one (a bridge from before
+ * outcomes were reported) means the text was sent.
+ */
+async function sayOutcomeOf(response: Response): Promise<keyof typeof SAY_RESULT_TEXT> {
+  const body: unknown = await response.json().catch(() => null);
+  const parsed = sayResultSchema.safeParse(body);
+  return parsed.success ? parsed.data.outcome : "sent";
 }
 
 /** Builds the MCP server with its tool registered against `target`. */
