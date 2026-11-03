@@ -105,9 +105,19 @@ limit, and give the same results. Pick one; you can switch later.
 The MCP tool needs one more command; the CLI path needs no MCP server. If you name the MCP
 server something other than `vox`, the rule follows that name (`mcp__<name>__say`).
 
-Without the rule, Claude asks for approval before every spoken reply. Add it to the `allow` list
-in `~/.claude/settings.json` (or in a project's `.claude/settings.json`), for example for the CLI
-path:
+Without the rule, Claude asks for approval before every spoken reply. Add the rule for the path
+you chose to the `permissions.allow` list in `~/.claude/settings.json` (every project) or in a
+project's `.claude/settings.json`. For the MCP tool:
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__vox__say"]
+  }
+}
+```
+
+For the CLI:
 
 ```json
 {
@@ -116,6 +126,13 @@ path:
   }
 }
 ```
+
+If the file already exists, merge instead of pasting over it: add the rule as one more string in
+its existing `permissions.allow` array, creating `permissions` or `allow` only if it is missing.
+Do not add a second `"permissions"` key, because JSON keeps only one of them. Settings files are
+strict JSON, so no comments and no trailing commas. Allow lists from different settings files
+add up, so the rule needs to be in only one of them. Run `/status` in Claude Code to confirm the
+file loaded.
 
 ### Check the setup
 
@@ -135,7 +152,10 @@ set: hooks and the page work, but voice cannot start`. `/vox:voice` writes it to
 
 ## Quick start
 
-In the Claude Code session you want to talk to, run:
+First finish [Install](#install), including
+[choosing the MCP tool or the CLI](#choose-how-claude-speaks-mcp-tool-or-cli) and allowing its
+permission rule; without the rule, Claude asks for approval before every spoken reply. Then, in
+the Claude Code session you want to talk to, run:
 
 ```text
 /vox:voice
@@ -230,6 +250,31 @@ stops and says so; start Claude Code and run `/vox:voice` there instead.
 The bridge, `vox say` and the `say` tool all follow `VOX_PORT`. The MCP server gets it from the
 environment Claude Code gives it, so register it with the port:
 `claude mcp add -s user vox -e VOX_PORT=7444 -- vox mcp` (the server name goes before `-e`).
+
+`/vox:voice`, and on the CLI path the `vox say` commands Claude runs, read `VOX_PORT` from Claude
+Code's own environment, so Claude Code itself needs the port. Either start Claude Code from a
+shell that has it (`VOX_PORT=7444 claude`, or `export VOX_PORT=7444` first), or set it in the
+`env` block of `~/.claude/settings.json` (or a project's `.claude/settings.json`), which Claude
+Code applies to every session and the commands it runs:
+
+```json
+{
+  "env": {
+    "VOX_PORT": "7444"
+  }
+}
+```
+
+Merge it into an existing file as with the permission rule. A value in `env` replaces one
+exported in the shell. The bridge-down hint, "start it with /vox:voice", is right on another port
+only when Claude Code has the port this way.
+
+Keep the port out of the command itself. `Bash(vox say:*)` matches `vox say "…"` but not
+`VOX_PORT=7444 vox say "…"`: Claude Code's allow rules look past a leading variable assignment
+only for a few known-safe variables, and `VOX_PORT` is not one of them, so that form asks for
+approval every time (see
+[Configure permissions](https://code.claude.com/docs/en/permissions)). With the port in Claude
+Code's environment, the command stays `vox say "…"` and the rule matches.
 
 The plugin's hooks always report to port `7331`. A bridge on any other port works for speaking,
 but it receives no hook events, so the status bar, Claude's progress and spoken permission

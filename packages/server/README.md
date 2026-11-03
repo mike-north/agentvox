@@ -40,13 +40,38 @@ repository, which is not public yet, so the two `claude plugin` steps need acces
 ### Choose how Claude speaks: MCP tool or CLI
 
 Claude answers aloud in one of two ways, with the same text, limits and results. Pick one, and
-allow its permission rule (in the `permissions.allow` list of `~/.claude/settings.json`) so each
-spoken reply does not ask for approval:
+allow its permission rule so each spoken reply does not ask for approval:
 
 | Path         | Claude speaks with              | Set it up with                           | Permission rule   |
 | ------------ | ------------------------------- | ---------------------------------------- | ----------------- |
 | **MCP tool** | a native `say` tool             | `claude mcp add -s user vox -- vox mcp`  | `mcp__vox__say`   |
 | **CLI**      | `vox say "…"` via its Bash tool | nothing more; `vox` is already on `PATH` | `Bash(vox say:*)` |
+
+The rule goes in the `permissions.allow` list of `~/.claude/settings.json` (every project) or a
+project's `.claude/settings.json`. For the MCP tool:
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__vox__say"]
+  }
+}
+```
+
+For the CLI:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(vox say:*)"]
+  }
+}
+```
+
+If the file already exists, add the rule as one more string in its existing `permissions.allow`
+array instead of pasting over the file or adding a second `"permissions"` key (JSON keeps only
+one). Settings files are strict JSON: no comments, no trailing commas. Run `/status` in Claude
+Code to confirm the file loaded.
 
 ### Check the setup
 
@@ -57,14 +82,37 @@ the install. The bridge binds to a running Claude Code session and starts from i
 `~/.agentvox/server.log` (or the terminal, for a bridge started by hand with `vox start`), says
 what is still missing.
 
+### Another port
+
 The bridge, `vox say` and the `say` tool follow `VOX_PORT` (default `7331`); register the MCP
 server for another port with `claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp`. The
 plugin's hooks always report to `7331`, so a bridge on another port gets no hook events: no
 status bar, progress or spoken permission answers.
 
+`/vox:voice` and the `vox say` commands Claude runs read `VOX_PORT` from Claude Code's own
+environment. Start Claude Code from a shell that has it (`VOX_PORT=<port> claude`), or set it in
+the `env` block of a settings file, which Claude Code applies to every session and the commands
+it runs (a value there replaces one exported in the shell):
+
+```json
+{
+  "env": {
+    "VOX_PORT": "7444"
+  }
+}
+```
+
+Do not put the port in the command: `Bash(vox say:*)` does not match `VOX_PORT=7444 vox say "…"`,
+because Claude Code's allow rules look past a leading variable assignment only for a few
+known-safe variables, so that form asks for approval every time.
+
 ## Quick start
 
-1. Put your OpenAI credentials in a `.env` file in your project (or export them in your shell):
+1. Finish [Install](#install), including
+   [choosing the MCP tool or the CLI](#choose-how-claude-speaks-mcp-tool-or-cli) and allowing
+   its permission rule.
+
+2. Put your OpenAI credentials in a `.env` file in your project (or export them in your shell):
 
    ```bash
    OPENAI_API_KEY=sk-proj-...
@@ -73,7 +121,7 @@ status bar, progress or spoken permission answers.
 
    The key needs GPT-Live access.
 
-2. In the Claude Code session you want to talk to, run `/vox:voice`.
+3. In the Claude Code session you want to talk to, run `/vox:voice`.
 
 The bridge starts in the background and the companion page opens at <http://127.0.0.1:7331>.
 Allow microphone access and talk.
@@ -85,10 +133,11 @@ Allow microphone access and talk.
 | `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                |
 | `vox say <text>`      | Speaks one or two short sentences (at most 400 characters) through the call. This is how Claude answers aloud. |
 | `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.             |
-| `vox probe <text>`    | Posts `<text>` into a running session as a message and prints any reply, to check the connection.              |
+| `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.        |
 | `vox --version`       | Prints the version.                                                                                            |
 
-Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox mcp --help`).
+Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox probe --help`,
+`vox mcp --help`).
 
 ## Requirements
 
