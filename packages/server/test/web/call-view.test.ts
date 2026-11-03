@@ -17,18 +17,36 @@ import {
   linkBetween,
   whoIsSpeaking,
 } from "../../src/web/call-view.js";
-import type { ServerStatus } from "@agtvox/contracts";
+import type { BridgeSessionState, BridgeState } from "@agtvox/contracts";
 
-const HEALTHY_STATUS: ServerStatus = {
-  boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
-  sessionReachable: true,
-  voiceConnected: true,
-  voiceMuted: false,
-  activeDelegationId: null,
-  pendingPermission: null,
-  hooksSeen: true,
-  mailbox: null,
+const SESSION: BridgeSessionState = {
+  agent: "claude-code",
+  label: "agentvox",
+  cwd: "/repo",
+  id: "s-1",
+  reachable: true,
+  activitySeen: true,
 };
+
+/** A laptop call with a bound, reachable session that has reported in, and nothing in flight. */
+const HEALTHY_STATE: BridgeState = {
+  call: { phase: "live", media: "laptop" },
+  muted: false,
+  session: SESSION,
+  agent: { requests: [], lastEnded: null },
+  permission: null,
+  remoteLink: null,
+};
+
+/** {@link HEALTHY_STATE} with the bound session changed. */
+function withSession(patch: Partial<BridgeSessionState>): BridgeState {
+  return { ...HEALTHY_STATE, session: { ...SESSION, ...patch } };
+}
+
+/** {@link HEALTHY_STATE} with one spoken request handed over and not yet answered. */
+function working(requestId: string): BridgeState {
+  return { ...HEALTHY_STATE, agent: { requests: [{ id: requestId, delivery: "delivered" }], lastEnded: null } };
+}
 
 /** A live local call with everything healthy and nobody speaking. */
 const LIVE_LOCAL: CallFacts = {
@@ -40,12 +58,13 @@ const LIVE_LOCAL: CallFacts = {
   speaking: null,
   needsAudioTap: false,
   error: null,
-  bridge: { stream: "open", status: HEALTHY_STATUS },
+  bridge: { stream: "open", state: HEALTHY_STATE },
   page: "active",
   endedHow: null,
   endedDetail: null,
   linkSpent: false,
   linkRefused: false,
+  muteSyncing: false,
 };
 
 const IDLE_LOCAL: CallFacts = { ...LIVE_LOCAL, voice: "idle", microphone: "off" };
@@ -157,16 +176,16 @@ describe("deriveCallView pipeline nodes", () => {
   });
 
   it("lights the bridge and session on the phone from the mailbox status during its call", () => {
-    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
+    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", state: HEALTHY_STATE } };
     expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Laptop bridge: on" });
     expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
     expect(deriveCallView(phone).links.every((l) => l === "solid")).toBe(true);
   });
 
   it("shows the phone's bridge as connecting until a first status, and lost once it goes quiet", () => {
-    const waiting: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "waiting", status: null } };
+    const waiting: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "waiting", state: null } };
     expect(node(waiting, "bridge").state).toBe("connecting");
-    const lost: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "lost", status: HEALTHY_STATUS } };
+    const lost: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "lost", state: HEALTHY_STATE } };
     expect(node(lost, "bridge").state).toBe("warning");
     expect(node(lost, "session").state).toBe("unknown");
   });
@@ -178,20 +197,20 @@ describe("deriveCallView pipeline nodes", () => {
   });
 
   it("warns when the bridge's event stream is lost and stops claiming the session", () => {
-    const lost: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "lost", status: HEALTHY_STATUS } };
+    const lost: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "lost", state: HEALTHY_STATE } };
     expect(node(lost, "bridge").state).toBe("warning");
     expect(node(lost, "session").state).toBe("unknown");
   });
 
   it("warns on the session until its hooks have been seen", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
     expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: agentvox, no hooks seen yet" });
   });
 
   it("warns that the session is disconnected once it is no longer reachable", () => {
     const gone: CallFacts = {
       ...LIVE_LOCAL,
-      bridge: { stream: "open", status: { ...HEALTHY_STATUS, sessionReachable: false } },
+      bridge: { stream: "open", state: withSession({ reachable: false }) },
     };
     expect(node(gone, "session")).toEqual({
       id: "session",
@@ -207,27 +226,27 @@ describe("deriveCallView pipeline nodes", () => {
   it("says disconnected rather than no hooks seen when a session that never reported in has gone", () => {
     const gone: CallFacts = {
       ...LIVE_LOCAL,
-      bridge: { stream: "open", status: { ...HEALTHY_STATUS, sessionReachable: false, hooksSeen: false } },
+      bridge: { stream: "open", state: withSession({ reachable: false, activitySeen: false }) },
     };
     expect(node(gone, "session").description).toBe("Claude session: agentvox, disconnected");
   });
 
   it("reads the session as off when none is bound", () => {
-    const unbound: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, boundSession: null } } };
+    const unbound: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: { ...HEALTHY_STATE, session: null } } };
     expect(node(unbound, "session").state).toBe("off");
   });
 
   it("says only that the session is connected, never what Claude is doing", () => {
-    const working: CallFacts = {
+    const busy: CallFacts = {
       ...LIVE_LOCAL,
-      bridge: { stream: "open", status: { ...HEALTHY_STATUS, activeDelegationId: "d_1" } },
+      bridge: { stream: "open", state: working("d_1") },
     };
-    expect(node(working, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
+    expect(node(busy, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
     const asking: CallFacts = {
       ...LIVE_LOCAL,
       bridge: {
         stream: "open",
-        status: { ...HEALTHY_STATUS, pendingPermission: { requestId: "r", toolName: "Bash", description: "ls" } },
+        state: { ...HEALTHY_STATE, permission: { id: "r", toolName: "Bash", description: "ls" } },
       },
     };
     expect(node(asking, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
@@ -245,19 +264,19 @@ describe("deriveCallView pipeline health", () => {
 
   it("is not healthy outside a call, or with any node needing attention", () => {
     expect(deriveCallView(IDLE_LOCAL).healthy).toBe(false);
-    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", status: HEALTHY_STATUS } }).healthy).toBe(false);
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", state: HEALTHY_STATE } }).healthy).toBe(false);
     expect(
-      deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } }).healthy,
+      deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } }).healthy,
     ).toBe(false);
     expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).healthy).toBe(false);
   });
 });
 
 describe("deriveCallView reel", () => {
-  const working = { ...HEALTHY_STATUS, activeDelegationId: "d-1" };
+  const busy = working("d-1");
 
   it("turns while Claude works on a spoken request", () => {
-    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: working } }).claudeWorking).toBe(true);
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: busy } }).claudeWorking).toBe(true);
   });
 
   it("is still when Claude is idle", () => {
@@ -265,17 +284,17 @@ describe("deriveCallView reel", () => {
   });
 
   it("pauses while Claude waits for a permission", () => {
-    const waiting = { ...working, pendingPermission: { requestId: "p-1", toolName: "Bash", description: "run tests" } };
-    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: waiting } }).claudeWorking).toBe(false);
+    const waiting = { ...busy, permission: { id: "p-1", toolName: "Bash", description: "run tests" } };
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: waiting } }).claudeWorking).toBe(false);
   });
 
   it("stops when the session it was working in is gone", () => {
-    const gone = { ...working, sessionReachable: false };
-    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", status: gone } }).claudeWorking).toBe(false);
+    const gone = { ...busy, session: { ...SESSION, reachable: false } };
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: gone } }).claudeWorking).toBe(false);
   });
 
   it("does not claim Claude is working when the bridge cannot be heard from", () => {
-    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", status: working } }).claudeWorking).toBe(false);
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", state: busy } }).claudeWorking).toBe(false);
     expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).claudeWorking).toBe(false);
   });
 });
@@ -304,7 +323,7 @@ describe("linkBetween", () => {
   });
 
   it("joins each adjacent pair in the derived view", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
     expect(deriveCallView(noHooks).links).toEqual(["solid", "solid", "broken"]);
   });
 });
@@ -333,7 +352,7 @@ describe("deriveCallView visualiser and status", () => {
   });
 
   it("surfaces a failing node's description as a problem", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, hooksSeen: false } } };
+    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
     expect(deriveCallView(noHooks).status).toEqual({
       text: "Claude session: agentvox, no hooks seen yet",
       tone: "problem",
@@ -357,6 +376,20 @@ describe("deriveCallView controls", () => {
     expect(deriveCallView(LIVE_LOCAL)).toMatchObject({ canMute: true, canEnd: true });
     expect(deriveCallView({ ...IDLE_LOCAL, voice: "connecting" })).toMatchObject({ canMute: false, canEnd: true });
     expect(deriveCallView(IDLE_LOCAL)).toMatchObject({ canMute: false, canEnd: false });
+  });
+
+  // Mike's mute decision: the button may show a cue while a press syncs to the bridge, but it
+  // always responds at once, so the cue never changes what the button or the status line says.
+  it("carries the mute syncing cue without changing anything else, muted or not", () => {
+    for (const muted of [false, true]) {
+      const settled = deriveCallView({ ...LIVE_LOCAL, muted, muteSyncing: false });
+      const syncing = deriveCallView({ ...LIVE_LOCAL, muted, muteSyncing: true });
+      expect(settled.muteSyncing).toBe(false);
+      expect(syncing.muteSyncing).toBe(true);
+      expect({ ...syncing, muteSyncing: false }).toEqual(settled);
+    }
+    const mic = deriveCallView({ ...LIVE_LOCAL, muted: true, muteSyncing: true }).nodes.find((n) => n.id === "mic");
+    expect(mic).toMatchObject({ muted: true, description: "Microphone: on, muted" });
   });
 });
 
@@ -385,7 +418,7 @@ describe("whoIsSpeaking", () => {
  */
 describe("deriveCallView remote link", () => {
   it("allows minting on the local page when no call is up", () => {
-    const quiet: CallFacts = { ...IDLE_LOCAL, bridge: { stream: "open", status: { ...HEALTHY_STATUS, voiceConnected: false } } };
+    const quiet: CallFacts = { ...IDLE_LOCAL, bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "idle", media: null } } } };
     expect(deriveCallView(quiet).remoteLink).toEqual({ canMint: true, hint: null });
   });
 
@@ -400,7 +433,7 @@ describe("deriveCallView remote link", () => {
   it("refuses while a phone holds the call", () => {
     const phoneLive: CallFacts = {
       ...IDLE_LOCAL,
-      bridge: { stream: "open", status: { ...HEALTHY_STATUS, mailbox: { pending: null, remoteLive: true } } },
+      bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "live", media: "phone" } } },
     };
     expect(deriveCallView(phoneLive).remoteLink).toEqual({ canMint: false, hint: "The phone has the call." });
   });
@@ -408,7 +441,7 @@ describe("deriveCallView remote link", () => {
   it("never offers minting on the phone copy", () => {
     expect(deriveCallView({ ...IDLE_LOCAL, mode: "remote", bridge: null }).remoteLink).toEqual({ canMint: false, hint: null });
     // Not even while it reads the bridge's status during its call.
-    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", status: HEALTHY_STATUS } };
+    const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", state: HEALTHY_STATE } };
     expect(deriveCallView(phone).remoteLink).toEqual({ canMint: false, hint: null });
   });
 });

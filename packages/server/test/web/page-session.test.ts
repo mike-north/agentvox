@@ -1,0 +1,219 @@
+/**
+ * Tests for the companion page's session decisions: whether a fresh page starts its call, defers
+ * to another tab that holds it, takes it over on a reload's handover, closes when the other tab's
+ * call ends, ends its own call when the bridge restarted under it, and what leaving the page
+ * sends. One case per rule; expected values follow the plan's rules for `PageSession`, which carry
+ * today's page behavior (`HANDOVER_MS` of 3 000 ms, the duplicate tab's closing message) plus the
+ * new-run rule.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16, `page-session.ts`)
+ */
+import { describe, expect, it } from "vitest";
+import type { BridgeState } from "@agtvox/contracts";
+import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
+
+const IDLE: BridgeState = {
+  call: { phase: "idle", media: null },
+  muted: false,
+  session: null,
+  agent: { requests: [], lastEnded: null },
+  permission: null,
+  remoteLink: null,
+};
+const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop" } };
+
+/** A session on a hand-driven clock. */
+function harness(): { session: PageSession; advance: (ms: number) => void } {
+  let now = 1_000_000;
+  const session = new PageSession({ now: () => now });
+  return {
+    session,
+    advance: (ms) => {
+      now += ms;
+    },
+  };
+}
+
+function localPage(autostart: boolean): { session: PageSession; advance: (ms: number) => void } {
+  const h = harness();
+  expect(h.session.handle({ type: "loaded", autostart, remote: false, linkSpent: false })).toEqual([]);
+  return h;
+}
+
+const START: PageSessionEffect = { kind: "start-call" };
+const CLOSE_MESSAGE = "The call ended in the other tab. You can close this tab.";
+
+describe("PageSession on load", () => {
+  it("starts a remote-link page's call at once", () => {
+    const { session } = harness();
+    expect(session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: false })).toEqual([START]);
+  });
+
+  it("starts nothing on a remote-link page whose link is spent", () => {
+    const { session } = harness();
+    expect(session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: true })).toEqual([]);
+  });
+});
+
+describe("PageSession first state on a local page", () => {
+  it("defers to another tab when the first state shows a call", () => {
+    const { session } = localPage(true);
+    expect(session.handle({ type: "state", run: "r1", state: LIVE })).toEqual([{ kind: "show-duplicate" }]);
+  });
+
+  it("treats a connecting or ending call as held elsewhere too", () => {
+    for (const phase of ["connecting", "ending"] as const) {
+      const { session } = localPage(false);
+      expect(session.handle({ type: "state", run: "r1", state: { ...IDLE, call: { phase, media: "laptop" } } })).toEqual([
+        { kind: "show-duplicate" },
+      ]);
+    }
+  });
+
+  it("autostarts on a first idle state", () => {
+    const { session } = localPage(true);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([START]);
+  });
+
+  it("does not start without autostart", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([]);
+  });
+
+  it("decides only once: a later idle state starts nothing more", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([]);
+  });
+
+  it("does not call this page's own call a duplicate when the user started it before any state", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "local-call", phase: "connecting" })).toEqual([]);
+    expect(session.handle({ type: "state", run: "r1", state: LIVE })).toEqual([]);
+  });
+});
+
+describe("PageSession with no state yet", () => {
+  it("autostarts when no state arrived in time", () => {
+    const { session } = localPage(true);
+    expect(session.handle({ type: "no-state-yet" })).toEqual([START]);
+  });
+
+  it("starts nothing without autostart", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "no-state-yet" })).toEqual([]);
+  });
+
+  it("is ignored once a state has decided", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    expect(session.handle({ type: "no-state-yet" })).toEqual([]);
+  });
+
+  it("starts once: a first state after it does not start again", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "no-state-yet" });
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([]);
+  });
+});
+
+describe("PageSession while duplicate", () => {
+  it("takes the call over when the other tab's call ends within the handover window (a reload)", () => {
+    const { session, advance } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    advance(2_999);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }, START]);
+  });
+
+  it("leaves duplicate without starting on a handover when the page was not autostarted", () => {
+    const { session, advance } = localPage(false);
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    advance(1_000);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
+  });
+
+  it("closes the tab when the other tab's call ends after the handover window", () => {
+    const { session, advance } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    advance(3_000);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([
+      { kind: "leave-duplicate" },
+      { kind: "close-tab", message: CLOSE_MESSAGE },
+    ]);
+  });
+
+  it("stays duplicate while the other tab's call is still up", () => {
+    const { session, advance } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    advance(10_000);
+    expect(session.handle({ type: "state", run: "r1", state: { ...LIVE, muted: true } })).toEqual([]);
+  });
+
+  it("honors a custom handover window", () => {
+    let now = 0;
+    const session = new PageSession({ now: () => now, handoverMs: 500 });
+    session.handle({ type: "loaded", autostart: true, remote: false, linkSpent: false });
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    now = 500;
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toContainEqual({ kind: "close-tab", message: CLOSE_MESSAGE });
+  });
+});
+
+describe("PageSession across a bridge restart (a new run)", () => {
+  it("ends the local call when a state from a new run arrives while it is live", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    expect(session.handle({ type: "state", run: "r2", state: IDLE })).toEqual([
+      { kind: "end-local-call", why: "bridge-restarted" },
+    ]);
+  });
+
+  it("ends a call that is still connecting too", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "connecting" });
+    expect(session.handle({ type: "state", run: "r2", state: IDLE })).toEqual([
+      { kind: "end-local-call", why: "bridge-restarted" },
+    ]);
+  });
+
+  it("does nothing on a new run while the local call is idle", () => {
+    const { session } = localPage(false);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    expect(session.handle({ type: "state", run: "r2", state: IDLE })).toEqual([]);
+  });
+
+  it("does nothing while the run stays the same", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    expect(session.handle({ type: "state", run: "r1", state: LIVE })).toEqual([]);
+  });
+});
+
+describe("PageSession on pagehide", () => {
+  it("sends a hang-up while the local call is connecting or live", () => {
+    for (const phase of ["connecting", "live"] as const) {
+      const { session } = localPage(false);
+      session.handle({ type: "local-call", phase });
+      expect(session.handle({ type: "pagehide" })).toEqual([{ kind: "send-hang-up" }]);
+    }
+  });
+
+  it("sends nothing from a remote-link page, which has no bridge to tell", () => {
+    const { session } = harness();
+    session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: false });
+    session.handle({ type: "local-call", phase: "live" });
+    expect(session.handle({ type: "pagehide" })).toEqual([]);
+  });
+
+  it("sends nothing while the local call is idle", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "pagehide" })).toEqual([]);
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "local-call", phase: "idle" });
+    expect(session.handle({ type: "pagehide" })).toEqual([]);
+  });
+});
