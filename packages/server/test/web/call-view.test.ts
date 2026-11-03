@@ -64,7 +64,7 @@ const LIVE_LOCAL: CallFacts = {
   endedHow: null,
   endedDetail: null,
   linkSpent: false,
-  linkRefused: false,
+  linkRefused: null,
   muteSyncing: false,
 };
 
@@ -116,11 +116,20 @@ describe("deriveCallView screens", () => {
   });
 
   it("tells the phone another phone holds the call when the bridge refused its offer", () => {
-    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: true };
+    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "busy" };
     expect(deriveCallView(refused).screen).toEqual({
       kind: "ended",
       title: "Another phone has this call",
       detail: "Ask the laptop for a fresh link once that call ends.",
+    });
+  });
+
+  it("tells the phone the link is in use on another phone when the answer was addressed to another phone", () => {
+    const taken: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "taken" };
+    expect(deriveCallView(taken).screen).toEqual({
+      kind: "ended",
+      title: "This link is already in use on another phone",
+      detail: "Ask for a new link on the laptop.",
     });
   });
 

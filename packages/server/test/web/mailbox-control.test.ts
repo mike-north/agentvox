@@ -11,7 +11,7 @@ import { CONTROL_SCHEMA, controlAad, offerAad, type MailboxLink } from "../../sr
 import { controlReporter } from "../../src/web/mailbox-control.js";
 
 const LINK: MailboxLink = {
-  v: 2,
+  v: 3,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",

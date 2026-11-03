@@ -86,8 +86,11 @@ export interface CallFacts {
   readonly endedDetail: string | null;
   /** A remote link carries one call: once used, there is nothing left to start. */
   readonly linkSpent: boolean;
-  /** The phone's offer was refused because another phone already holds the call. */
-  readonly linkRefused: boolean;
+  /**
+   * Why the bridge would not give this phone the call, if it would not: `busy`, another phone
+   * already holds the bridge's call; `taken`, another phone opened this same link first.
+   */
+  readonly linkRefused: "busy" | "taken" | null;
   /**
    * A mute press on this page has not yet been recorded by the bridge. The press already acted on
    * the microphone; this only drives a cue, never what the button says.
@@ -228,7 +231,10 @@ function screenFor(f: CallFacts): Screen {
     const title = f.endedHow === "moved" ? "Call moved to your phone" : "Call ended";
     return { kind: "ended", title, detail: f.endedDetail ?? "You can close this tab." };
   }
-  if (f.linkRefused && f.voice === "idle") {
+  if (f.linkRefused === "taken" && f.voice === "idle") {
+    return { kind: "ended", title: "This link is already in use on another phone", detail: "Ask for a new link on the laptop." };
+  }
+  if (f.linkRefused === "busy" && f.voice === "idle") {
     return {
       kind: "ended",
       title: "Another phone has this call",

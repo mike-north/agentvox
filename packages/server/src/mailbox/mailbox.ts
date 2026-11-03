@@ -5,10 +5,11 @@
  * needs, uploads a copy of the companion page carrying the offer and answer URLs sealed inside it
  * into a fresh `calls/<id>/` prefix, and polls for the phone's sealed offer. When a valid offer
  * arrives it moves any laptop call over (the laptop page is told and its session closed), opens
- * the OpenAI session itself (via `answerOffer`) and drops the sealed SDP answer back; a phone that
- * finds another phone already on the call gets a sealed busy refusal. Each mailbox answers at
- * most one offer; the poll stops once it has answered, or one poll interval after its URLs
- * expire (so an offer uploaded in the URLs' last second is still read).
+ * the OpenAI session itself (via `answerOffer`) and drops the sealed answer back, addressed to the
+ * offer's `clientId` and attempt, with the SDP sealed under the reply key only that offer carried;
+ * a phone that finds another phone already on the call gets a sealed busy refusal. Each mailbox
+ * answers one attempt (`ATTEMPTS_PER_LINK`); the poll stops once it has answered, or one poll
+ * interval after its URLs expire (so an offer uploaded in the URLs' last second is still read).
  *
  * While a call it answered is up, the service also publishes the bridge's status to the phone:
  * a sealed `{ seq, status }` rewritten to `calls/<id>/status` whenever the status changes and at
@@ -23,7 +24,7 @@
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
-import { newKey, newMailboxId, open, seal } from "./crypto.js";
+import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import {
   CONTROL_SCHEMA,
@@ -31,11 +32,14 @@ import {
   OFFER_SCHEMA,
   answerAad,
   controlAad,
+  type MailboxAnswer,
+  type MailboxOffer,
   embedCaller,
   embedRoutes,
   encodeLink,
   offerAad,
   sealCaller,
+  sealClaimantAnswer,
   sealRoutes,
   statusAad,
 } from "./link.js";
@@ -521,16 +525,17 @@ export class MailboxService {
       const offer = await this.#readOffer(p, body);
       if (!offer || isClosed(p)) return;
 
-      // The mailbox is consumed by this offer: stop polling before the (slow) answer.
+      // A link accepts one attempt (ATTEMPTS_PER_LINK): this offer consumes it, so polling stops
+      // before the (slow) answer, and no later attempt is ever read or answered.
       this.#close(p);
-      await this.#answer(p, { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null });
+      await this.#answer(p, offer);
     } finally {
       p.inFlight = false;
     }
   }
 
   /** Opens and validates an offer body; logs (once per mailbox) and returns null when unusable. */
-  async #readOffer(p: PendingMailbox, body: Uint8Array): Promise<{ sdp: string; clientId: string; user?: string | undefined } | null> {
+  async #readOffer(p: PendingMailbox, body: Uint8Array): Promise<MailboxOffer | null> {
     let reason: string;
     try {
       const parsed = OFFER_SCHEMA.safeParse(JSON.parse(await open(p.key, offerAad(p.id), body)));
@@ -560,7 +565,9 @@ export class MailboxService {
    * Seals and uploads the answer: busy when a phone already holds the call, otherwise the
    * session's SDP. A laptop call is handed over first, so the call moves to the phone.
    */
-  async #answer(p: PendingMailbox, call: PhoneCallRequest): Promise<void> {
+  async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
+    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
+    const replyKey = fromBase64Url(offer.replyKey);
     try {
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
@@ -575,7 +582,7 @@ export class MailboxService {
       // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
       // session still closing is fine, since opening the phone's session replaces it.
       if (this.#opts.liveCall() === "phone") {
-        await this.#putAnswer(p, { error: "busy" });
+        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "busy" } });
         this.#emit({
           level: "info",
           kind: "mailbox.answered-busy",
@@ -589,7 +596,8 @@ export class MailboxService {
       // The session is up from here on, whether or not the phone ever receives the answer.
       this.#remoteLive = true;
       try {
-        await this.#putAnswer(p, { sdp: answerSdp });
+        const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp: answerSdp });
+        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } });
       } catch (err) {
         const error = describeError(err);
         this.#emit({
@@ -641,7 +649,8 @@ export class MailboxService {
     }
   }
 
-  async #putAnswer(p: PendingMailbox, answer: { sdp: string } | { error: "busy" }): Promise<void> {
+  /** Seals the outer answer under the link key; any secret in it is already sealed to the phone that asked. */
+  async #putAnswer(p: PendingMailbox, answer: MailboxAnswer): Promise<void> {
     const body = await seal(p.key, answerAad(p.id), JSON.stringify(answer));
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
   }
