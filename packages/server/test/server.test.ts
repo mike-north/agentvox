@@ -25,6 +25,10 @@ import { postJson } from "./http/helpers.js";
  */
 class ClosingSideband implements SidebandLike {
   readonly #onClose: (() => void)[] = [];
+  /** Every event the bridge sent on this sideband, in order. */
+  readonly sent: ConnectClientEvent[] = [];
+  /** Whether the socket is still up (false once the session asked to close). */
+  open = true;
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
@@ -33,10 +37,12 @@ class ClosingSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    this.sent.push(event);
     if (event.type === "session.close") this.close();
   }
 
   close(): void {
+    this.open = false;
     for (const l of this.#onClose.splice(0)) l();
   }
 }
@@ -45,18 +51,30 @@ let server: AgentVoxServer;
 let baseUrl: string;
 /** Every session OpenAI was asked to create, in order. */
 let created: LiveCreateParams[];
+/** Every sideband the bridge attached, one per created session, in order. */
+let sidebands: ClosingSideband[];
+/**
+ * When set, OpenAI's session creation waits for this before answering, so a test can hold a
+ * call in set-up (the SDP exchange still in flight).
+ */
+let creationGate: Promise<void> | null;
 
 beforeEach(async () => {
   created = [];
+  sidebands = [];
+  creationGate = null;
   const deps: LiveSessionDeps = {
-    createSession: (params) => {
+    createSession: async (params) => {
       created.push(params);
-      return Promise.resolve({
-        session: { id: `live_${String(created.length)}` },
-        transport: { type: "webrtc", sdp: "v=0 answer" },
-      });
+      const id = `live_${String(created.length)}`;
+      if (creationGate !== null) await creationGate;
+      return { session: { id }, transport: { type: "webrtc", sdp: "v=0 answer" } };
     },
-    connect: () => new ClosingSideband(),
+    connect: () => {
+      const sideband = new ClosingSideband();
+      sidebands.push(sideband);
+      return sideband;
+    },
   };
   server = new AgentVoxServer({
     config: {
@@ -68,6 +86,7 @@ beforeEach(async () => {
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     liveSessionDeps: deps,
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
 });
@@ -177,5 +196,160 @@ describe("the bound session's presence, from the system to the page's status", (
     session.alive = true;
     bind();
     expect(await reachableBecomes(true)).toBe(true);
+  });
+});
+
+/** Binds the shared server to a fake session in `/work/demo` (or `cwd`) whose id may be unknown. */
+function bindTo(sessionId: string | null, cwd: string | null = "/work/demo"): void {
+  server.bindSession({
+    sessionId,
+    socketPath: "/tmp/cc-socks/4242.sock",
+    token: null,
+    label: "demo",
+    cwd,
+    interrupt: { kind: "none" },
+  });
+}
+
+/** Text of every commentary append the bridge sent to any voice session, in order. */
+function spokenCommentary(): string[] {
+  return sidebands
+    .flatMap((s) => s.sent)
+    .flatMap((e) => (e.type === "session.commentary.append" ? [e.content] : []));
+}
+
+/** The shared server's bound session id, as `/api/state` reports it. */
+async function boundSessionId(): Promise<unknown> {
+  const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as { boundSession?: { sessionId?: unknown } | null };
+  return state.boundSession?.sessionId;
+}
+
+describe("B2: say is spoken only for the bound session", () => {
+  beforeEach(async () => {
+    await postJson(`${baseUrl}/api/session`, { sdp: "v=0 offer", clientId: "tab-1" });
+  });
+
+  it("B2: a say from another session is not spoken, and the caller is told it is not the bound session", async () => {
+    bindTo("sess-bound");
+
+    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Not my call.", sessionId: "sess-other" });
+
+    expect(spokenCommentary()).toEqual([]);
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "not-bound-session" } });
+  });
+
+  it("B2: a say from the bound session, and one with no session id, are still spoken", async () => {
+    bindTo("sess-bound");
+
+    const own = await postJson(`${baseUrl}/api/tools/say`, { text: "Tests pass.", sessionId: "sess-bound" });
+    const anonymous = await postJson(`${baseUrl}/api/tools/say`, { text: "Lint is clean." });
+
+    expect(own).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(anonymous).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(spokenCommentary()).toEqual(["Tests pass.", "Lint is clean."]);
+  });
+
+  it("B2: a say naming a session while nothing is bound is not spoken", async () => {
+    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Hello?", sessionId: "sess-other" });
+
+    expect(spokenCommentary()).toEqual([]);
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "not-bound-session" } });
+  });
+
+  it("B2: while the bound id is unknown a say is spoken, and its id is never adopted", async () => {
+    bindTo(null);
+
+    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Done.", sessionId: "sess-maybe" });
+
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(spokenCommentary()).toEqual(["Done."]);
+    expect(await boundSessionId()).toBeNull();
+  });
+});
+
+describe("B5: starting calls while one is still being set up", () => {
+  const call = (clientId: string) => ({ sdpOffer: "v=0 offer", clientId, userName: null });
+
+  it("B5: a second call started during set-up does not leave the first session running", async () => {
+    let release = (): void => undefined;
+    creationGate = new Promise((resolve) => {
+      release = resolve;
+    });
+
+    const first = server.createVoiceSession(call("tab-1"));
+    const second = server.createVoiceSession(call("tab-2"));
+    release();
+    await Promise.all([first, second]);
+
+    expect(sidebands.filter((s) => s.open)).toHaveLength(1);
+    // The later start wins, as it does when the two calls do not overlap.
+    expect(await server.endVoice("tab-1")).toBe(false);
+    expect(await server.endVoice("tab-2")).toBe(true);
+    expect(sidebands.filter((s) => s.open)).toHaveLength(0);
+  });
+
+  it("B5: a call whose set-up fails does not stop the next one from starting", async () => {
+    let fail = (_err: Error): void => undefined;
+    creationGate = new Promise((_resolve, reject) => {
+      fail = reject;
+    });
+
+    const first = server.createVoiceSession(call("tab-1"));
+    const second = server.createVoiceSession(call("tab-2"));
+    fail(new Error("SDP exchange failed"));
+    await expect(first).rejects.toThrow("SDP exchange failed");
+    creationGate = null;
+    // The second set-up may have been waiting on the same gate; only a second attempt passes it.
+    await second.catch(() => server.createVoiceSession(call("tab-2")));
+
+    expect(sidebands.filter((s) => s.open)).toHaveLength(1);
+    expect(await server.endVoice("tab-2")).toBe(true);
+  });
+});
+
+describe("B7: adopting an unknown bound session id from a hook", () => {
+  const toolUse = (sessionId: string, cwd: string) => ({
+    session_id: sessionId,
+    transcript_path: "/tmp/t.jsonl",
+    cwd,
+    permission_mode: "default",
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "pnpm test" },
+  });
+
+  it("B7: a hook from a session in another directory is not adopted", async () => {
+    bindTo(null, "/repo");
+
+    const res = await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-unrelated", "/somewhere/else"));
+
+    expect(res).toEqual({ status: 200, body: {} });
+    expect(await boundSessionId()).toBeNull();
+  });
+
+  it("B7: a hook from a session nested inside the bound directory is not adopted", async () => {
+    bindTo(null, "/repo");
+
+    await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-worktree", "/repo/.claude/worktrees/x"));
+
+    expect(await boundSessionId()).toBeNull();
+  });
+
+  it("B7: a hook from the bound directory is adopted, and later hooks from elsewhere stay ignored", async () => {
+    bindTo(null, "/repo");
+
+    await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-unrelated", "/somewhere/else"));
+    await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-voiced", "/repo"));
+    await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-unrelated", "/repo"));
+
+    expect(await boundSessionId()).toBe("sess-voiced");
+  });
+
+  it("B7: with the bound directory unknown, the first hook is still adopted", async () => {
+    bindTo(null, null);
+
+    await postJson(`${baseUrl}/hooks/post-tool-use`, toolUse("sess-first", "/anywhere"));
+
+    expect(await boundSessionId()).toBe("sess-first");
   });
 });

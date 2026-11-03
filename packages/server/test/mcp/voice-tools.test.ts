@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { SAY_RESULT_TEXT } from "../../src/mcp/tool-schemas.js";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -29,8 +30,11 @@ interface FakeBridge {
   readonly close: () => Promise<void>;
 }
 
-/** Starts a fake bridge that records requests and answers with `status`. */
-async function startFakeBridge(status = 200): Promise<FakeBridge> {
+/**
+ * Starts a fake bridge that records requests and answers with `status`; a 200 answer carries
+ * `body` (by default the `sent` outcome).
+ */
+async function startFakeBridge(status = 200, body: unknown = { ok: true, outcome: "sent" }): Promise<FakeBridge> {
   const requests: RecordedRequest[] = [];
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -38,7 +42,7 @@ async function startFakeBridge(status = 200): Promise<FakeBridge> {
     req.on("end", () => {
       requests.push({ method: req.method, url: req.url, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown });
       res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(status === 200 ? { ok: true } : { error: "nope" }));
+      res.end(JSON.stringify(status === 200 ? body : { error: "nope" }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -79,8 +83,8 @@ async function connectHost(env: Record<string, string>): Promise<Client> {
   return client;
 }
 
-async function withBridge(status = 200): Promise<FakeBridge> {
-  const bridge = await startFakeBridge(status);
+async function withBridge(status = 200, body?: unknown): Promise<FakeBridge> {
+  const bridge = await startFakeBridge(status, body);
   bridges.push(bridge);
   return bridge;
 }
@@ -114,9 +118,31 @@ describe("vox MCP server", () => {
     const result = await client.callTool({ name: "say", arguments: { text: "Tests pass." } });
 
     expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(SAY_RESULT_TEXT.sent);
     expect(bridge.requests).toEqual([
       { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", sessionId: "sess-42" } },
     ]);
+  });
+
+  it("B2: tells Claude, without an error, that a call from a session the bridge is not bound to was not spoken", async () => {
+    const bridge = await withBridge(200, { ok: true, outcome: "not-bound-session" });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-other" });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "Not my call." } });
+
+    // The same text `vox say` prints for this outcome (MCP/CLI parity).
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(SAY_RESULT_TEXT["not-bound-session"]);
+  });
+
+  it("treats an accepted call without an outcome (an older bridge) as sent", async () => {
+    const bridge = await withBridge(200, { ok: true });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
+
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(SAY_RESULT_TEXT.sent);
   });
 
   it("sends a null sessionId when Claude Code did not provide one", async () => {
@@ -129,12 +155,15 @@ describe("vox MCP server", () => {
   });
 
   it("returns the not-running message (not an error) when the bridge is down", async () => {
-    const client = await connectHost({ VOX_PORT: String(await closedPort()) });
+    const port = await closedPort();
+    const client = await connectHost({ VOX_PORT: String(port) });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Anyone there?" } });
 
     expect(result.isError).toBe(false);
-    expect(textOf(result)).toBe("voice bridge is not running; start it with /voice");
+    // Bug: the message named `/voice`, but the plugin's command is `/vox:voice`; it also did not
+    // say which port it tried, which matters when VOX_PORT points somewhere else.
+    expect(textOf(result)).toBe(`voice bridge is not running on port ${String(port)}; start it with /vox:voice`);
   });
 
   it("reports an error result when the bridge rejects the call", async () => {

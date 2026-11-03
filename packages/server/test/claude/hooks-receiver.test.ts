@@ -419,3 +419,35 @@ describe("describeToolRequest", () => {
     expect(describeToolRequest("mcp__srv__tool", {})).toBe("use srv tool");
   });
 });
+
+describe("B7: the bound-session check sees the payload's working directory", () => {
+  it.each([
+    ["the payload's cwd", { ...COMMON, session_id: OTHER }, COMMON.cwd],
+    ["null when the payload has none", { session_id: OTHER }, null],
+  ])("passes %s", async (_name, payload, expected) => {
+    const checked: [string, string | null][] = [];
+    const router = new Router();
+    registerHookRoutes(router, {
+      isBoundSession: (id, cwd) => {
+        checked.push([id, cwd]);
+        return false;
+      },
+      onEvent: () => undefined,
+    });
+    const own = router.createServer();
+    await new Promise<void>((ready) => own.listen(0, "127.0.0.1", ready));
+    try {
+      const port = (own.address() as AddressInfo).port;
+      await fetch(`http://127.0.0.1:${String(port)}/hooks/stop`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...payload, hook_event_name: "Stop" }),
+      });
+    } finally {
+      own.closeAllConnections();
+      await new Promise<void>((done) => own.close(() => { done(); }));
+    }
+
+    expect(checked).toEqual([[OTHER, expected]]);
+  });
+});

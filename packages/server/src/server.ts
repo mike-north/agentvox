@@ -13,10 +13,14 @@
  *    `claude/request-handoff.ts`) when that plugin is polling; otherwise it is posted to the
  *    session's inbox socket. Never both, so a request cannot run twice.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
+ *  - Speaks for the bound session only: a `say` or hook from any other session on the machine
+ *    is acknowledged and ignored (the plugin and the `say` tool are installed machine-wide).
+ *  - Carries one call at a time: call set-ups run one after another, and the latest start
+ *    replaces the call before it, so no GPT-Live session is ever left running unowned.
  */
 import { readFile } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { postToSession } from "./claude/inbox.js";
 import { RequestHandoff } from "./claude/request-handoff.js";
@@ -35,7 +39,7 @@ import type {
   VoiceCommand,
 } from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
-import type { BindRequest } from "./http/api.js";
+import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
@@ -44,6 +48,7 @@ import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js
 import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
+import type { SayOutcome } from "./mcp/tool-schemas.js";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
@@ -104,6 +109,11 @@ export class AgentVoxServer {
   #sessionReachable = false;
   /** Stops watching the bound session's presence; set while a session is bound. */
   #stopPresence: (() => void) | null = null;
+  /**
+   * Settles once every call set-up started so far has finished (succeeded or failed). Each new
+   * set-up waits on it, so set-ups never overlap.
+   */
+  #callSetups: Promise<unknown> = Promise.resolve();
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
@@ -177,7 +187,7 @@ export class AgentVoxServer {
 
     this.#ui.register(this.#router);
     registerHookRoutes(this.#router, {
-      isBoundSession: (sessionId) => this.#isBoundSession(sessionId),
+      isBoundSession: (sessionId, cwd) => this.#isBoundSession(sessionId, cwd),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
       },
@@ -192,9 +202,7 @@ export class AgentVoxServer {
     registerApiRoutes(this.#router, {
       createVoiceSession: (call) => this.createVoiceSession(call),
       getStatus: () => this.status(),
-      onEvent: (event) => {
-        this.#onClaudeEvent(event);
-      },
+      say: (call) => this.#say(call),
       bind: (request) => this.bind(request),
       endConversation: () => {
         this.#delegation.endConversation();
@@ -369,10 +377,22 @@ export class AgentVoxServer {
   }
 
   /**
-   * Starts the call a page asked for: exchanges its SDP offer for a GPT-Live session addressed to
-   * the call's user, and wires the session's events.
+   * Starts the call a page (or a phone, through the mailbox) asked for: exchanges its SDP offer
+   * for a GPT-Live session addressed to the call's user, and wires the session's events.
+   *
+   * A start that arrives while another call is still being set up (a page reloaded mid-connect,
+   * two tabs, a phone racing the laptop) waits for that set-up to finish and then replaces its
+   * call, exactly as a start after it would. The latest start wins; none is refused, because the
+   * newest request is the one a person is still looking at.
    */
-  async createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+  createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+    const setup = this.#callSetups.then(() => this.#startVoiceSession(call));
+    this.#callSetups = setup.catch(() => undefined);
+    return setup;
+  }
+
+  /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
+  async #startVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     const apiKey = this.#opts.config.openaiApiKey;
     if (apiKey === null || apiKey === "") {
@@ -481,12 +501,16 @@ export class AgentVoxServer {
   /**
    * Hooks fire for every Claude Code session once the plugin is installed. We only act on the
    * bound one. When the bound session's id is unknown (the `/voice` launch path when the
-   * `claude agents` lookup failed) we adopt the first session that reports in.
+   * `claude agents` lookup failed) we adopt the first session that reports in from the bound
+   * session's working directory: exactly that directory, not one inside it, since other sessions
+   * commonly run in worktrees nested in the repository. Hooks from elsewhere are ignored until
+   * then. When the bound directory is unknown too, the first session to report in is adopted.
    */
-  #isBoundSession(sessionId: string): boolean {
+  #isBoundSession(sessionId: string, cwd: string | null): boolean {
     const bound = this.#bound;
     if (bound === null) return false;
     if (bound.sessionId === null) {
+      if (bound.cwd !== null && (cwd === null || resolve(cwd) !== resolve(bound.cwd))) return false;
       this.#bound = { ...bound, sessionId };
       this.#log("info", `adopted session id ${sessionId} from first hook`);
       this.#hooksSeen = true;
@@ -507,6 +531,25 @@ export class AgentVoxServer {
    */
   #isBoundSessionStrict(sessionId: string): boolean {
     return this.#bound?.sessionId === sessionId;
+  }
+
+  /**
+   * Speaks a `say` call when it comes from the bound session. A call naming any other session (or
+   * naming one while nothing is bound) is not spoken. A call naming no session (`vox say` run
+   * where Claude Code set no session id) is spoken, as is any call while the bound id is still
+   * unknown: there is nothing to compare against, and a `say` carries no working directory to
+   * adopt an id by, so it never adopts one.
+   */
+  #say(call: SayCall): SayOutcome {
+    const bound = this.#bound;
+    const boundId = bound === null ? undefined : bound.sessionId;
+    const speaksForBound = call.sessionId === null || boundId === null || boundId === call.sessionId;
+    if (!speaksForBound) {
+      this.#log("info", `say from session ${call.sessionId} ignored: not the bound session`);
+      return "not-bound-session";
+    }
+    this.#onClaudeEvent(call);
+    return "sent";
   }
 
   #onClaudeEvent(event: ClaudeEvent): void {
