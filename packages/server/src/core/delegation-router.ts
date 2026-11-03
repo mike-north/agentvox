@@ -6,8 +6,9 @@
  *    appends.
  *  - Claude Code (work): receives spoken requests (by whichever path the server has to the
  *    session; the router only hands them over); reports back through hooks (`tool_used`, `stop`,
- *    `permission_request`, `notification`, `request_received`), its plugin (`request_received`,
- *    `request_dropped`) and the `say` tool.
+ *    `permission_request`, `permission_withdrawn`, `notification`, `prompt_submitted`), its plugin
+ *    (`request_received`, `request_dropped`), the `say` tool, and the server's view of the session
+ *    (bound anew, or no longer reachable).
  *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
@@ -16,13 +17,20 @@
  *    stop Claude, or hang up the call.
  *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
  *    the desktop app may drop it unseen), so the router waits for the session to report the
- *    request entered: within a short window of idle time, and for as long as a turn it may be
- *    queued behind is still running. When nothing confirms it, the voice model is told so and the
- *    delegation ends.
+ *    request entered (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
+ *    which may belong to an earlier turn): within a short window of idle time, and for as long as
+ *    a turn it may be queued behind is still running. When nothing confirms it, the voice model is
+ *    told so and the delegation ends.
  *  - A turn that ends before the request entered was not the request's turn: its Stop neither
- *    ends the delegation nor confirms it.
+ *    ends the delegation nor confirms it, and anything Claude said in it is not the request's
+ *    answer.
+ *  - Nothing the router holds outlives what it belongs to. The session counts as busy only until
+ *    its turn visibly ends (Stop, an interrupt, an idle notification, a re-bind, the session
+ *    going away, or a long silence); a re-bind or an unreachable session ends what was in flight
+ *    there; a permission held for a voice verdict is released to the terminal once no voice can
+ *    answer it or Claude Code stops waiting for one.
  *  - At most one permission request is pending at a time; a second one falls through to the
- *    terminal immediately.
+ *    terminal immediately, and so does one that arrives while no voice session is up.
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and Claude name the user only by the name the current call
@@ -94,6 +102,11 @@ export interface DelegationRouterDeps {
    * Defaults to {@link DEFAULT_DELIVERY_CONFIRM_MS}.
    */
   readonly deliveryConfirmMs?: number;
+  /**
+   * How long a session counted as busy may report nothing at all before the router stops
+   * trusting that its turn is still running. Defaults to {@link DEFAULT_BUSY_SILENCE_MS}.
+   */
+  readonly busySilenceMs?: number;
   /** Clock and timer hooks, injectable for deterministic tests. */
   readonly now?: () => number;
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
@@ -132,6 +145,16 @@ const STOP_EXCERPT_CHARS = 300;
  * request queued behind that turn, or waiting for its next tool boundary, enters only then.
  */
 export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
+
+/**
+ * Default bound on how long a busy session may stay silent (no hook, plugin report or `say`)
+ * while a request waits behind its turn. Busy normally ends with the turn's Stop, but Claude Code
+ * sends no Stop for a turn the user interrupts in the terminal, and a Stop can be lost; without a
+ * bound, the confirmation window would then renew for ever and the request never be reported
+ * lost. Ten minutes is the longest a single Bash tool call may run, so a turn that is merely
+ * working on one long step is not cut short.
+ */
+export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 
 /** A handed-over request the router is still waiting to hear entered the session. */
 interface PendingDelivery {
@@ -184,6 +207,8 @@ export class DelegationRouter {
    * finished tool until its Stop. False until the session shows activity.
    */
   #sessionBusy = false;
+  /** When the bound session last reported anything (a hook, its plugin, a `say`). */
+  #lastSessionActivityAt = Number.NEGATIVE_INFINITY;
   /**
    * User name the latest call carries (null: none). Kept after the call ends, since Claude's
    * work for that call may still finish and be reported in its words.
@@ -244,10 +269,9 @@ export class DelegationRouter {
     );
     this.#assembler.markDelegation(event.offset_ms);
     const id = event.delegation.id;
-    this.#activeDelegationId = id;
-    this.#saidThisTurn = false;
-    this.#statusChanged();
     if (text.trim() === "") {
+      // Nothing is handed over, so nothing becomes active: a delegation already under way stays
+      // the one Claude's progress is reported against.
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -256,10 +280,16 @@ export class DelegationRouter {
       });
       return;
     }
+    this.#activeDelegationId = id;
+    this.#saidThisTurn = false;
+    this.#statusChanged();
+    // The window opens before the hand-over is awaited: the session may take the request up and
+    // report it while the hand-over is still settling (the inbox post waits out a reply window).
+    this.#awaitDeliveryConfirmation(id);
     try {
       await this.#deps.deliverRequest({ id, text: renderDelegationEnvelope(id, text, this.#userName) });
       this.#log("info", `delegation ${id}: handed over "${truncate(text, 80)}"`);
-      this.#awaitDeliveryConfirmation(id);
+      if (this.#activeDelegationId !== id) return; // already finished, or superseded meanwhile
       this.#voice({
         kind: "thinking",
         delegationId: id,
@@ -269,8 +299,11 @@ export class DelegationRouter {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#log("error", `delegation ${id}: post failed: ${message}`);
-      this.#activeDelegationId = null;
-      this.#statusChanged();
+      if (this.#pendingDelivery?.requestId === id) this.#forgetDelivery();
+      if (this.#activeDelegationId === id) {
+        this.#activeDelegationId = null;
+        this.#statusChanged();
+      }
       this.#voice({
         kind: "commentary",
         delegationId: id,
@@ -309,7 +342,10 @@ export class DelegationRouter {
 
   /**
    * The voice session ended; drop voice-specific state but keep the transcript (see
-   * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter.
+   * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter. A permission held
+   * for a voice verdict goes to the terminal, since nobody is left to say the phrase. A request
+   * still waiting to be taken up is left to run: hanging up leaves Claude working, and the user
+   * spoke it before they hung up.
    */
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
@@ -319,8 +355,65 @@ export class DelegationRouter {
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
     this.#activeDelegationId = null;
     this.#forgetDelivery();
+    this.#releasePermissionToTerminal();
     this.#splitter.flush();
     this.#statusChanged();
+  }
+
+  // ---------------------------------------------------------------- server → router
+
+  /**
+   * The bridge was bound to a session (possibly another one, possibly the same one again). What
+   * the router knew about the previous binding no longer holds: its busy state is not the new
+   * session's, a request waiting to be taken up there is withdrawn and the delegation following
+   * it ends (the voice model is told), and a permission held for it goes to that session's
+   * terminal.
+   */
+  onSessionBound(): void {
+    this.#sessionBusy = false;
+    this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
+    const pending = this.#pendingDelivery;
+    if (pending !== null) {
+      this.#forgetDelivery();
+      this.#deps.withdrawRequest?.(pending.requestId);
+    }
+    const active = this.#activeDelegationId;
+    if (active !== null) {
+      this.#log("info", `delegation ${active}: no longer followed after a re-bind`);
+      this.#endDelegationUndelivered(
+        active,
+        `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${this.#user().name} and offer to send it again.`,
+      );
+    }
+    const released = this.#releasePermissionToTerminal();
+    if (released !== null) this.#permissionNowInTerminal(released.delegationId);
+  }
+
+  /**
+   * The bound session is no longer reachable (its process exited or its inbox socket is gone).
+   * Its turn is over, and no confirmation or Stop will come from it: a request waiting to be
+   * taken up is withdrawn and reported lost at once, and a delegation whose request was running
+   * there ends.
+   */
+  onSessionUnreachable(): void {
+    this.#sessionBusy = false;
+    const pending = this.#pendingDelivery;
+    if (pending !== null) {
+      this.#withdrawUndelivered(
+        pending.requestId,
+        "its session is no longer running",
+        `The request did not reach Claude Code: its session is no longer running. Tell ${this.#user().name} it was not received.`,
+      );
+    } else if (this.#activeDelegationId !== null) {
+      const active = this.#activeDelegationId;
+      this.#log("warn", `delegation ${active}: the session went away before its turn ended`);
+      this.#endDelegationUndelivered(
+        active,
+        `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`,
+      );
+    }
+    const released = this.#releasePermissionToTerminal();
+    if (released !== null) this.#permissionNowInTerminal(released.delegationId);
   }
 
   /**
@@ -334,6 +427,7 @@ export class DelegationRouter {
   // ---------------------------------------------------------------- claude → router
 
   onClaudeEvent(event: ClaudeEvent): void {
+    this.#lastSessionActivityAt = this.#now();
     switch (event.kind) {
       case "tool_used":
         this.#sessionBusy = true;
@@ -343,18 +437,13 @@ export class DelegationRouter {
         this.#onStop(event.lastAssistantMessage);
         return;
       case "say":
-        // Claude speaking is proof the request reached it.
-        this.#forgetDelivery();
-        this.#saidThisTurn = true;
-        this.#voice({
-          kind: "commentary",
-          delegationId: this.#activeDelegationId,
-          content: event.text,
-        });
-        this.#deps.ui({ kind: "log", level: "info", message: `say: ${event.text}` });
+        this.#onSay(event.text);
         return;
       case "permission_request":
         this.#onPermissionRequest(event);
+        return;
+      case "permission_withdrawn":
+        this.#onPermissionWithdrawn(event.requestId);
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);
@@ -374,7 +463,11 @@ export class DelegationRouter {
 
   // ---------------------------------------------------------------- delivery confirmation
 
-  /** Starts the window in which the session must report `requestId` entered as a turn. */
+  /**
+   * Starts (or restarts) the window in which the session must report `requestId` entered as a
+   * turn. A different request still waiting is no longer followed, but is not withdrawn: the
+   * user still wants it, and it may yet run.
+   */
   #awaitDeliveryConfirmation(requestId: string): void {
     this.#forgetDelivery();
     const windowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
@@ -409,17 +502,32 @@ export class DelegationRouter {
   #onDeliveryUnconfirmed(requestId: string, windowMs: number): void {
     if (this.#pendingDelivery?.requestId !== requestId) return;
     if (this.#sessionBusy) {
-      // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
-      this.#awaitDeliveryConfirmation(requestId);
-      return;
+      const silentMs = this.#now() - this.#lastSessionActivityAt;
+      if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
+        // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
+        this.#awaitDeliveryConfirmation(requestId);
+        return;
+      }
+      // A turn that reports nothing for this long has ended without a Stop.
+      this.#log("warn", `session silent for ${String(silentMs)} ms while counted busy; treating it as idle`);
+      this.#sessionBusy = false;
     }
-    this.#pendingDelivery = null;
-    this.#log("warn", `delegation ${requestId}: not confirmed within ${String(windowMs)} ms; withdrawing it`);
-    this.#deps.withdrawRequest?.(requestId);
-    this.#endDelegationUndelivered(
+    this.#withdrawUndelivered(
       requestId,
+      `not confirmed within ${String(windowMs)} ms`,
       `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
     );
+  }
+
+  /**
+   * Gives up on a request nothing confirmed: takes it back so a late claim cannot run it, and
+   * ends its delegation with `content` for the voice model. `why` is for the log.
+   */
+  #withdrawUndelivered(requestId: string, why: string, content: string): void {
+    if (this.#pendingDelivery?.requestId === requestId) this.#forgetDelivery();
+    this.#log("warn", `delegation ${requestId}: ${why}; withdrawing it`);
+    this.#deps.withdrawRequest?.(requestId);
+    this.#endDelegationUndelivered(requestId, content);
   }
 
   /** Ends the delegation for a request that never ran, telling the voice model why. */
@@ -445,12 +553,29 @@ export class DelegationRouter {
     });
   }
 
+  /**
+   * Claude spoke. Before the pending request entered, the turn running is an earlier one (a
+   * request's UserPromptSubmit precedes anything Claude says in its turn), so the words are that
+   * turn's: spoken, but neither proof the request arrived nor its answer.
+   */
+  #onSay(text: string): void {
+    const requestsOwnTurn = this.#pendingDelivery === null;
+    if (requestsOwnTurn) this.#saidThisTurn = true;
+    this.#voice({
+      kind: "commentary",
+      delegationId: requestsOwnTurn ? this.#activeDelegationId : null,
+      content: text,
+    });
+    this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });
+  }
+
   #onStop(lastAssistantMessage: string): void {
     this.#sessionBusy = false;
     const pending = this.#pendingDelivery;
     if (pending !== null) {
       // The request has not entered yet, so this turn was not its turn. A request queued behind
       // it enters now; give it a fresh idle window rather than ending the delegation.
+      this.#saidThisTurn = false;
       this.#awaitDeliveryConfirmation(pending.requestId);
       return;
     }
@@ -477,6 +602,17 @@ export class DelegationRouter {
       );
       return;
     }
+    const announced = this.#voice({
+      kind: "commentary",
+      delegationId: this.#activeDelegationId,
+      content: `Claude wants to ${event.description}. Ask ${this.#user().name} whether to allow it.`,
+    });
+    if (!announced) {
+      // No voice session: nobody can say the phrase, so do not hold the terminal dialog's twin.
+      event.resolve({ behavior: "passthrough" });
+      this.#log("info", `permission ${event.requestId}: no voice session; falling through to terminal`);
+      return;
+    }
     const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#lastCodeword);
     this.#lastCodeword = codeword;
     const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
@@ -484,11 +620,7 @@ export class DelegationRouter {
       if (this.#pending?.requestId !== event.requestId) return;
       this.#pending = null;
       this.#statusChanged();
-      this.#voice({
-        kind: "instructions",
-        delegationId: this.#activeDelegationId,
-        content: `The permission prompt is now shown in Claude's terminal; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
-      });
+      this.#permissionNowInTerminal(this.#activeDelegationId);
     }, holdMs);
     this.#pending = {
       requestId: event.requestId,
@@ -502,18 +634,62 @@ export class DelegationRouter {
     this.#lastPermissionHandledAt = this.#now();
     this.#statusChanged();
     this.#voice({
-      kind: "commentary",
-      delegationId: this.#activeDelegationId,
-      content: `Claude wants to ${event.description}. Ask ${this.#user().name} whether to allow it.`,
-    });
-    this.#voice({
       kind: "instructions",
       delegationId: this.#activeDelegationId,
       content: permissionInstructions(codeword, event.toolName, event.description),
     });
   }
 
+  /**
+   * Claude Code stopped waiting for a voice verdict on `requestId` (answered in the terminal, hook
+   * timed out, or the session ended). The pending permission is dropped and the voice model told
+   * to stop offering the phrases.
+   */
+  #onPermissionWithdrawn(requestId: string): void {
+    const pending = this.#pending;
+    if (pending?.requestId !== requestId) return;
+    pending.cancelTimer();
+    this.#pending = null;
+    this.#statusChanged();
+    this.#log("info", `permission ${requestId}: Claude Code stopped waiting for a voice answer`);
+    this.#voice({
+      kind: "instructions",
+      delegationId: pending.delegationId,
+      content:
+        "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
+    });
+  }
+
+  /**
+   * Answers a held permission with no decision, so Claude Code's own terminal dialog decides it;
+   * returns what was released, or null when nothing was pending.
+   */
+  #releasePermissionToTerminal(): PendingPermission | null {
+    const pending = this.#pending;
+    if (pending === null) return null;
+    pending.cancelTimer();
+    pending.resolve({ behavior: "passthrough" });
+    this.#pending = null;
+    this.#statusChanged();
+    this.#log("info", `permission ${pending.requestId}: released to the terminal`);
+    return pending;
+  }
+
+  /** Tells the voice model a permission it was offering is now the terminal's to answer. */
+  #permissionNowInTerminal(delegationId: string | null): void {
+    this.#voice({
+      kind: "instructions",
+      delegationId,
+      content: `The permission prompt is now shown in Claude's terminal; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
+    });
+  }
+
   #onNotification(type: string, message: string): void {
+    if (type === "idle_prompt") {
+      // Claude Code waits for the user's input: whatever turn was running is over, even one that
+      // ended without a Stop (an interrupt in the terminal).
+      this.#sessionBusy = false;
+    }
     if (type === "permission_prompt") {
       // The PermissionRequest hook normally announces first; avoid a double announcement.
       if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
@@ -607,9 +783,16 @@ export class DelegationRouter {
         delegationId,
         content: "Claude was interrupted and is now idle, waiting for instructions.",
       });
+      // Claude Code sends no Stop for an interrupted turn, so the turn ends here.
+      this.#sessionBusy = false;
       this.#activeDelegationId = null;
       this.#saidThisTurn = false;
-      this.#forgetDelivery();
+      const pending = this.#pendingDelivery;
+      if (pending !== null) {
+        // The user asked Claude to stop: a request not yet taken up must not start afterwards.
+        this.#forgetDelivery();
+        this.#deps.withdrawRequest?.(pending.requestId);
+      }
       this.#statusChanged();
       return;
     }
@@ -637,10 +820,11 @@ export class DelegationRouter {
     return addressee(this.#userName);
   }
 
-  #voice(command: VoiceCommand): void {
-    if (!this.#deps.sendVoice(command)) {
-      this.#log("warn", `voice offline; dropped ${command.kind}: ${truncate(command.content, 80)}`);
-    }
+  /** Sends an append to the voice model; false (and logged) when no voice session took it. */
+  #voice(command: VoiceCommand): boolean {
+    if (this.#deps.sendVoice(command)) return true;
+    this.#log("warn", `voice offline; dropped ${command.kind}: ${truncate(command.content, 80)}`);
+    return false;
   }
 
   #statusChanged(): void {

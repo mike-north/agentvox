@@ -99,6 +99,17 @@ export type ClaudeEvent =
       /** Resolves the held hook response. Safe to call once; later calls are ignored. */
       readonly resolve: (decision: PermissionDecision) => void;
     }
+  /**
+   * Claude Code stopped waiting for the bridge's verdict on a `permission_request`: it closed the
+   * held hook request before the bridge answered, because the user answered the terminal dialog
+   * first, the hook timed out, or the session ended. The request no longer awaits a spoken answer.
+   */
+  | {
+      readonly kind: "permission_withdrawn";
+      readonly sessionId: string;
+      /** The `requestId` of the `permission_request` that was withdrawn. */
+      readonly requestId: string;
+    }
   | {
       readonly kind: "notification";
       readonly sessionId: string;

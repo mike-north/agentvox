@@ -12,7 +12,9 @@
  * never refused with 413, and the loss is logged once so it can be diagnosed.
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
- * hook is acknowledged immediately.
+ * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
+ * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
+ * reported as `permission_withdrawn` so the router stops waiting for a verdict nobody needs.
  *
  * @see https://code.claude.com/docs/en/hooks
  */
@@ -37,8 +39,11 @@ const REQUEST_ID_LENGTH = 5;
 
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {
-  /** True when `sessionId` is the session this server is bound to. */
-  isBoundSession(sessionId: string): boolean;
+  /**
+   * True when `sessionId` is the session this server is bound to. `cwd` is the payload's working
+   * directory (null when absent), which lets a bound session whose id is unknown be recognised.
+   */
+  isBoundSession(sessionId: string, cwd: string | null): boolean;
   /** Receives every event from the bound session. Must not throw; failures are contained. */
   onEvent(event: ClaudeEvent): void;
   /** How long to hold a PermissionRequest response before falling through. */
@@ -172,7 +177,11 @@ export function permissionResponseBody(decision: PermissionDecision): JsonObject
   }
 }
 
-/** Reads the body as a JSON object and applies the bound-session filter. */
+/**
+ * Reads the body as a JSON object and applies the bound-session filter. A body that is not JSON
+ * is acknowledged like any other payload the bridge cannot use: an error status would surface in
+ * Claude Code as a hook failure.
+ */
 async function readBoundPayload(
   ctx: Parameters<Handler>[2],
   res: ServerResponse,
@@ -182,11 +191,11 @@ async function readBoundPayload(
   try {
     body = await ctx.json();
   } catch {
-    sendJson(res, 400, { error: "request body is not valid JSON" });
+    sendJson(res, 200, {});
     return null;
   }
   const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
-  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId)) {
+  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
     sendJson(res, 200, {});
     return null;
   }
@@ -238,10 +247,14 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       clearTimeout(timer);
       sendJson(res, 200, permissionResponseBody(decision));
     }
-    // The client went away (hook timeout or session exit): nothing left to answer.
+    const requestId = generateRequestId();
+    // The client went away before an answer (terminal answered first, hook timeout or session
+    // exit): nothing left to answer, and the router must stop waiting for a verdict.
     res.on("close", () => {
+      if (answered) return;
       answered = true;
       clearTimeout(timer);
+      containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
     });
 
     const toolInput = bound.payload["tool_input"];
@@ -249,7 +262,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       deps.onEvent({
         kind: "permission_request",
         sessionId: bound.sessionId,
-        requestId: generateRequestId(),
+        requestId,
         toolName,
         description: describeToolRequest(toolName, toolInput),
         resolve: answer,
