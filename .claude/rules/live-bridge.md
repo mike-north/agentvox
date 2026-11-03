@@ -16,7 +16,9 @@ session. Either is disruptive and cannot be undone.
 1. **Check before touching it.**
    `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
    (or `vox doctor`) reports the call's phase and the bound session. It is read-only: it does not
-   bind or disturb a call. If the request fails, no bridge is running.
+   bind or disturb a call. Only a refused connection means no bridge is running: any HTTP answer,
+   including a 404 from a bridge older than this checkout, means one is, and it may be carrying a
+   call.
 2. **Never stop, kill or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
 3. **Do not re-bind** (`/vox:voice`, or a `session.bind` surface command) from a session other than the one the user
