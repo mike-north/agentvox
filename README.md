@@ -272,8 +272,9 @@ run no server. Bucket setup, the access policy and the full security model are i
   The rest of Claude's output stays in your terminal.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its
   own microphone. Everything that steers the voice model goes through the bridge.
-- **Hooks are machine-wide, and harmless.** Once the plugin is installed its hooks fire for every
-  Claude Code session on the machine; the bridge ignores every session except the one it is bound to.
+- **Hooks run wherever the plugin is enabled, and are harmless.** The plugin's hooks fire in every
+  Claude Code session where it is enabled (with a user-scope install, every session of yours); the
+  bridge ignores every session except the one it is bound to.
 
 ## Project status
 

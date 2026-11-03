@@ -276,7 +276,8 @@ is left running without an owner.
 ### Risks
 
 - Undocumented inbox line format may change → isolated, probed, fallback exists.
-- Hooks fire for all sessions once the plugin is installed; the server ignores events whose
+- Hooks fire in every session where the plugin is enabled (with a user-scope install, every
+  session of that user); the server ignores events whose
   `session_id` isn't the bound one, and an unreachable server costs one fast failed HTTP call.
 - Permission approval by voice is a safety surface: only resolve a pending request on an explicit
   structured verdict; anything ambiguous stays unanswered in the terminal.
