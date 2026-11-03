@@ -3,8 +3,11 @@
  * data. A spoken request on its way into the session, the verdict on a permission request the
  * session is holding, and the names of the states a spoken request moves through on delivery.
  *
- * Only data lives here. The events an agent adapter reports (today Claude Code's `ClaudeEvent`,
- * whose permission request carries a live callback) stay in that adapter.
+ * Only data lives here, for any agent platform: the events an agent reports ({@link AgentEvent}),
+ * the description of the agent a bridge is serving ({@link AgentDescription}), and the requests
+ * and verdicts that cross to it. The live port with methods and subscriptions (`AgentAdapter`)
+ * belongs to the bridge, and one platform's own event types (today Claude Code's `ClaudeEvent`,
+ * whose permission request carries a live callback) stay in that platform's adapter.
  *
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  */
@@ -49,3 +52,91 @@ export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
 /** Runtime schema of a {@link DeliveryState}. */
 export const deliveryStateSchema = z.enum(DELIVERY_STATES);
+
+/**
+ * What the bridge knows of the agent it serves: which platform it is, the one session it is bound
+ * to, and what that agent can do. Data only, so it can be published in state and logged.
+ *
+ * `session.id` and `session.cwd` are null until a session is adopted. `reachable` says the bridge
+ * has a path to deliver a request now; `activitySeen` says the session has shown activity since
+ * the bridge bound it (the proof a plugin or hook is attached). `capabilities` says what the
+ * bridge may ask of this agent: `interrupt` to stop a running turn, `permissionsByVoice` to
+ * answer its permission requests from the call.
+ */
+export interface AgentDescription {
+  /** The agent platform's name, such as `claude-code`. */
+  readonly platform: string;
+  readonly session: {
+    readonly id: string | null;
+    readonly label: string;
+    readonly cwd: string | null;
+    readonly reachable: boolean;
+    readonly activitySeen: boolean;
+  };
+  readonly capabilities: {
+    readonly interrupt: boolean;
+    readonly permissionsByVoice: boolean;
+  };
+}
+
+/** Runtime schema of an {@link AgentDescription}. */
+export const agentDescriptionSchema = z.strictObject({
+  platform: z.string(),
+  session: z.strictObject({
+    id: z.string().nullable(),
+    label: z.string(),
+    cwd: z.string().nullable(),
+    reachable: z.boolean(),
+    activitySeen: z.boolean(),
+  }),
+  capabilities: z.strictObject({ interrupt: z.boolean(), permissionsByVoice: z.boolean() }),
+});
+
+/**
+ * Something that happened in the agent session, in the vocabulary of any agent platform. An
+ * adapter represents one bound session and drops the platform's host-global traffic before it
+ * emits, so no event names a session. The agent's own event names stay inside its adapter.
+ *
+ *  - `turn.started`: the agent began a turn; `requestId` is the spoken request it was started
+ *    for, or null for a prompt the user typed.
+ *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
+ *    assigned to the turn; a `say` never does.
+ *  - `tool.used`: the agent used a tool, with a one-line summary.
+ *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
+ *    under `id`, or the hold ended without a verdict from the bridge.
+ *  - `agent.idle`: the agent is waiting for the user, and why.
+ *  - `agent.notice`: something the user should know, in a closed `category`: `permission` for a
+ *    prompt that must be answered in the terminal, `other` for everything else.
+ *  - `agent.changed`: the agent's description changed (reachability, first activity, adopted
+ *    session).
+ *  - `say`: the agent spoke text meant for the call; it may be followed by more work.
+ *  - `request.taken-up`: the session started on a delivered request.
+ *  - `request.dropped`: the session refused a request it had claimed, and why.
+ */
+export type AgentEvent =
+  | { readonly kind: "turn.started"; readonly requestId: string | null }
+  | { readonly kind: "turn.finished"; readonly finalText: string }
+  | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string }
+  | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
+  | { readonly kind: "permission.withdrawn"; readonly id: string }
+  | { readonly kind: "agent.idle"; readonly reason: string }
+  | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
+  | { readonly kind: "agent.changed"; readonly description: AgentDescription }
+  | { readonly kind: "say"; readonly text: string }
+  | { readonly kind: "request.taken-up"; readonly requestId: string }
+  | { readonly kind: "request.dropped"; readonly requestId: string; readonly reason: string };
+
+/** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. */
+export const agentEventSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
+  z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string() }),
+  z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),
+  z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string() }),
+  z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),
+  z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
+  z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),
+  z.strictObject({ kind: z.literal("say"), text: z.string() }),
+  z.strictObject({ kind: z.literal("request.taken-up"), requestId: z.string() }),
+  z.strictObject({ kind: z.literal("request.dropped"), requestId: z.string(), reason: z.string() }),
+]);

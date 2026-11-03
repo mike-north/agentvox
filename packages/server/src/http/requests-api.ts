@@ -21,14 +21,11 @@ import { z } from "zod";
 import { parseBody, registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import type { ClaudeEvent } from "../claude/events.js";
-import type { SpokenRequest } from "@agtvox/contracts";
+import { REQUEST_DROPPED_REASON_MAX_CHARS, type SpokenRequest } from "@agtvox/contracts";
 
 export const REQUEST_CLAIM_PATH = "/api/requests/claim";
 export const REQUEST_DELIVERED_PATH = "/api/requests/delivered";
 export const REQUEST_DROPPED_PATH = "/api/requests/dropped";
-
-/** Longest reason a plugin may attach to a dropped request; anything longer is a bug report, not a reason. */
-const REASON_MAX_CHARS = 500;
 
 const sessionIdField = z.string().trim().min(1).max(128);
 const requestIdField = z.string().trim().min(1).max(128);
@@ -38,7 +35,7 @@ const deliveredRequestSchema = z.object({ sessionId: sessionIdField, requestId: 
 const droppedRequestSchema = z.object({
   sessionId: sessionIdField,
   requestId: requestIdField,
-  reason: z.string().trim().max(REASON_MAX_CHARS).default(""),
+  reason: z.string().trim().max(REQUEST_DROPPED_REASON_MAX_CHARS).default(""),
 });
 
 /** What the request routes need from the server. */
