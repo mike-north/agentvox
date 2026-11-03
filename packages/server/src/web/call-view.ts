@@ -8,13 +8,14 @@
  * result. It owns no state: every call to {@link deriveCallView} starts from a full
  * {@link CallFacts} snapshot.
  *
- * The phone copy of the page (opened from a remote link) has no direct line to the laptop. During
- * its call it reads the bridge's sealed status from the mailbox, which feeds the bridge and
- * session nodes as the event stream does on the laptop; outside a call those nodes read as
- * "unknown" there, never "down".
+ * The bridge's side of the facts is the domain {@link BridgeState}, whatever carried it to the
+ * page. The phone copy of the page (opened from a remote link) has no direct line to the laptop.
+ * During its call it reads the bridge's state from the mailbox, which feeds the bridge and session
+ * nodes as the laptop page's own connection does; outside a call those nodes read as "unknown"
+ * there, never "down".
  */
 import type { VoiceState } from "./voice-state.js";
-import type { ServerStatus } from "@agtvox/contracts";
+import type { BridgeState } from "@agtvox/contracts";
 
 /** How one pipeline node reads. "unknown" means this page cannot observe it at all. */
 export type NodeState = "off" | "connecting" | "on" | "warning" | "unknown";
@@ -48,15 +49,15 @@ export type Screen =
   | { readonly kind: "ended"; readonly title: string; readonly detail: string }
   | { readonly kind: "duplicate"; readonly canRaise: boolean };
 
-/** The bridge as the local page sees it through its event stream. */
+/** The bridge as the page sees it. */
 export interface BridgeFacts {
   /**
-   * "open": events (or, on the phone, mailbox status) arriving; "lost": errored or stale;
-   * "waiting": not yet heard from.
+   * "open": the bridge's updates (or, on the phone, mailbox status) arriving; "lost": errored or
+   * stale; "waiting": not yet heard from.
    */
   readonly stream: "waiting" | "open" | "lost";
-  /** Last status the bridge pushed; null until the first one. */
-  readonly status: ServerStatus | null;
+  /** The bridge's last state; null until the first one. Kept when lost, as the last known. */
+  readonly state: BridgeState | null;
 }
 
 /** Everything the page knows at one moment. */
@@ -87,6 +88,11 @@ export interface CallFacts {
   readonly linkSpent: boolean;
   /** The phone's offer was refused because another phone already holds the call. */
   readonly linkRefused: boolean;
+  /**
+   * A mute press on this page has not yet been recorded by the bridge. The press already acted on
+   * the microphone; this only drives a cue, never what the button says.
+   */
+  readonly muteSyncing: boolean;
 }
 
 /** What the page renders. */
@@ -118,6 +124,8 @@ export interface CallView {
    * button that can only fail.
    */
   readonly remoteLink: { readonly canMint: boolean; readonly hint: string | null };
+  /** Whether the mute button shows its syncing cue; see {@link CallFacts.muteSyncing}. */
+  readonly muteSyncing: boolean;
 }
 
 const UNKNOWN_FROM_PHONE = "unknown from this phone";
@@ -168,19 +176,19 @@ function bridgeNode(f: CallFacts): PipelineNode {
 function sessionNode(f: CallFacts): PipelineNode {
   const base = { id: "session" as const, muted: false };
   if (f.bridge === null) return { ...base, state: "unknown", description: `Claude session: ${UNKNOWN_FROM_PHONE}` };
-  const status = f.bridge.status;
+  const state = f.bridge.state;
   // Without the bridge the last known session state is stale, so it is not claimed.
-  if (f.bridge.stream !== "open" || status === null) {
+  if (f.bridge.stream !== "open" || state === null) {
     return { ...base, state: "unknown", description: "Claude session: unknown while the bridge is unreachable" };
   }
   // The node shows only whether the session is connected: bound, still running, and heard from
   // through its hooks. Whether Claude is working is the thinking wheel's job.
-  const session = status.boundSession;
+  const session = state.session;
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
-  if (!status.sessionReachable) {
+  if (!session.reachable) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
   }
-  if (!status.hooksSeen) {
+  if (!session.activitySeen) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
   }
   return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
@@ -253,24 +261,28 @@ export function deriveCallView(f: CallFacts): CallView {
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",
     remoteLink: remoteLinkFor(f),
+    muteSyncing: f.muteSyncing,
   };
 }
 
 function isClaudeWorking(f: CallFacts): boolean {
-  const status = f.bridge?.stream === "open" ? f.bridge.status : null;
+  const state = f.bridge?.stream === "open" ? f.bridge.state : null;
   return (
-    status !== null &&
-    status.sessionReachable &&
-    status.activeDelegationId !== null &&
-    status.pendingPermission === null
+    state !== null &&
+    state.session?.reachable === true &&
+    state.agent.requests.length > 0 &&
+    state.permission === null
   );
 }
 
 function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
   // Only the local page mints links; the phone copy has no bridge to ask.
   if (f.mode === "remote" || f.bridge === null) return { canMint: false, hint: null };
-  if (f.bridge.status?.mailbox?.remoteLive === true) return { canMint: false, hint: "The phone has the call." };
-  const callUp = f.voice !== "idle" || f.bridge.status?.voiceConnected === true;
+  const call = f.bridge.state?.call;
+  if (call !== undefined && call.phase !== "idle" && call.media === "phone") {
+    return { canMint: false, hint: "The phone has the call." };
+  }
+  const callUp = f.voice !== "idle" || (call !== undefined && call.phase !== "idle");
   if (callUp) return { canMint: true, hint: "Opening the link moves this call to the phone." };
   return { canMint: true, hint: null };
 }

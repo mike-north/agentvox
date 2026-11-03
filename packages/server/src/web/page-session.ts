@@ -1,0 +1,140 @@
+/**
+ * The companion page's session decisions, apart from the DOM so they can be unit tested: whether
+ * a page that just loaded starts its call or defers to another tab that holds it, when a deferring
+ * tab takes the call over or closes, when the page's own call must end because the bridge under
+ * it restarted, and what leaving the page tells the bridge.
+ *
+ * It decides; it does nothing. `main.ts` feeds it what happens ({@link PageSessionInput}) and
+ * carries out the {@link PageSessionEffect}s it returns, in order. It owns no timers: the caller
+ * reports "no state yet" when its own wait runs out, and passes a clock for the handover window.
+ *
+ * Rules:
+ *  - One tab per call. A page served by the bridge waits for its first bridge state before
+ *    starting anything: a call that is not idle there belongs to another tab, so this one defers
+ *    (`show-duplicate`); otherwise it starts its call if it was opened to autostart. If no state
+ *    arrives in time, an autostart goes ahead anyway. A call this page itself started before any
+ *    state arrived is its own, not another tab's.
+ *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
+ *    one-shot link is already spent. Bridge states never reach it.
+ *  - A deferring tab whose other call ends within the handover window is a reload taking over
+ *    (the old page's hang-up was still in flight), so it becomes the active tab and autostarts;
+ *    after the window, the call simply ended elsewhere and the tab closes.
+ *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
+ *    of this page's call, so a call this page had up ends.
+ *  - Leaving the page while its call is up tells the bridge to hang up.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16)
+ */
+import type { BridgeState } from "@agtvox/contracts";
+
+/** How long after deferring a tab treats the other call's end as a reload's handover. */
+export const HANDOVER_MS = 3_000;
+
+/** The message a deferring tab closes with once the other tab's call has ended. */
+export const CALL_ENDED_IN_OTHER_TAB = "The call ended in the other tab. You can close this tab.";
+
+/** Where this page's own call is, as its voice client reports it. */
+export type LocalCallPhase = "idle" | "connecting" | "live";
+
+/** Something that happened to the page. */
+export type PageSessionInput =
+  /** The page loaded: opened to autostart, from a remote link, with that link already spent. */
+  | { readonly type: "loaded"; readonly autostart: boolean; readonly remote: boolean; readonly linkSpent: boolean }
+  /** The bridge's state, from the bridge run `run`. */
+  | { readonly type: "state"; readonly run: string; readonly state: BridgeState }
+  /** The wait for a first state ran out (or the bridge could not be asked). */
+  | { readonly type: "no-state-yet" }
+  /** This page's own call changed phase. */
+  | { readonly type: "local-call"; readonly phase: LocalCallPhase }
+  /** The page is being left: closed, navigated away from or reloaded. */
+  | { readonly type: "pagehide" };
+
+/** Something the page must do. */
+export type PageSessionEffect =
+  | { readonly kind: "start-call" }
+  /** Another tab holds the call: show that, and start nothing. */
+  | { readonly kind: "show-duplicate" }
+  /** Stop deferring: this tab is the active one again. */
+  | { readonly kind: "leave-duplicate" }
+  /** The page has no further purpose: show `message` and close the tab. */
+  | { readonly kind: "close-tab"; readonly message: string }
+  /** End this page's call, which the bridge no longer carries. */
+  | { readonly kind: "end-local-call"; readonly why: "bridge-restarted" }
+  /** Tell the bridge to hang up this page's call, by a request that outlives the page. */
+  | { readonly kind: "send-hang-up" };
+
+/** The decision maker for one page load. */
+export class PageSession {
+  readonly #now: () => number;
+  readonly #handoverMs: number;
+  #autostart = false;
+  #remote = false;
+  /** Whether the first-state decision (start, defer or wait) has been taken. */
+  #decided = false;
+  /** When this tab started deferring to another; null while it is the active tab. */
+  #duplicateSince: number | null = null;
+  /** The bridge run the last state came from; null before the first state. */
+  #run: string | null = null;
+  #localCall: LocalCallPhase = "idle";
+
+  constructor(opts: { now: () => number; handoverMs?: number }) {
+    this.#now = opts.now;
+    this.#handoverMs = opts.handoverMs ?? HANDOVER_MS;
+  }
+
+  /** Records `input` and returns what the page must do about it, in order. */
+  handle(input: PageSessionInput): PageSessionEffect[] {
+    switch (input.type) {
+      case "loaded":
+        return this.#loaded(input.autostart, input.remote, input.linkSpent);
+      case "state":
+        return this.#remote ? [] : this.#state(input.run, input.state);
+      case "no-state-yet":
+        return this.#noStateYet();
+      case "local-call":
+        this.#localCall = input.phase;
+        return [];
+      case "pagehide":
+        return !this.#remote && this.#localCall !== "idle" ? [{ kind: "send-hang-up" }] : [];
+    }
+  }
+
+  #loaded(autostart: boolean, remote: boolean, linkSpent: boolean): PageSessionEffect[] {
+    this.#autostart = autostart;
+    this.#remote = remote;
+    if (!remote) return [];
+    this.#decided = true;
+    return linkSpent ? [] : [{ kind: "start-call" }];
+  }
+
+  #state(run: string, state: BridgeState): PageSessionEffect[] {
+    const restarted = this.#run !== null && run !== this.#run;
+    this.#run = run;
+    if (restarted && this.#localCall !== "idle") return [{ kind: "end-local-call", why: "bridge-restarted" }];
+
+    const otherCallUp = state.call.phase !== "idle";
+    if (!this.#decided) {
+      this.#decided = true;
+      if (this.#localCall !== "idle") return [];
+      if (otherCallUp) {
+        this.#duplicateSince = this.#now();
+        return [{ kind: "show-duplicate" }];
+      }
+      return this.#autostart ? [{ kind: "start-call" }] : [];
+    }
+
+    if (this.#duplicateSince !== null && !otherCallUp) {
+      const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
+      this.#duplicateSince = null;
+      if (handover) return this.#autostart ? [{ kind: "leave-duplicate" }, { kind: "start-call" }] : [{ kind: "leave-duplicate" }];
+      return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
+    }
+    return [];
+  }
+
+  #noStateYet(): PageSessionEffect[] {
+    if (this.#decided) return [];
+    this.#decided = true;
+    return this.#autostart && this.#localCall === "idle" ? [{ kind: "start-call" }] : [];
+  }
+}

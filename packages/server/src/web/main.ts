@@ -21,7 +21,14 @@
  * undone by a status that left the bridge before the press reached it.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
- * snapshot that this module keeps current; rendering never decides anything on its own.
+ * snapshot that this module keeps current; rendering never decides anything on its own. The
+ * bridge's side of those facts is the domain {@link BridgeState}: the event stream's status, and
+ * on the phone the mailbox's, are read into it through {@link bridgeStateFromStatus}.
+ *
+ * The page's session decisions (start the call or defer to another tab that holds it, hand over
+ * on a reload, close once the other tab's call ends, end the call when the bridge restarted, hang
+ * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
+ * and carries out the effects it returns.
  */
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
@@ -43,7 +50,16 @@ import {
 } from "./transport.js";
 import { MuteSync } from "./mute-sync.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
-import { parseUiEvent, type MailboxStatus, type ServerStatus, type UiEvent } from "@agtvox/contracts";
+import { bridgeStateFromStatus } from "./legacy-status.js";
+import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
+import {
+  parseUiEvent,
+  serverStatusSchema,
+  type BridgeState,
+  type MailboxStatus,
+  type ServerStatus,
+  type UiEvent,
+} from "@agtvox/contracts";
 
 // ---------- Elements ----------
 
@@ -135,12 +151,15 @@ const facts: MutableFacts = {
   speaking: null,
   needsAudioTap: false,
   error: linkSpentOnLoad ? new LinkSpentError().message : null,
-  bridge: isLocal ? { stream: "waiting", status: null } : null,
+  bridge: isLocal ? { stream: "waiting", state: null } : null,
   page: "active",
   endedHow: null,
   endedDetail: null,
   linkSpent: linkSpentOnLoad,
   linkRefused: false,
+  // The bridge records this page's mute only through a best-effort report, so no press is ever
+  // shown as waiting on it.
+  muteSyncing: false,
 };
 
 let view: CallView = deriveCallView(facts);
@@ -485,22 +504,33 @@ const muteSync = new MuteSync();
  * Applies a mute change the bridge reports for this page's call (pressed at the terminal). Only
  * a page with a live call follows it: the bridge carries one call, so its mute is that call's.
  */
-function followBridgeMute(status: ServerStatus | null): void {
-  if (status === null || facts.voice !== "live" || !status.voiceConnected) return;
-  const next = muteSync.remote(status.voiceMuted, facts.muted, Date.now());
+function followBridgeMute(state: BridgeState | null): void {
+  if (state === null || facts.voice !== "live" || state.call.phase !== "live") return;
+  const next = muteSync.remote(state.muted, facts.muted, Date.now());
   if (next !== null) voice.setMuted(next);
 }
 
 // ---------- Bridge status (local page) ----------
 
-let lastVoiceConnected: boolean | null = null;
+/**
+ * The bridge run the event stream's states are attributed to. The stream does not say which run
+ * of the bridge sent a status, so every status counts as one run and the new-run rule of
+ * {@link PageSession} stays idle on this transport.
+ */
+const EVENT_STREAM_RUN = "sse";
+
+/** The state a status from the laptop's bridge describes; a phone holding the call is its media. */
+function laptopBridgeState(status: ServerStatus): BridgeState {
+  return bridgeStateFromStatus(status, status.mailbox?.remoteLive === true ? "phone" : "laptop");
+}
 
 function renderStatus(status: ServerStatus): void {
-  if (lastVoiceConnected === true && !status.voiceConnected) liveCallEndedElsewhere();
-  lastVoiceConnected = status.voiceConnected;
-  update({ bridge: { stream: "open", status } });
+  const state = laptopBridgeState(status);
+  update({ bridge: { stream: "open", state } });
+  // The card needs the link itself, which only the status carries; the state holds its id alone.
   renderMailbox(status.mailbox);
-  followBridgeMute(status);
+  followBridgeMute(state);
+  decide({ type: "state", run: EVENT_STREAM_RUN, state });
 }
 
 /** The pending remote link, if any; what "Copy link" copies. */
@@ -692,43 +722,80 @@ function movedToPhone(): void {
   closeTab("You can close this tab.", "moved");
 }
 
-/**
- * A tab opened while another tab already holds the call. It must not start a second call; it
- * only offers to raise the live tab (local pages only, where the bridge can ask the browser).
- * The moment the live call ends this tab closes too, except in the first seconds after it
- * loaded: a reload lands here while the old page's hang-up is still in flight, and that is a
- * handover, so the tab takes the call instead.
- */
-const HANDOVER_MS = 3000;
-let duplicateSince: number | null = null;
-let wantsAutostart = false;
+/** The bridge ended this page's call by restarting under it: drop the call and close. */
+function endedByBridgeRestart(): void {
+  voice.end();
+  closeTab("The bridge restarted, so this call ended. You can close this tab.");
+}
 
 /** The page's normal title: the product name, as in `index.html`. */
 const PAGE_TITLE = "Agent Vox";
 /** Title that marks a duplicate tab, so the bridge's focus request skips it. */
 const DUPLICATE_TITLE = "Agent Vox · see other tab";
 
+/**
+ * Shows that another tab already holds the call (see {@link PageSession}). This tab must not
+ * start a second call; it only offers to raise the live tab (local pages only, where the bridge
+ * can ask the browser).
+ */
 function enterDuplicate(): void {
-  duplicateSince = Date.now();
   document.title = DUPLICATE_TITLE;
   update({ page: "duplicate" });
 }
 
 function leaveDuplicate(): void {
-  duplicateSince = null;
   document.title = PAGE_TITLE;
   update({ page: "active" });
 }
 
-function liveCallEndedElsewhere(): void {
-  if (duplicateSince === null) return;
-  const handover = Date.now() - duplicateSince < HANDOVER_MS;
-  leaveDuplicate();
-  if (handover) {
-    if (wantsAutostart) void voice.start();
-    return;
+/** Tells the bridge to hang up this page's call by a request that outlives the page. */
+function sendHangUp(): void {
+  if (transport.fetch === null) return;
+  void transport
+    .fetch(VOICE_END_PATH, {
+      method: "POST",
+      keepalive: true,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ clientId: transport.clientId }),
+    })
+    .catch(() => undefined);
+}
+
+// ---------- Session decisions ----------
+
+const pageSession = new PageSession({ now: () => Date.now() });
+
+/** Feeds one input to {@link PageSession} and carries out its effects, in order. */
+function decide(input: PageSessionInput): void {
+  for (const effect of pageSession.handle(input)) carryOut(effect);
+}
+
+function carryOut(effect: PageSessionEffect): void {
+  switch (effect.kind) {
+    case "start-call":
+      void voice.start();
+      break;
+    case "show-duplicate":
+      enterDuplicate();
+      break;
+    case "leave-duplicate":
+      leaveDuplicate();
+      break;
+    case "close-tab":
+      closeTab(effect.message);
+      break;
+    case "end-local-call":
+      endedByBridgeRestart();
+      break;
+    case "send-hang-up":
+      sendHangUp();
+      break;
   }
-  closeTab("The call ended in the other tab. You can close this tab.");
+}
+
+/** This page's own call as {@link PageSession} tracks it; a call being torn down is still up. */
+function localCallPhase(state: VoiceState): LocalCallPhase {
+  return state === "closing" ? "live" : state;
 }
 
 goToTabButton.addEventListener("click", () => {
@@ -784,12 +851,15 @@ function followBridge(state: VoiceState): void {
   bridgeWatch = controller;
   watch((reading) => {
     if (controller.signal.aborted) return;
-    update({ bridge: reading });
-    if (reading.stream === "open") followBridgeMute(reading.status);
+    // The phone reads the status of the call it holds itself.
+    const state = reading.status === null ? null : bridgeStateFromStatus(reading.status, "phone");
+    update({ bridge: { stream: reading.stream, state } });
+    if (reading.stream === "open") followBridgeMute(state);
   }, controller.signal);
 }
 
 function onVoiceState(state: VoiceState): void {
+  decide({ type: "local-call", phase: localCallPhase(state) });
   followBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
@@ -901,46 +971,36 @@ forgetButton.addEventListener("click", () => {
 render();
 if (isLocal && transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
 
-// Leaving the page ends the call: the tab closing, navigating away, or a reload. `keepalive`
-// lets the request outlive the page. The bridge also notices a vanished event stream on its
+// Leaving the page ends the call: the tab closing, navigating away, or a reload. The hang-up
+// uses `keepalive` to outlive the page. The bridge also notices a vanished event stream on its
 // own, so a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
-  if (facts.voice === "idle" || transport.fetch === null) return;
-  void transport
-    .fetch(VOICE_END_PATH, {
-      method: "POST",
-      keepalive: true,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: transport.clientId }),
-    })
-    .catch(() => undefined);
+  decide({ type: "pagehide" });
 });
 
-wantsAutostart = autostart;
 if (autostart) {
   history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
 }
-const bridgeFetch = transport.fetch;
-if (linkSpentOnLoad) {
-  // Nothing to call and nobody to ask: the notice says to get a fresh link.
-} else if (bridgeFetch === null) {
-  // A remote link is opened to take the call, so the call starts on load. A browser that wants a
-  // gesture first leaves the page idle with the start button showing: one tap then starts it.
-  void voice.start();
-} else {
-  // One tab per call: if another tab already holds one, this tab defers to it instead of
-  // starting a second call. Only once that is known does an autostart go ahead.
+
+/** How long a local page waits for the bridge's first state before an autostart goes ahead. */
+const FIRST_STATE_WAIT_MS = 3000;
+
+// A remote link is opened to take the call, so its call starts on load (a browser that wants a
+// gesture first leaves the start button showing: one tap then starts it); a spent link starts
+// nothing. A local page holds off until it knows whether another tab already holds the call.
+decide({ type: "loaded", autostart, remote: !isLocal, linkSpent: linkSpentOnLoad });
+const bridgeFetch = isLocal ? transport.fetch : null;
+if (bridgeFetch !== null) {
+  setTimeout(() => {
+    decide({ type: "no-state-yet" });
+  }, FIRST_STATE_WAIT_MS);
   bridgeFetch("/api/state")
     .then(async (res) => {
-      const live = res.ok && ((await res.json()) as { voiceConnected?: boolean }).voiceConnected === true;
-      if (live) {
-        lastVoiceConnected = true;
-        enterDuplicate();
-      } else if (wantsAutostart) {
-        void voice.start();
-      }
+      const parsed = res.ok ? serverStatusSchema.safeParse(await res.json()) : null;
+      if (parsed?.success === true) decide({ type: "state", run: EVENT_STREAM_RUN, state: laptopBridgeState(parsed.data) });
+      else decide({ type: "no-state-yet" });
     })
     .catch(() => {
-      if (wantsAutostart) void voice.start();
+      decide({ type: "no-state-yet" });
     });
 }
