@@ -23,7 +23,6 @@
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
-import type { VoiceCallRequest } from "../core/contracts.js";
 import { newKey, newMailboxId, open, seal } from "./crypto.js";
 import {
   CONTROL_SCHEMA,
@@ -40,7 +39,7 @@ import {
   statusAad,
 } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
-import type { MailboxStatus, ServerStatus } from "@agtvox/contracts";
+import type { MailboxStatus, ServerStatus, VoiceCallRequest } from "@agtvox/contracts";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
 export const MAILBOX_URL_TTL_MS = 15 * 60_000;

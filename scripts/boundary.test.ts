@@ -42,6 +42,26 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"]
 /** Directories that hold no hand-written source: installs, build output, the bundled page, local state. */
 const SKIPPED_DIRS = new Set(["node_modules", "dist", "public", "coverage"]);
 
+/**
+ * Every name `@agtvox/contracts` exports from its entry point, types included (a runtime import
+ * would see only values), read through the TypeScript checker from source.
+ */
+function contractsExportNames(): string[] {
+  const entry = join(ROOT, "packages/contracts/src/index.ts");
+  const program = ts.createProgram([entry], {
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    strict: true,
+    noEmit: true,
+    types: [],
+  });
+  const source = program.getSourceFile(entry);
+  const checker = program.getTypeChecker();
+  const moduleSymbol = source === undefined ? undefined : checker.getSymbolAtLocation(source);
+  if (moduleSymbol === undefined) throw new Error(`cannot read the exports of ${entry}`);
+  return checker.getExportsOfModule(moduleSymbol).map((symbol) => symbol.getName());
+}
+
 /** Every source file under `dir`, skipping build output, installs and dot-directories. */
 function sourceFiles(dir: string): string[] {
   const files: string[] = [];
@@ -134,6 +154,14 @@ describe("workspace package boundaries", () => {
       }
     }
     expect(deep).toEqual([]);
+  });
+
+  // Only data is a contract. `ClaudeEvent` carries a live callback (its permission request's
+  // `resolve`) and names one agent, so it stays in the server's Claude Code adapter.
+  it("exports no ClaudeEvent from @agtvox/contracts, which holds only data", () => {
+    const names = contractsExportNames();
+    expect(names).toContain("SpokenRequest");
+    expect(names).not.toContain("ClaudeEvent");
   });
 
   it("keeps @agtvox/contracts publish-ready: zod as its only dependency and one entry point", () => {

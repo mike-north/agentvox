@@ -19,12 +19,11 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import type { ClaudeEvent, VoiceCallRequest } from "../core/contracts.js";
-import { userNameSchema } from "../core/user-name.js";
-import { sayShape, type SayOutcome, type ServerStatus } from "@agtvox/contracts";
+import { sayShape, userNameSchema, type SayOutcome, type ServerStatus, type VoiceCallRequest } from "@agtvox/contracts";
 import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
 import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";
+import type { ClaudeEvent } from "../claude/events.js";
 
 /** Thrown by `createVoiceSession` when voice is unavailable by configuration (e.g. no API key). */
 export class VoiceUnavailableError extends Error {

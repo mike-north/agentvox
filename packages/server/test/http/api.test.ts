@@ -8,7 +8,6 @@
  */
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ClaudeEvent } from "../../src/core/contracts.js";
 import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome, type ServerStatus } from "@agtvox/contracts";
 import {
   MAILBOX_LINK_PATH,
@@ -20,6 +19,7 @@ import {
 import { Router } from "../../src/http/router.js";
 import { MailboxBusyError, type MintedLink } from "../../src/mailbox/mailbox.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },

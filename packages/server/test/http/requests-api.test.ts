@@ -4,7 +4,6 @@
  * (design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md).
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ClaudeEvent, SpokenRequest } from "../../src/core/contracts.js";
 import {
   REQUEST_CLAIM_PATH,
   REQUEST_DELIVERED_PATH,
@@ -13,6 +12,8 @@ import {
 } from "../../src/http/requests-api.js";
 import { Router } from "../../src/http/router.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
+import type { SpokenRequest } from "@agtvox/contracts";
 
 const BOUND = "sess-bound";
 const OTHER = "sess-other";

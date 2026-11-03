@@ -22,8 +22,8 @@
  * Like `crypto.ts` this module is isomorphic: no `node:` imports and no `Buffer`.
  */
 import { z } from "zod";
-import { userNameSchema } from "../core/user-name.js";
 import { KEY_BYTES, fromBase64Url, open, seal, toBase64Url } from "./crypto.js";
+import { userNameSchema } from "@agtvox/contracts";
 
 /** Name of the fragment parameter that carries the encoded link. */
 export const FRAGMENT_PARAM = "m";

@@ -10,9 +10,9 @@
 import { stat } from "node:fs/promises";
 import { basename, join, relative, isAbsolute } from "node:path";
 import { CLAUDE_SOCKET_DIR } from "../config.js";
-import type { BoundSession, InterruptCapability } from "../core/contracts.js";
 import { detectInterruptCapability } from "./interrupt.js";
 import { execRunCommand, type RunCommand } from "./run-command.js";
+import type { BoundSession, InterruptCapability } from "./bound-session.js";
 
 /** A session running in a terminal; owns an inbox socket named after its pid. */
 export interface InteractiveAgent {

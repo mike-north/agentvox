@@ -1,3 +1,4 @@
+import { USER_NAME_PARAM } from "@agtvox/contracts";
 /**
  * The address of the companion page that `vox start` opens and prints.
  *
@@ -6,7 +7,6 @@
  * writes that parameter into the page address it opens, so the page it opens addresses that
  * person.
  */
-import { USER_NAME_PARAM } from "./core/user-name.js";
 
 /** The page served by a bridge on loopback `port`, naming `userName` when one is given. */
 export function companionPageUrl(port: number, userName: string | null): string {

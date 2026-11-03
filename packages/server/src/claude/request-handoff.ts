@@ -1,3 +1,4 @@
+import type { SpokenRequest } from "@agtvox/contracts";
 /**
  * The pull path for spoken requests: the bridge holds each request for the bound Claude Code
  * session until that session's own plugin (the vox hooks module) claims it and submits it as a
@@ -17,7 +18,6 @@
  *
  * Invariant: a request is handed out at most once, and never after it was withdrawn.
  */
-import type { SpokenRequest } from "../core/contracts.js";
 
 /**
  * How recently a session must have polled to count as attached. The plugin polls every second

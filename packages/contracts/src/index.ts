@@ -32,3 +32,21 @@ export {
 } from "./tools.js";
 export { serverStatusSchema, type MailboxStatus, type ServerStatus } from "./status.js";
 export { parseUiEvent, uiEventSchema, type UiEvent } from "./ui-event.js";
+export {
+  DELIVERY_STATES,
+  deliveryStateSchema,
+  permissionDecisionSchema,
+  spokenRequestSchema,
+  type DeliveryState,
+  type PermissionDecision,
+  type SpokenRequest,
+} from "./agent.js";
+export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
+export {
+  MAX_USER_NAME_CHARS,
+  USER_NAME_PARAM,
+  parseUserName,
+  userNameSchema,
+  voiceCallRequestSchema,
+  type VoiceCallRequest,
+} from "./call.js";

@@ -14,8 +14,6 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClaudeEvent, PermissionDecision, SpokenRequest, VoiceCommand } from "../../src/core/contracts.js";
-import { renderDelegationEnvelope } from "../../src/core/contracts.js";
 import {
   DEFAULT_BUSY_SILENCE_MS,
   DEFAULT_DELIVERY_CONFIRM_MS,
@@ -25,7 +23,9 @@ import {
   queuedStopMessage,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
-import type { UiEvent } from "@agtvox/contracts";
+import type { PermissionDecision, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
+import type { ClaudeEvent } from "../../src/claude/events.js";
+import { renderDelegationEnvelope } from "../../src/claude/envelope.js";
 
 /** The router's default silence before it flushes an unterminated assistant sentence. */
 const DEFAULT_QUIET_FLUSH_MS = 700;

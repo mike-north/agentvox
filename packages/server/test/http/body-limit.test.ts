@@ -14,9 +14,9 @@
 import { request } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerHookRoutes } from "../../src/claude/hooks-receiver.js";
-import type { ClaudeEvent } from "../../src/core/contracts.js";
 import { MAX_BODY_BYTES, Router } from "../../src/http/router.js";
 import { listen, type RunningServer } from "./helpers.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
 
 /** A cap small enough for a test to exceed without allocating megabytes. */
 const CAP = 4096;

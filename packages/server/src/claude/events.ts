@@ -1,0 +1,95 @@
+/**
+ * The events the Claude Code adapter reports to the bridge, normalized from hook payloads, MCP
+ * tool calls and the session's own plugin.
+ *
+ * Not a contract: a `permission_request` carries `resolve`, a live callback that releases the
+ * held hook response, so these events never cross a wire. They stay in the adapter until the
+ * agent contract defines a data-only replacement, with the hold answered through the adapter.
+ */
+import type { PermissionDecision } from "@agtvox/contracts";
+
+/**
+ * Events originating from the bound Claude Code session, normalized from hook payloads, MCP tool
+ * calls and the session's own plugin. `sessionId` is null when the source could not identify its
+ * session.
+ */
+export type ClaudeEvent =
+  | {
+      readonly kind: "stop";
+      readonly sessionId: string;
+      /** Final assistant text of the turn (may be long; never spoken verbatim). */
+      readonly lastAssistantMessage: string;
+      readonly stopHookActive: boolean;
+    }
+  | {
+      readonly kind: "tool_used";
+      readonly sessionId: string;
+      readonly toolName: string;
+      /** One-line human summary, e.g. "edited src/foo.ts" or "ran `pnpm test`". */
+      readonly summary: string;
+    }
+  | {
+      readonly kind: "permission_request";
+      readonly sessionId: string;
+      /** Server-generated id used to correlate the voice verdict. */
+      readonly requestId: string;
+      readonly toolName: string;
+      /** Human-readable description of the call (never the raw command alone). */
+      readonly description: string;
+      /** Resolves the held hook response. Safe to call once; later calls are ignored. */
+      readonly resolve: (decision: PermissionDecision) => void;
+    }
+  /**
+   * Claude Code stopped waiting for the bridge's verdict on a `permission_request`: it closed the
+   * held hook request before the bridge answered, because the user answered the terminal dialog
+   * first, the hook timed out, or the session ended. The request no longer awaits a spoken answer.
+   */
+  | {
+      readonly kind: "permission_withdrawn";
+      readonly sessionId: string;
+      /** The `requestId` of the `permission_request` that was withdrawn. */
+      readonly requestId: string;
+    }
+  | {
+      readonly kind: "notification";
+      readonly sessionId: string;
+      readonly notificationType: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "say";
+      readonly sessionId: string | null;
+      /** Short text Claude wants spoken (≤ 2 sentences enforced upstream). */
+      readonly text: string;
+    }
+  /**
+   * A prompt entered the session (its UserPromptSubmit hook): a turn starts, or a message joins
+   * the running one. `requestId` is the spoken request's delegation id when the prompt carries
+   * an envelope tag, which confirms that request was taken up; null for any other prompt.
+   */
+  | {
+      readonly kind: "prompt_submitted";
+      readonly sessionId: string;
+      readonly requestId: string | null;
+    }
+  /**
+   * A spoken request entered the session as a user turn, as the session's plugin reports after
+   * submitting it. Confirms the delegation was taken up.
+   */
+  | {
+      readonly kind: "request_received";
+      readonly sessionId: string;
+      /** The delegation id from the envelope's tag. */
+      readonly requestId: string;
+    }
+  /**
+   * The session's plugin claimed a spoken request but could not submit it as a turn (the engine
+   * refused the prompt). The request will not run; the voice model should say so.
+   */
+  | {
+      readonly kind: "request_dropped";
+      readonly sessionId: string;
+      readonly requestId: string;
+      /** The engine's or plugin's reason, for the log and the spoken explanation. */
+      readonly reason: string;
+    };
