@@ -1,0 +1,25 @@
+{"at": 0, "input": "bind", "session": "known"}
+{"at": 876, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 1877, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 2878, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 3879, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4507, "input": "handover", "request": "A"}
+{"at": 4880, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4892, "input": "hook", "hook": "user-prompt-submit", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "UserPromptSubmit", "permission_mode": "default", "prompt": "[agentvox · request {A}] <spoken request A>"}}
+{"at": 4901, "input": "plugin", "call": "delivered", "body": {"sessionId": "sess-fixture", "requestId": "{A}"}}
+{"at": 5881, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 6882, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 7882, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 8884, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 9885, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 10589, "input": "hook", "hook": "permission-request", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "<command 1>", "description": "<description 1>"}}}
+{"at": 10892, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 11893, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 12641, "input": "note", "note": "operator answers the permission dialog in the terminal (option 1, Yes)"}
+{"at": 12679, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": "<command 1>", "description": "<description 1>"}}}
+{"at": 12894, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 13894, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 14895, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 15896, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 16897, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 17196, "input": "hook", "hook": "stop", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "Stop", "stop_hook_active": false, "permission_mode": "default", "last_assistant_message": "<assistant text>"}}

@@ -28,6 +28,8 @@ export type ClaudeEvent =
       readonly toolName: string;
       /** One-line human summary, e.g. "edited src/foo.ts" or "ran `pnpm test`". */
       readonly summary: string;
+      /** Which call this was, comparable with a `permission_request`'s (see `toolCallKey`). */
+      readonly callKey: string;
     }
   | {
       readonly kind: "permission_request";
@@ -37,13 +39,18 @@ export type ClaudeEvent =
       readonly toolName: string;
       /** Human-readable description of the call (never the raw command alone). */
       readonly description: string;
+      /**
+       * Which call the permission is for: equal to the `callKey` of the `tool_used` that reports
+       * the same call once it ran (see `toolCallKey`).
+       */
+      readonly callKey: string;
       /** Resolves the held hook response. Safe to call once; later calls are ignored. */
       readonly resolve: (decision: PermissionDecision) => void;
     }
   /**
-   * Claude Code stopped waiting for the bridge's verdict on a `permission_request`: it closed the
-   * held hook request before the bridge answered, because the user answered the terminal dialog
-   * first, the hook timed out, or the session ended. The request no longer awaits a spoken answer.
+   * Claude Code closed a held `permission_request`'s hook before the bridge answered it: the hook
+   * timed out or the session ended. The request no longer awaits a spoken answer. (Answering the
+   * terminal dialog does not close the hook; the adapter learns of that from the call running.)
    */
   | {
       readonly kind: "permission_withdrawn";

@@ -1,0 +1,19 @@
+{"at": 0, "input": "bind", "session": "known"}
+{"at": 51, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 1052, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 2054, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 3056, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4058, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4511, "input": "handover", "request": "A"}
+{"at": 5058, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 5072, "input": "hook", "hook": "user-prompt-submit", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "UserPromptSubmit", "permission_mode": "auto", "prompt": "[agentvox · request {A}] <spoken request A>"}}
+{"at": 5084, "input": "plugin", "call": "delivered", "body": {"sessionId": "sess-fixture", "requestId": "{A}"}}
+{"at": 5547, "input": "note", "note": "recording proxy holds the plugin's claim polls for 60000 ms"}
+{"at": 6560, "input": "handover", "request": "B"}
+{"at": 10004, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "auto", "tool_input": {"command": "<command 1>", "description": "<description 1>"}}}
+{"at": 13750, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "auto", "tool_input": {"command": "<command 2>", "description": "<description 2>"}}}
+{"at": 18020, "input": "say", "body": {"text": "<spoken reply>", "sessionId": "sess-fixture"}}
+{"at": 18028, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "mcp__vox__say", "permission_mode": "auto", "tool_input": {"text": "<text 1>"}}}
+{"at": 20790, "input": "hook", "hook": "stop", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "Stop", "stop_hook_active": false, "permission_mode": "auto", "last_assistant_message": "<assistant text>"}}
+{"at": 65549, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 65549, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
