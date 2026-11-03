@@ -3,8 +3,8 @@
  * transport) and `mailbox-transport.ts` (one kind of transport) need not import each other.
  * `transport.ts` re-exports everything here; page code imports from there.
  */
-import type { ServerStatus } from "@agtvox/contracts";
-import type { BridgeConnection } from "./bridge-connection.js";
+import type { BridgeState } from "@agtvox/contracts";
+import type { BridgeConnection, LinkState } from "./bridge-connection.js";
 
 /**
  * What the page uses of its connection to the bridge: start it, stop it, send commands. A
@@ -43,25 +43,20 @@ export interface Transport {
    */
   readonly bridge: BridgeLink | null;
   /**
-   * Watches the bridge from a page that cannot reach it directly (a remote link's page, during its
-   * call), reporting each change until `signal` aborts; null when the page has nothing to watch
-   * through, the local page included (it has its bridge connection).
+   * Makes a connection to the bridge for one call, for a page that reaches the bridge only while
+   * it holds a call (a remote link's page, through the mailbox): the same {@link BridgeLink}
+   * shape, carrying the bridge's confirmed state and the commands the call can send. Not started
+   * until the page starts it. Null for the local page, which has {@link bridge}.
    */
-  readonly watchBridge: ((onReading: (reading: BridgeReading) => void, signal: AbortSignal) => void) | null;
-  /**
-   * Tells the bridge this page's call was muted or unmuted here, so the terminal's band follows.
-   * Best effort: a report that fails leaves the mute itself in force on this page. Only a remote
-   * link's page has one; the local page syncs its mute through its bridge connection instead.
-   */
-  readonly reportMute: ((muted: boolean) => void) | null;
+  readonly callBridge: ((follower: BridgeFollower) => BridgeLink) | null;
 }
 
-/** What a page that cannot reach the bridge directly knows of it; see `mailbox-status.ts`. */
-export interface BridgeReading {
-  /** `waiting` until a first status arrives; `open` while it keeps advancing; `lost` once it stops. */
-  readonly stream: "waiting" | "open" | "lost";
-  /** The newest status read, kept when lost so the last known session is still shown. */
-  readonly status: ServerStatus | null;
+/** Where a call's connection to the bridge reports what it learns. */
+export interface BridgeFollower {
+  /** A confirmed state to render: the first, then each newer revision or a new run. */
+  readonly onState: (state: BridgeState, rev: number, run: string) => void;
+  /** The link changed; called only on a change. */
+  readonly onLink: (link: LinkState) => void;
 }
 
 /** A fresh id per page load; `crypto.randomUUID` is on every browser the page supports. */

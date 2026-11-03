@@ -46,11 +46,8 @@ export const STATUS_POLL_MS = 3000;
  */
 export const STATUS_STALE_MS = 15_000;
 
-/** A remote link whose page copy carries the call-time URLs. */
-export type MailboxCallLink = MailboxLink & { readonly statusGetUrl: string; readonly controlPutUrl: string };
-
 export interface MailboxConnectionOptions {
-  readonly link: MailboxCallLink;
+  readonly link: MailboxLink;
   /** A confirmed state to render: the first, then each newer revision or a new run. */
   readonly onState: (state: BridgeState, rev: number, run: string) => void;
   /** The link changed; called only on a change. */

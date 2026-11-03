@@ -11,12 +11,18 @@
  * answers one attempt (`ATTEMPTS_PER_LINK`); the poll stops once it has answered, or one poll
  * interval after its URLs expire (so an offer uploaded in the URLs' last second is still read).
  *
- * While a call it answered is up, the service also publishes the bridge's status to the phone:
- * a sealed `{ seq, status }` rewritten to `calls/<id>/status` whenever the status changes and at
- * least every {@link STATUS_HEARTBEAT_MS}, so the phone can light its bridge and session nodes
- * and notice, by `seq` no longer advancing, when the laptop has gone quiet. In the other direction
- * it polls `calls/<id>/control`, where the phone writes its sealed controls (its mute state), and
- * hands each change to the bridge, so the laptop's band follows a mute pressed on the phone.
+ * While a call it answered is up, the mailbox is the phone's surface transport, over the two
+ * call-time objects of `call-objects.ts`. The service rewrites the bridge's sealed
+ * `{ run, rev, state, acks }` to `calls/<id>/status` whenever the state changes and at least every
+ * {@link STATUS_HEARTBEAT_MS}, so the phone follows confirmed state and notices, by the object no
+ * longer changing, when the laptop has gone quiet; once the call ends it writes the object one last
+ * time and stops. In the other direction it polls `calls/<id>/control` for the phone's sealed
+ * desired state `{ seq, muted, call }`. That object is a statement of facts, never a command: the
+ * service compares each newer one with the last it applied and turns the difference into
+ * `call.setMuted`, then `call.hangUp`, dispatched from the phone's own surface identity
+ * (`{ host: "phone", role: "remote-media", id: <mailbox id> }`) over the `stored` transport, so
+ * the laptop never takes instructions from the bucket. Each applied object is acked with the
+ * revision it reached and the dispatcher's answer to every command it gave rise to.
  *
  * A link minted by a page that names its user carries that name sealed in its page copy; the
  * phone's offer names the user back, and the call it opens addresses them by it.
@@ -24,14 +30,16 @@
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
+import type { CommandTransport } from "../bridge/allow-list.js";
+import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
+import type { StateChange } from "../bridge/state-store.js";
 import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
+import { openDesiredState, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
 import {
-  CONTROL_SCHEMA,
   LINK_VERSION,
   OFFER_SCHEMA,
   answerAad,
-  controlAad,
   type MailboxAnswer,
   type MailboxOffer,
   embedCaller,
@@ -41,10 +49,9 @@ import {
   sealCaller,
   sealClaimantAnswer,
   sealRoutes,
-  statusAad,
 } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
-import type { MailboxStatus, ServerStatus, VoiceCallRequest } from "@agtvox/contracts";
+import type { MailboxStatus, SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
 export const MAILBOX_URL_TTL_MS = 15 * 60_000;
@@ -56,15 +63,15 @@ export const MAILBOX_URL_TTL_MS = 15 * 60_000;
 export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
 
 /**
- * Longest gap between status writes while a phone holds the call. The phone treats a status that
- * stops advancing for a few heartbeats as the laptop having gone away.
+ * Longest gap between writes of the bridge's object while a phone holds the call. The phone treats
+ * an object that stops changing for a few heartbeats as the laptop having gone away.
  */
 export const STATUS_HEARTBEAT_MS = 5000;
 
-/** How often the laptop reads the phone's sealed controls while a phone holds the call. */
+/** How often the laptop reads the phone's sealed desired state while a phone holds the call. */
 export const CONTROL_POLL_MS = 2000;
 
-/** Largest control object the laptop will read: a sealed `{ seq, muted }` is under 100 bytes. */
+/** Largest desired-state object the laptop will read: a sealed `{ seq, muted, call }` is about 100 bytes. */
 export const MAX_CONTROL_BYTES = 1024;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
@@ -76,6 +83,22 @@ export const OFFER_POLL_MS = 1000;
  * every poll.
  */
 export const MAX_OFFER_BYTES = 64 * 1024;
+
+/**
+ * The service's poll and heartbeat intervals. The defaults are the exported constants; a test
+ * running a real bridge shortens them rather than faking the clock under it.
+ */
+export interface MailboxTimings {
+  readonly offerPollMs: number;
+  readonly statusHeartbeatMs: number;
+  readonly controlPollMs: number;
+}
+
+const DEFAULT_TIMINGS: MailboxTimings = {
+  offerPollMs: OFFER_POLL_MS,
+  statusHeartbeatMs: STATUS_HEARTBEAT_MS,
+  controlPollMs: CONTROL_POLL_MS,
+};
 
 /** Collaborators and hooks the mailbox service needs from the bridge. */
 export interface MailboxServiceOptions {
@@ -106,18 +129,20 @@ export interface MailboxServiceOptions {
    */
   readonly abortCall: () => Promise<void>;
   /**
-   * The bridge's current status, published to the phone while it holds the call. The service
-   * drops the `mailbox` field: the phone has no use for a pending link, which is a capability.
+   * The bridge's published state as the phone may see it (`remote-media`: no `remoteLink`),
+   * with its run and revision; published to the phone while it holds the call.
    */
-  readonly bridgeStatus: () => ServerStatus;
-  /** The phone holding the call muted or unmuted its microphone; the bridge records it. */
-  readonly phoneMuted: (muted: boolean) => void;
+  readonly state: () => StateChange;
+  /** The bridge's command dispatcher: how a change in the phone's desired state takes effect. */
+  readonly dispatch: (surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport) => Promise<CommandAnswer>;
   /** Called whenever {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
   /** Where the service records what happened to each link (`ids.mailbox`); silent when omitted. */
   readonly emit?: EventSink;
   /** Wall clock in ms; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** Poll and heartbeat intervals; each defaults to its exported constant. */
+  readonly timings?: Partial<MailboxTimings>;
 }
 
 /** A freshly minted pairing link and when its presigned URLs stop working. */
@@ -159,12 +184,12 @@ function answerKey(id: string): string {
   return `calls/${id}/answer`;
 }
 
-/** Object key the laptop rewrites with its sealed status while a phone holds the call. */
+/** Object key the laptop rewrites with its sealed object for the phone while a phone holds the call. */
 function statusKey(id: string): string {
   return `calls/${id}/status`;
 }
 
-/** Object key the phone rewrites with its sealed controls during its call. */
+/** Object key the phone rewrites with its sealed desired state during its call. */
 function controlKey(id: string): string {
   return `calls/${id}/control`;
 }
@@ -190,28 +215,39 @@ interface PendingMailbox {
   warnedOffer: boolean;
 }
 
-/** The call a mailbox answered, while it is up: where its status goes and how it is sealed. */
+/**
+ * The call a mailbox answered, while it is up: where its objects go, how they are sealed, and
+ * what the bridge last applied of the phone's desired state.
+ */
 interface RemoteCall {
   readonly id: string;
   readonly key: Uint8Array;
+  /** The phone's surface identity: every command derived from its desired state is sent as it. */
+  readonly surface: SurfaceIdentity;
   readonly heartbeat: ReturnType<typeof setInterval>;
   readonly controlPoll: ReturnType<typeof setInterval>;
-  /** `seq` of the last phone control acted on; an object with no higher `seq` is ignored. */
-  controlSeq: number;
-  /** True while a control read is in flight, so slow storage never overlaps reads. */
+  /**
+   * The phone's desired state as last applied; a newer `seq` is compared with it. It starts as
+   * what a call is at the moment it is answered (`seq` 0: unmuted, up), and a command the
+   * dispatcher rejected leaves its part unchanged, so stating it again tries it again.
+   */
+  applied: DesiredState;
+  /** The answer to the newest desired state applied, carried in every object written after it. */
+  acks: MailboxAck[];
+  /** True while a desired-state read is in flight, so slow storage never overlaps reads. */
   readingControl: boolean;
-  /** Whether an unusable control object was already logged, so it logs once per call. */
+  /** Whether an unusable desired-state object was already logged, so it logs once per call. */
   warnedControl: boolean;
-  /** Sequence number of the last status written; the phone watches it advance. */
-  seq: number;
-  /** True while a status write is in flight, so writes never overlap. */
+  /** True while a write of the bridge's object is in flight, so writes never overlap. */
   writing: boolean;
-  /** Set when the status changed during a write; the newest status is written right after. */
+  /** Set when a write was asked for during a write; the newest object is written right after. */
   dirty: boolean;
   /** Whether a write failure was already logged, so a persistent failure logs once. */
   warnedWrite: boolean;
-  /** Set once the call ended; later writes are skipped. */
+  /** Set once the call ended: no more polls, heartbeats or state-change writes. */
   ended: boolean;
+  /** Set when the service stopped: nothing at all is written any more. */
+  silenced: boolean;
 }
 
 /**
@@ -227,10 +263,18 @@ function hasEnded(remote: RemoteCall): boolean {
   return remote.ended;
 }
 
-/** Whether `remote`'s status changed during a write; a function for the same reason. */
+/** Whether a write was asked for during a write; a function for the same reason. */
 function isDirty(remote: RemoteCall): boolean {
   return remote.dirty;
 }
+
+/** Whether the service stopped while `remote` was up; a function for the same reason. */
+function isSilenced(remote: RemoteCall): boolean {
+  return remote.silenced;
+}
+
+/** What a call is the moment the phone's offer is answered, before the phone has stated anything. */
+const ANSWERED_CALL: DesiredState = { seq: 0, muted: false, call: "up" };
 
 /**
  * Mints disposable mailbox links and answers the single sealed offer each one receives.
@@ -239,6 +283,7 @@ function isDirty(remote: RemoteCall): boolean {
 export class MailboxService {
   readonly #opts: MailboxServiceOptions;
   readonly #now: () => number;
+  readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
   #remoteLive = false;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
@@ -251,6 +296,7 @@ export class MailboxService {
   constructor(opts: MailboxServiceOptions) {
     this.#opts = opts;
     this.#now = opts.now ?? Date.now;
+    this.#timings = { ...DEFAULT_TIMINGS, ...opts.timings };
   }
 
   /**
@@ -300,14 +346,14 @@ export class MailboxService {
       warnedRead: false,
       warnedOffer: false,
     };
-    pending.poll = setInterval(() => void this.#tick(pending), OFFER_POLL_MS);
+    pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
     pending.poll.unref();
     // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
     // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
     pending.expiry = setTimeout(() => {
       this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
       this.#close(pending);
-    }, ttlMs + OFFER_POLL_MS);
+    }, ttlMs + this.#timings.offerPollMs);
     pending.expiry.unref();
     this.#pending = pending;
     this.#changed();
@@ -326,30 +372,37 @@ export class MailboxService {
     };
   }
 
-  /** Tells the service the call it answered has ended, clearing `remoteLive` and its status. */
+  /**
+   * Tells the service the call it answered has ended, clearing `remoteLive`. The phone's object is
+   * written once more, after the bridge has published the ended call, and then no more.
+   */
   noteCallEnded(): void {
+    const remote = this.#remote;
     this.#endRemote();
+    // The bridge publishes the ended call right after telling the service, in the same turn.
+    if (remote !== null) queueMicrotask(() => void this.#writeState(remote, true));
     if (!this.#remoteLive) return;
     this.#remoteLive = false;
     this.#changed();
   }
 
-  /** Tells the service the bridge's status changed; a phone holding the call is sent it. */
-  noteStatusChanged(): void {
-    if (this.#remote !== null) void this.#writeStatus(this.#remote);
+  /** Tells the service the bridge's state changed; a phone holding the call is sent it. */
+  noteStateChanged(): void {
+    if (this.#remote !== null) void this.#writeState(this.#remote);
   }
 
-  /** Cancels any pending mailbox, status publishing and their timers; used at server shutdown. */
+  /** Cancels any pending mailbox, the phone's objects and their timers; used at server shutdown. */
   stop(): void {
     this.#stopped = true;
     this.#generation++;
     this.#close(this.#pending);
+    if (this.#remote !== null) this.#remote.silenced = true;
     this.#endRemote();
   }
 
   /**
-   * Starts publishing status for the call mailbox `p` just answered, beginning now. Skipped when
-   * the call already ended or the service stopped while the answer was being delivered.
+   * Starts the call-time objects for the call mailbox `p` just answered, beginning now. Skipped
+   * when the call already ended or the service stopped while the answer was being delivered.
    */
   #startRemote(p: PendingMailbox): void {
     if (this.#stopped || !this.#remoteLive) return;
@@ -357,21 +410,23 @@ export class MailboxService {
     const remote: RemoteCall = {
       id: p.id,
       key: p.key,
-      heartbeat: setInterval(() => void this.#writeStatus(remote), STATUS_HEARTBEAT_MS),
-      controlPoll: setInterval(() => void this.#readControl(remote), CONTROL_POLL_MS),
-      controlSeq: 0,
+      surface: { host: "phone", role: "remote-media", id: p.id },
+      heartbeat: setInterval(() => void this.#writeState(remote), this.#timings.statusHeartbeatMs),
+      controlPoll: setInterval(() => void this.#readDesired(remote), this.#timings.controlPollMs),
+      applied: ANSWERED_CALL,
+      acks: [],
       readingControl: false,
       warnedControl: false,
-      seq: 0,
       writing: false,
       dirty: false,
       warnedWrite: false,
       ended: false,
+      silenced: false,
     };
     remote.heartbeat.unref();
     remote.controlPoll.unref();
     this.#remote = remote;
-    void this.#writeStatus(remote);
+    void this.#writeState(remote);
   }
 
   #endRemote(): void {
@@ -384,12 +439,14 @@ export class MailboxService {
   }
 
   /**
-   * Seals and writes the newest status with the next `seq`. A change arriving mid-write is
-   * written once that write settles, so the phone ends up with the latest status. Failures are
-   * logged once per call and never thrown: the next change or heartbeat tries again.
+   * Seals and writes the bridge's newest object for the phone. A write asked for mid-write runs
+   * once that write settles, so the phone ends up with the latest. After the call ended only an
+   * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
+   * ended. Failures are logged once per call and never thrown: the next change or heartbeat tries
+   * again.
    */
-  async #writeStatus(remote: RemoteCall): Promise<void> {
-    if (remote.ended) return;
+  async #writeState(remote: RemoteCall, owed = false): Promise<void> {
+    if (remote.silenced || (remote.ended && !owed)) return;
     if (remote.writing) {
       remote.dirty = true;
       return;
@@ -398,10 +455,8 @@ export class MailboxService {
     try {
       do {
         remote.dirty = false;
-        remote.seq += 1;
-        const status: ServerStatus = { ...this.#opts.bridgeStatus(), mailbox: null };
-        const body = await seal(remote.key, statusAad(remote.id), JSON.stringify({ seq: remote.seq, status }));
-        if (hasEnded(remote)) return;
+        const body = await sealMailboxState(remote.key, remote.id, { ...this.#opts.state(), acks: remote.acks });
+        if (isSilenced(remote)) return;
         try {
           await this.#opts.store.putObject(statusKey(remote.id), body, "application/octet-stream");
         } catch (err) {
@@ -418,18 +473,18 @@ export class MailboxService {
           }
           return;
         }
-      } while (isDirty(remote) && !hasEnded(remote));
+      } while (isDirty(remote) && !isSilenced(remote));
     } finally {
       remote.writing = false;
     }
   }
 
   /**
-   * Reads the phone's sealed controls and hands a mute change with a higher `seq` to the bridge.
-   * A missing object (403/404), a read error or an unusable body is no news; an unusable body is
-   * logged once per call.
+   * Reads the phone's sealed desired state and applies one with a newer `seq`. A missing object
+   * (403/404) or a read error is no news; a body that does not open as a desired state (anything
+   * else, a command least of all) is never acted on and is logged once per call.
    */
-  async #readControl(remote: RemoteCall): Promise<void> {
+  async #readDesired(remote: RemoteCall): Promise<void> {
     if (remote.ended || remote.readingControl) return;
     remote.readingControl = true;
     try {
@@ -440,9 +495,9 @@ export class MailboxService {
         return;
       }
       if (body === null || hasEnded(remote)) return;
-      let control: { seq: number; muted: boolean };
+      let desired: DesiredState;
       try {
-        control = CONTROL_SCHEMA.parse(JSON.parse(await open(remote.key, controlAad(remote.id), body)));
+        desired = await openDesiredState(remote.key, remote.id, body);
       } catch (err) {
         if (!remote.warnedControl) {
           remote.warnedControl = true;
@@ -450,19 +505,47 @@ export class MailboxService {
           this.#emit({
             level: "warn",
             kind: "mailbox.controls-ignored",
-            msg: `ignoring the phone's controls: ${error}`,
+            msg: `ignoring the phone's desired state: ${error}`,
             ids: { mailbox: remote.id },
             data: { error },
           });
         }
         return;
       }
-      if (hasEnded(remote) || control.seq <= remote.controlSeq) return;
-      remote.controlSeq = control.seq;
-      this.#opts.phoneMuted(control.muted);
+      if (hasEnded(remote) || desired.seq <= remote.applied.seq) return;
+      await this.#applyDesired(remote, desired);
     } finally {
       remote.readingControl = false;
     }
+  }
+
+  /**
+   * Turns the difference between `desired` and the last applied state into commands from the
+   * phone (a mute change, then a hang-up), dispatches them over the `stored` transport, and acks
+   * `desired.seq` with the revision reached and each command's answer. Command ids are derived
+   * from the `seq`, so a repeated read of one object is the same command to the dispatcher.
+   */
+  async #applyDesired(remote: RemoteCall, desired: DesiredState): Promise<void> {
+    const outcomes: MailboxAck["outcomes"] = [];
+    let { muted, call } = remote.applied;
+    if (desired.muted !== muted) {
+      const answer = await this.#dispatchFor(remote, desired.seq, "mute", "call.setMuted", { muted: desired.muted });
+      outcomes.push({ name: "call.setMuted", answer });
+      if (answer.type === "ack") muted = desired.muted;
+    }
+    if (desired.call === "ended" && call === "up") {
+      const answer = await this.#dispatchFor(remote, desired.seq, "hang-up", "call.hangUp", {});
+      outcomes.push({ name: "call.hangUp", answer });
+      if (answer.type === "ack") call = "ended";
+    }
+    remote.applied = { seq: desired.seq, muted, call };
+    remote.acks = [{ seq: desired.seq, rev: this.#opts.state().rev, outcomes }];
+    // Owed even if the call ended meanwhile (a hang-up ends it): the phone waits on this ack.
+    await this.#writeState(remote, true);
+  }
+
+  #dispatchFor(remote: RemoteCall, seq: number, part: string, name: string, args: unknown): Promise<CommandAnswer> {
+    return this.#opts.dispatch(remote.surface, { id: `phone-${String(seq)}-${part}`, name, args }, "stored");
   }
 
   /** Status URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
