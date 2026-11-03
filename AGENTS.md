@@ -18,27 +18,27 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 - **Server package:** `packages/server`
 - **Contracts package:** `packages/contracts`
 
-| Where                                  | What                                                                                                                                                               |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| server package, npm `agentvox`         | The bridge, the `vox` command and the companion page.                                                                                                              |
-| `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                            |
-| `src/cli.ts`                           | `vox start` / `vox probe` / `vox link`: argument parsing, `.env` loading, binding a session; `link-command.ts` mints a phone link as a `launcher` surface.         |
-| `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                   |
-| `src/claude/`                          | Claude Code side: inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).                           |
-| `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                               |
-| `src/core/`                            | Transport-agnostic logic: the delegation router (all cross-party state), turns, triggers, the user's name in texts.                                                |
-| `src/http/`                            | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                          |
-| `src/observability/`                   | The event log: the typed event catalogue, JSONL files in `~/.agentvox/events/`, redaction at the sink.                                                             |
-| `src/mailbox/`                         | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                                                                   |
-| `src/mcp/`                             | The stdio MCP server (`vox mcp`) that gives Claude the `say` tool.                                                                                                 |
-| `src/web/`                             | Companion page source, bundled by esbuild into `public/main.js`; own tsconfig (DOM lib).                                                                           |
-| `public/`                              | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                                                           |
-| `bin/vox`                              | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                                                               |
-| `test/`                                | Vitest suites mirroring `src/`; `test/cli/vox.test.ts` is the UAT for `bin/vox`.                                                                                   |
-| contracts package, `@agtvox/contracts` | Private: the types and zod schemas every boundary shares; bundled into `agentvox`, imports only zod.                                                               |
-| `src/`                                 | `tools.ts` (`say`), `status.ts` and `ui-event.ts` (what the page is sent), `agent.ts`, `voice.ts`, `call.ts`, `correlation.ts` (event ids); one entry, `index.ts`. |
-| plugin directory, Claude Code `vox`    | `/vox:voice` command, http hooks, the status-bar hooks module, the `voice-etiquette` skill.                                                                        |
-| `docs/superpowers/specs/`              | Design docs. Read the relevant one before changing a subsystem's behavior.                                                                                         |
+| Where                                  | What                                                                                                                                                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| server package, npm `agentvox`         | The bridge, the `vox` command and the companion page.                                                                                                                                                                                                             |
+| `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                                                                                                                           |
+| `src/cli.ts`                           | `vox start` / `vox probe` / `vox link` / `vox doctor`: argument parsing, `.env` loading, binding a session; `link-command.ts` mints a phone link as a `launcher` surface; `doctor-command.ts` is the one inspector behind `vox doctor` and the MCP `doctor` tool. |
+| `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                                                                                                                  |
+| `src/claude/`                          | Claude Code side: inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).                                                                                                                          |
+| `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                                                                                                                              |
+| `src/core/`                            | Transport-agnostic logic: the delegation router (all cross-party state), turns, triggers, the user's name in texts.                                                                                                                                               |
+| `src/http/`                            | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                                                                                                                         |
+| `src/observability/`                   | The event log: the typed event catalogue, JSONL files in `~/.agentvox/events/`, redaction at the sink.                                                                                                                                                            |
+| `src/mailbox/`                         | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                                                                                                                                                                  |
+| `src/mcp/`                             | The stdio MCP server (`vox mcp`) that gives Claude the `say` and `doctor` tools.                                                                                                                                                                                  |
+| `src/web/`                             | Companion page source, bundled by esbuild into `public/main.js`; own tsconfig (DOM lib).                                                                                                                                                                          |
+| `public/`                              | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                                                                                                                                                          |
+| `bin/vox`                              | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                                                                                                                                                              |
+| `test/`                                | Vitest suites mirroring `src/`; `test/cli/vox.test.ts` is the UAT for `bin/vox`.                                                                                                                                                                                  |
+| contracts package, `@agtvox/contracts` | Private: the types and zod schemas every boundary shares; bundled into `agentvox`, imports only zod.                                                                                                                                                              |
+| `src/`                                 | `tools.ts` (`say`), `status.ts` and `ui-event.ts` (what the page is sent), `agent.ts`, `voice.ts`, `call.ts`, `correlation.ts` (event ids); one entry, `index.ts`.                                                                                                |
+| plugin directory, Claude Code `vox`    | `/vox:voice` command, http hooks, the status-bar hooks module, the `voice-etiquette` skill.                                                                                                                                                                       |
+| `docs/superpowers/specs/`              | Design docs. Read the relevant one before changing a subsystem's behavior.                                                                                                                                                                                        |
 
 ## Commands
 
@@ -89,8 +89,9 @@ These hold across the codebase; a change that breaks one needs a design discussi
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`), not surface infrastructure such as `vox start`, `vox probe`, `vox link` and
-  `vox watch`, which have no MCP twin. `vox link` is for the human at the terminal: a link Claude
+  (today `say` and `doctor`), not surface infrastructure such as `vox start`, `vox probe`,
+  `vox link` and `vox watch`, which have no MCP twin. `doctor` is one inspector
+  (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`. `vox link` is for the human at the terminal: a link Claude
   minted would put its key in the transcript.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its

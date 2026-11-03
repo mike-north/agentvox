@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Node side of the `vox` command line (`bin/vox` hands `vox start`, `vox probe` and `vox link` to
- * this module). Three commands:
+ * Node side of the `vox` command line (`bin/vox` hands `vox start`, `vox probe`, `vox link` and
+ * `vox doctor` to this module). Four commands:
  *
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
@@ -12,6 +12,8 @@
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
  *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no `.env`.
+ *  - `doctor` reports what the running bridge is doing from its state snapshot
+ *    (`doctor-command.ts`), the same report as the MCP `doctor` tool. It reads no `.env` either.
  *
  * Each command has its own `--help` page.
  *
@@ -37,6 +39,7 @@ import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transc
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
 import { bridgePortFromEnv } from "./bridge-port.js";
+import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
@@ -76,6 +79,7 @@ Usage:
                                       connection check, and print any reply (vox probe --help)
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
+  vox doctor                          report what the running bridge is doing (vox doctor --help)
 
 The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
 inside that session, starts it for you; vox start is for starting it by hand.
@@ -380,8 +384,39 @@ async function runLink(argv: readonly string[]): Promise<void> {
   process.exitCode = outcome.code;
 }
 
+/**
+ * `vox doctor`: prints the bridge's report, or the reason there is none, and sets the exit status.
+ * A usage error prints the doctor usage and exits 2, as `vox link`'s do.
+ */
+async function runDoctor(argv: readonly string[]): Promise<void> {
+  let request;
+  try {
+    request = parseDoctorArgs(argv);
+  } catch (err) {
+    if (!(err instanceof DoctorUsageError)) throw err;
+    process.stderr.write(`vox: ${err.message}\n${DOCTOR_HELP}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (request.help) {
+    process.stdout.write(DOCTOR_HELP);
+    return;
+  }
+  const outcome = await inspectBridge(bridgePortFromEnv(process.env));
+  if (outcome.ok) {
+    process.stdout.write(`${outcome.report}\n`);
+    return;
+  }
+  process.stderr.write(`vox: ${outcome.message}\n`);
+  process.exitCode = 1;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "doctor") {
+    await runDoctor(argv.slice(1));
+    return;
+  }
   if (argv[0] === "link") {
     await runLink(argv.slice(1));
     return;
