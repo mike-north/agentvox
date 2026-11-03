@@ -107,7 +107,8 @@ Codex (app-server), and whatever the idle-session fix adds for the desktop app.
 Presentation and controls for a host: the companion page's call view, the Claude Code mod band, a
 Herdr mod panel (the natural home for Codex, which has no mods), an MCP app in hosts that render
 MCP UI, and later a native app. A surface is a pure view plus commands. It holds no state beyond
-the last snapshot and its connection.
+the last state it received and its connection. What a surface may do depends on its role, not its
+host (see Commands).
 
 A host's packaging can carry more than a surface. The Claude Code plugin holds the band (a
 surface) **and** the in-session leg of the Claude Code adapter: on `main` the mod claims spoken
@@ -115,7 +116,9 @@ requests from the bridge and submits them as the user's turn with `$.prompt.subm
 code inside the session can wake an idle desktop session. The two roles keep separate contracts
 (surface envelopes and agent-leg envelopes, both defined in `contracts`) even when one transport
 carries both. The leg's code lives in the plugin directory because it must run in the mod; its
-contract belongs to the Claude Code adapter.
+contract belongs to the Claude Code adapter. The claim is the only hand-out of a request: a stream
+to the band may nudge it with a payload-free `request.offered` event, but never carries the
+request itself (architecture review S4).
 
 ### 6. Media endpoint
 
@@ -141,18 +144,22 @@ The domain model and the data flow are the contract; the transport is chosen per
 
 Surface to bridge:
 
-- `hello { protocol, surface: { kind, id }, user? }`: first message on a connection. `kind` is one
-  of `page`, `phone`, `band`, `cli` (a one-shot command-line caller such as the start script),
-  `herdr`, `mcp-app`, `native`.
+- `hello { protocol, surface: { host, role, id } }`: first message on a connection. `role` says
+  what the surface is and is what the allow list and field visibility key on: `media` (holds the
+  mic on this machine: the laptop page, later a native app), `control` (shows state and sends
+  controls without a mic: the band, a Herdr panel, an MCP app), `remote-media` (holds the mic
+  through the mailbox: the phone) and `launcher` (a one-shot command-line caller such as the start
+  script, Mike's `cli` kind). `host` only names where it runs (`page`, `claude-code`, `phone`,
+  `cli`, `herdr`, …), so a new host needs no contract change (architecture review S1). The user's
+  name rides on `call.start`, not `hello`.
 - `command { id, name, args }`: an intent. `id` is unique per surface; the bridge treats a repeated
   id as the same command (idempotent).
 
 Bridge to surface:
 
-- `snapshot { run, rev, state }`: the full state. Sent after `hello`, and again whenever the
-  surface needs to resync.
-- `changed { run, rev, state }`: the full state after a change. _My call:_ full state rather than
-  patches; it is small, and a full state is idempotent and trivially correct after a gap.
+- `state { run, rev, state }`: the full state, sent after `hello` and after every change, one
+  shape for both. _My call:_ full state rather than patches; it is small, and a full state is
+  idempotent and trivially correct after a gap.
 - `ack { commandId, rev, result? }`: the command was applied; the state at `rev` reflects it.
   `result` carries what a command returns that state cannot (an SDP answer, a minted link, whether
   a page took focus). An ack goes only to the surface that sent the command; a `result` is never
@@ -160,16 +167,22 @@ Bridge to surface:
 - `rejected { commandId, reason, message }`: not applied, with a machine reason (`unknown-command`,
   `invalid-args`, `not-allowed-now`, …) and a human message.
 - `event { kind, … }`: things that happen but are not state: transcript captions, "call ended by
-  terminal / by agent / moved to phone", toasts.
+  terminal / by agent / moved to phone", toasts. State is the contract and events only enrich it:
+  a surface must be able to render from state alone, since the polling transport carries no
+  events.
 
-`run` identifies the bridge process run. `rev` increases by one per state change within a run. A
-surface that sees a different `run` or a gap in `rev` asks for a snapshot. Heartbeats are a
-transport concern, not an envelope.
+`run` identifies the bridge process run. `rev` increases by one per state change within a run; a
+surface uses it to match acks and to ignore an older state. A surface resyncs (sends `hello`
+again) only on reconnect and when it sees a different `run`; a gap in `rev` needs nothing, since
+every state is complete (architecture review S8). Heartbeats are a transport concern, not an
+envelope.
 
 ### Domain state
 
 Roughly today's `ServerStatus`, reorganized by meaning: `call` (`idle | connecting | live |
-ending`, media `laptop | phone | null`), `muted`, `session` (bound label/cwd/id, reachable),
+ending`, media `laptop | phone | null`), `muted`, `session` (the bound agent platform, label, cwd,
+id, whether it is reachable, and `activitySeen`: whether the adapter has heard from it since
+binding, by whatever channel),
 `agent` (working, the active request id and its delivery state), `permission` (pending question or
 null), `speaking` (`user | agent | none`, coarse), and `remoteLink` (laptop surfaces only). The
 builder settles the exact fields; the rule is one shape for every surface, with fields a surface
@@ -183,50 +196,63 @@ belongs to the call, not to `hello`), `call.setMuted { muted }`, `call.hangUp`,
 in its ack's `result`; state carries just `{ id, expiresAt }`), and `page.focus` (`{ focused }` in
 its `result`). New controls become new commands, never new routes.
 
-Each surface kind has an allow list of commands; anything else is `rejected` with
-`reason: "not-allowed"`. The phone may send `call.setMuted`, `call.hangUp` and `conversation.end`,
-not `remoteLink.mint`, `page.focus` or `session.bind` (it gains a way to express
-`conversation.end` in a fast follow after step 5). The `cli` kind may send `session.bind`,
-`page.focus` and `call.hangUp`; no other kind may send `session.bind`, so no session's band can
-re-bind the bridge to itself. The conformance suite covers a disallowed command.
+Each surface role has an allow list of commands; anything else is `rejected` with
+`reason: "not-allowed"`. `media` may send every command. `remote-media` (the phone) may send
+`call.setMuted`, `call.hangUp` and `conversation.end`, not `remoteLink.mint`, `page.focus` or
+`session.bind` (it gains a way to express `conversation.end` in a fast follow after step 5).
+`launcher` may send `session.bind`, `page.focus` and `call.hangUp`. `control` may send
+`call.setMuted`, `call.hangUp`, `page.focus`, and `session.bind` only as the result of the user's
+explicit "bind here" action in that band, never automatically: every band polls the bridge, and a
+band rebinds the bridge only when the user asks it to there (Mike, Q3). Commands whose result
+carries a secret (`call.start`, `remoteLink.mint`) are accepted only on transports that answer on
+the sender's own connection, never on one that stores acks for a later pickup (polling, the
+mailbox). The conformance suite covers a disallowed command.
 
 ### The cycle every surface follows
 
-1. Connect, send `hello`, receive `snapshot`.
+1. Connect, send `hello`, receive `state`.
 2. On a click, send `command` and show the control as pending. (Mute on the device holding the
    mic is the exception: it acts on the mic at once and syncs in the background, see Decided.)
-3. On `ack`, the matching `changed` (same or earlier `rev`) is the truth; draw from it. On
+3. On `ack`, the matching `state` (same or earlier `rev`) is the truth; draw from it. On
    `rejected`, clear pending and show the message.
 4. Render only from the latest confirmed state, except the mic holder's own mute, which shows the
    device's state with a syncing cue until the bridge has recorded it.
 
 ### Transports
 
-| Surface                  | Transport                                                                                                                                                                                                                                                                                                                                                                                           |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                                                                                                                                                      |
-| Claude Code mod band     | `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin.                                                                                                                         |
-| Hosts that can only poll | `GET` of the latest `snapshot` (with `since=rev`), `POST` of commands; the sender's acks, results included, ride in its next poll response.                                                                                                                                                                                                                                                         |
-| Phone (remote link)      | The S3 mailbox: the bridge writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes one sealed desired-state object `{ rev, muted, call }`, overwritten in place, which the bridge turns into commands (the mailbox design's posture: the laptop never reads instructions from the bucket). Encryption, the one-shot link and latency stay inside this adapter. |
-| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                                                                                                                                             |
+| Surface                  | Transport                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Claude Code mod band     | Every band polls (below). The bound session's band also runs `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin. Which comes first is pending Mike's Q1.                                                                                                                                                                                   |
+| Hosts that can only poll | `GET /api/surface/snapshot?since=rev` for the latest state, `POST /api/surface/commands` for commands; the sender's acks ride in its next poll response and are kept until a poll shows it has seen them.                                                                                                                                                                                                                                                                                                                                                          |
+| Phone (remote link)      | The S3 mailbox: the bridge writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes one sealed desired-state object `{ seq, muted, call }`, overwritten in place, which the bridge turns into commands (the mailbox design's posture: the laptop never reads instructions from the bucket). `seq` is the phone's own counter and `acks` answer it. Offer and answer slots carry an `attempt` number; how many attempts a link allows is pending Mike's Q4. Encryption, the one-shot link and latency stay inside this adapter. |
+| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
-**The band in the desktop app polls.** `$.process` is documented as CLI only, so `vox watch`
-serves the band in terminal Claude Code, and in the desktop app the band uses the polling
-transport. The mod finds `vox` the way the start script does (`$VOX_BIN`, then `vox` on PATH),
-and falls back to polling when it cannot.
+**Every band polls; only the bound band streams.** The band runs in every session where the
+plugin is enabled, and each polls the bridge cheaply, since any of them may be where the user
+binds the bridge (Mike, Q3). Only the bound session's band opens a stream. `$.process` is
+documented as CLI only, so `vox watch` serves the bound band in terminal Claude Code; in the
+desktop app it keeps polling. The mod finds `vox` the way the start script does (`$VOX_BIN`, then
+`vox` on PATH), and falls back to polling when it cannot.
 
-Server-sent events stay only as long as a surface still needs them; the `command` envelope also
-has a POST form under `/api/`, for one-shot callers such as the start script and `$.http.fetch`. Every transport is a thin
+Server-sent events stay only as long as a surface still needs them. The surface routes share one
+prefix: the WebSocket upgrade at `/api/surface`, the `command` envelope's POST form at
+`/api/surface/commands` (for one-shot callers such as the start script and `$.http.fetch`), and
+the polling read at `/api/surface/snapshot`, which is also the diagnostic read that replaces
+`/api/state`. Every transport is a thin
 adapter over the same bridge port and must pass one shared conformance suite: the mute round trip (instant local effect, a background sync
 that never reverts the mic, then ack and recorded state), a mute from another surface reaching the
 mic holder, a
-rejected command, a repeated command id, a reconnect that resyncs from a snapshot, a bridge restart
-(new `run`), and a gap in `rev`.
+rejected command, a disallowed command, a repeated command id, a reconnect that resyncs, and a
+bridge restart (new `run`).
 
 ## The agent contract
 
 The agent adapters design defines the shape (`post`, `interrupt`, `events`, `answerPermission`,
-`describe`). This design adds delivery acknowledgment, the piece whose absence hid the idle bug.
+`describe`). Its events are a pure-data `AgentEvent` union in `contracts`; a permission hold is
+answered through `answerPermission(id, decision)`, never a callback carried on an event, which is
+why today's `ClaudeEvent` stays inside the Claude Code adapter until then (architecture review B1).
+This design adds delivery acknowledgment, the piece whose absence hid the idle bug.
 `main` already implements most of it for Claude Code: the plugin claims and submits requests and
 reports `delivered` or `dropped`, a `UserPromptSubmit` hook confirms arrival, and the router holds
 the confirmation window. This section restates it as the contract.
@@ -241,13 +267,22 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
 - `undelivered`: not taken up within 10 s of the session being idle (the window renews while the
   session is busy, so a request queued behind a running turn is not reported lost). The bridge tells
   the voice agent aloud and clears the active request.
+- `superseded`: closed because a later request replaced it, so a report can say why it ended
+  without an answer.
 
-Where the band runs `vox watch`, the bridge pushes requests to the mod's leg over that stream instead
-of the leg's one-second claim poll; the claim poll stays as the leg's polling transport.
+Every request ends in one of these states explicitly; none is closed by being forgotten. **Pending
+Mike's Q2:** the router on `main` tracks one in-flight request, so a second spoken request before
+the first is confirmed drops the first's confirmation (architecture review B2). Whether a second
+request supersedes the first or queues behind it decides the ledger's shape, so restating the
+delivery work is a behavior change, not a restatement.
+
+The claim stays the only hand-out of a request. Where the bound band streams, the bridge sends it a
+payload-free `request.offered` surface event and the band claims at once instead of waiting for
+its one-second poll; the stream never carries the request (architecture review S4).
 
 Each adapter passes a conformance suite against recorded harness fixtures: a request taken up, a
-request never taken up (the idle case), an interrupt, a permission answered by voice and one
-answered in the terminal first.
+request never taken up (the idle case), an interrupt, a permission answered by voice, one answered
+in the terminal first, and an offer withdrawn before a late claim.
 
 ## The voice contract
 
@@ -271,22 +306,29 @@ no `taken-up` within 10 s → `undelivered`, spoken aloud.
 Today: `packages/server` (npm `agentvox`) holds everything above, and the plugin directory holds
 the Claude Code packaging. Target:
 
-| Package             | Holds                                                                                                                                                                                           |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`).                                                                                                        |
-| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.                                                                                                                    |
-| `voice-gpt-live`    | The conversation engine.                                                                                                                                                                        |
-| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                                                                                                                              |
-| `agent-codex`       | Later, per the agent adapters design.                                                                                                                                                           |
-| `web-media`         | WebRTC, audio meter, mute enforcement.                                                                                                                                                          |
-| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.                                                                                                               |
-| `cli`               | `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity for agent capabilities (today `say`); `start`, `probe` and `watch` are surface infrastructure with no MCP twin. |
+| Package             | Holds                                                                                                                                                                                                                                                                                                           |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`).                                                                                                                                                                                                                        |
+| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.                                                                                                                                                                                                                                    |
+| `voice-gpt-live`    | The conversation engine.                                                                                                                                                                                                                                                                                        |
+| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                                                                                                                                                                                                                                              |
+| `agent-codex`       | Later, per the agent adapters design.                                                                                                                                                                                                                                                                           |
+| `web-media`         | WebRTC, audio meter, mute enforcement.                                                                                                                                                                                                                                                                          |
+| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.                                                                                                                                                                                                                               |
+| `agentvox`          | The composition root and the one published package: wires every package into the `vox start` process, and holds `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity for agent capabilities (today `say`); `start`, `probe` and `watch` are surface infrastructure with no MCP twin. |
 
 The plugin directory stays the Claude Code packaging (the band mod as a surface, hooks config, the
 etiquette skill). npm `agentvox` remains the one published package and bundles the internal ones
 for now. Publishing the surface-facing packages is expected once surfaces other than Claude Code
 mods are in scope, so every package boundary stays publish-ready: one entry point and no deep
 imports, `contracts` depends only on zod, and nothing assumes it ships inside `agentvox`.
+
+The dependency rule (architecture review S7): `contracts` imports only zod; `bridge` imports only
+`contracts` and exposes its ports (the router, the event sink, the state store, the dispatcher) as
+types; the adapters and the conversation engine import `contracts` and those port types; the
+`agentvox` package is the one composition root, the only package that imports everything. The
+hooks receiver registers its routes on the bridge's router port as the root wires it, so the bridge
+never imports an adapter. A workspace test checks these directions.
 
 ## Order of work
 
@@ -298,15 +340,18 @@ behavior unless it says so.
 2. **Bridge commands, acks and revisions, over WebSocket, with the laptop page on it.** The mute
    round trip end to end. Retire the page's SSE stream and one-off POSTs once the page has moved.
    The conformance suite lands here.
-3. **`vox watch` and the band on it.** Replaces the 3-second poll of `/api/state`. Verify whether
-   `$.process.spawn` can stream stdin; if not, commands go by `fetch`.
-4. **Delivery acknowledgment as a contract.** Restate the merged delivery work in the agent
-   contract, move the claim loop onto `vox watch` where it runs, and add the request ledger.
+3. **The band on the surface contract.** Every band polls `/api/surface/snapshot` instead of
+   `/api/state`, and binds the bridge only on the user's "bind here" action; the bound band also
+   streams through `vox watch`. Verify whether `$.process.spawn` can stream stdin; if not,
+   commands go by `fetch`. Which of polling and `vox watch` comes first is pending Mike's Q1.
+4. **Delivery acknowledgment as a contract.** The agent contract with a data-only `AgentEvent`,
+   the request ledger, and the `request.offered` nudge to the bound band (the claim stays the only
+   hand-out). How two requests in flight behave, and so the ledger's shape, is pending Mike's Q2.
 5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`. Two fast follows
    come right after it: the phone can end the conversation, and a dropped phone connection can
    reconnect (how long a link lives, designed with Mike first).
-6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`,
-   `cli`) along the seams the previous steps made explicit.
+6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`)
+   along the seams the previous steps made explicit, leaving `agentvox` as the composition root.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
 
 _My call:_ this plan implements the observability design's P0 where it touches these steps (the
@@ -337,8 +382,11 @@ before step 1 (Decided).
 - npm `agentvox` bundles the internal packages for now; publishing the surface-facing ones is
   expected once surfaces other than Claude Code mods are in scope, so boundaries stay
   publish-ready (Mike, 2026-11-02).
-- One-shot command-line callers such as the start script are a `cli` surface kind, the only kind
-  allowed `session.bind` (Mike, 2026-11-02).
+- One-shot command-line callers such as the start script are a `cli` surface kind (the `launcher`
+  role), allowed `session.bind` (Mike, 2026-11-02). Every band, in every session where the plugin
+  is enabled, polls the bridge cheaply, and a band may also send `session.bind`, but only from the
+  user's explicit "bind here" action in it; only the bound session's band opens a stream (Mike,
+  Q3, 2026-11-02).
 - MCP/CLI parity covers agent capabilities (today `say`), not surface infrastructure such as
   `vox start`, `vox probe` and `vox watch` (Mike, 2026-11-02).
 - Spoken text goes in the local event log in full by default (`VOX_LOG_TRANSCRIPT=off` keeps only
@@ -355,7 +403,7 @@ before step 1 (Decided).
 - Full state on every change, not patches; `run` plus `rev` for resync.
 - Delivery states, with the 10 s idle window that renews while the session is busy.
 - `ack` results go only to the sender; the minted link never enters broadcast state.
-- A per-surface-kind command allow list.
+- A per-surface-role command allow list (roles, not hosts: architecture review S1).
 - The plugin carries two roles with two contracts; the desktop band polls.
 - The media endpoint reads GPT-Live's data channel and emits domain events.
 - Observability P0 is built inside steps 2 and 4.
