@@ -128,9 +128,10 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 ```
 
 The bridge itself starts from a Claude Code session (see [Quick start](#quick-start)). It binds to
-that session, so it does not start without one. Its start-up log, `~/.agentvox/server.log`, says
-what is still missing, for example `OPENAI_API_KEY is not set: hooks and the page work, but voice
-cannot start`.
+that session, so it does not start without one; until a session runs, the checks above are all
+there is to run. The start-up log says what is still missing, for example `OPENAI_API_KEY is not
+set: hooks and the page work, but voice cannot start`. `/vox:voice` writes it to
+`~/.agentvox/server.log`; a bridge started by hand with `vox start` prints it in its terminal.
 
 ## Quick start
 
@@ -228,7 +229,7 @@ stops and says so; start Claude Code and run `/vox:voice` there instead.
 
 The bridge, `vox say` and the `say` tool all follow `VOX_PORT`. The MCP server gets it from the
 environment Claude Code gives it, so register it with the port:
-`claude mcp add -s user -e VOX_PORT=7444 vox -- vox mcp`.
+`claude mcp add -s user vox -e VOX_PORT=7444 -- vox mcp` (the server name goes before `-e`).
 
 The plugin's hooks always report to port `7331`. A bridge on any other port works for speaking,
 but it receives no hook events, so the status bar, Claude's progress and spoken permission

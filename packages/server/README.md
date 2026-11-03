@@ -52,8 +52,15 @@ spoken reply does not ask for approval:
 
 Without an OpenAI key or a microphone, `vox --version`, `claude plugin list` (shows
 `vox@agentvox` enabled) and, for the MCP path, `claude mcp list` (shows `vox` connected) confirm
-the install. The bridge starts from a Claude Code session with `/vox:voice`; its log,
-`~/.agentvox/server.log`, says what is still missing.
+the install. The bridge binds to a running Claude Code session and starts from it with
+`/vox:voice`, so until a session runs those checks are all there is to run. Its log,
+`~/.agentvox/server.log` (or the terminal, for a bridge started by hand with `vox start`), says
+what is still missing.
+
+The bridge, `vox say` and the `say` tool follow `VOX_PORT` (default `7331`); register the MCP
+server for another port with `claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp`. The
+plugin's hooks always report to `7331`, so a bridge on another port gets no hook events: no
+status bar, progress or spoken permission answers.
 
 ## Quick start
 
