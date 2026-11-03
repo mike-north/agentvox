@@ -1,29 +1,34 @@
 /**
  * Where the companion page sends its traffic, chosen once per page load.
  *
- * The same page is served two ways. Served by the local bridge, it talks same-origin: the SDP
- * exchange is `POST /api/session`, status arrives on the `/api/events` stream, and control
- * requests (hang up, end conversation, raise a tab) are plain `fetch`es. Opened on a phone from a
- * disposable remote link, the page has no bridge to reach at all: the link's fragment (`#m=…`)
- * carries a mailbox, the SDP exchange goes through it, and there is neither a control `fetch`
- * nor an event stream. {@link Transport} makes that difference explicit with nullable members,
- * so every caller has to decide what it does without a bridge.
+ * The same page is served two ways. Served by the local bridge, it holds one WebSocket to the
+ * bridge (`/api/surface`, see {@link BridgeConnection}) that carries the bridge's state, its
+ * events and the page's commands; the SDP exchange is the `call.start` command, whose ack carries
+ * the answer. Opened on a phone from a disposable remote link, the page has no bridge to reach at
+ * all: the link's fragment (`#m=…`) carries a mailbox, the SDP exchange goes through it, and its
+ * view of the bridge is the sealed status the bridge writes there. {@link Transport} makes that
+ * difference explicit with nullable members, so every caller has to decide what it does without
+ * a bridge.
  *
  * Either way the offer names the call's user when the page knows one: the local page from its
  * own `?user=`, a remote link's page from the name sealed into its copy when the link was minted.
  *
- * `CONVERSATION_END_PATH`, `VOICE_END_PATH`, `PAGE_FOCUS_PATH` and `MAILBOX_LINK_PATH` mirror the
- * constants in `http/api.ts`, which this browser-side module cannot import (it carries Node
- * types); `transport.test.ts` pins them together so they cannot drift.
+ * The route constants mirror the bridge's (`http/surface-socket.ts`, `http/commands-api.ts`,
+ * `http/api.ts`), which this browser-side module cannot import since they carry Node types;
+ * `transport.test.ts` pins them together so they cannot drift.
  */
-import { z } from "zod";
+import type { SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
-import { newClientId, type Transport } from "./transport-types.js";
+import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
-export { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
+export { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 export type { PageSeals } from "./mailbox-transport.js";
 
+/** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
+export const SURFACE_SOCKET_PATH = "/api/surface";
+/** Where one command is posted without a connection; mirrors `http/commands-api.ts`. */
+export const SURFACE_COMMANDS_PATH = "/api/surface/commands";
 /** The bridge's event stream route. */
 export const EVENTS_PATH = "/api/events";
 /** Route the local page posts its SDP offer to; the bridge answers with OpenAI's SDP. */
@@ -39,53 +44,60 @@ export const PAGE_FOCUS_PATH = "/api/page/focus";
 /** Route the local page posts to for a fresh disposable remote link; mirrors `http/api.ts`. */
 export const MAILBOX_LINK_PATH = "/api/mailbox/link";
 
-const sessionResponseSchema = z.object({ sdp: z.string().min(1), sessionId: z.string() });
-const errorResponseSchema = z.object({ error: z.string() });
+/** How the laptop page names itself to the bridge: it holds the call's mic, on this machine. */
+export function pageSurface(clientId: string): SurfaceIdentity {
+  return { host: "page", role: "media", id: clientId };
+}
 
-/**
- * The local page's SDP exchange: the bridge holds the API key and calls OpenAI itself. The offer
- * names the call's user `userName` when the page has one.
- */
-async function bridgeExchange(
-  sdp: string,
-  clientId: string,
-  userName: string | null,
-  signal: AbortSignal,
-): Promise<{ sdp: string }> {
-  const response = await fetch(SESSION_PATH, {
-    method: "POST",
-    signal,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(userName === null ? { sdp, clientId } : { sdp, clientId, user: userName }),
-  });
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const parsedError = errorResponseSchema.safeParse(body);
-    throw new Error(parsedError.success ? parsedError.data.error : `Session request failed (${String(response.status)}).`);
-  }
-  return { sdp: sessionResponseSchema.parse(body).sdp };
+/** The bridge's surface socket on the host that served the page. */
+export function surfaceSocketUrl(location: { readonly protocol: string; readonly host: string }): string {
+  return `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${SURFACE_SOCKET_PATH}`;
+}
+
+/** What an aborted exchange rejects with: the abort's own reason when it is an error. */
+function abortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException("The exchange was aborted.", "AbortError");
 }
 
 /**
- * Transport for a page served by the local bridge: everything goes same-origin. `userName` is the
- * call's user from the page's URL (null: none).
+ * The local page's SDP exchange: the `call.start` command, answered with OpenAI's SDP (the bridge
+ * holds the API key and calls OpenAI itself). A refusal rejects with the bridge's message.
+ * Aborting abandons the exchange: it rejects at once, ignores the bridge's late answer, and hangs
+ * up, which cancels the bridge's set-up so no call is left up that this page will never use.
  */
-export function localTransport(clientId: string = newClientId(), userName: string | null = null): Transport {
+function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchange {
+  return (sdp, _clientId, signal) => {
+    if (signal.aborted) return Promise.reject(abortReason(signal));
+    const outcome = bridge.send("call.start", userName === null ? { sdpOffer: sdp } : { sdpOffer: sdp, user: userName });
+    return new Promise((resolve, reject) => {
+      const onAbort = (): void => {
+        void bridge.send("call.hangUp", {});
+        reject(abortReason(signal));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      void outcome.then((settled) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) return;
+        if (settled.ok) resolve({ sdp: settled.result.sdpAnswer });
+        else reject(new Error(settled.message));
+      });
+    });
+  };
+}
+
+/**
+ * Transport for a page served by the local bridge: everything goes over `bridge`, its connection
+ * to the bridge. `userName` is the call's user from the page's URL (null: none).
+ */
+export function localTransport(clientId: string, userName: string | null, bridge: BridgeLink): Transport {
   return {
     mode: "local",
     clientId,
     userName,
-    exchange: (sdp, cid, signal) => bridgeExchange(sdp, cid, userName, signal),
-    eventsUrl: `${EVENTS_PATH}?client=${encodeURIComponent(clientId)}`,
+    exchange: bridgeExchange(bridge, userName),
+    bridge,
     watchBridge: null,
-    reportMute: (muted) => {
-      void fetch(VOICE_MUTE_PATH, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ muted }),
-      }).catch(() => undefined);
-    },
-    fetch: (path, init) => fetch(path, init),
+    reportMute: null,
   };
 }
 
@@ -93,11 +105,20 @@ export function localTransport(clientId: string = newClientId(), userName: strin
  * Chooses the transport from `location.hash`: the mailbox when the fragment decodes to a remote
  * link, the local bridge otherwise. `seals` is the page copy's sealed `<meta>` content, opened
  * later by the mailbox exchange; `userName` is the user named by the page's own URL, which only
- * the local page uses (a remote link's page takes the name sealed into its copy). Synchronous and
- * offline; the caller strips the fragment from the address bar afterwards so the key does not
- * linger in history.
+ * the local page uses (a remote link's page takes the name sealed into its copy).
+ * `connectBridge` makes the local page's bridge connection for its surface identity; it is not
+ * called for a remote link's page. Synchronous and offline (the connection is made, not started);
+ * the caller strips the fragment from the address bar afterwards so the key does not linger in
+ * history.
  */
-export function resolveTransport(hash: string, seals: PageSeals, userName: string | null): Transport {
+export function resolveTransport(
+  hash: string,
+  seals: PageSeals,
+  userName: string | null,
+  connectBridge: (surface: SurfaceIdentity) => BridgeLink,
+): Transport {
   const ticket = decodeLink(hash);
-  return ticket === null ? localTransport(newClientId(), userName) : mailboxTransport(ticket, seals);
+  if (ticket !== null) return mailboxTransport(ticket, seals);
+  const clientId = newClientId();
+  return localTransport(clientId, userName, connectBridge(pageSurface(clientId)));
 }

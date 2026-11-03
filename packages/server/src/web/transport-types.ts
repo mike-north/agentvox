@@ -1,10 +1,16 @@
-import type { ServerStatus } from "@agtvox/contracts";
 /**
  * The shape every page transport shares, kept in a leaf module so `transport.ts` (which picks a
  * transport) and `mailbox-transport.ts` (one kind of transport) need not import each other.
  * `transport.ts` re-exports everything here; page code imports from there.
  */
+import type { ServerStatus } from "@agtvox/contracts";
+import type { BridgeConnection } from "./bridge-connection.js";
 
+/**
+ * What the page uses of its connection to the bridge: start it, stop it, send commands. A
+ * structural slice of {@link BridgeConnection}, so a test can stand in for it.
+ */
+export type BridgeLink = Pick<BridgeConnection, "start" | "stop" | "send">;
 
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
@@ -30,20 +36,21 @@ export interface Transport {
   readonly userName: string | null;
   /** How this page obtains the SDP answer for its call. */
   readonly exchange: SdpExchange;
-  /** Same-origin `fetch` to the bridge; null when the page has no bridge to reach. */
-  readonly fetch: ((path: string, init?: RequestInit) => Promise<Response>) | null;
-  /** URL for the bridge's `EventSource`; null when the page has no bridge to reach. */
-  readonly eventsUrl: string | null;
+  /**
+   * The page's connection to the bridge, which carries its state, events and commands; null when
+   * the page has no bridge to reach (a remote link's page). Not started until the page starts it.
+   */
+  readonly bridge: BridgeLink | null;
   /**
    * Watches the bridge from a page that cannot reach it directly (a remote link's page, during its
    * call), reporting each change until `signal` aborts; null when the page has nothing to watch
-   * through, the local page included (it has the event stream).
+   * through, the local page included (it has its bridge connection).
    */
   readonly watchBridge: ((onReading: (reading: BridgeReading) => void, signal: AbortSignal) => void) | null;
   /**
    * Tells the bridge this page's call was muted or unmuted here, so the terminal's band follows.
-   * Best effort: a report that fails leaves the mute itself in force on this page. Null when the
-   * page has no way to reach the bridge.
+   * Best effort: a report that fails leaves the mute itself in force on this page. Only a remote
+   * link's page has one; the local page syncs its mute through its bridge connection instead.
    */
   readonly reportMute: ((muted: boolean) => void) | null;
 }

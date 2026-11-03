@@ -366,8 +366,8 @@ describe("spentLinkTransport", () => {
   it("has no bridge, and its exchange refuses with the spent-link wording", async () => {
     const t = spentLinkTransport("phone-1");
     expect(t.mode).toBe("mailbox");
-    expect(t.fetch).toBeNull();
-    expect(t.eventsUrl).toBeNull();
+    expect(Object.hasOwn(t, "fetch")).toBe(false);
+    expect(t.bridge).toBeNull();
     expect(t.watchBridge).toBeNull();
     expect(t.reportMute).toBeNull();
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
@@ -407,12 +407,12 @@ describe("mailboxTransport", () => {
     expect(mailboxTransport(TICKET, NO_SEALS, "phone-1").userName).toBeNull();
   });
 
-  it("has no bridge to fetch from or stream events from", () => {
+  it("has no bridge connection", () => {
     const t = mailboxTransport(TICKET, NO_SEALS, "phone-1");
     expect(t.mode).toBe("mailbox");
     expect(t.clientId).toBe("phone-1");
-    expect(t.fetch).toBeNull();
-    expect(t.eventsUrl).toBeNull();
+    expect(Object.hasOwn(t, "fetch")).toBe(false);
+    expect(t.bridge).toBeNull();
   });
 
   it("uploads the offer to the URL sealed in the page, not one from the link", async () => {

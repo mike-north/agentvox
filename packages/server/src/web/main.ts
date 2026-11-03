@@ -4,8 +4,10 @@
  *
  *  - the {@link VoiceClient} for the microphone/WebRTC call and the live transcript,
  *  - an {@link AudioMeter} that drives the visualiser and judges who is speaking,
- *  - the bridge's event stream (`/api/events`, local page only) for the pipeline's bridge and
- *    session nodes, the remote-link card, and hang-ups from the terminal,
+ *  - the page's one WebSocket to the bridge ({@link BridgeConnection}, local page only), which
+ *    brings the bridge's state for the pipeline's bridge and session nodes and the remote-link
+ *    card, its events (captions, log lines, hang-ups from elsewhere), and carries the page's
+ *    commands (start the call, mute, hang up, end the conversation, mint a link, raise a tab),
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
@@ -15,15 +17,17 @@
  * bridge writes there (unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
  *
- * Mute lives on this page, which holds the microphone. The page follows the call's mute state as
- * the bridge reports it (so a mute pressed in the terminal takes effect here) and reports its own
- * presses through {@link Transport.reportMute}; {@link MuteSync} keeps a fresh press from being
- * undone by a status that left the bridge before the press reached it.
+ * Mute lives on the page, which holds the microphone and is authoritative for it. On the laptop,
+ * {@link MuteControl} acts on the mic at once in both directions, syncs the press to the bridge in
+ * the background until it is recorded (the button shows a syncing cue meanwhile), never reverts
+ * it, and applies a mute set from another surface that arrives in the bridge's state. The phone
+ * still reports its presses through {@link Transport.reportMute}, with {@link MuteSync} keeping a
+ * fresh press from being undone by a status that left the bridge before the press reached it.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own. The
- * bridge's side of those facts is the domain {@link BridgeState}: the event stream's status, and
- * on the phone the mailbox's, are read into it through {@link bridgeStateFromStatus}.
+ * bridge's side of those facts is the domain {@link BridgeState}: on the laptop straight from the
+ * bridge, on the phone read from the mailbox's status through {@link bridgeStateFromStatus}.
  *
  * The page's session decisions (start the call or defer to another tab that holds it, hand over
  * on a reload, close once the other tab's call ends, end the call when the bridge restarted, hang
@@ -40,26 +44,14 @@ import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LinkSpentError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
-import {
-  CONVERSATION_END_PATH,
-  MAILBOX_LINK_PATH,
-  PAGE_FOCUS_PATH,
-  VOICE_END_PATH,
-  resolveTransport,
-  type Transport,
-} from "./transport.js";
+import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type Transport } from "./transport.js";
+import { BridgeConnection, type LinkState } from "./bridge-connection.js";
+import { MuteControl } from "./mute-control.js";
 import { MuteSync } from "./mute-sync.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { bridgeStateFromStatus } from "./legacy-status.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
-import {
-  parseUiEvent,
-  serverStatusSchema,
-  type BridgeState,
-  type MailboxStatus,
-  type ServerStatus,
-  type UiEvent,
-} from "@agtvox/contracts";
+import type { BridgeState, CommandEnvelope, SurfaceEventBody } from "@agtvox/contracts";
 
 // ---------- Elements ----------
 
@@ -119,10 +111,27 @@ function sealedMeta(name: string): string | null {
 // Resolved first so a remote link's fragment (it carries the call's key) leaves the address bar
 // and history before anything else runs. The page's `?user=` names the call's user; it stays in
 // the address bar so a reload keeps it.
+// The local page's bridge connection is made here and started once the page is wired up; its
+// callbacks are declared further down.
 const resolvedTransport = resolveTransport(
   location.hash,
   { routes: sealedMeta(ROUTES_META_NAME), caller: sealedMeta(CALLER_META_NAME) },
   userNameFromSearch(location.search),
+  (surface) =>
+    new BridgeConnection({
+      url: surfaceSocketUrl(location),
+      surface,
+      createSocket: (url) => new WebSocket(url),
+      onState: (state, rev, run) => {
+        onBridgeState(state, rev, run);
+      },
+      onEvent: (event) => {
+        onBridgeEvent(event);
+      },
+      onLink: (link) => {
+        onBridgeLink(link);
+      },
+    }),
 );
 /**
  * The remote page loaded without a usable link: a reload after the fragment was stripped, or a
@@ -135,7 +144,9 @@ if (transport.mode === "mailbox") {
   history.replaceState(null, "", location.pathname + location.search);
   document.body.classList.add("mailbox");
 }
-const isLocal = transport.fetch !== null && !linkSpentOnLoad;
+/** The local page's connection to the bridge; null on a remote link's page. */
+const bridge: BridgeLink | null = linkSpentOnLoad ? null : transport.bridge;
+const isLocal = bridge !== null;
 
 // ---------- Facts ----------
 
@@ -157,8 +168,6 @@ const facts: MutableFacts = {
   endedDetail: null,
   linkSpent: linkSpentOnLoad,
   linkRefused: false,
-  // The bridge records this page's mute only through a best-effort report, so no press is ever
-  // shown as waiting on it.
   muteSyncing: false,
 };
 
@@ -231,6 +240,7 @@ function render(): void {
   muteButton.disabled = !view.canMute;
   muteButton.setAttribute("aria-pressed", String(facts.muted));
   muteLabel.textContent = facts.muted ? "Muted" : "Mute";
+  muteButton.dataset["syncing"] = String(view.muteSyncing);
   endButton.disabled = !view.canEnd;
   remoteNewButton.disabled = minting || !view.remoteLink.canMint;
   remoteBusy.hidden = view.remoteLink.hint === null;
@@ -497,46 +507,93 @@ for (const [id, el] of nodeButtons) {
 
 // ---------- Mute ----------
 
-/** Keeps this page's microphone mute and the bridge's record of it in step; see `mute-sync.ts`. */
+/**
+ * The laptop page's mute for the call it holds (see `mute-control.ts`): one per call, made when
+ * the call goes live, since each call's mic starts unmuted. Null outside a live call and on a
+ * remote link's page.
+ */
+let muteControl: MuteControl | null = null;
+
+/** A mute control for a call on `link`: the mic is this page's, the bridge only records it. */
+function newMuteControl(link: BridgeLink): MuteControl {
+  return new MuteControl({
+    applyToMic: (muted) => {
+      voice.setMuted(muted);
+    },
+    sendCommand: async (muted) => {
+      const outcome = await link.send("call.setMuted", { muted });
+      // The control handles this answer after it returns; read its view once that has happened.
+      setTimeout(followMuteControl, 0);
+      return outcome.ok ? { ok: true, rev: outcome.rev } : { ok: false };
+    },
+  });
+}
+
+/** Shows the syncing cue exactly while the mute control has a press the bridge has not recorded. */
+function followMuteControl(): void {
+  const syncing = muteControl?.view().syncing ?? false;
+  if (syncing !== facts.muteSyncing) update({ muteSyncing: syncing });
+}
+
+/** Keeps the phone's microphone mute and the bridge's record of it in step; see `mute-sync.ts`. */
 const muteSync = new MuteSync();
 
 /**
- * Applies a mute change the bridge reports for this page's call (pressed at the terminal). Only
+ * Applies a mute change the bridge reports for the phone's call (pressed at the terminal). Only
  * a page with a live call follows it: the bridge carries one call, so its mute is that call's.
  */
-function followBridgeMute(state: BridgeState | null): void {
+function followBridgeMuteOnPhone(state: BridgeState | null): void {
   if (state === null || facts.voice !== "live" || state.call.phase !== "live") return;
   const next = muteSync.remote(state.muted, facts.muted, Date.now());
   if (next !== null) voice.setMuted(next);
 }
 
-// ---------- Bridge status (local page) ----------
+// ---------- The bridge (local page) ----------
+
+function onBridgeState(state: BridgeState, rev: number, run: string): void {
+  update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
+  renderRemoteLink(state);
+  if (facts.voice === "live" && muteControl !== null) {
+    muteControl.onConfirmedState(state.muted, rev);
+    followMuteControl();
+  }
+  decide({ type: "state", run, state });
+}
+
+/** The link to the bridge as the bridge node shows it; reconnecting reads as unreachable. */
+function onBridgeLink(link: LinkState): void {
+  if (facts.bridge === null) return;
+  update({ bridge: { ...facts.bridge, stream: link === "connecting" ? "waiting" : link } });
+}
+
+function onBridgeEvent(event: SurfaceEventBody): void {
+  switch (event.kind) {
+    case "caption":
+      // While this page holds the call it already receives timed fragments over the data
+      // channel; the bridge's untimed copy is only for a page that is just watching.
+      if (facts.voice === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
+      break;
+    case "log":
+      if (event.level !== "info") console.warn(event.message);
+      break;
+    case "call.ended":
+      if (event.by === "moved-to-phone") movedToPhone();
+      else if (event.by === "agent") endedByAgent();
+      else endedByTerminal();
+      break;
+  }
+}
+
+// ---------- Remote link (local page) ----------
 
 /**
- * The bridge run the event stream's states are attributed to. The stream does not say which run
- * of the bridge sent a status, so every status counts as one run and the new-run rule of
- * {@link PageSession} stays idle on this transport.
+ * The link this page minted, kept in memory only: the bridge's state names the pending link by id
+ * and expiry, never the link itself (its fragment is the key), so only the page that minted it can
+ * show it. Shown while the state's pending link is this one; a reloaded page offers a new one.
  */
-const EVENT_STREAM_RUN = "sse";
+let mintedLink: { readonly id: string; readonly link: string; readonly expiresAt: string } | null = null;
 
-/** The state a status from the laptop's bridge describes; a phone holding the call is its media. */
-function laptopBridgeState(status: ServerStatus): BridgeState {
-  return bridgeStateFromStatus(status, status.mailbox?.remoteLive === true ? "phone" : "laptop");
-}
-
-function renderStatus(status: ServerStatus): void {
-  const state = laptopBridgeState(status);
-  update({ bridge: { stream: "open", state } });
-  // The card needs the link itself, which only the status carries; the state holds its id alone.
-  renderMailbox(status.mailbox);
-  followBridgeMute(state);
-  decide({ type: "state", run: EVENT_STREAM_RUN, state });
-}
-
-/** The pending remote link, if any; what "Copy link" copies. */
-let pendingRemoteLink: string | null = null;
-
-/** The link the QR code currently shows, so a status push with the same link does not redraw it. */
+/** The link the QR code currently shows, so a state with the same link does not redraw it. */
 let qrLink: string | null = null;
 
 function renderRemoteQr(link: string | null): void {
@@ -552,25 +609,32 @@ function renderRemoteQr(link: string | null): void {
   remoteQrPath?.setAttribute("d", qrPath(modules));
 }
 
-/** The remote-link card and its toggle exist only when remote links are configured. */
-function renderMailbox(mailbox: MailboxStatus | null): void {
-  remoteToggle.hidden = mailbox === null;
-  if (mailbox === null) {
+/** The remote-link card and its toggle exist only when the bridge has remote links configured. */
+function renderRemoteLink(state: BridgeState): void {
+  const available = state.features.remoteLinks;
+  remoteToggle.hidden = !available;
+  if (!available) {
     remoteCard.hidden = true;
     remoteToggle.setAttribute("aria-expanded", "false");
     return;
   }
-  const pending = mailbox.pending;
-  pendingRemoteLink = pending?.link ?? null;
-  if (pending !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(pending.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
+  const pending = state.remoteLink ?? null;
+  // Used, expired or replaced: this page's link is no longer the one waiting. (The bridge
+  // publishes a mint's state before it acks, so a fresh link is already pending when its ack lands.)
+  if (mintedLink !== null && pending?.id !== mintedLink.id) mintedLink = null;
+  const shown = pending !== null ? mintedLink : null;
+  if (shown !== null) {
+    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
+  } else if (pending !== null) {
+    remoteNote.textContent = "A remote link is waiting, made before this page loaded. Make a new one to show it here.";
   } else {
-    remoteNote.textContent = mailbox.remoteLive ? "The phone has joined." : "No remote link yet.";
+    const phoneHasCall = state.call.phase !== "idle" && state.call.media === "phone";
+    remoteNote.textContent = phoneHasCall ? "The phone has joined." : "No remote link yet.";
   }
   // Shown as a code to scan (and copyable), never as a link to follow: opening it here would start
   // a call through the mailbox from this browser and use up the one-shot link.
-  renderRemoteQr(pending?.link ?? null);
-  remoteCopyButton.disabled = pending === null;
+  renderRemoteQr(shown?.link ?? null);
+  remoteCopyButton.disabled = shown === null;
 }
 
 remoteToggle.addEventListener("click", () => {
@@ -580,7 +644,7 @@ remoteToggle.addEventListener("click", () => {
 });
 
 remoteCopyButton.addEventListener("click", () => {
-  const link = pendingRemoteLink;
+  const link = qrLink;
   if (link === null) return;
   navigator.clipboard.writeText(link).then(
     () => {
@@ -596,101 +660,26 @@ remoteCopyButton.addEventListener("click", () => {
 });
 
 remoteNewButton.addEventListener("click", () => {
-  if (transport.fetch === null) return;
+  if (bridge === null) return;
   minting = true;
   render();
-  transport
+  void bridge
     // The link's call addresses the same person this page does.
-    .fetch(MAILBOX_LINK_PATH, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(transport.userName === null ? {} : { user: transport.userName }),
-    })
-    .then(async (res) => {
-      // On success the bridge publishes the new link in its status; only failures need a word here.
-      if (res.ok) return;
-      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-      remoteNote.textContent = `New remote link failed: ${typeof body?.error === "string" ? body.error : `status ${String(res.status)}`}`;
-    })
-    .catch((err: unknown) => {
-      remoteNote.textContent = `New remote link failed: ${err instanceof Error ? err.message : String(err)}`;
+    .send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName })
+    .then((outcome) => {
+      if (!outcome.ok) {
+        remoteNote.textContent = `New remote link failed: ${outcome.message}`;
+        return;
+      }
+      mintedLink = outcome.result;
+      const state = facts.bridge?.state;
+      if (state !== null && state !== undefined) renderRemoteLink(state);
     })
     .finally(() => {
       minting = false;
       render();
     });
 });
-
-function handleUiEvent(event: UiEvent): void {
-  switch (event.kind) {
-    case "status":
-      renderStatus(event.status);
-      break;
-    case "caption":
-      // While this page holds the call it already receives timed fragments over the data
-      // channel; the server's untimed copy is only for a page that is just watching.
-      if (facts.voice === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
-      break;
-    case "log":
-      if (event.level !== "info") console.warn(event.message);
-      break;
-    case "heartbeat":
-      streamHealth.beat(event.everyMs);
-      break;
-    case "call":
-      if (event.state === "moved-to-phone") movedToPhone();
-      else if (event.state === "ended-by-agent") endedByAgent();
-      else endedByTerminal();
-      break;
-  }
-}
-
-/**
- * Health of the page's event stream, judged by the beats the bridge sends. A missed beat means
- * events may be lost even though nothing errored, so the bridge reads as lost after
- * `STALE_BEATS` intervals without one; any received event counts as life.
- */
-const STALE_BEATS = 2.5;
-const DEFAULT_BEAT_MS = 15_000;
-const streamHealth = {
-  lastAt: 0,
-  everyMs: DEFAULT_BEAT_MS,
-  beat(everyMs: number): void {
-    this.everyMs = everyMs;
-    this.alive();
-  },
-  alive(): void {
-    this.lastAt = Date.now();
-    if (facts.bridge !== null && facts.bridge.stream !== "open") update({ bridge: { ...facts.bridge, stream: "open" } });
-  },
-  lost(): void {
-    if (facts.bridge !== null && facts.bridge.stream !== "lost") update({ bridge: { ...facts.bridge, stream: "lost" } });
-  },
-  check(): void {
-    if (this.lastAt !== 0 && Date.now() - this.lastAt > this.everyMs * STALE_BEATS) this.lost();
-  },
-};
-
-function connectEventStream(eventsUrl: string): void {
-  const source = new EventSource(eventsUrl);
-  source.addEventListener("open", () => {
-    streamHealth.alive();
-  });
-  source.addEventListener("message", (message: MessageEvent<unknown>) => {
-    if (typeof message.data !== "string") return;
-    const event = parseUiEvent(message.data);
-    if (!event) return;
-    streamHealth.alive();
-    handleUiEvent(event);
-  });
-  source.addEventListener("error", () => {
-    // EventSource reconnects on its own; just reflect the interruption.
-    streamHealth.lost();
-  });
-  setInterval(() => {
-    streamHealth.check();
-  }, 1000);
-}
 
 // ---------- Page lifecycle: ended, duplicate ----------
 
@@ -748,17 +737,20 @@ function leaveDuplicate(): void {
   update({ page: "active" });
 }
 
-/** Tells the bridge to hang up this page's call by a request that outlives the page. */
+/**
+ * Tells the bridge to hang up this page's call, as the page is being left. The socket goes down
+ * with the page, so the `call.hangUp` command is posted instead, with `keepalive` so the request
+ * outlives the page.
+ */
 function sendHangUp(): void {
-  if (transport.fetch === null) return;
-  void transport
-    .fetch(VOICE_END_PATH, {
-      method: "POST",
-      keepalive: true,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ clientId: transport.clientId }),
-    })
-    .catch(() => undefined);
+  if (bridge === null) return;
+  const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
+  void fetch(SURFACE_COMMANDS_PATH, {
+    method: "POST",
+    keepalive: true,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: pageSurface(transport.clientId), command }),
+  }).catch(() => undefined);
 }
 
 // ---------- Session decisions ----------
@@ -799,16 +791,11 @@ function localCallPhase(state: VoiceState): LocalCallPhase {
 }
 
 goToTabButton.addEventListener("click", () => {
-  if (transport.fetch === null) return;
-  transport
-    .fetch(PAGE_FOCUS_PATH, { method: "POST" })
-    .then(async (res) => {
-      const body = (await res.json()) as { focused?: boolean };
-      if (body.focused !== true) noticeDetail.textContent = "The bridge could not find the live tab in a browser.";
-    })
-    .catch((err: unknown) => {
-      noticeDetail.textContent = `Go to that tab failed: ${err instanceof Error ? err.message : String(err)}`;
-    });
+  if (bridge === null) return;
+  void bridge.send("page.focus", {}).then((outcome) => {
+    if (!outcome.ok) noticeDetail.textContent = `Go to that tab failed: ${outcome.message}`;
+    else if (!outcome.result.focused) noticeDetail.textContent = "The bridge could not find the live tab in a browser.";
+  });
 });
 
 // ---------- Voice ----------
@@ -854,7 +841,7 @@ function followBridge(state: VoiceState): void {
     // The phone reads the status of the call it holds itself.
     const state = reading.status === null ? null : bridgeStateFromStatus(reading.status, "phone");
     update({ bridge: { stream: reading.stream, state } });
-    if (reading.stream === "open") followBridgeMute(state);
+    if (reading.stream === "open") followBridgeMuteOnPhone(state);
   }, controller.signal);
 }
 
@@ -868,6 +855,13 @@ function onVoiceState(state: VoiceState): void {
     patch.error = null;
     muteSync.reset();
   }
+  if (state !== "live" && muteControl !== null) {
+    // The call ended or is going: stop syncing its mute; the next call gets a fresh control.
+    muteControl.reset();
+    muteControl = null;
+    patch.muteSyncing = false;
+  }
+  if (state === "live" && bridge !== null) muteControl ??= newMuteControl(bridge);
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
     patch.linkSpent = true;
@@ -938,6 +932,12 @@ endButton.addEventListener("click", () => {
 });
 muteButton.addEventListener("click", () => {
   if (facts.voice !== "live") return;
+  if (muteControl !== null) {
+    muteControl.press();
+    followMuteControl();
+    return;
+  }
+  // The phone: mute here at once and report it through the mailbox.
   const muted = !facts.muted;
   voice.setMuted(muted);
   muteSync.local(muted, Date.now());
@@ -949,31 +949,30 @@ document.addEventListener("pointerdown", () => {
 });
 
 forgetButton.hidden = !isLocal;
+/** How long Forget waits for the bridge before clearing anyway, so a lost link cannot hold it up. */
+const FORGET_WAIT_MS = 2000;
+
 forgetButton.addEventListener("click", () => {
-  if (transport.fetch === null) return;
+  if (bridge === null) return;
   // Tell the bridge first so the transcript is forgotten whether or not a call is up.
-  transport
-    .fetch(CONVERSATION_END_PATH, { method: "POST" })
-    .then((res) => {
-      if (!res.ok) console.warn(`End conversation failed: ${String(res.status)}`);
-    })
-    .catch((err: unknown) => {
-      console.warn("End conversation failed", err);
-    })
-    .finally(() => {
-      transcriptList.replaceChildren(createElement("li", "empty", "Nothing said yet."));
-      voice.end();
-    });
+  const told = bridge.send("conversation.end", {}).then((outcome) => {
+    if (!outcome.ok) console.warn(`End conversation failed: ${outcome.message}`);
+  });
+  const waited = new Promise<void>((resolve) => setTimeout(resolve, FORGET_WAIT_MS));
+  void Promise.race([told, waited]).then(() => {
+    transcriptList.replaceChildren(createElement("li", "empty", "Nothing said yet."));
+    voice.end();
+  });
 });
 
 // ---------- Start-up ----------
 
 render();
-if (isLocal && transport.eventsUrl !== null) connectEventStream(transport.eventsUrl);
+bridge?.start();
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. The hang-up
-// uses `keepalive` to outlive the page. The bridge also notices a vanished event stream on its
-// own, so a crashed tab is covered too.
+// uses `keepalive` to outlive the page. The bridge also notices a vanished socket on its own, so
+// a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
   decide({ type: "pagehide" });
 });
@@ -989,18 +988,8 @@ const FIRST_STATE_WAIT_MS = 3000;
 // gesture first leaves the start button showing: one tap then starts it); a spent link starts
 // nothing. A local page holds off until it knows whether another tab already holds the call.
 decide({ type: "loaded", autostart, remote: !isLocal, linkSpent: linkSpentOnLoad });
-const bridgeFetch = isLocal ? transport.fetch : null;
-if (bridgeFetch !== null) {
+if (isLocal) {
   setTimeout(() => {
     decide({ type: "no-state-yet" });
   }, FIRST_STATE_WAIT_MS);
-  bridgeFetch("/api/state")
-    .then(async (res) => {
-      const parsed = res.ok ? serverStatusSchema.safeParse(await res.json()) : null;
-      if (parsed?.success === true) decide({ type: "state", run: EVENT_STREAM_RUN, state: laptopBridgeState(parsed.data) });
-      else decide({ type: "no-state-yet" });
-    })
-    .catch(() => {
-      decide({ type: "no-state-yet" });
-    });
 }
