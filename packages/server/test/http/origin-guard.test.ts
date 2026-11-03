@@ -46,7 +46,10 @@ beforeEach(async () => {
   registerApiRoutes(router, {
     createVoiceSession: () => Promise.resolve({ sdpAnswer: "answer", sessionId: "s" }),
     getStatus: () => STATUS,
-    onEvent,
+    say: (call) => {
+      onEvent(call);
+      return "sent";
+    },
     bind: () => {
       binds += 1;
       return Promise.resolve(STATUS);
