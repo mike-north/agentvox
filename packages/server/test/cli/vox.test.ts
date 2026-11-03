@@ -637,7 +637,9 @@ describe("vox doctor", () => {
   const doctor = (args: readonly string[] = [], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["doctor", ...args], { command: installFixture({ built: true }), env: { ...NODE_ENV_FOR_SOURCES, ...env } });
 
-  const header = (rev = 12): string => `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision ${String(rev)}\n`;
+  // The fake bridge serves the real /api/health, so its version is this package's own.
+  const header = (rev = 12): string =>
+    `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision ${String(rev)}\nVersion: ${readPackageVersion()}\n`;
 
   it("reports an idle, unbound bridge field by field, and exits 0", async () => {
     const res = await doctor();

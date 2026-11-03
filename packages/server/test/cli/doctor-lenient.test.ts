@@ -1,0 +1,277 @@
+/**
+ * `doctor` against a bridge newer than this `vox`: both agent surfaces (`vox doctor` and the MCP
+ * tool) read the snapshot leniently, report what they know, say plainly when the bridge is newer
+ * or the snapshot has fields they do not know, and never echo an unknown field's value.
+ *
+ * Regression: `doctor` used to answer "not a state snapshot" for any snapshot whose state carried
+ * a field this `vox` did not know, which is exactly when a newer bridge talks to an older `vox`.
+ *
+ * The bridge is a fake HTTP server serving `/api/health` and `/api/surface/snapshot` that each
+ * case controls. Expected text is written by hand from the report's wording; versions other than
+ * this package's own are literals, and this package's is read from `package.json`.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
+ * @see https://modelcontextprotocol.io/docs/concepts/tools
+ */
+import { execFile } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readPackageVersion } from "../../src/package-version.js";
+
+const run = promisify(execFile);
+const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
+const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
+
+/** A token that must never reach either surface's output, even inside a field `vox` does not know. */
+const FAKE_TOKEN = "tok-test-not-real";
+
+const THIS_VOX = readPackageVersion();
+
+interface FakeAnswer {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+const IDLE_STATE = {
+  call: { phase: "idle", media: null },
+  muted: false,
+  session: null,
+  agent: { requests: [], lastEnded: null },
+  permission: null,
+  features: { remoteLinks: false },
+};
+
+/** What the fake bridge answers; each case sets what it needs. */
+let health: FakeAnswer;
+let snapshot: FakeAnswer;
+let bridge: Server;
+let port: number;
+let client: Client | null;
+
+function snapshotWith(state: unknown, extra: Record<string, unknown> = {}): FakeAnswer {
+  return { status: 200, body: { run: "run-test-1", rev: 12, state, answers: [], ...extra } };
+}
+
+beforeEach(async () => {
+  client = null;
+  health = { status: 200, body: { ok: true, version: THIS_VOX } };
+  snapshot = snapshotWith(IDLE_STATE);
+  bridge = createServer((req, res) => {
+    const answer = new URL(req.url ?? "/", "http://127.0.0.1").pathname === "/api/health" ? health : snapshot;
+    res.writeHead(answer.status, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer.body));
+  });
+  await new Promise<void>((resolve) => bridge.listen(0, "127.0.0.1", resolve));
+  port = (bridge.address() as AddressInfo).port;
+});
+
+afterEach(async () => {
+  await client?.close();
+  bridge.closeAllConnections();
+  await new Promise<void>((resolve) => {
+    bridge.close(() => {
+      resolve();
+    });
+  });
+});
+
+/** `vox doctor`'s stdout and exit code. */
+async function cli(): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await run(process.execPath, ["--import", "tsx", CLI_ENTRY, "doctor"], {
+      cwd: SERVER_ROOT,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")) },
+    });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    const e = err as { code?: number; stdout?: string; stderr?: string };
+    return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+  }
+}
+
+/** The MCP tool's text and error flag. */
+async function mcp(): Promise<{ isError: boolean; text: string }> {
+  const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
+  client = host;
+  await host.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: ["--import", "tsx", MCP_ENTRY],
+      cwd: SERVER_ROOT,
+      env: { VOX_PORT: String(port) },
+      stderr: "pipe",
+    }),
+  );
+  const result = await host.callTool({ name: "doctor", arguments: {} });
+  const text = (result.content as { type: string; text: string }[]).map((c) => c.text).join("\n");
+  return { isError: result.isError === true, text };
+}
+
+/** Both surfaces' reports for the current fake bridge; the CLI's has one trailing newline. */
+async function both(): Promise<{ cli: Awaited<ReturnType<typeof cli>>; mcp: Awaited<ReturnType<typeof mcp>> }> {
+  return { cli: await cli(), mcp: await mcp() };
+}
+
+const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured";
+
+function head(version: string): string {
+  return `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision 12\nVersion: ${version}\n`;
+}
+
+describe("doctor reading a newer bridge's snapshot", () => {
+  // Bug: a snapshot whose state had a field this vox did not know was reported as "not a state
+  // snapshot", so doctor failed against exactly the bridges it is most needed for.
+  it("reports a snapshot with an unknown state field from a newer bridge, and says the bridge is newer", async () => {
+    health = { status: 200, body: { ok: true, version: "999.0.0" } };
+    snapshot = snapshotWith({ ...IDLE_STATE, speaking: { who: "user" } });
+
+    const { cli: c, mcp: m } = await both();
+
+    const expected =
+      `${head(`999.0.0 (this vox ${THIS_VOX})`)}${REPORT_BODY}\n` +
+      `Note: the bridge is 999.0.0, newer than this vox (${THIS_VOX}); update vox to see everything it reports\n` +
+      "Note: the snapshot has fields this vox does not know: state.speaking";
+    expect(c.code).toBe(0);
+    expect(c.stderr).toBe("");
+    expect(c.stdout).toBe(`${expected}\n`);
+    expect(m.isError).toBe(false);
+    expect(m.text).toBe(expected);
+  });
+
+  it("accepts unknown fields at every level: the snapshot, the state, and nested objects", async () => {
+    snapshot = snapshotWith(
+      { ...IDLE_STATE, call: { phase: "idle", media: null, codec: "opus" }, agent: { requests: [], lastEnded: null, queueDepth: 0 } },
+      { cursor: 9 },
+    );
+
+    const { cli: c, mcp: m } = await both();
+
+    expect(c.code).toBe(0);
+    expect(m.isError).toBe(false);
+    expect(m.text).toContain(REPORT_BODY);
+    expect(m.text).toContain("state.agent.queueDepth");
+    expect(m.text).toContain("state.call.codec");
+    expect(m.text).toContain("cursor");
+  });
+
+  it("reports unknown fields without the newer-bridge line when the bridge is the same version", async () => {
+    snapshot = snapshotWith({ ...IDLE_STATE, speaking: { who: "user" } });
+
+    const { cli: c, mcp: m } = await both();
+
+    const expected = `${head(THIS_VOX)}${REPORT_BODY}\nNote: the snapshot has fields this vox does not know: state.speaking`;
+    expect(c.stdout).toBe(`${expected}\n`);
+    expect(m.text).toBe(expected);
+    expect(m.text).not.toContain("newer than this vox");
+  });
+
+  it("reports an older bridge's version without any note, and still exits 0", async () => {
+    health = { status: 200, body: { ok: true, version: "0.0.1" } };
+
+    const { cli: c, mcp: m } = await both();
+
+    const expected = `${head(`0.0.1 (this vox ${THIS_VOX})`)}${REPORT_BODY}`;
+    expect(c.code).toBe(0);
+    expect(c.stdout).toBe(`${expected}\n`);
+    expect(m.text).toBe(expected);
+  });
+
+  it("reports a bridge of this vox's own version with no parenthetical and no note", async () => {
+    const { cli: c, mcp: m } = await both();
+
+    expect(c.stdout).toBe(`${head(THIS_VOX)}${REPORT_BODY}\n`);
+    expect(m.text).toBe(`${head(THIS_VOX)}${REPORT_BODY}`);
+  });
+});
+
+describe("doctor when the bridge's version is unavailable", () => {
+  it.each([
+    ["/api/health fails", { status: 500, body: { error: "boom" } }],
+    ["/api/health is missing", { status: 404, body: { error: "not found" } }],
+    ["/api/health has no version", { status: 200, body: { ok: true } }],
+    ["/api/health's version is not a string", { status: 200, body: { ok: true, version: 9 } }],
+  ])("says the version is unknown, not an error, when %s", async (_what, answer) => {
+    health = answer;
+
+    const { cli: c, mcp: m } = await both();
+
+    const expected = `${head(`unknown (this vox ${THIS_VOX})`)}${REPORT_BODY}`;
+    expect(c.code).toBe(0);
+    expect(c.stderr).toBe("");
+    expect(c.stdout).toBe(`${expected}\n`);
+    expect(m.isError).toBe(false);
+    expect(m.text).toBe(expected);
+  });
+
+  it("does not claim a newer bridge when the version string is not a version", async () => {
+    health = { status: 200, body: { ok: true, version: "nightly" } };
+
+    const { mcp: m } = await both();
+
+    expect(m.text).toContain(`Version: nightly (this vox ${THIS_VOX})`);
+    expect(m.text).not.toContain("newer than this vox");
+  });
+});
+
+describe("doctor still refuses what is not a snapshot", () => {
+  it.each([
+    ["a body that is not JSON", { status: 200, body: "plain text" }],
+    ["a snapshot with no state", { status: 200, body: { run: "r", rev: 1, answers: [] } }],
+    ["a snapshot with no run", { status: 200, body: { rev: 1, state: IDLE_STATE } }],
+    ["a snapshot with no rev", { status: 200, body: { run: "r", state: IDLE_STATE } }],
+    ["a snapshot whose state is not an object", { status: 200, body: { run: "r", rev: 1, state: "idle" } }],
+    ["a state with a call that is not an object", { status: 200, body: { run: "r", rev: 1, state: { ...IDLE_STATE, call: 3 } } }],
+  ])("reports %s as not a state snapshot, exit 1", async (_what, answer) => {
+    snapshot = answer;
+
+    const { cli: c, mcp: m } = await both();
+
+    expect(c.code).toBe(1);
+    expect(c.stdout).toBe("");
+    expect(c.stderr).toContain("the voice bridge's answer was not a state snapshot");
+    expect(m.isError).toBe(true);
+    expect(m.text).toContain("the voice bridge's answer was not a state snapshot");
+  });
+});
+
+describe("doctor never echoes an unknown field's value", () => {
+  it("keeps a token inside unknown fields, at any depth, out of both surfaces' output", async () => {
+    health = { status: 200, body: { ok: true, version: "999.0.0", messagingToken: FAKE_TOKEN } };
+    snapshot = snapshotWith(
+      {
+        ...IDLE_STATE,
+        credentials: { token: FAKE_TOKEN },
+        call: { phase: "idle", media: null, secret: FAKE_TOKEN },
+        session: null,
+      },
+      { token: FAKE_TOKEN },
+    );
+
+    const { cli: c, mcp: m } = await both();
+
+    for (const output of [c.stdout, c.stderr, m.text]) {
+      expect(output).not.toContain(FAKE_TOKEN);
+    }
+    // The field names are reported, the values are not.
+    expect(m.text).toContain("state.credentials");
+    expect(m.text).toContain("state.call.secret");
+  });
+
+  it("keeps a token placed in the permission's description out of the output, as before", async () => {
+    snapshot = snapshotWith({ ...IDLE_STATE, permission: { id: "p", toolName: "Bash", description: `curl -H ${FAKE_TOKEN}` } });
+
+    const { cli: c, mcp: m } = await both();
+
+    expect(c.stdout).toContain("Permission: pending for Bash");
+    expect(`${c.stdout}${m.text}`).not.toContain(FAKE_TOKEN);
+  });
+});

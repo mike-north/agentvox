@@ -270,12 +270,17 @@ describe("vox MCP server: doctor", () => {
 
     expect(result.isError).toBe(false);
     expect(textOf(result)).toBe(
-      `Agent Vox bridge on port ${String(bridge.port)}\nRun: run-test-1, revision 12\nCall: idle\nSession: not bound\n` +
+      // This fake bridge answers every path with the snapshot, so /api/health reports no version.
+      `Agent Vox bridge on port ${String(bridge.port)}\nRun: run-test-1, revision 12\nVersion: unknown (this vox ${readPackageVersion()})\n` +
+        "Call: idle\nSession: not bound\n" +
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
     );
-    expect(bridge.requests).toHaveLength(1);
-    const url = new URL(bridge.requests[0]?.url ?? "", "http://127.0.0.1");
-    expect(bridge.requests[0]?.method).toBe("GET");
+    // One poll of the snapshot, plus the read of the bridge's version.
+    const polls = bridge.requests.filter((r) => r.url?.startsWith("/api/surface/snapshot") === true);
+    expect(polls).toHaveLength(1);
+    expect(bridge.requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    expect(bridge.requests.some((r) => r.url === "/api/health")).toBe(true);
+    const url = new URL(polls[0]?.url ?? "", "http://127.0.0.1");
     expect(url.pathname).toBe("/api/surface/snapshot");
     expect(url.searchParams.get("host")).toBe("cli");
     expect(url.searchParams.get("role")).toBe("launcher");
