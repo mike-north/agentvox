@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { SAY_RESULT_TEXT } from "../../src/mcp/tool-schemas.js";
+import { SAY_EMPTY_MESSAGE, SAY_MAX_CHARS, SAY_RESULT_TEXT, sayTooLongMessage } from "../../src/mcp/tool-schemas.js";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -176,14 +176,45 @@ describe("vox MCP server", () => {
     expect(textOf(result)).toContain("400");
   });
 
-  it("rejects say text over 400 characters without calling the bridge", async () => {
+  /**
+   * MCP/CLI parity: the tool refuses what `vox say` refuses, with the same wording. Lengths are
+   * trimmed text in Unicode code points, as JSON Schema's maxLength and zod's `.max()` count.
+   *
+   * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
+   */
+  it.each([
+    ["ASCII", "x".repeat(SAY_MAX_CHARS + 1), SAY_MAX_CHARS + 1],
+    ["emoji", "😀".repeat(SAY_MAX_CHARS + 1), SAY_MAX_CHARS + 1],
+    ["accented letters", "é".repeat(SAY_MAX_CHARS + 2), SAY_MAX_CHARS + 2],
+  ])("rejects over-long say text with the shared wording, without calling the bridge: %s", async (_label, text, length) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: "x".repeat(401) } }).catch((e: unknown) => e);
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
-    const failed = result instanceof Error || (result as { isError?: boolean }).isError === true;
-    expect(failed).toBe(true);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(sayTooLongMessage(length));
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("accepts say text exactly at the limit in code points, though it is longer in UTF-16 units", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "😀".repeat(SAY_MAX_CHARS) } });
+
+    expect(result.isError).toBe(false);
+    expect(bridge.requests).toHaveLength(1);
+  });
+
+  it("rejects whitespace-only say text with the shared wording", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "say", arguments: { text: "  \n" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(SAY_EMPTY_MESSAGE);
     expect(bridge.requests).toEqual([]);
   });
 

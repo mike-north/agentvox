@@ -6,12 +6,43 @@
  */
 import { z } from "zod";
 
-/** Longest text Claude may ask the voice agent to speak in one `say` call. */
+/**
+ * Longest text Claude may ask the voice agent to speak in one `say` call, counted after trimming
+ * in Unicode code points: the unit JSON Schema's `maxLength` (which the MCP tool advertises) and
+ * zod's `.max()` (from zod 4.5) count, so an emoji is one character even though it is two UTF-16
+ * code units. `bin/vox` counts the same way.
+ *
+ * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
+ */
 export const SAY_MAX_CHARS = 400;
+
+/** Why a `say` call with no text (or only whitespace) is refused, on every surface. */
+export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
+
+/**
+ * Why a `say` call whose trimmed text is `length` code points long is refused. The MCP tool, the
+ * HTTP API and `vox say` all give this wording; `bin/vox` repeats it and its UAT pins it here.
+ */
+export function sayTooLongMessage(length: number): string {
+  return `say text is ${String(length)} characters; the limit is ${String(SAY_MAX_CHARS)}`;
+}
+
+/** Length of `text` in Unicode code points (a string iterates by code point). */
+function codePointLength(text: string): number {
+  let points = 0;
+  for (const _ of text) points++;
+  return points;
+}
 
 /** Fields of a `say` call. Spoken text only: one or two short sentences. */
 export const sayShape = {
-  text: z.string().trim().min(1).max(SAY_MAX_CHARS),
+  text: z
+    .string()
+    .trim()
+    .min(1, { error: SAY_EMPTY_MESSAGE })
+    .max(SAY_MAX_CHARS, {
+      error: (issue) => sayTooLongMessage(typeof issue.input === "string" ? codePointLength(issue.input) : SAY_MAX_CHARS + 1),
+    }),
 };
 
 /** Complete `say` input as advertised to Claude. */
