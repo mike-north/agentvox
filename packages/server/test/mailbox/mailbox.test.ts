@@ -41,6 +41,7 @@ import {
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
 import type { ServerStatus } from "@agtvox/contracts";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";
@@ -51,7 +52,7 @@ interface Harness {
   readonly fake: FakeStore;
   readonly service: MailboxService;
   readonly answerOffer: ReturnType<typeof vi.fn<(call: PhoneCallRequest) => Promise<string>>>;
-  readonly logs: { level: string; message: string }[];
+  readonly events: EmitInput<EventKind>[];
   /** Mutable call state the service sees through `liveCall`. */
   readonly call: { live: LiveCall };
   /** Spy passed as `handOver`; ends the laptop call (sets `call.live` to "none"). */
@@ -85,7 +86,7 @@ const services: MailboxService[] = [];
 function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Harness {
   const fake = overrides.fake ?? fakeStore();
   const answerOffer = vi.fn<(call: PhoneCallRequest) => Promise<string>>(() => Promise.resolve("answer"));
-  const logs: { level: string; message: string }[] = [];
+  const events: EmitInput<EventKind>[] = [];
   const call: { live: LiveCall } = { live: "none" };
   const handOver = vi.fn<() => Promise<void>>(() => {
     call.live = "none";
@@ -104,12 +105,14 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     abortCall,
     bridgeStatus: () => bridge.status,
     phoneMuted,
-    log: (level, message) => logs.push({ level, message }),
+    emit: (event) => {
+      events.push(event);
+    },
     onChanged,
   };
   const service = new MailboxService(opts);
   services.push(service);
-  return { fake, service, answerOffer, logs, call, handOver, onChanged, abortCall, bridge, phoneMuted };
+  return { fake, service, answerOffer, events, call, handOver, onChanged, abortCall, bridge, phoneMuted };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -196,7 +199,13 @@ describe("MailboxService.mint", () => {
     expect(minted.link.startsWith(`https://fake.s3/calls/${minted.id}/index.html?m=GET&ttl=300000#`)).toBe(true);
     expect((await resolvedLink(h.fake, minted.link)).offerPutUrl).toBe(`https://fake.s3/calls/${minted.id}/offer?m=PUT&ttl=300000`);
     expect(minted.expiresAt).toBe("2026-11-01T10:05:00.000Z");
-    expect(h.logs.some((l) => l.level === "warn")).toBe(true);
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        kind: "mailbox.link-shortened",
+        data: { credentialExpiresAt: "2026-11-01T10:05:00.000Z", lifetimeS: 300 },
+      }),
+    );
     h.service.stop();
   });
 
@@ -294,6 +303,10 @@ describe("MailboxService polling", () => {
     expect(JSON.parse(await open(link.key, answerAad(link.id), body))).toEqual({ sdp: "answer" });
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
     expect(h.abortCall).not.toHaveBeenCalled();
+    // The answer is recorded against the link's mailbox and the phone's client id.
+    expect(h.events).toContainEqual(
+      expect.objectContaining({ level: "info", src: "mailbox", kind: "mailbox.answered", ids: { mailbox: link.id, surface: "client-1" } }),
+    );
     h.service.noteCallEnded();
     expect(h.service.status().remoteLive).toBe(false);
   });
@@ -315,7 +328,7 @@ describe("MailboxService polling", () => {
     await tick();
     // The offer is opened with WebCrypto, outside the fake clock: wait for the refusal it ends in.
     await vi.waitFor(() => {
-      expect(h.logs.some((l) => l.level === "warn" && l.message.includes("offer schema"))).toBe(true);
+      expect(h.events.some((l) => l.level === "warn" && l.kind === "mailbox.offer-ignored" && l.msg.includes("offer schema"))).toBe(true);
     });
     expect(h.answerOffer).not.toHaveBeenCalled();
   });
@@ -334,7 +347,7 @@ describe("MailboxService polling", () => {
     });
     expect(h.answerOffer).toHaveBeenCalledOnce();
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
-    expect(h.logs.some((l) => l.level === "error" && l.message.includes("S3 down"))).toBe(true);
+    expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-upload-failed" && l.msg.includes("S3 down"))).toBe(true);
   });
 
   it("logs rather than throws when aborting the orphaned call also fails", async () => {
@@ -348,7 +361,7 @@ describe("MailboxService polling", () => {
     await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.logs.some((l) => l.level === "error" && l.message.includes("close failed"))).toBe(true);
+      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.abort-failed" && l.msg.includes("close failed"))).toBe(true);
     });
     expect(h.abortCall).toHaveBeenCalledOnce();
     expect(h.service.status().remoteLive).toBe(false);
@@ -361,7 +374,7 @@ describe("MailboxService polling", () => {
     await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.logs.some((l) => l.level === "error" && l.message.includes("OpenAI 500"))).toBe(true);
+      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-failed" && l.msg.includes("OpenAI 500"))).toBe(true);
     });
     expect(h.abortCall).not.toHaveBeenCalled();
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
@@ -373,7 +386,7 @@ describe("MailboxService polling", () => {
     h.fake.objects.set(`calls/${link.id}/offer`, new TextEncoder().encode("not sealed at all, just garbage"));
     await tick();
     await vi.waitFor(() => {
-      expect(h.logs.some((l) => l.level === "warn")).toBe(true);
+      expect(h.events.some((l) => l.level === "warn")).toBe(true);
     });
     expect(h.answerOffer).not.toHaveBeenCalled();
     await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
@@ -390,7 +403,7 @@ describe("MailboxService polling", () => {
     await putOffer(h.fake, link, JSON.stringify({ sdp: "" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.logs.some((l) => l.level === "warn")).toBe(true);
+      expect(h.events.some((l) => l.level === "warn")).toBe(true);
     });
     await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
@@ -468,7 +481,7 @@ describe("MailboxService polling", () => {
     await tick();
     await tick();
     expect(getObject).toHaveBeenCalledTimes(3);
-    expect(h.logs.filter((l) => l.level === "warn" && l.message.includes("AccessDenied"))).toHaveLength(1);
+    expect(h.events.filter((l) => l.level === "warn" && l.kind === "mailbox.offer-read-failed" && l.msg.includes("AccessDenied"))).toHaveLength(1);
     failing = false;
     await putOffer(fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
@@ -497,7 +510,7 @@ describe("MailboxService polling", () => {
     await tick();
     await tick();
     await tick();
-    const warnings = h.logs.filter((l) => l.level === "warn" && l.message.includes("larger than 65536 bytes"));
+    const warnings = h.events.filter((l) => l.level === "warn" && l.kind === "mailbox.offer-ignored" && l.msg.includes("larger than 65536 bytes"));
     expect(warnings).toHaveLength(1);
     expect(h.answerOffer).not.toHaveBeenCalled();
     expect(h.service.status().pending?.id).toBe(link.id);
@@ -698,7 +711,7 @@ describe("MailboxService status for the phone", () => {
     await vi.waitFor(() => {
       expect(writes()).toBe(2);
     });
-    expect(h.logs.filter((l) => l.message.includes("publishing status")).length).toBe(1);
+    expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed").length).toBe(1);
     failing = false;
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
     await vi.waitFor(async () => {
@@ -758,7 +771,7 @@ describe("MailboxService controls from the phone", () => {
     h.fake.objects.set(`calls/${link.id}/control`, new Uint8Array([1, 2, 3]));
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
     await vi.waitFor(() => {
-      expect(h.logs.filter((l) => l.message.includes("ignoring the phone's controls")).length).toBe(1);
+      expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
     });
     // A control sealed under the status role must not be accepted either.
     h.fake.objects.set(
@@ -767,7 +780,7 @@ describe("MailboxService controls from the phone", () => {
     );
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     expect(h.phoneMuted).not.toHaveBeenCalled();
-    expect(h.logs.filter((l) => l.message.includes("ignoring the phone's controls")).length).toBe(1);
+    expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
     await putControl(h, link, { seq: 1, muted: true });
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
     await vi.waitFor(() => {

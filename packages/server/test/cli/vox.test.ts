@@ -14,7 +14,7 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,7 +40,12 @@ const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
 const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 /** Lets `node dist/…` run the linked TypeScript sources; resolved from SERVER_ROOT, the cwd. */
-const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx" };
+/**
+ * Where every bridge and probe these tests start writes its event log: a throwaway directory, so
+ * no test writes into the developer's own `~/.agentvox/events`.
+ */
+const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
+const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx", VOX_EVENTS_DIR: EVENTS_DIR };
 const STATUS: ServerStatus = {
   boundSession: null,
   sessionReachable: false,
@@ -586,6 +591,68 @@ describe("vox start, naming the user in the page address", () => {
 
     expect(res.code).toBe(1);
     expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
+  });
+});
+
+/**
+ * `vox start` records its events: the terminal shows each as a human line that starts with the
+ * full UTC instant, the level, the source and the kind, and the events directory gets the same
+ * event as one JSON line in the UTC day's file, under the bridge's run id.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
+ * @see https://jsonlines.org/
+ */
+describe("vox start records its events", () => {
+  it("prints bridge.started first and writes it, with its run id, to the day's events file", async () => {
+    const eventsDir = mkdtempSync(join(tmpdir(), "agentvox-start-events-"));
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const address = probe.address();
+    await new Promise<void>((resolve) => probe.close(() => {
+      resolve();
+    }));
+    if (address === null || typeof address === "string") throw new Error("no port");
+    const child = spawn(
+      installFixture({ built: true }),
+      [
+        "start",
+        "--port",
+        String(address.port),
+        "--no-open",
+        "--socket",
+        join(mkdtempSync(join(tmpdir(), "agentvox-sock-")), "absent.sock"),
+        "--cwd",
+        mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
+      ],
+      { cwd: SERVER_ROOT, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir } },
+    );
+    let stdout = "";
+    const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.on("data", (c: Buffer) => {
+        stdout += c.toString("utf8");
+        if (stdout.includes("companion page: ")) resolve();
+      });
+      void exited.then((code) => {
+        reject(new Error(`vox start exited (${String(code)}) early:\n${stdout}`));
+      });
+    });
+    child.kill("SIGTERM");
+    expect(await exited).toBe(0);
+
+    const [first] = stdout.split("\n");
+    expect(first).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}cli bridge\.started /);
+    const day = /^(\d{4}-\d{2}-\d{2})T/.exec(first ?? "")?.[1] ?? "";
+    const events = readFileSync(join(eventsDir, `bridge-${day}.jsonl`), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const started = events.find((e) => e["kind"] === "bridge.started");
+    expect(started).toMatchObject({ v: 1, level: "info", src: "cli", data: { port: address.port, version: readPackageVersion() } });
+    expect(started?.["run"]).toMatch(/^r_[0-9a-f]{6}$/);
+    // Every event of the run carries the same run id, through to the shutdown.
+    expect(new Set(events.map((e) => e["run"]))).toEqual(new Set([started?.["run"]]));
+    expect(events.at(-1)?.["kind"]).toBe("bridge.stopped");
   });
 });
 

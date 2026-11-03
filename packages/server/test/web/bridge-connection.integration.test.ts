@@ -54,7 +54,7 @@ async function startBridge(port: number): Promise<{ server: AgentVoxServer; port
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     liveSessionDeps: LIVE_DEPS,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
-    log: () => undefined,
+    emit: () => undefined,
   });
   return { server, port: await server.listen() };
 }

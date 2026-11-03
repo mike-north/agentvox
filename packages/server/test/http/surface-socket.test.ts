@@ -33,6 +33,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Router } from "../../src/http/router.js";
 import { SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { listen, type RunningServer } from "./helpers.js";
 
@@ -147,12 +148,12 @@ describe("the surface socket on the assembled bridge", () => {
   let wsUrl: string;
   let sidebands: FakeSideband[];
   /** Everything the bridge logged, so a test can see that it noticed a socket close. */
-  let logs: string[];
+  let events: EmitInput<EventKind>[];
   const clients: TestClient[] = [];
 
   async function startBridge(): Promise<void> {
     sidebands = [];
-    logs = [];
+    events = [];
     let created = 0;
     const deps: LiveSessionDeps = {
       createSession: () => {
@@ -170,8 +171,8 @@ describe("the surface socket on the assembled bridge", () => {
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       liveSessionDeps: deps,
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
-      log: (_level, message) => {
-        logs.push(message);
+      emit: (event) => {
+        events.push(event);
       },
     });
     wsUrl = `ws://127.0.0.1:${String(await server.listen())}${SURFACE_SOCKET_PATH}`;
@@ -280,7 +281,8 @@ describe("the surface socket on the assembled bridge", () => {
     owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     /** How many times the bridge noted p1's last socket closing. */
-    const goneNotes = (): number => logs.filter((m) => m.includes("page p1: surface socket closed")).length;
+    const goneNotes = (): number =>
+      events.filter((e) => e.kind === "page.socket.closed" && e.ids?.surface === "p1" && (e.data as { holdsCall: boolean }).holdsCall).length;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     owner.close();
     await vi.waitFor(() => {

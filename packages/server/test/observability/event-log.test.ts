@@ -207,13 +207,13 @@ describe("humanLine", () => {
       run: RUN,
       level: "info",
       src: "router",
-      kind: "bridge.started",
+      kind: "request.handed-over",
       msg: "handed to Claude",
       request: "item_1",
       call: "live_1",
-      data: {},
+      data: { chars: 14 },
     };
-    expect(humanLine(event)).toBe("2026-11-02T19:06:13.412Z info  router bridge.started request=item_1 call=live_1 handed to Claude");
+    expect(humanLine(event)).toBe("2026-11-02T19:06:13.412Z info  router request.handed-over request=item_1 call=live_1 handed to Claude");
   });
 
   it("names the narrowest ids first, whatever order they were given in", () => {

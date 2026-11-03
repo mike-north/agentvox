@@ -80,7 +80,9 @@ Without an OpenAI key or a microphone, `vox --version`, `claude plugin list` (sh
 the install. The bridge binds to a running Claude Code session and starts from it with
 `/vox:voice`, so until a session runs those checks are all there is to run. Its log,
 `~/.agentvox/server.log` (or the terminal, for a bridge started by hand with `vox start`), says
-what is still missing.
+what is still missing. The bridge also records each of those lines as a JSON event, with the ids
+of the call and request it concerns, in `~/.agentvox/events/` (or `VOX_EVENTS_DIR`), kept for 14
+days.
 
 ### Another port
 
