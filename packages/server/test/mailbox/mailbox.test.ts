@@ -41,8 +41,15 @@ import {
   type PhoneCallRequest,
 } from "../../src/mailbox/mailbox.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
+import {
+  openMailboxState,
+  sealDesiredState,
+  type DesiredState,
+  type MailboxState,
+} from "../../src/mailbox/call-objects.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
-import type { ServerStatus } from "@agtvox/contracts";
+import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
+import type { StateChange } from "../../src/bridge/state-store.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
@@ -63,22 +70,23 @@ interface Harness {
   readonly onChanged: ReturnType<typeof vi.fn<() => void>>;
   /** Spy passed as `abortCall`; resolves immediately. */
   readonly abortCall: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  /** Mutable bridge status the service sees through `bridgeStatus`. */
-  readonly bridge: { status: ServerStatus };
-  /** Spy passed as `phoneMuted`. */
-  readonly phoneMuted: ReturnType<typeof vi.fn<(muted: boolean) => void>>;
+  /** The bridge's published state as the phone may see it, which the service reads through `state`. */
+  readonly bridge: { change: StateChange };
+  /**
+   * Spy passed as `dispatch`: it applies `call.setMuted` to {@link Harness.bridge} (a new
+   * revision) and acks every command at the bridge's revision after it, unless `answer` is set.
+   */
+  readonly dispatch: ReturnType<typeof vi.fn<MailboxServiceOptions["dispatch"]>>;
 }
 
-/** A bridge bound to a session, idle, with a pending link whose mailbox state the phone must never be sent. */
-const BRIDGE_STATUS: ServerStatus = {
-  boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
-  sessionReachable: true,
-  voiceConnected: true,
-  voiceMuted: false,
-  activeDelegationId: null,
-  pendingPermission: null,
-  hooksSeen: true,
-  mailbox: { pending: { id: "next", expiresAt: "x" }, remoteLive: true },
+/** A live phone call as `remote-media` sees it: no `remoteLink` key at all. */
+const PHONE_STATE: BridgeState = {
+  call: { phase: "live", media: "phone" },
+  muted: false,
+  session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
+  agent: { requests: [], lastEnded: null },
+  permission: null,
+  features: { remoteLinks: true },
 };
 
 /** Every service a test built, stopped after it so no poll or status heartbeat outlives the test. */
@@ -96,8 +104,14 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   });
   const onChanged = vi.fn<() => void>();
   const abortCall = vi.fn<() => Promise<void>>(() => Promise.resolve());
-  const bridge = { status: BRIDGE_STATUS };
-  const phoneMuted = vi.fn<(muted: boolean) => void>();
+  const bridge = { change: { run: "r_test", rev: 5, state: PHONE_STATE } };
+  const dispatch = vi.fn<MailboxServiceOptions["dispatch"]>((_surface, command) => {
+    if (command.name === "call.setMuted") {
+      const { muted } = command.args as { muted: boolean };
+      bridge.change = { ...bridge.change, rev: bridge.change.rev + 1, state: { ...bridge.change.state, muted } };
+    }
+    return Promise.resolve({ type: "ack", commandId: command.id, rev: bridge.change.rev });
+  });
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
@@ -105,8 +119,8 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     liveCall: () => call.live,
     handOver,
     abortCall,
-    bridgeStatus: () => bridge.status,
-    phoneMuted,
+    state: () => bridge.change,
+    dispatch,
     emit: (event) => {
       events.push(event);
     },
@@ -114,7 +128,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   };
   const service = new MailboxService(opts);
   services.push(service);
-  return { fake, service, answerOffer, events, call, handOver, onChanged, abortCall, bridge, phoneMuted };
+  return { fake, service, answerOffer, events, call, handOver, onChanged, abortCall, bridge, dispatch };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -217,7 +231,7 @@ describe("MailboxService.mint", () => {
     h.service.stop();
   });
 
-  it("never puts the link in its status, which /api/state serves: the fragment is the key", async () => {
+  it("never puts the link in its status, which the bridge's state is built from: the fragment is the key", async () => {
     const h = harness();
     const minted = await h.service.mint();
     const status = h.service.status();
@@ -662,14 +676,19 @@ async function answeredCall(h: Harness): Promise<LinkTicket> {
   return link;
 }
 
-/** Opens the status object the bridge last wrote for `link`. */
-async function statusIn(h: Harness, link: LinkTicket): Promise<unknown> {
+/** Opens the bridge's object last written for `link`, as the phone would. */
+async function stateIn(h: Harness, link: LinkTicket): Promise<MailboxState> {
   const body = h.fake.objects.get(`calls/${link.id}/status`);
-  if (!body) throw new Error("no status written");
-  return JSON.parse(await open(link.key, statusAad(link.id), body));
+  if (!body) throw new Error("no state written");
+  return openMailboxState(link.key, link.id, body);
 }
 
-describe("MailboxService status for the phone", () => {
+/** The phone's surface identity for `link`'s call. */
+function phoneSurface(link: LinkTicket): SurfaceIdentity {
+  return { host: "phone", role: "remote-media", id: link.id };
+}
+
+describe("MailboxService state for the phone", () => {
   it("presigns the status GET for the whole call, longer than the link's other URLs", async () => {
     const h = harness();
     const minted = await h.service.mint();
@@ -692,67 +711,77 @@ describe("MailboxService status for the phone", () => {
   it("writes nothing before a phone holds the call", async () => {
     const h = harness();
     const link = linkOf((await h.service.mint()).link);
-    h.service.noteStatusChanged();
+    h.service.noteStateChanged();
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 2);
     expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(false);
     h.service.stop();
   });
 
-  it("writes the sealed status once the call is answered, without the pending link", async () => {
+  it("writes the sealed { run, rev, state, acks } once the call is answered", async () => {
     const h = harness();
     const link = await answeredCall(h);
     await vi.waitFor(() => {
       expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(true);
     });
-    expect(await statusIn(h, link)).toEqual({ seq: 1, status: { ...BRIDGE_STATUS, mailbox: null } });
+    expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 5, state: PHONE_STATE, acks: [] });
     h.service.stop();
   });
 
-  it("writes again with the next seq when the status changes", async () => {
+  it("writes again when the bridge's state changes", async () => {
     const h = harness();
     const link = await answeredCall(h);
     await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+      expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
     });
-    h.bridge.status = { ...BRIDGE_STATUS, activeDelegationId: "d-1" };
-    h.service.noteStatusChanged();
+    h.bridge.change = { run: "r_test", rev: 6, state: { ...PHONE_STATE, muted: true } };
+    h.service.noteStateChanged();
     await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toEqual({
-        seq: 2,
-        status: { ...BRIDGE_STATUS, activeDelegationId: "d-1", mailbox: null },
-      });
+      expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 6, state: { ...PHONE_STATE, muted: true }, acks: [] });
     });
     h.service.stop();
   });
 
-  it("rewrites the status every heartbeat so the phone can tell the laptop is still there", async () => {
-    const h = harness();
+  it("rewrites the object every heartbeat, with fresh bytes, so the phone can tell the laptop is still there", async () => {
+    const fake = fakeStore();
+    const bodies: Uint8Array[] = [];
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
+      if (key.endsWith("/status")) bodies.push(body);
+      return fake.store.putObject(key, body, type);
+    });
+    const h = harness({ fake, store: { ...fake.store, putObject } });
     const link = await answeredCall(h);
-    await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+    const writes = (): Uint8Array[] => bodies;
+    await vi.waitFor(() => {
+      expect(writes()).toHaveLength(1);
     });
     // Sealing runs on WebCrypto, outside the fake clock, so each write is awaited, not assumed.
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
-    await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 2 });
+    await vi.waitFor(() => {
+      expect(writes()).toHaveLength(2);
     });
-    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
-    await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 3 });
-    });
+    const [first, second] = writes();
+    expect(second).not.toEqual(first);
+    expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
     h.service.stop();
   });
 
-  it("stops writing once the call ends", async () => {
+  it("writes the ended call once more when the call ends, then stops", async () => {
     const h = harness();
     const link = await answeredCall(h);
     await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+      expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
     });
+    // As the bridge does: it tells the service, then publishes the ended call in the same turn.
     h.service.noteCallEnded();
-    h.service.noteStatusChanged();
+    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null } };
+    h.bridge.change = { run: "r_test", rev: 6, state: idle };
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });
+    });
+    h.bridge.change = { run: "r_test", rev: 9, state: idle };
+    h.service.noteStateChanged();
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 3);
-    expect(await statusIn(h, link)).toMatchObject({ seq: 1 });
+    expect(await stateIn(h, link)).toMatchObject({ rev: 6 });
   });
 
   // Regression: an answer still being delivered when the service stopped went on to start a
@@ -803,18 +832,28 @@ describe("MailboxService status for the phone", () => {
     failing = false;
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
     await vi.waitFor(async () => {
-      expect(await statusIn(h, link)).toMatchObject({ seq: 3, status: { voiceConnected: true } });
+      expect(await stateIn(h, link)).toMatchObject({ rev: 5, state: { call: { phase: "live" } } });
     });
     h.service.stop();
   });
 });
 
-/** Writes the phone's sealed controls for `link`, as the phone page does. */
-async function putControl(h: Harness, link: LinkTicket, control: unknown): Promise<void> {
-  h.fake.objects.set(`calls/${link.id}/control`, await seal(link.key, controlAad(link.id), JSON.stringify(control)));
+/** Writes the phone's sealed desired state for `link`, as the phone page does. */
+async function putDesired(h: Harness, link: LinkTicket, desired: DesiredState): Promise<void> {
+  h.fake.objects.set(`calls/${link.id}/control`, await sealDesiredState(link.key, link.id, desired));
 }
 
-describe("MailboxService controls from the phone", () => {
+/** Lets one desired-state poll run and waits until the bridge's object answers `seq`. */
+async function ackedThrough(h: Harness, link: LinkTicket, seq: number): Promise<MailboxState> {
+  await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+  return vi.waitFor(async () => {
+    const latest = await stateIn(h, link);
+    expect(latest.acks.map((a) => a.seq)).toContain(seq);
+    return latest;
+  });
+}
+
+describe("MailboxService desired state from the phone", () => {
   it("presigns the control PUT for the whole call", async () => {
     const h = harness();
     const minted = await h.service.mint();
@@ -823,37 +862,137 @@ describe("MailboxService controls from the phone", () => {
     );
   });
 
-  it("hands the phone's mute to the bridge", async () => {
+  it("turns a mute in the phone's object into call.setMuted from the phone, over the stored transport", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putControl(h, link, { seq: 1, muted: true });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
-    await vi.waitFor(() => {
-      expect(h.phoneMuted).toHaveBeenCalledWith(true);
-    });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    const object = await ackedThrough(h, link, 1);
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    expect(h.dispatch).toHaveBeenCalledWith(
+      phoneSurface(link),
+      { id: "phone-1-mute", name: "call.setMuted", args: { muted: true } },
+      "stored",
+    );
+    expect(object.acks).toEqual([
+      { seq: 1, rev: 6, outcomes: [{ name: "call.setMuted", answer: { type: "ack", commandId: "phone-1-mute", rev: 6 } }] },
+    ]);
+    expect(object.rev).toBe(6);
+    expect(object.state.muted).toBe(true);
   });
 
-  it("acts on each control once, ignoring an object whose seq is not newer", async () => {
+  it("applies both a mute and a hang-up written between two polls, mute first", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putControl(h, link, { seq: 2, muted: true });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
-    await vi.waitFor(() => {
-      expect(h.phoneMuted).toHaveBeenCalledOnce();
-    });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
-    await putControl(h, link, { seq: 1, muted: false });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
-    expect(h.phoneMuted).toHaveBeenCalledOnce();
-    await putControl(h, link, { seq: 3, muted: false });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
-    await vi.waitFor(() => {
-      expect(h.phoneMuted).toHaveBeenLastCalledWith(false);
-    });
-    expect(h.phoneMuted).toHaveBeenCalledTimes(2);
+    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 2, muted: true, call: "ended" });
+    const object = await ackedThrough(h, link, 2);
+    expect(h.dispatch.mock.calls.map(([surface, command, transport]) => [surface, command.name, command.args, transport])).toEqual([
+      [phoneSurface(link), "call.setMuted", { muted: true }, "stored"],
+      [phoneSurface(link), "call.hangUp", {}, "stored"],
+    ]);
+    expect(object.acks).toEqual([
+      {
+        seq: 2,
+        rev: 6,
+        outcomes: [
+          { name: "call.setMuted", answer: { type: "ack", commandId: "phone-2-mute", rev: 6 } },
+          { name: "call.hangUp", answer: { type: "ack", commandId: "phone-2-hang-up", rev: 6 } },
+        ],
+      },
+    ]);
   });
 
-  it("logs an unusable control object once and acts on a valid one that replaces it", async () => {
+  it("acks an object that changed nothing, with no outcomes: a mute and unmute between polls", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 2, muted: false, call: "up" });
+    const object = await ackedThrough(h, link, 2);
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(object.acks).toEqual([{ seq: 2, rev: 5, outcomes: [] }]);
+  });
+
+  it("compares with the last object it applied, not the bridge's state: a band mute is not undone", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    // A mute from the band: the bridge's state says muted; the phone has not stated anything.
+    h.bridge.change = { run: "r_test", rev: 6, state: { ...PHONE_STATE, muted: true } };
+    h.service.noteStateChanged();
+    // The phone hangs up before it saw that mute, still stating its own unmuted mic.
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    await ackedThrough(h, link, 1);
+    expect(h.dispatch.mock.calls.map(([, command]) => command.name)).toEqual(["call.hangUp"]);
+  });
+
+  it("dispatches nothing for an object whose seq is not newer, and keeps its ack", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 2, muted: true, call: "up" });
+    await ackedThrough(h, link, 2);
+    await putDesired(h, link, { seq: 1, muted: false, call: "up" });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    // The identical object read again (a repeat) changes nothing either.
+    await putDesired(h, link, { seq: 2, muted: true, call: "up" });
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    expect((await stateIn(h, link)).acks.map((a) => a.seq)).toEqual([2]);
+  });
+
+  it("drops an ack once the phone's object shows a later seq", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await ackedThrough(h, link, 1);
+    await putDesired(h, link, { seq: 2, muted: false, call: "up" });
+    const object = await ackedThrough(h, link, 2);
+    expect(object.acks.map((a) => a.seq)).toEqual([2]);
+  });
+
+  it("carries a rejected command's answer in the ack", async () => {
+    const h = harness();
+    h.dispatch.mockImplementation((_surface, command) =>
+      Promise.resolve({ type: "rejected", commandId: command.id, reason: "failed", message: "The session would not close." }),
+    );
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    const object = await ackedThrough(h, link, 1);
+    expect(object.acks[0]?.outcomes).toEqual([
+      {
+        name: "call.hangUp",
+        answer: { type: "rejected", commandId: "phone-1-hang-up", reason: "failed", message: "The session would not close." },
+      },
+    ]);
+  });
+
+  it("tries a rejected command again when a later object states it again", async () => {
+    const h = harness();
+    h.dispatch.mockImplementationOnce((_surface, command) =>
+      Promise.resolve({ type: "rejected", commandId: command.id, reason: "failed", message: "Not now." }),
+    );
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    await ackedThrough(h, link, 1);
+    // The phone's retry restates the same facts under a new seq.
+    await putDesired(h, link, { seq: 2, muted: false, call: "ended" });
+    const object = await ackedThrough(h, link, 2);
+    expect(h.dispatch.mock.calls.map(([, command]) => command.id)).toEqual(["phone-1-hang-up", "phone-2-hang-up"]);
+    expect(object.acks[0]?.outcomes).toEqual([
+      { name: "call.hangUp", answer: { type: "ack", commandId: "phone-2-hang-up", rev: 5 } },
+    ]);
+  });
+
+  it("never reads a command from the bucket: a sealed command envelope in the control slot is ignored", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    const command = { type: "command", id: "x", name: "remoteLink.mint", args: {} };
+    h.fake.objects.set(`calls/${link.id}/control`, await seal(link.key, controlAad(link.id), JSON.stringify(command)));
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    await vi.waitFor(() => {
+      expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored")).toHaveLength(1);
+    });
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("logs an unusable object once and acts on a valid one that replaces it", async () => {
     const h = harness();
     const link = await answeredCall(h);
     h.fake.objects.set(`calls/${link.id}/control`, new Uint8Array([1, 2, 3]));
@@ -861,27 +1000,42 @@ describe("MailboxService controls from the phone", () => {
     await vi.waitFor(() => {
       expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
     });
-    // A control sealed under the status role must not be accepted either.
+    // An object sealed under the status role must not be accepted either.
     h.fake.objects.set(
       `calls/${link.id}/control`,
-      await seal(link.key, statusAad(link.id), JSON.stringify({ seq: 1, muted: true })),
+      await seal(link.key, statusAad(link.id), JSON.stringify({ seq: 1, muted: true, call: "up" })),
     );
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
-    expect(h.phoneMuted).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
     expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
-    await putControl(h, link, { seq: 1, muted: true });
-    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
-    await vi.waitFor(() => {
-      expect(h.phoneMuted).toHaveBeenCalledWith(true);
-    });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await ackedThrough(h, link, 1);
+    expect(h.dispatch).toHaveBeenCalledOnce();
   });
 
-  it("stops reading controls once the call ends", async () => {
+  it("stops reading the phone's object once the call ends", async () => {
     const h = harness();
     const link = await answeredCall(h);
     h.service.noteCallEnded();
-    await putControl(h, link, { seq: 1, muted: true });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
-    expect(h.phoneMuted).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("never puts the phone's object, the link key or the reply key in an event", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    const link = linkOf(minted.link);
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0 secret-offer-sdp", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
+    await putDesired(h, link, { seq: 1, muted: true, call: "ended" });
+    await ackedThrough(h, link, 1);
+    const logged = JSON.stringify(h.events);
+    for (const secret of ["secret-offer-sdp", toBase64Url(link.key), toBase64Url(REPLY_KEY), minted.link]) {
+      expect(logged).not.toContain(secret);
+    }
   });
 });

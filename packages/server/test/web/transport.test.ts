@@ -59,14 +59,13 @@ function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknow
 }
 
 describe("localTransport", () => {
-  it("talks to the bridge over its connection, with no event stream, fetch or mute report of its own", () => {
+  it("talks to the bridge over its connection, with no event stream, fetch or call connection of its own", () => {
     const { bridge } = fakeBridge(() => Promise.resolve({ ok: true, rev: 0, result: undefined }));
     const t = localTransport("tab-1", null, bridge);
     expect(t.mode).toBe("local");
     expect(t.clientId).toBe("tab-1");
     expect(t.bridge).toBe(bridge);
-    expect(t.watchBridge).toBeNull();
-    expect(t.reportMute).toBeNull();
+    expect(t.callBridge).toBeNull();
     expect(Object.hasOwn(t, "fetch")).toBe(false);
     expect(Object.hasOwn(t, "eventsUrl")).toBe(false);
   });

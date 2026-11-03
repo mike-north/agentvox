@@ -21,6 +21,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer } from "../../src/server.js";
 
 const run = promisify(execFile);
@@ -92,6 +93,7 @@ describe("doctor on both agent surfaces", () => {
     expect(cli.stdout).toBe(`${mcp}\n`);
     expect(mcp).toBe(
       `Agent Vox bridge on port ${String(port)}\nRun: ${server.stateStore.run}, revision ${String(server.stateStore.rev)}\n` +
+        `Version: ${readPackageVersion()}\n` +
         "Call: idle\nSession: proj (claude-code), id s-42, reachable, no activity yet\n" +
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
     );

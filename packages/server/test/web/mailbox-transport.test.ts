@@ -8,18 +8,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { fromBase64Url, open, seal, toBase64Url } from "../../src/mailbox/crypto.js";
+import type { BridgeState } from "@agtvox/contracts";
+import { openDesiredState, sealMailboxState } from "../../src/mailbox/call-objects.js";
 import {
-  CONTROL_SCHEMA,
   OFFER_SCHEMA,
   answerAad,
-  controlAad,
   offerAad,
   sealCaller,
   sealClaimantAnswer,
   sealRoutes,
-  statusAad,
   type MailboxLink,
 } from "../../src/mailbox/link.js";
+import type { LinkState } from "../../src/web/bridge-connection.js";
 import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
@@ -457,8 +457,7 @@ describe("spentLinkTransport", () => {
     expect(t.mode).toBe("mailbox");
     expect(Object.hasOwn(t, "fetch")).toBe(false);
     expect(t.bridge).toBeNull();
-    expect(t.watchBridge).toBeNull();
-    expect(t.reportMute).toBeNull();
+    expect(t.callBridge).toBeNull();
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
   });
 });
@@ -531,65 +530,59 @@ describe("mailboxTransport", () => {
     expect(calls).toEqual([]);
   });
 
-  it("watches the bridge through the status URL sealed in the page", async () => {
+  it("follows the bridge during the call through the status URL sealed in the page", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
-    const status = {
-      boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },
-      sessionReachable: true,
-      voiceConnected: true,
-      voiceMuted: false,
-      activeDelegationId: null,
-      pendingPermission: null,
-      hooksSeen: true,
-      mailbox: null,
+    const state: BridgeState = {
+      call: { phase: "live", media: "phone" },
+      muted: false,
+      session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
+      agent: { requests: [], lastEnded: null },
+      permission: null,
+      features: { remoteLinks: true },
     };
-    const body = await seal(LINK.key, statusAad(LINK.id), JSON.stringify({ seq: 1, status }));
+    const body = await sealMailboxState(LINK.key, LINK.id, { run: "r_1", rev: 4, state, acks: [] });
     const { fetchFn, calls } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice()))]);
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
-    const readings: unknown[] = [];
-    const watching = new AbortController();
-    t.watchBridge?.((r) => readings.push(r), watching.signal);
+    const states: unknown[] = [];
+    const links: LinkState[] = [];
+    const bridge = t.callBridge?.({ onState: (s, rev, run) => states.push({ s, rev, run }), onLink: (l) => links.push(l) });
+    bridge?.start();
     await vi.waitFor(() => {
-      expect(readings.at(-1)).toEqual({ stream: "open", status });
+      expect(states).toEqual([{ s: state, rev: 4, run: "r_1" }]);
     });
-    watching.abort();
+    bridge?.stop();
+    expect(links).toEqual(["connecting", "open"]);
     expect(calls[0]?.url).toBe(LINK.statusGetUrl);
+    expect(calls[0]?.init?.method).toBeUndefined();
   });
 
-  it("watches nothing when the page's routes cannot be opened", async () => {
-    const { fetchFn, calls } = scriptedFetch(200, []);
-    const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
-    const readings: unknown[] = [];
-    t.watchBridge?.((r) => readings.push(r), live());
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(readings).toEqual([]);
-    expect(calls).toEqual([]);
-  });
-
-  it("reports the phone's mute by PUTting sealed controls to the control URL sealed in the page", async () => {
+  it("states the phone's mute in the sealed desired state it PUTs to the control URL sealed in the page", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const { fetchFn, calls } = scriptedFetch(200, []);
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
-    t.reportMute?.(true);
+    const bridge = t.callBridge?.({ onState: () => undefined, onLink: () => undefined });
+    void bridge?.send("call.setMuted", { muted: true });
     await vi.waitFor(() => {
       expect(calls).toHaveLength(1);
     });
     expect(calls[0]?.url).toBe(LINK.controlPutUrl);
-    const body = new Uint8Array(calls[0]?.init?.body as ArrayBuffer);
-    expect(CONTROL_SCHEMA.parse(JSON.parse(await open(LINK.key, controlAad(LINK.id), body)))).toEqual({
-      seq: 1,
-      muted: true,
-    });
+    const put = new Uint8Array(calls[0]?.init?.body as ArrayBuffer);
+    expect(await openDesiredState(LINK.key, LINK.id, put)).toEqual({ seq: 1, muted: true, call: "up" });
   });
 
-  it("reports nothing when the page's routes cannot be opened", async () => {
+  it("reaches nothing when the page's routes cannot be opened, and a command fails", async () => {
     const { fetchFn, calls } = scriptedFetch(200, []);
     const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
-    t.reportMute?.(true);
-    // Without routes the report fails before any WebCrypto runs, so one event-loop turn drains it.
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
+    const states: unknown[] = [];
+    const bridge = t.callBridge?.({ onState: (s) => states.push(s), onLink: () => undefined });
+    bridge?.start();
+    await expect(bridge?.send("call.hangUp", {})).resolves.toEqual({
+      ok: false,
+      reason: "failed",
+      message: "This link could not be read; ask the laptop for a fresh one.",
     });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(states).toEqual([]);
     expect(calls).toEqual([]);
   });
 

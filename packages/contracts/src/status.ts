@@ -1,7 +1,8 @@
 /**
- * The bridge status contract: the snapshot of bridge state that the bridge publishes and its
- * readers render. `/api/state` answers with it (the terminal's band polls it), and the phone reads
- * it, sealed, from the mailbox.
+ * The bridge status contract: the snapshot of bridge state that the bridge builds for the phone,
+ * which reads it, sealed, from the mailbox. The surface contract's `BridgeState` (see
+ * `surface-state.ts`) is what every other surface renders from; this status remains only until the
+ * phone moves onto it.
  *
  * The type and its schema are defined side by side and must describe the same value; readers
  * that receive a status over a wire validate it with {@link serverStatusSchema}.
@@ -20,7 +21,7 @@ export interface MailboxStatus {
   readonly remoteLive: boolean;
 }
 
-/** Snapshot of server state for the companion page and `/api/state`. */
+/** Snapshot of server state for the phone, through the mailbox. */
 export interface ServerStatus {
   /** The Claude Code session the bridge is bound to, as shown to the user; null when unbound. */
   readonly boundSession: { readonly label: string; readonly cwd: string | null; readonly sessionId: string | null } | null;

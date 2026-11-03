@@ -6,10 +6,32 @@
  * remote link) and hangs the call up from the terminal. Its controls are glyphs (a globe, the
  * microphone, a red phone) whose labels name them. It also shows while a disposable remote link
  * waits for a phone; that link cannot be cancelled from here, so with no call up and nothing
- * connecting the band offers no hang-up button. The bridge
- * is polled over HTTP every few seconds. While it runs with no call, the band is one dim line
- * saying so (and which session it is bound to, when that is another one), so a quiet bar still
- * tells whether the bridge is up; only when the bridge is down does the band draw nothing.
+ * connecting the band offers no hang-up button. While the bridge runs with no call here, the band
+ * is one dim line saying so; bound to another session or to none, it says which and offers Bind
+ * here. Only when the bridge is down does the band draw nothing.
+ *
+ * The band is a `control` surface of the bridge's surface contract, on the polling transport
+ * (see ./surface.ts). It has one surface id, made when the module loads, so `/clear` and resume,
+ * which change the session id under a running band, do not change who the bridge thinks it is.
+ * One one-second tick drives it: the band polls `/api/surface/snapshot` every second while the
+ * bridge is bound to this session or a command of its own waits for an answer, and every five
+ * seconds otherwise, so a band in any other session stays cheap and quiet (no toasts, no errors
+ * while no bridge runs). Every network call fails fast when no bridge listens, and at most one poll
+ * is in flight, so the band never holds Claude Code up.
+ *
+ * What it draws is the bridge's confirmed state, never the press. Each control is a `command`
+ * envelope posted with `answer: "poll"`; its answer arrives in a later poll. A command stays
+ * pending, and is posted again under the same id if its post failed or a later poll did not
+ * bring its answer, until it is rejected (the message is toasted) or acked and the band holds the
+ * state at the ack's revision. Mute shows the bridge's value with a pending cue meanwhile: unlike
+ * the device holding the mic, the band never flips the displayed mute itself. A new bridge run
+ * voids the band's cursors and every pending command before its state is drawn.
+ *
+ * Binding is the person's act, never the band's: `session.bind` is sent from the Bind here
+ * button's press and from nowhere else (no tick, poll, state change, session change or session
+ * start). The bridge cannot tell a press from any local process that claims the `control` role,
+ * so this is the band's own guarantee, and the only thing that makes a band's bind mean that
+ * someone asked for it here.
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
@@ -23,28 +45,46 @@
  * See docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
  */
 import { atom, read, update } from "claude-code";
-import type { Register } from "claude-code";
+import type { EngineInterface, Register } from "claude-code";
 
 import type { VoiceStatus } from "../types";
+import {
+  BRIDGE_ORIGIN,
+  SURFACE_COMMANDS_URL,
+  bindSessionCommand,
+  focusPageCommand,
+  hangUpCommand,
+  pageWasFocused,
+  parseSnapshot,
+  postedCommand,
+  setMutedCommand,
+  snapshotUrl,
+  type BandCommand,
+  type BridgeState,
+  type PollCursor,
+  type SurfaceIdentity,
+} from "./surface";
 
-/** Where the local bridge listens; matches packages/server's default port. */
-const PAGE_URL = "http://127.0.0.1:7331";
-const STATE_URL = `${PAGE_URL}/api/state`;
-const VOICE_END_URL = `${PAGE_URL}/api/voice/end`;
-const VOICE_MUTE_URL = `${PAGE_URL}/api/voice/mute`;
-const PAGE_FOCUS_URL = `${PAGE_URL}/api/page/focus`;
+/** The companion page, served by the bridge at its root. */
+const PAGE_URL = BRIDGE_ORIGIN;
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
-const REQUEST_CLAIM_URL = `${PAGE_URL}/api/requests/claim`;
-const REQUEST_DELIVERED_URL = `${PAGE_URL}/api/requests/delivered`;
-const REQUEST_DROPPED_URL = `${PAGE_URL}/api/requests/dropped`;
-/** How often the bridge is asked for its state. */
-const POLL_MS = 3000;
+const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
+const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
+const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
 /**
- * How often a session the bridge is bound to asks for a spoken request. It is short so a request
- * starts promptly. It must also stay well inside the bridge's attach window (four seconds), or
- * the bridge decides nobody is polling and posts to the inbox instead.
+ * The band's one clock. Each tick polls when a poll is due and, while bound here, asks for a
+ * spoken request. Claude Code's clock offers a fixed `every`, not a timeout that could be
+ * rescheduled, so the slower cadence skips ticks rather than using a second timer.
  */
-const CLAIM_MS = 1000;
+const TICK_MS = 1000;
+/**
+ * How often a band bound to this session polls, and how often it asks for a spoken request. It
+ * must stay well inside the bridge's attach window (four seconds), or the bridge decides nobody
+ * is claiming and posts to the inbox instead.
+ */
+const BOUND_POLL_MS = 1000;
+/** How often any other band polls: cheap, since every session with the plugin runs a band. */
+const UNBOUND_POLL_MS = 5000;
 /** The bridge's limit on a dropped request's reason. */
 const DROP_REASON_MAX = 500;
 /** How long the band waits for the page to connect after the voice command before giving up. */
@@ -52,6 +92,8 @@ const ARM_MS = 90_000;
 /** Microphone toggle faces: what the press does is the other one. */
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
+/** Drawn beside a control whose command waits for the bridge. */
+const PENDING_CUE = "…";
 /**
  * A call in progress: a telephone, drawn green while listening and red on the hang-up button,
  * as phone apps colour their call and end-call controls. A text glyph, not an emoji, so it takes
@@ -70,23 +112,19 @@ const WHEEL_MS = 250;
 /** Commands that open the companion page; the band shows as soon as one runs. */
 const VOICE_COMMANDS = new Set(["vox:voice", "voice"]);
 
+/**
+ * Who this band is to the bridge, for as long as the module is loaded: the same across `/clear`
+ * and resume, new on a reload. It is the band's one identity on every transport it uses.
+ */
+const BAND_SURFACE: SurfaceIdentity = {
+  host: "claude-code",
+  role: "control",
+  id: `band-${crypto.randomUUID()}`,
+};
+
 const status = atom({ plugin: "vox", key: "status" } as const, null);
 const armedUntil = atom({ plugin: "vox", key: "armedUntil" } as const, null);
 const wheelFrame = atom({ plugin: "vox", key: "wheelFrame" } as const, 0);
-
-/** Shape of the bridge's `/api/state` answer (only the fields the band reads). */
-interface BridgeState {
-  boundSession: { label: string; sessionId: string | null } | null;
-  voiceConnected: boolean;
-  voiceMuted: boolean;
-  activeDelegationId: string | null;
-  pendingPermission: { toolName: string } | null;
-  /** Remote-link mailbox; null when the bridge has no bucket configured. */
-  mailbox: {
-    pending: { id: string; expiresAt: string } | null;
-    remoteLive: boolean;
-  } | null;
-}
 
 const OFFLINE: VoiceStatus = {
   reachable: false,
@@ -94,9 +132,11 @@ const OFFLINE: VoiceStatus = {
   boundHere: false,
   voiceConnected: false,
   muted: false,
+  mutePending: false,
   working: false,
   pendingTool: null,
   remoteLink: "none",
+  bindPending: false,
 };
 
 /** A spoken request the bridge handed this session: its delegation id and the envelope to submit. */
@@ -120,14 +160,70 @@ function parseClaim(text: string): SpokenRequest | null {
   }
 }
 
-function parseState(text: string): BridgeState | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null) return null;
-    return value as BridgeState;
-  } catch {
-    return null;
-  }
+/** A command of the band's that the bridge has not yet answered, or whose effect it has not yet shown. */
+interface PendingCommand {
+  readonly command: BandCommand;
+  /**
+   * How many polls had started when the bridge accepted the post; null until a post is accepted.
+   * The bridge queues an answer before it accepts the post, so a poll started after this one
+   * that brings no answer means the answer was lost, and the command is posted again.
+   */
+  acceptedAfterPoll: number | null;
+  /** The ack, once it arrived; the command stays pending until the band holds `rev`. */
+  ack: { readonly rev: number; readonly result: unknown } | null;
+}
+
+/** The band's link to the bridge: what it holds, what it has processed, what it waits for. */
+interface BandLink {
+  /** The last state read, with the run and revision it belongs to; null before the first. */
+  held: { readonly run: string; readonly rev: number; readonly state: BridgeState } | null;
+  /** The highest answer sequence processed in `held.run`. */
+  seen: number;
+  /** Whether the last poll got a well-formed snapshot; null before any poll ended. */
+  reachable: boolean | null;
+  /** Commands waiting for the bridge, by command id, oldest first. */
+  readonly pending: Map<string, PendingCommand>;
+  /** When the last poll started (the clock's milliseconds); null before the first. */
+  lastPollAt: number | null;
+  /** How many polls have started. */
+  pollsStarted: number;
+  /** Whether a poll is in flight; one at a time, so a slow bridge cannot stack them. */
+  polling: boolean;
+}
+
+/** Which remote-link wording the state calls for, where remote links are configured. */
+function remoteLinkOf(state: BridgeState): VoiceStatus["remoteLink"] {
+  if (!state.features.remoteLinks) return "none";
+  if (state.call.phase !== "idle" && state.call.media === "phone") return "joined";
+  return state.remoteLink != null ? "pending" : "none";
+}
+
+/** Which of the band's controls have a command waiting for the bridge. */
+function pendingCues(link: BandLink): Pick<VoiceStatus, "mutePending" | "bindPending"> {
+  const names = [...link.pending.values()].map((p) => p.command.name);
+  return {
+    mutePending: names.includes("call.setMuted"),
+    bindPending: names.includes("session.bind"),
+  };
+}
+
+/** What the band draws for `link`, seen from the session `sessionId`. */
+function viewOf(link: BandLink, sessionId: string): VoiceStatus {
+  const { mutePending, bindPending } = pendingCues(link);
+  if (link.reachable !== true || link.held === null) return OFFLINE;
+  const { state } = link.held;
+  return {
+    reachable: true,
+    boundLabel: state.session?.label ?? null,
+    boundHere: state.session !== null && state.session.id === sessionId,
+    voiceConnected: state.call.phase === "live" || state.call.phase === "ending",
+    muted: state.muted,
+    mutePending,
+    working: state.agent.requests.length > 0,
+    pendingTool: state.permission?.toolName ?? null,
+    remoteLink: remoteLinkOf(state),
+    bindPending,
+  };
 }
 
 /**
@@ -174,6 +270,185 @@ function describe(s: VoiceStatus, isArmed: boolean): CallLine {
 }
 
 /**
+ * Writes what the band draws, if it changed. Before any poll has ended the band knows nothing
+ * of the bridge, so only the pending cues are brought up to date.
+ */
+async function publish($: EngineInterface, link: BandLink): Promise<void> {
+  if (link.reachable === null) {
+    const cues = pendingCues(link);
+    await update($, status, (s) => (s === null ? s : { ...s, ...cues }));
+    return;
+  }
+  const fresh = viewOf(link, await $.session.id());
+  // Once the call is up the band no longer needs the arming from the command.
+  if (fresh.voiceConnected && fresh.boundHere && (await read($, armedUntil)) !== null) {
+    await update($, armedUntil, () => null);
+  }
+  const previous = await read($, status);
+  if (JSON.stringify(previous) !== JSON.stringify(fresh)) await update($, status, () => fresh);
+}
+
+/**
+ * Posts a pending command. Resolves whether the bridge accepted it; one it did not stays
+ * pending for the next tick to post again.
+ */
+async function post($: EngineInterface, link: BandLink, pending: PendingCommand): Promise<boolean> {
+  try {
+    const res = await $.http.fetch(SURFACE_COMMANDS_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(postedCommand(BAND_SURFACE, pending.command)),
+    });
+    if (!res.ok) return false;
+    pending.acceptedAfterPoll = link.pollsStarted;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a command from a press: pending from now until the bridge answers it.
+ */
+async function send($: EngineInterface, link: BandLink, command: BandCommand): Promise<boolean> {
+  const pending: PendingCommand = { command, acceptedAfterPoll: null, ack: null };
+  link.pending.set(command.id, pending);
+  const accepted = await post($, link, pending);
+  await publish($, link);
+  return accepted;
+}
+
+/**
+ * Posts again every pending command whose post failed or whose answer a later poll did not bring.
+ */
+async function retry($: EngineInterface, link: BandLink): Promise<void> {
+  for (const pending of [...link.pending.values()]) {
+    if (pending.ack === null && pending.acceptedAfterPoll === null) await post($, link, pending);
+  }
+}
+
+/**
+ * What the band does once a command has taken effect.
+ */
+async function settled($: EngineInterface, pending: PendingCommand): Promise<void> {
+  // The bridge raises the tab that already shows the page (one tab per call); only when no
+  // browser has it is a fresh one opened.
+  if (pending.command.name === "page.focus" && !pageWasFocused(pending.ack?.result)) {
+    try {
+      await $.process.run(["open", PAGE_URL]);
+    } catch {
+      $.ui.toast(`Open ${PAGE_URL} in your browser`);
+    }
+  }
+}
+
+/**
+ * Asks the bridge to raise the page's tab (opening the page if no tab takes focus, once the ack
+ * says so). When the bridge does not take the command, the band says where the page is instead:
+ * a focus is not tried again later, since the page jumping forward then would surprise.
+ */
+async function focusPage($: EngineInterface, link: BandLink): Promise<void> {
+  const command = focusPageCommand(crypto.randomUUID());
+  if (await send($, link, command)) return;
+  link.pending.delete(command.id);
+  await publish($, link);
+  $.ui.toast(`Open ${PAGE_URL} in your browser`);
+}
+
+/**
+ * Reads the snapshot and folds it into the link: the state, then the answers, then which
+ * pending commands have taken effect.
+ */
+async function poll($: EngineInterface, link: BandLink): Promise<void> {
+  if (link.polling) return;
+  link.polling = true;
+  link.pollsStarted += 1;
+  const started = link.pollsStarted;
+  link.lastPollAt = await $.clock.now();
+  try {
+    const cursor: PollCursor | null =
+      link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
+    let snapshot = null;
+    try {
+      const res = await $.http.fetch(snapshotUrl(BAND_SURFACE, cursor));
+      snapshot = res.ok ? parseSnapshot(res.text) : null;
+    } catch {
+      snapshot = null;
+    }
+    if (snapshot === null) {
+      link.reachable = false;
+      return;
+    }
+    if (link.held?.run !== snapshot.run) {
+      // A new bridge run: nothing the band held or waited for means anything to it.
+      link.held = null;
+      link.seen = 0;
+      link.pending.clear();
+    }
+    if (snapshot.state !== undefined) {
+      link.held = { run: snapshot.run, rev: snapshot.rev, state: snapshot.state };
+    }
+    if (link.held === null) {
+      // The bridge left the state out although the band holds none; ask afresh next time.
+      link.reachable = false;
+      return;
+    }
+    link.reachable = true;
+    for (const { seq, envelope } of snapshot.answers) {
+      if (seq <= link.seen) continue;
+      link.seen = seq;
+      const pending = link.pending.get(envelope.commandId);
+      if (pending === undefined) continue;
+      if (envelope.type === "rejected") {
+        link.pending.delete(envelope.commandId);
+        $.ui.toast(envelope.message);
+      } else {
+        pending.ack = { rev: envelope.rev, result: envelope.result };
+      }
+    }
+    for (const [id, pending] of [...link.pending]) {
+      if (pending.ack !== null) {
+        if (pending.ack.rev <= link.held.rev) {
+          link.pending.delete(id);
+          await settled($, pending);
+        }
+      } else if (pending.acceptedAfterPoll !== null && started > pending.acceptedAfterPoll) {
+        pending.acceptedAfterPoll = null;
+      }
+    }
+  } finally {
+    link.polling = false;
+    await publish($, link);
+  }
+}
+
+/**
+ * How often the band polls now: each second while the bridge is bound to this session or a
+ * command waits for its answer, otherwise every five seconds.
+ */
+async function pollEvery($: EngineInterface, link: BandLink): Promise<number> {
+  if (link.pending.size > 0) return BOUND_POLL_MS;
+  const session = link.reachable === true ? link.held?.state.session : null;
+  const bound = session != null && session.id === (await $.session.id());
+  return bound ? BOUND_POLL_MS : UNBOUND_POLL_MS;
+}
+
+/**
+ * One tick of the band's clock: poll when due, post again what is owed, else just redraw what
+ * a session change (a /clear, a resume) alters.
+ */
+async function tick($: EngineInterface, link: BandLink): Promise<void> {
+  const now = await $.clock.now();
+  const due = link.lastPollAt === null || now - link.lastPollAt >= (await pollEvery($, link));
+  if (due) {
+    await poll($, link);
+    await retry($, link);
+  } else {
+    await publish($, link);
+  }
+}
+
+/**
  * The envelope the bridge posts for a spoken request (see packages/server claude/envelope.ts).
  *
  * It is matched at the start of any line, not only of the row: the bridge's message may reach
@@ -202,6 +477,15 @@ function speakerLabel(who: string | undefined): string {
 const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
 export const register: Register = (on) => {
+  const link: BandLink = {
+    held: null,
+    seen: 0,
+    reachable: null,
+    pending: new Map(),
+    lastPollAt: null,
+    pollsStarted: 0,
+    polling: false,
+  };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
   // envelope reached this session (posted directly, or relayed by another session). The full
   // text stays in the transcript (ctrl+o), so nothing is lost.
@@ -238,42 +522,6 @@ export const register: Register = (on) => {
   });
 
   on("session.start", async ($, e, next) => {
-    // The id is read on every poll, not once here: a resume or /clear carries the session on
-    // under a new id without another session.start, and a stale id would never match the bind.
-    const poll = async (): Promise<void> => {
-      let fresh: VoiceStatus;
-      try {
-        const sessionId = await $.session.id();
-        const res = await $.http.fetch(STATE_URL);
-        const state = res.ok ? parseState(res.text) : null;
-        fresh =
-          state === null
-            ? OFFLINE
-            : {
-                reachable: true,
-                boundLabel: state.boundSession?.label ?? null,
-                boundHere: state.boundSession?.sessionId === sessionId,
-                voiceConnected: state.voiceConnected,
-                muted: state.voiceMuted,
-                working: state.activeDelegationId !== null,
-                pendingTool: state.pendingPermission?.toolName ?? null,
-                remoteLink: state.mailbox?.remoteLive
-                  ? "joined"
-                  : state.mailbox?.pending != null
-                    ? "pending"
-                    : "none",
-              };
-      } catch {
-        fresh = OFFLINE;
-      }
-      // Once the call is up the band no longer needs the arming from the command.
-      if (fresh.voiceConnected && fresh.boundHere && (await read($, armedUntil)) !== null) {
-        await update($, armedUntil, () => null);
-      }
-      const previous = await read($, status);
-      if (JSON.stringify(previous) !== JSON.stringify(fresh)) await update($, status, () => fresh);
-    };
-
     // Submits a claimed request as the user's turn and tells the bridge whether it entered. A
     // request claimed mid-turn waits here for that turn to end, so the claim loop does not wait
     // on it: polling must go on, or the bridge stops handing requests to this session.
@@ -304,7 +552,8 @@ export const register: Register = (on) => {
     };
 
     // Asks for the next spoken request while the bridge is bound here. One claim at a time,
-    // so a slow answer cannot stack requests.
+    // so a slow answer cannot stack requests. The id is read on every claim, not once here: a
+    // resume or /clear carries the session on under a new id without another session.start.
     let claiming = false;
     const claim = async (): Promise<void> => {
       if (claiming) return;
@@ -321,17 +570,15 @@ export const register: Register = (on) => {
         const request = res.ok ? parseClaim(res.text) : null;
         if (request !== null) void submit(sessionId, request);
       } catch {
-        // The bridge is down or restarting; the state poll notices and stops the claims.
+        // The bridge is down or restarting; the poll notices and stops the claims.
       } finally {
         claiming = false;
       }
     };
 
-    void poll();
-    $.clock.every(POLL_MS, () => {
-      void poll();
-    });
-    $.clock.every(CLAIM_MS, () => {
+    void poll($, link);
+    $.clock.every(TICK_MS, () => {
+      void tick($, link);
       void claim();
     });
     // Turn the wheel only while a request is being worked on in a live call here, so an idle
@@ -370,36 +617,30 @@ export const register: Register = (on) => {
     const line = describe(s, isArmed);
     const frame =
       WHEEL_FRAMES[(await read($, wheelFrame)) % WHEEL_FRAMES.length] ?? WHEEL_FRAMES[0];
-    // The bridge raises the tab that already shows the page (one tab per call); only when no
-    // browser has it is a fresh one opened.
+    const cue = <Text dimColor>{PENDING_CUE}</Text>;
     const openPage = (): void => {
-      $.http
-        .fetch(PAGE_FOCUS_URL, { method: "POST" })
-        .then((res) =>
-          res.ok && res.text.includes('"focused":true')
-            ? undefined
-            : $.process.run(["open", PAGE_URL]),
-        )
-        .catch(() => {
-          $.ui.toast(`Open ${PAGE_URL} in your browser`);
-        });
+      void focusPage($, link);
     };
+    // The press asks for the other of what the band shows, or of what a press still pending asked.
     const toggleMute = (): void => {
-      $.http
-        .fetch(VOICE_MUTE_URL, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ muted: !s.muted }),
-        })
-        .catch(() => {
-          $.ui.toast("The voice bridge did not answer.");
-        });
+      const asked = [...link.pending.values()]
+        .map((p) => p.command)
+        .filter((c) => c.name === "call.setMuted")
+        .at(-1);
+      const current = asked?.name === "call.setMuted" ? asked.args.muted : s.muted;
+      void send($, link, setMutedCommand(crypto.randomUUID(), !current));
     };
     const disconnect = (): void => {
       void update($, armedUntil, () => null);
-      $.http.fetch(VOICE_END_URL, { method: "POST" }).catch(() => {
-        $.ui.toast("The voice bridge did not answer; hang up from the page.");
-      });
+      void send($, link, hangUpCommand(crypto.randomUUID()));
+    };
+    // The one place a band sends session.bind: this press, naming the session as it is now.
+    const bindHere = (): void => {
+      if (s.bindPending) return;
+      void (async () => {
+        const sessionId = await $.session.id();
+        await send($, link, bindSessionCommand(crypto.randomUUID(), sessionId));
+      })();
     };
     const openButton = (
       <Button key="open" label="Open page" onPress={openPage}>
@@ -412,8 +653,15 @@ export const register: Register = (on) => {
       if (!s.boundHere) {
         const where = s.boundLabel === null ? "not bound to a session" : `bound to ${s.boundLabel}`;
         return (
-          <Box>
+          <Box justifyContent="space-between" width="100%">
             <Text dimColor>voice · bridge on · {where}</Text>
+            {s.bindPending ? (
+              <Button key="bind-here" label="Bind here" onPress={bindHere}>
+                Bind here {cue}
+              </Button>
+            ) : (
+              <Button key="bind-here" label="Bind here" onPress={bindHere} />
+            )}
           </Box>
         );
       }
@@ -426,10 +674,11 @@ export const register: Register = (on) => {
     }
     // Hanging up ends a call or the wait for one; it does nothing to a pending remote link.
     const canDisconnect = s.voiceConnected || isArmed;
+    const micFace = s.muted ? MIC_OFF : MIC_ON;
     // What the call is doing on the left, its controls on the right: the green phone while the
     // call is up, the wheel while Claude works on a request, and words only for what needs them.
     // The buttons are glyphs; each keeps a spoken-word `label` that names the control. The
-    // microphone toggle shows the call's mute state, which the band and the page share.
+    // microphone toggle shows the bridge's mute, with the pending cue while a press waits.
     return (
       <Box justifyContent="space-between" width="100%">
         <Box>
@@ -445,7 +694,14 @@ export const register: Register = (on) => {
         <Box gap={1}>
           {openButton}
           {s.voiceConnected ? (
-            <Button key="mute" label={s.muted ? MIC_OFF : MIC_ON} onPress={toggleMute} />
+            s.mutePending ? (
+              <Button key="mute" label={micFace} onPress={toggleMute}>
+                {micFace}
+                {cue}
+              </Button>
+            ) : (
+              <Button key="mute" label={micFace} onPress={toggleMute} />
+            )
           ) : null}
           {canDisconnect ? (
             <Button key="disconnect" label="Hang up" onPress={disconnect}>

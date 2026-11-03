@@ -16,28 +16,14 @@ import { registerApiRoutes } from "../../src/http/api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
 import { Router, isLocalOrigin } from "../../src/http/router.js";
 import { listen, type RunningServer } from "./helpers.js";
-import type { ServerStatus } from "@agtvox/contracts";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const BOUND = "sess-bound-1";
-const STATUS: ServerStatus = {
-  boundSession: { label: "proj", cwd: null, sessionId: BOUND },
-  sessionReachable: true,
-  voiceConnected: true,
-  voiceMuted: false,
-  activeDelegationId: null,
-  pendingPermission: null,
-  hooksSeen: true,
-  mailbox: null,
-};
-
 let server: RunningServer;
 let events: ClaudeEvent[];
-let binds: number;
 
 beforeEach(async () => {
   events = [];
-  binds = 0;
   const router = new Router();
   const onEvent = (event: ClaudeEvent): void => {
     events.push(event);
@@ -57,18 +43,10 @@ beforeEach(async () => {
     },
   });
   registerApiRoutes(router, {
-    getStatus: () => STATUS,
     say: (call) => {
       onEvent(call);
       return "sent";
     },
-    bind: () => {
-      binds += 1;
-      return Promise.resolve(STATUS);
-    },
-    endVoice: () => Promise.resolve(false),
-    setMuted: () => false,
-    focusPage: () => Promise.resolve(false),
   });
   server = await listen(router);
 });
@@ -100,7 +78,13 @@ const STATE_CHANGING: readonly { path: string; body: unknown }[] = [
   { path: "/api/requests/delivered", body: { sessionId: BOUND, requestId: "d1" } },
   { path: "/api/requests/dropped", body: { sessionId: BOUND, requestId: "d1", reason: "no" } },
   { path: "/api/tools/say", body: { text: "hello" } },
-  { path: "/api/bind", body: { socketPath: "/tmp/cc-socks/1.sock" } },
+  {
+    path: "/api/surface/commands",
+    body: {
+      surface: { host: "cli", role: "launcher", id: "l1" },
+      command: { type: "command", id: "c1", name: "session.bind", args: { sessionId: "s-1" } },
+    },
+  },
 ];
 
 describe("cross-site guard at the router entry point", () => {
@@ -111,7 +95,6 @@ describe("cross-site guard at the router entry point", () => {
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: "cross-origin requests are not allowed" });
       expect(events).toEqual([]);
-      expect(binds).toBe(0);
     });
   }
 
@@ -123,7 +106,7 @@ describe("cross-site guard at the router entry point", () => {
   });
 
   it("refuses a cross-site GET as well, so the policy has no method-shaped hole", async () => {
-    const res = await fetch(`${server.baseUrl}/api/state`, { headers: { origin: "https://evil.example" } });
+    const res = await fetch(`${server.baseUrl}/api/health`, { headers: { origin: "https://evil.example" } });
 
     expect(res.status).toBe(403);
   });

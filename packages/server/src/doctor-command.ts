@@ -5,12 +5,20 @@
  * inspector and one report; neither keeps its own formatter or reads a different route.
  *
  * The inspector polls `GET /api/surface/snapshot` once as a `launcher` surface, `{ host: "cli",
- * role: "launcher", id }` with a fresh id per call, validates the answer against the state schema
- * and words each field of it: the bridge's run and revision, the call, the bound session, the
- * requests in flight by delivery state, a pending permission and whether remote links are
- * configured. The report holds only what state holds, which never includes the messaging token or
- * the inbox socket, a link, a key or any `.env` value; and it names a pending permission's tool
- * but not its description, which can quote a command.
+ * role: "launcher", id }` with a fresh id per call, and words each field it knows: the bridge's
+ * run, revision and version, the call, the bound session, the requests in flight by delivery
+ * state, a pending permission and whether remote links are configured. The report holds only
+ * what state holds, which never includes the messaging token or the inbox socket, a link, a key
+ * or any `.env` value; and it names a pending permission's tool but not its description, which
+ * can quote a command.
+ *
+ * It reads the snapshot leniently, with its own schema rather than the contract's strict one:
+ * `doctor` is most needed when a newer bridge talks to an older `vox`, and that bridge's state
+ * may have fields this `vox` does not know. Unknown fields at any level are accepted and are
+ * reported by name only, never by value, with a note; a bridge whose `/api/health` version is
+ * newer than this `vox`'s also gets a note to update. A version that cannot be read is "unknown",
+ * and no version difference changes the exit status. Only an answer that is not a snapshot at
+ * all (no `run`, `rev` or a state of the known shape) is refused.
  *
  * Exit status of `vox doctor`: 0 for a valid snapshot; 1 when no bridge answers or its answer is
  * not a snapshot; 2 for a usage error, as for `vox link`.
@@ -20,13 +28,20 @@
  */
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { DELIVERY_STATES, bridgeStateSchema, type BridgeState } from "@agtvox/contracts";
+import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
+import { readPackageVersion } from "./package-version.js";
 
 /** How long a diagnostic waits for the bridge: a snapshot is a cheap read. */
 const DOCTOR_TIMEOUT_MS = 5_000;
+
+/** How many unknown field names a note lists before it says how many more there are. */
+const MAX_NAMED_UNKNOWN_FIELDS = 10;
+
+/** Where the bridge reports its version. */
+const HEALTH_PATH = "/api/health";
 
 /** `vox doctor --help`. */
 export const DOCTOR_HELP = `Usage:
@@ -81,23 +96,63 @@ export function parseDoctorArgs(argv: readonly string[]): DoctorRequest {
   return { help: false };
 }
 
-/** What a poll's answer must contain for a report: the run, the revision and the full state. */
-const snapshotSchema = z.object({ run: z.string().min(1), rev: z.number().int().nonnegative(), state: bridgeStateSchema });
+/**
+ * What `doctor` needs of a snapshot, and no more: every object accepts fields it does not name,
+ * and enumerations are plain strings, so a newer bridge's additions never make an answer invalid.
+ * Only the fields the report words are required, in the shape this `vox` knows them.
+ */
+const snapshotSchema = z.looseObject({
+  run: z.string().min(1),
+  rev: z.number().int().nonnegative(),
+  state: z.looseObject({
+    call: z.looseObject({ phase: z.string(), media: z.string().nullable() }),
+    session: z
+      .looseObject({
+        agent: z.string(),
+        label: z.string(),
+        id: z.string().nullable(),
+        reachable: z.boolean(),
+        activitySeen: z.boolean(),
+      })
+      .nullable(),
+    agent: z.looseObject({ requests: z.array(z.looseObject({ delivery: z.string() })) }),
+    permission: z.looseObject({ toolName: z.string() }).nullable(),
+    features: z.looseObject({ remoteLinks: z.boolean() }),
+  }),
+});
+
+/** The parts of a snapshot the report words. */
+type Snapshot = z.output<typeof snapshotSchema>;
+
+/** The snapshot's own top-level fields; any other is unknown to this `vox`. */
+const KNOWN_SNAPSHOT_FIELDS: ReadonlySet<string> = new Set(["run", "rev", "state", "answers"]);
 
 /** The inspector's result: the report, or why there is none (without any `vox:` prefix). */
 export type InspectOutcome =
   | { readonly ok: true; readonly report: string }
   | { readonly ok: false; readonly message: string };
 
-function failure(message: string): InspectOutcome {
+function failure(message: string): { readonly ok: false; readonly message: string } {
   return { ok: false, message };
 }
 
 /**
- * Polls the bridge on `port` once and words what it reports. Never rejects. The report has no
- * trailing newline; `vox doctor` adds one.
+ * Polls the bridge on `port` once, reads its version, and words what it reports. Never rejects.
+ * The report has no trailing newline; `vox doctor` adds one.
  */
 export async function inspectBridge(port: number, fetchImpl: typeof fetch = fetch): Promise<InspectOutcome> {
+  const [polled, bridgeVersion] = await Promise.all([pollSnapshot(port, fetchImpl), readBridgeVersion(port, fetchImpl)]);
+  if (!polled.ok) return polled;
+  const { snapshot, raw } = polled;
+  return { ok: true, report: formatReport(port, snapshot, bridgeVersion, unknownFieldNames(raw)) };
+}
+
+type Polled =
+  | { readonly ok: true; readonly snapshot: Snapshot; readonly raw: unknown }
+  | { readonly ok: false; readonly message: string };
+
+/** One launcher poll of the snapshot route, validated leniently. */
+async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Polled> {
   const query = new URLSearchParams({ host: "cli", role: "launcher", surfaceId: `doctor-${randomUUID()}` });
   let response: Response;
   try {
@@ -118,30 +173,109 @@ export async function inspectBridge(port: number, fetchImpl: typeof fetch = fetc
     const detail = await response.text().catch(() => "");
     return failure(`the voice bridge refused the request (HTTP ${String(response.status)}): ${detail}`);
   }
-  const snapshot = snapshotSchema.safeParse(await response.json().catch(() => null));
+  const raw: unknown = await response.json().catch(() => null);
+  const snapshot = snapshotSchema.safeParse(raw);
   if (!snapshot.success) return failure("the voice bridge's answer was not a state snapshot");
-  const { run, rev, state } = snapshot.data;
-  return { ok: true, report: formatReport(port, run, rev, state) };
+  return { ok: true, snapshot: snapshot.data, raw };
 }
 
-/** The report's lines, one field each, in a fixed order. */
-function formatReport(port: number, run: string, rev: number, state: BridgeState): string {
-  return [
+/** What `/api/health` answers: only its version matters here. */
+const healthSchema = z.looseObject({ version: z.string().min(1) });
+
+/** The bridge's version from `/api/health`, or null when it cannot be read for any reason. */
+async function readBridgeVersion(port: number, fetchImpl: typeof fetch): Promise<string | null> {
+  try {
+    const response = await fetchImpl(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, {
+      signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const health = healthSchema.safeParse(await response.json());
+    return health.success ? health.data.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `major.minor.patch` of a version string, or null when it does not start with one. */
+function parseVersion(version: string): readonly [number, number, number] | null {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+/** Whether version `a` is strictly newer than `b`; false when either is not a version. */
+function isNewer(a: string, b: string): boolean {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (left === null || right === null) return false;
+  for (const [index, part] of left.entries()) {
+    const other = right[index] ?? 0;
+    if (part !== other) return part > other;
+  }
+  return false;
+}
+
+/**
+ * The names (never the values) of fields the snapshot has that this `vox`'s contract does not
+ * know, as dotted paths from the snapshot (`state.call.codec`): the contract's strict state schema
+ * names each one in its `unrecognized_keys` issues.
+ */
+function unknownFieldNames(raw: unknown): string[] {
+  const names: string[] = [];
+  if (typeof raw !== "object" || raw === null) return names;
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!KNOWN_SNAPSHOT_FIELDS.has(key)) names.push(key);
+  }
+  const strict = bridgeStateSchema.safeParse(record["state"]);
+  if (!strict.success) {
+    for (const issue of strict.error.issues) {
+      if (issue.code !== "unrecognized_keys") continue;
+      for (const key of issue.keys) names.push(["state", ...issue.path.map(String), key].join("."));
+    }
+  }
+  return names.sort();
+}
+
+/** The report's lines, one field each, in a fixed order, then any notes. */
+function formatReport(port: number, { run, rev, state }: Snapshot, bridgeVersion: string | null, unknown: readonly string[]): string {
+  const thisVersion = readPackageVersion();
+  const lines = [
     `Agent Vox bridge on port ${String(port)}`,
     `Run: ${run}, revision ${String(rev)}`,
+    `Version: ${versionLine(bridgeVersion, thisVersion)}`,
     `Call: ${callLine(state)}`,
     `Session: ${sessionLine(state)}`,
     `Requests in flight: ${requestsLine(state)}`,
     `Permission: ${state.permission === null ? "none pending" : `pending for ${state.permission.toolName}`}`,
     `Remote links: ${state.features.remoteLinks ? "configured" : "not configured"}`,
-  ].join("\n");
+  ];
+  if (bridgeVersion !== null && isNewer(bridgeVersion, thisVersion)) {
+    lines.push(
+      `Note: the bridge is ${bridgeVersion}, newer than this vox (${thisVersion}); update vox to see everything it reports`,
+    );
+  }
+  if (unknown.length > 0) lines.push(`Note: the snapshot has fields this vox does not know: ${namedFields(unknown)}`);
+  return lines.join("\n");
 }
 
-function callLine({ call }: BridgeState): string {
+/** The bridge's version as the report shows it: alone when it is this `vox`'s own. */
+function versionLine(bridgeVersion: string | null, thisVersion: string): string {
+  if (bridgeVersion === null) return `unknown (this vox ${thisVersion})`;
+  return bridgeVersion === thisVersion ? thisVersion : `${bridgeVersion} (this vox ${thisVersion})`;
+}
+
+/** The first {@link MAX_NAMED_UNKNOWN_FIELDS} names, then how many more there are. */
+function namedFields(names: readonly string[]): string {
+  const shown = names.slice(0, MAX_NAMED_UNKNOWN_FIELDS).join(", ");
+  const more = names.length - MAX_NAMED_UNKNOWN_FIELDS;
+  return more > 0 ? `${shown}, and ${String(more)} more` : shown;
+}
+
+function callLine({ call }: Snapshot["state"]): string {
   return call.media === null ? call.phase : `${call.phase} on the ${call.media}`;
 }
 
-function sessionLine({ session }: BridgeState): string {
+function sessionLine({ session }: Snapshot["state"]): string {
   if (session === null) return "not bound";
   const id = session.id === null ? "id unknown" : `id ${session.id}`;
   const reach = session.reachable ? "reachable" : "unreachable";
@@ -149,10 +283,14 @@ function sessionLine({ session }: BridgeState): string {
   return `${session.label} (${session.agent}), ${id}, ${reach}, ${activity}`;
 }
 
-function requestsLine({ agent }: BridgeState): string {
+/** Requests by delivery state: the contract's states in its order, then any state it does not know. */
+function requestsLine({ agent }: Snapshot["state"]): string {
   if (agent.requests.length === 0) return "none";
-  const counts = DELIVERY_STATES.map((delivery) => [delivery, agent.requests.filter((r) => r.delivery === delivery).length] as const)
+  const known: readonly string[] = DELIVERY_STATES;
+  const states = [...DELIVERY_STATES, ...[...new Set(agent.requests.map((r) => r.delivery))].filter((d) => !known.includes(d)).sort()];
+  const counts = states
+    .map((state) => [state, agent.requests.filter((r) => r.delivery === state).length] as const)
     .filter(([, count]) => count > 0)
-    .map(([delivery, count]) => `${String(count)} ${delivery}`);
+    .map(([state, count]) => `${String(count)} ${state}`);
   return `${String(agent.requests.length)} (${counts.join(", ")})`;
 }

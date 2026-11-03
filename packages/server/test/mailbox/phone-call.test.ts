@@ -1,0 +1,164 @@
+/**
+ * A phone's call through the mailbox against a real bridge: the `AgentVoxServer` with its real
+ * mailbox service, dispatcher and state store, the in-memory store in place of S3, and the page's
+ * own mailbox code playing the phone (`fake-phone.ts`).
+ *
+ * Expected behavior is the plan's step 5: the phone's desired state turns into `call.setMuted`
+ * and `call.hangUp` from the phone's identity, a mute from elsewhere reaches the phone in the
+ * bridge's state, and nothing secret reaches the event log.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Step 5: the phone on the mailbox transport")
+ * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
+ */
+import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
+import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import type { AgentVoxServer } from "../../src/server.js";
+import type { LinkState } from "../../src/web/bridge-connection.js";
+import type { MailboxConnection } from "../../src/web/mailbox-connection.js";
+import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
+import { FAST_MAILBOX_TIMINGS, openOnPhone, type FakePhone } from "./fake-phone.js";
+import { fakeStore, type FakeStore } from "./fake-store.js";
+
+/** The launcher that mints the link, as `vox link` does. */
+const LAUNCHER: SurfaceIdentity = { host: "cli", role: "launcher", id: "link-run-1" };
+
+/** The phone's own SDP offer, distinctive so a test can look for it in the log. */
+const PHONE_SDP = "v=0 phone-offer-sdp-not-for-logs";
+
+let fake: FakeStore;
+let server: AgentVoxServer;
+let baseUrl: string;
+let events: EmitInput<EventKind>[];
+let connection: MailboxConnection | null;
+
+beforeEach(async () => {
+  fake = fakeStore();
+  events = [];
+  connection = null;
+  const started = await startBridge(0, {
+    // A heartbeat no test waits for: every change must reach the phone on its own write.
+    mailbox: { store: fake.store, timings: { ...FAST_MAILBOX_TIMINGS, statusHeartbeatMs: 60_000 } },
+    emit: (event) => {
+      events.push(event);
+    },
+  });
+  server = started.server;
+  baseUrl = `http://127.0.0.1:${String(started.port)}`;
+});
+
+afterEach(async () => {
+  connection?.stop();
+  await server.close();
+});
+
+/** Mints a link as the launcher, over the bridge's command route. */
+async function mint(): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/surface/commands`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: LAUNCHER, command: { type: "command", id: "mint-1", name: "remoteLink.mint", args: {} } }),
+  });
+  const body = (await res.json()) as { type: string; result: { link: string } };
+  if (body.type !== "ack") throw new Error(`mint refused: ${JSON.stringify(body)}`);
+  return body.result.link;
+}
+
+/** What the phone's call connection has reported. */
+interface Followed {
+  readonly states: { state: BridgeState; rev: number }[];
+  readonly links: LinkState[];
+}
+
+/** Mints a link, opens it on a phone, answers for a call and starts following it. */
+async function phoneOnCall(): Promise<{ phone: FakePhone; link: string; followed: Followed; conn: MailboxConnection }> {
+  const link = await mint();
+  const phone = await openOnPhone(fake, link);
+  expect(await phone.exchange(PHONE_SDP, "phone-client-1")).toBe(FAKE_SDP_ANSWER);
+  const followed: Followed = { states: [], links: [] };
+  const conn = phone.connect({
+    onState: (state, rev) => followed.states.push({ state, rev }),
+    onLink: (l) => followed.links.push(l),
+  });
+  connection = conn;
+  conn.start();
+  await vi.waitFor(() => {
+    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone" });
+  });
+  return { phone, link, followed, conn };
+}
+
+describe("a phone's call through the mailbox", () => {
+  it("follows the bridge's state as remote-media sees it: live on the phone, and no remoteLink key", async () => {
+    const { followed } = await phoneOnCall();
+    const last = followed.states.at(-1);
+    expect(last?.state.muted).toBe(false);
+    expect(last?.rev).toBe(server.stateStore.rev);
+    expect(Object.hasOwn(last?.state ?? {}, "remoteLink")).toBe(false);
+    expect(followed.links).toContain("open");
+  });
+
+  it("records a mute pressed on the phone in the bridge's state, and applies it at the acked revision", async () => {
+    const { conn, phone } = await phoneOnCall();
+    const outcome = await conn.send("call.setMuted", { muted: true });
+    expect(outcome).toEqual({ ok: true, rev: expect.any(Number) as unknown, result: undefined });
+    expect(server.stateStore.state.muted).toBe(true);
+    if (!outcome.ok) throw new Error("unreachable");
+    expect(outcome.rev).toBeLessThanOrEqual(server.stateStore.rev);
+    // Sent as the phone's own surface, never read from the bucket as a command.
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: "surface.command",
+        msg: "remote-media phone sent call.setMuted",
+        ids: expect.objectContaining({ surface: phone.link.id, command: "phone-1-mute" }) as unknown,
+      }),
+    );
+  });
+
+  it("brings a mute set from the band to the phone in the bridge's state", async () => {
+    const { followed } = await phoneOnCall();
+    server.setMuted(true);
+    await vi.waitFor(() => {
+      expect(followed.states.at(-1)?.state.muted).toBe(true);
+    });
+  });
+
+  it("ends the call when the phone hangs up, and records the phone as the one who did", async () => {
+    const { conn, followed } = await phoneOnCall();
+    const outcome = await conn.send("call.hangUp", {});
+    expect(outcome.ok).toBe(true);
+    expect(server.stateStore.state.call.phase).toBe("idle");
+    expect(events).toContainEqual(expect.objectContaining({ kind: "call.ended", data: { by: "phone" } }));
+    // The bridge's last object shows the ended call.
+    await vi.waitFor(() => {
+      expect(followed.states.at(-1)?.state.call.phase).toBe("idle");
+    });
+  });
+
+  it("applies a mute and a hang-up stated before the bridge's next poll, mute first", async () => {
+    const { conn } = await phoneOnCall();
+    const muted = conn.send("call.setMuted", { muted: true });
+    const hungUp = conn.send("call.hangUp", {});
+    expect((await muted).ok).toBe(true);
+    expect((await hungUp).ok).toBe(true);
+    const applied = events.filter((e) => e.kind === "surface.command").map((e) => (e.data as { name: string }).name);
+    expect(applied.slice(-2)).toEqual(["call.setMuted", "call.hangUp"]);
+    expect(server.stateStore.state.call.phase).toBe("idle");
+  });
+
+  it("never puts the SDP, the link key, the reply key or the link in an event", async () => {
+    const { phone, link, conn } = await phoneOnCall();
+    await conn.send("call.setMuted", { muted: true });
+    await conn.send("call.hangUp", {});
+    const offerBody = fake.objects.get(`calls/${phone.link.id}/offer`);
+    if (offerBody === undefined) throw new Error("no offer");
+    const offer = OFFER_SCHEMA.parse(JSON.parse(await open(phone.link.key, offerAad(phone.link.id), offerBody)));
+    const logged = JSON.stringify(events);
+    for (const secret of [PHONE_SDP, FAKE_SDP_ANSWER, toBase64Url(phone.link.key), offer.replyKey, link]) {
+      expect(logged).not.toContain(secret);
+    }
+    expect(fromBase64Url(offer.replyKey)).toHaveLength(32);
+  });
+});

@@ -13,18 +13,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
 import { getWithHost, listen, type RunningServer } from "./helpers.js";
-import type { ServerStatus } from "@agtvox/contracts";
-
-const STATUS: ServerStatus = {
-  boundSession: null,
-  sessionReachable: false,
-  voiceConnected: false,
-  voiceMuted: false,
-  activeDelegationId: null,
-  pendingPermission: null,
-  hooksSeen: false,
-  mailbox: null,
-};
 
 let staticDir: string;
 let server: RunningServer;
@@ -41,14 +29,7 @@ afterAll(() => {
 
 beforeEach(async () => {
   const router = new Router();
-  registerApiRoutes(router, {
-    getStatus: () => STATUS,
-    say: () => "sent",
-    bind: () => Promise.resolve(STATUS),
-    endVoice: () => Promise.resolve(false),
-    setMuted: () => false,
-    focusPage: () => Promise.resolve(false),
-  });
+  registerApiRoutes(router, { say: () => "sent" });
   router.serveStatic(staticDir);
   server = await listen(router);
   port = new URL(server.baseUrl).port;
@@ -58,7 +39,7 @@ afterEach(async () => {
   await server.close();
 });
 
-const PATHS = ["/api/health", "/api/state", "/index.html"] as const;
+const PATHS = ["/api/health", "/index.html"] as const;
 
 describe("loopback Host allowlist (DNS-rebinding guard)", () => {
   for (const path of PATHS) {
@@ -70,17 +51,17 @@ describe("loopback Host allowlist (DNS-rebinding guard)", () => {
   }
 
   it("refuses a foreign Host that carries a loopback port", async () => {
-    const res = await getWithHost(server.baseUrl, "/api/state", `evil.example:${port}`);
+    const res = await getWithHost(server.baseUrl, "/api/health", `evil.example:${port}`);
     expect(res.status).toBe(403);
   });
 
   it("refuses a name that merely starts with an allowed host", async () => {
-    const res = await getWithHost(server.baseUrl, "/api/state", "localhost.evil.example");
+    const res = await getWithHost(server.baseUrl, "/api/health", "localhost.evil.example");
     expect(res.status).toBe(403);
   });
 
   it("refuses a request with no Host header", async () => {
-    const res = await getWithHost(server.baseUrl, "/api/state", null);
+    const res = await getWithHost(server.baseUrl, "/api/health", null);
     expect(res.status).toBe(403);
     expect(JSON.parse(res.body)).toEqual({ error: "host not allowed" });
   });

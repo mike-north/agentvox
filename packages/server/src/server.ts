@@ -1,18 +1,20 @@
 /**
  * `AgentVoxServer` assembles the whole Agent Vox bridge into one process: the HTTP surface (companion
- * page, hook endpoints, MCP tool proxy, `/api/*`), the bound Claude Code session, the live
+ * page, hook endpoints, MCP tool proxy, health, and the surface contract on both of its
+ * transports: the WebSocket and polling with `POST /api/surface/commands`), the bound Claude Code session, the live
  * GPT-Live session, the {@link DelegationRouter} that connects them, and (when a bucket is
  * configured) the {@link MailboxService} that lets a phone join a call through S3.
  *
  * Responsibilities and boundaries:
- *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes a
- *    merged {@link ServerStatus} to the browser, and the surface contract's revisioned
- *    `BridgeState` through its {@link BridgeStateStore}.
+ *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
+ *    surface contract's revisioned `BridgeState` through its {@link BridgeStateStore}, the one
+ *    state every surface reads. The merged {@link ServerStatus} it also builds feeds the phone's
+ *    mailbox until the phone moves onto the surface contract.
  *  - Handles surface commands (`bridge/commands.ts` dispatches them): what each command does to
  *    the call, the mute and the conversation is decided here, in one handler per command.
  *  - Delegates every cross-party decision to the router; this module only wires events.
  *  - Binds one Claude session at a time, through one {@link ClaudeCodeAdapter} (`claude/adapter.ts`):
- *    a later `bind` closes the earlier adapter (releasing anything it held) and creates the next.
+ *    a later `bindSession` closes the earlier adapter (releasing anything it held) and creates the next.
  *    The adapter owns everything Claude-specific: the one delivery path per spoken request (the
  *    session's own plugin's claim, else its inbox socket, never both), the request envelope, hook
  *    translation, held permissions and the session's description. The hook, request and `say`
@@ -35,21 +37,22 @@ import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
-import { boundSessionFromEnv, resolveSession, SessionResolutionError } from "./claude/sessions.js";
+import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
-import type { BindRequest, SayCall } from "./http/api.js";
+import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
 import { SurfacePolling } from "./http/surface-polling.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
+import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
-import { MailboxBusyError, MailboxService, type LiveCall } from "./mailbox/mailbox.js";
+import { MailboxBusyError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
-import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
+import type { EmitInput, EventCatalogue, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
@@ -62,6 +65,7 @@ import type {
   ServerStatus,
   SurfaceEventBody,
   SurfaceIdentity,
+  SurfaceRole,
   VoiceCallRequest,
   VoiceCommand,
 } from "@agtvox/contracts";
@@ -91,6 +95,8 @@ export interface AgentVoxServerOptions {
    * on; the S3 bucket that config names when omitted (tests replace it).
    */
   readonly mailboxStore?: MailboxStore;
+  /** The mailbox's poll and heartbeat intervals; its defaults when omitted (tests shorten them). */
+  readonly mailboxTimings?: Partial<MailboxTimings>;
   /**
    * How a surface's `session.bind` names a session: resolves its id to the live session the
    * bridge would bind, or throws {@link SessionResolutionError} when there is none. The real
@@ -138,6 +144,23 @@ interface CallSetup {
  * mute refused. Refusing it instead would be one line here:
  * `throw new CommandRefusal("not-allowed-now", "No call is up to mute.")`.
  */
+/** Who ended a call at a person's request, as the `call.ended` event records it. */
+type HangUpSource = EventCatalogue["call.ended"]["by"];
+
+/** How the event log words a call ended by each person-driven source. */
+const HANG_UP_MESSAGES: Readonly<Record<Exclude<HangUpSource, "agent">, string>> = {
+  terminal: "voice session ended from the terminal",
+  page: "voice session ended by its page",
+  phone: "voice session ended by the phone",
+};
+
+/** The hang-up source a surface's `call.hangUp` counts as: its own page, the phone, or elsewhere. */
+function hangUpSource(role: SurfaceRole): Exclude<HangUpSource, "agent"> {
+  if (role === "media") return "page";
+  if (role === "remote-media") return "phone";
+  return "terminal";
+}
+
 function muteWithNoCall(): void {
   // Acknowledged, nothing to record.
 }
@@ -226,19 +249,28 @@ export class AgentVoxServer {
             answerOffer: async (call) =>
               (await this.createVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` })).sdpAnswer,
             liveCall: () => this.#liveCall(),
-            bridgeStatus: () => this.status(),
-            phoneMuted: (muted) => {
-              this.setMuted(muted);
-            },
+            // The store is built just below; both are read only once a phone holds a call.
+            state: () => ({
+              run: this.#stateStore.run,
+              rev: this.#stateStore.rev,
+              state: visibleState(this.#stateStore.state, "remote-media"),
+            }),
+            dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             handOver: () => this.#moveCallToPhone(),
             abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
             },
             emit: this.#emit,
+            ...(opts.mailboxTimings === undefined ? {} : { timings: opts.mailboxTimings }),
           });
     this.#mailbox = mailbox;
     this.#stateStore = new BridgeStateStore(this.#deriveState(), opts.run ?? newRunId());
+    if (mailbox !== null) {
+      this.#stateStore.subscribe(() => {
+        mailbox.noteStateChanged();
+      });
+    }
     this.#dispatcher = new CommandDispatcher({
       handlers: this.#commandHandlers(),
       currentRev: () => this.#stateStore.rev,
@@ -282,14 +314,7 @@ export class AgentVoxServer {
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
       dropped: (report) => this.#adapter?.dropped(report) ?? false,
     });
-    registerApiRoutes(this.#router, {
-      getStatus: () => this.status(),
-      say: (call) => this.#say(call),
-      bind: (request) => this.bind(request),
-      endVoice: (clientId) => this.endVoice(clientId),
-      focusPage: () => this.focusPage(),
-      setMuted: (muted) => this.setMuted(muted),
-    });
+    registerApiRoutes(this.#router, { say: (call) => this.#say(call) });
     const polling = new SurfacePolling({
       store: this.#stateStore,
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
@@ -319,22 +344,6 @@ export class AgentVoxServer {
       mailbox: this.#mailbox?.status() ?? null,
       ...this.#delegation.status(),
     };
-  }
-
-  /** Binds (or re-binds) the server to a Claude Code session described by the `/voice` command. */
-  async bind(request: BindRequest): Promise<ServerStatus> {
-    const session = await boundSessionFromEnv(
-      {
-        CLAUDE_CODE_MESSAGING_SOCKET: request.socketPath,
-        CLAUDE_CODE_MESSAGING_TOKEN: request.token ?? undefined,
-      },
-      {
-        ...(request.sessionId !== null ? { sessionId: request.sessionId } : {}),
-        ...(request.cwd !== null ? { cwd: request.cwd } : {}),
-      },
-    );
-    this.bindSession(session);
-    return this.status();
   }
 
   /**
@@ -455,13 +464,13 @@ export class AgentVoxServer {
   }
 
   /** Ends `live` at a person's request, from the terminal (or another surface) or the page holding it. */
-  async #hangUpLive(live: LiveVoiceSession, by: "terminal" | "page"): Promise<void> {
+  async #hangUpLive(live: LiveVoiceSession, by: Exclude<HangUpSource, "agent">): Promise<void> {
     this.#broadcast({ kind: "call.ended", by: "terminal" });
     this.#emit({
       level: "info",
       src: "bridge",
       kind: "call.ended",
-      msg: by === "terminal" ? "voice session ended from the terminal" : "voice session ended by its page",
+      msg: HANG_UP_MESSAGES[by],
       data: { by },
     });
     await this.#closeLive(live);
@@ -805,7 +814,6 @@ export class AgentVoxServer {
   }
 
   #publishStatus(): void {
-    this.#mailbox?.noteStatusChanged();
     this.#publishState();
   }
 
@@ -893,7 +901,7 @@ export class AgentVoxServer {
         }
         this.#cancelSetups();
         const live = this.#live;
-        if (live !== null) await this.#hangUpLive(live, surface.role === "media" ? "page" : "terminal");
+        if (live !== null) await this.#hangUpLive(live, hangUpSource(surface.role));
         return undefined;
       },
       "conversation.end": () => {

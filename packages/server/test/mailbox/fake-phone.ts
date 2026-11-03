@@ -1,0 +1,109 @@
+/**
+ * A phone for tests that run a real bridge over the in-memory mailbox store: the page's own
+ * mailbox code (the SDP exchange of `mailbox-transport.ts` and the call connection of
+ * `mailbox-connection.ts`), with `fetch` answered from the {@link FakeStore} and its poll timers
+ * run {@link TIME_SCALE} times faster, so a call is set up and followed in milliseconds.
+ *
+ * It holds no secret of its own beyond what any holder of the link holds: it reads the link's
+ * fragment and the sealed routes in the page copy the bridge uploaded, exactly as a phone does.
+ */
+import { CONTROL_POLL_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { ROUTES_META_NAME, decodeLink, openRoutes, type LinkTicket, type MailboxLink } from "../../src/mailbox/link.js";
+import { MailboxConnection } from "../../src/web/mailbox-connection.js";
+import { mailboxExchange, type PollTimers } from "../../src/web/mailbox-transport.js";
+import type { BridgeFollower } from "../../src/web/transport-types.js";
+import type { FakeStore } from "./fake-store.js";
+
+/** How much faster than the page's own the fake phone's poll timers run. */
+export const TIME_SCALE = 50;
+
+/** The bridge's mailbox intervals at the fake phone's pace, for a bridge it calls. */
+export const FAST_MAILBOX_TIMINGS: MailboxTimings = {
+  offerPollMs: OFFER_POLL_MS / TIME_SCALE,
+  statusHeartbeatMs: STATUS_HEARTBEAT_MS / TIME_SCALE,
+  controlPollMs: CONTROL_POLL_MS / TIME_SCALE,
+};
+
+/** The fake phone's clock, running {@link TIME_SCALE} times faster, so staleness keeps pace too. */
+function fastNow(): number {
+  return Date.now() * TIME_SCALE;
+}
+
+/** The fake phone's timers: every delay the page asks for, divided by {@link TIME_SCALE}. */
+const FAST_TIMERS: PollTimers = {
+  setTimeout: ((fn: () => void, ms?: number) => setTimeout(fn, (ms ?? 0) / TIME_SCALE)) as typeof setTimeout,
+  clearTimeout,
+};
+
+/** Object key a fake presigned URL (`https://fake.s3/<key>?m=…`) names. */
+function keyOf(url: string): string {
+  return decodeURIComponent(new URL(url).pathname.slice(1));
+}
+
+/**
+ * `fetch` over the fake store, as S3 answers presigned URLs: a GET returns the object or 403 (a
+ * missing key, without list permission), a PUT stores the body.
+ */
+export function storeFetch(fake: FakeStore): typeof fetch {
+  return (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const key = keyOf(url);
+    if (init?.method === "PUT") {
+      const body = init.body;
+      if (!(body instanceof ArrayBuffer) && !(body instanceof Uint8Array)) {
+        return Promise.reject(new Error("the fake phone PUTs bytes only"));
+      }
+      fake.objects.set(key, new Uint8Array(body instanceof ArrayBuffer ? body : body.slice()));
+      return Promise.resolve(new Response(null, { status: 200 }));
+    }
+    const object = fake.objects.get(key);
+    return Promise.resolve(object === undefined ? new Response(null, { status: 403 }) : new Response(object.slice()));
+  };
+}
+
+/** The sealed `<meta>` content `name` in the page copy uploaded for `ticket`, or null. */
+function sealedMeta(fake: FakeStore, ticket: LinkTicket, name: string): string | null {
+  const page = fake.objects.get(`calls/${ticket.id}/index.html`);
+  if (page === undefined) throw new Error("no page uploaded");
+  const match = new RegExp(`<meta name="${name}" content="([A-Za-z0-9_-]+)" />`).exec(new TextDecoder().decode(page));
+  return match?.[1] ?? null;
+}
+
+/** A phone holding a minted link: it can answer for a call and then follow it. */
+export interface FakePhone {
+  /** The link as the phone opened it: ticket from the fragment, routes from the page copy. */
+  readonly link: MailboxLink;
+  /** Trades `sdp` for the bridge's answer through the mailbox, as `clientId`; rejects as the page would. */
+  readonly exchange: (sdp: string, clientId: string) => Promise<string>;
+  /** The phone's call connection to the bridge, not yet started. */
+  readonly connect: (follower: BridgeFollower) => MailboxConnection;
+}
+
+/** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
+export async function openOnPhone(fake: FakeStore, mintedLink: string): Promise<FakePhone> {
+  const ticket = decodeLink(new URL(mintedLink).hash);
+  if (ticket === null) throw new Error("not a remote link");
+  const routes = sealedMeta(fake, ticket, ROUTES_META_NAME);
+  if (routes === null) throw new Error("page carries no routes");
+  const link = await openRoutes(ticket, routes);
+  const fetchFn = storeFetch(fake);
+  // Links minted by a launcher name no user; the phone's offer then names none either.
+  const sdpExchange = mailboxExchange(link, null, fetchFn, FAST_TIMERS);
+  return {
+    link,
+    exchange: async (sdp, clientId) => (await sdpExchange(sdp, clientId, new AbortController().signal)).sdp,
+    connect: (follower) =>
+      new MailboxConnection({
+        link,
+        ...follower,
+        fetchFn,
+        now: fastNow,
+        setTimer: (fn, ms) => {
+          const handle = setTimeout(fn, ms / TIME_SCALE);
+          return () => {
+            clearTimeout(handle);
+          };
+        },
+      }),
+  };
+}

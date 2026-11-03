@@ -21,7 +21,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall } from "./http/helpers.js";
-import type { BridgeState, ServerStatus, SpokenRequest } from "@agtvox/contracts";
+import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
 
 const SESSION_ID = "sess-delivery";
 
@@ -165,9 +165,9 @@ async function claim(): Promise<SpokenRequest | null> {
   return (res.body as { request: SpokenRequest | null }).request;
 }
 
-async function state(): Promise<ServerStatus> {
-  const res = await fetch(`${baseUrl}/api/state`);
-  return (await res.json()) as ServerStatus;
+/** The bridge's published state, read from its store: the one record every surface renders. */
+function state(): BridgeState {
+  return server.stateStore.state;
 }
 
 /** Polls `probe` until it returns something other than undefined, or fails after `ms`. */
@@ -181,8 +181,8 @@ async function eventually<T>(probe: () => Promise<T | undefined> | T | undefined
   }
 }
 
-async function delegationEnded(): Promise<true | undefined> {
-  return (await state()).activeDelegationId === null ? true : undefined;
+function delegationEnded(): true | undefined {
+  return state().agent.requests.length === 0 ? true : undefined;
 }
 
 /** The request's own turn: its UserPromptSubmit, then its Stop, as Claude Code's hooks report them. */
@@ -209,7 +209,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
     expect(request.text).toMatch(/^\[agentvox · request d_pull\] Spoken request from the user:/);
     expect(request.text).toContain('"run the tests"');
     expect(await claim()).toBeNull(); // handed out once
-    expect((await state()).activeDelegationId).toBe("d_pull");
+    expect(state().agent.requests.map((r) => r.id)).toEqual(["d_pull"]);
 
     await runTurn(request.text);
 
@@ -225,7 +225,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
     expect(line).toContain("[agentvox · request d_push]");
     expect(line).toContain("check the build");
     expect(await claim()).toBeNull();
-    expect((await state()).activeDelegationId).toBe("d_push");
+    expect(state().agent.requests.map((r) => r.id)).toEqual(["d_push"]);
 
     await runTurn('[agentvox · request d_push] Spoken request from the user:\n"check the build"');
 
@@ -278,7 +278,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
       stop_hook_active: false,
     });
     expect(stopped.status).toBe(200);
-    expect((await state()).activeDelegationId).toBe("d_late");
+    expect(state().agent.requests.map((r) => r.id)).toEqual(["d_late"]);
 
     const delivered = await postJson(`${baseUrl}/api/requests/delivered`, {
       sessionId: SESSION_ID,
@@ -378,24 +378,24 @@ describe("re-binding replaces the bound session's adapter", () => {
       tool_name: "Bash",
       tool_input: { command: "pnpm test" },
     });
-    await eventually(async () => ((await state()).pendingPermission === null ? undefined : true));
+    await eventually(() => (state().permission === null ? undefined : true));
 
     rebind();
 
     // No decision: Claude Code's own terminal dialog decides (hooks-receiver.permissionResponseBody).
     expect(await held).toEqual({ status: 200, body: {} });
-    expect((await state()).pendingPermission).toBeNull();
+    expect(state().permission).toBeNull();
     expect(await postJson(`${baseUrl}/api/requests/claim`, { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
     expect((await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
     expect(await postJson(`${baseUrl}/hooks/stop`, { session_id: SESSION_ID, last_assistant_message: "old" })).toEqual({ status: 200, body: {} });
-    expect((await state()).boundSession).toEqual({ label: "rebound", cwd: null, sessionId: NEW_SESSION });
-    expect((await state()).hooksSeen).toBe(false);
+    expect(state().session).toMatchObject({ label: "rebound", cwd: null, id: NEW_SESSION });
+    expect(state().session?.activitySeen).toBe(false);
   });
 
   it("never hands a request offered to the old session's plugin to the new session", async () => {
     expect(await claim()).toBeNull(); // the old plugin attaches
     speakAndDelegate("d_old", "run the tests");
-    await eventually(async () => ((await state()).activeDelegationId === "d_old" ? true : undefined));
+    await eventually(() => (state().agent.requests.some((r) => r.id === "d_old") ? true : undefined));
 
     rebind();
 
@@ -404,7 +404,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(await newClaim()).toEqual({ request: null });
     expect(await newClaim()).toEqual({ request: null });
     expect(await claim()).toBeNull();
-    expect((await state()).activeDelegationId).toBeNull();
+    expect(state().agent.requests).toEqual([]);
     expect(inboxLines).toEqual([]);
     expect(newInboxLines).toEqual([]);
   });
@@ -427,6 +427,6 @@ describe("re-binding replaces the bound session's adapter", () => {
 
     expect(server.stateStore.state.session).toMatchObject({ id: "sess-adopted", label: "rebound", activitySeen: true });
     expect(server.stateStore.rev).toBeGreaterThan(before);
-    expect((await state()).boundSession?.sessionId).toBe("sess-adopted");
+    expect(state().session?.id).toBe("sess-adopted");
   });
 });

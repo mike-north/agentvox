@@ -73,16 +73,15 @@ export interface MailboxRoutes {
   /** Presigned HTTPS URL the phone GETs the sealed answer from. */
   readonly answerGetUrl: string;
   /**
-   * Presigned HTTPS URL the phone GETs the bridge's sealed live status from while the call is
-   * up; null for a page minted before the bridge published status, which then shows the bridge
-   * and session as unknown.
+   * Presigned HTTPS URL the phone GETs the bridge's sealed `{ run, rev, state, acks }` from while
+   * the call is up (see `call-objects.ts`).
    */
-  readonly statusGetUrl: string | null;
+  readonly statusGetUrl: string;
   /**
-   * Presigned HTTPS URL the phone PUTs its sealed controls to during the call (its mute state,
-   * so the laptop's band follows the phone); null for a page minted before controls existed.
+   * Presigned HTTPS URL the phone PUTs its sealed desired state `{ seq, muted, call }` to during
+   * the call (see `call-objects.ts`).
    */
-  readonly controlPutUrl: string | null;
+  readonly controlPutUrl: string;
 }
 
 /** Everything a phone needs to take part in one call's mailbox exchange. */
@@ -102,8 +101,8 @@ const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
 const routesPayloadSchema = z.object({
   offer: httpsUrlSchema,
   answer: httpsUrlSchema,
-  status: httpsUrlSchema.optional(),
-  control: httpsUrlSchema.optional(),
+  status: httpsUrlSchema,
+  control: httpsUrlSchema,
 });
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
@@ -149,8 +148,8 @@ export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Pro
   const json = JSON.stringify({
     offer: routes.offerPutUrl,
     answer: routes.answerGetUrl,
-    ...(routes.statusGetUrl !== null ? { status: routes.statusGetUrl } : {}),
-    ...(routes.controlPutUrl !== null ? { control: routes.controlPutUrl } : {}),
+    status: routes.statusGetUrl,
+    control: routes.controlPutUrl,
   });
   return toBase64Url(await seal(ticket.key, routesAad(ticket.id), json));
 }
@@ -166,8 +165,8 @@ export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<Ma
     ...ticket,
     offerPutUrl: offer,
     answerGetUrl: answer,
-    statusGetUrl: status ?? null,
-    controlPutUrl: control ?? null,
+    statusGetUrl: status,
+    controlPutUrl: control,
   };
 }
 
@@ -237,18 +236,12 @@ export function statusAad(id: string): string {
 }
 
 /**
- * AAD binding a sealed body to the control role of mailbox `id`, so the phone's controls cannot be
+ * AAD binding a sealed body to the control role of mailbox `id`, so the phone's desired state cannot be
  * replayed as an offer or moved to another mailbox.
  */
 export function controlAad(id: string): string {
   return `${id}/control`;
 }
-
-/**
- * Plaintext of the sealed controls a phone writes during its call. `seq` rises with each write,
- * so the laptop acts on a change once and ignores an older object read late.
- */
-export const CONTROL_SCHEMA = z.object({ seq: z.number().int().positive(), muted: z.boolean() });
 
 /**
  * A client id as the page sends it (a UUID). The id reaches the laptop's log and becomes the call
