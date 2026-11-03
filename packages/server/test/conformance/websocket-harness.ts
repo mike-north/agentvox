@@ -7,60 +7,13 @@
  * @see https://www.rfc-editor.org/rfc/rfc6455 (WebSocket)
  * @see ./surface-transport-suite.ts
  */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { bridgeFrameSchema, type BridgeEnvelope, type SurfaceEnvelope, type SurfaceIdentity } from "@agtvox/contracts";
-import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
-import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
-import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
-import { AgentVoxServer } from "../../src/server.js";
+import { startBridge } from "./bridge-fixture.js";
 import { CALL_OWNER, type SurfaceClient, type TransportHarness } from "./surface-transport-suite.js";
 
 /** How long `next` waits by default. */
 const DEFAULT_NEXT_TIMEOUT_MS = 2000;
-
-/** A sideband that accepts everything and drops once the session asks to close. */
-class FakeSideband implements SidebandLike {
-  readonly #onClose: (() => void)[] = [];
-
-  on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
-    // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
-    const l: unknown = listener;
-    if (event === "close") this.#onClose.push(l as () => void);
-  }
-
-  send(event: ConnectClientEvent): void {
-    if (event.type === "session.close") this.close();
-  }
-
-  close(): void {
-    for (const l of this.#onClose.splice(0)) l();
-  }
-}
-
-/** OpenAI's network, answered locally. */
-function fakeOpenAi(): LiveSessionDeps {
-  let created = 0;
-  return {
-    createSession: () => {
-      created += 1;
-      return Promise.resolve({ session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
-    },
-    connect: () => new FakeSideband(),
-  };
-}
-
-async function startBridge(port: number): Promise<{ server: AgentVoxServer; port: number }> {
-  const server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
-    publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
-    liveSessionDeps: fakeOpenAi(),
-    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
-  });
-  return { server, port: await server.listen() };
-}
 
 /** One surface's WebSocket, holding received envelopes until the suite takes them. */
 class WebSocketClient implements SurfaceClient {
