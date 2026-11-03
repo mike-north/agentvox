@@ -12,6 +12,7 @@ import {
   generateRequestId,
   registerHookRoutes,
   summarizeToolUse,
+  toolCallKey,
 } from "../../src/claude/hooks-receiver.js";
 import { Router } from "../../src/http/router.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
@@ -125,7 +126,13 @@ describe("PostToolUse", () => {
     });
     expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([
-      { kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited core/turns.ts" },
+      {
+        kind: "tool_used",
+        sessionId: BOUND,
+        toolName: "Edit",
+        summary: "edited core/turns.ts",
+        callKey: toolCallKey("Edit", { file_path: "/Users/m/proj/src/core/turns.ts", old_string: "a", new_string: "b" }),
+      },
     ]);
   });
 
@@ -501,6 +508,59 @@ describe("every hook arrival is reported, after its reply", () => {
 describe("generateRequestId", () => {
   it("produces 5 lowercase letters that never include 'l'", () => {
     for (let i = 0; i < 500; i++) expect(generateRequestId()).toMatch(/^[a-km-z]{5}$/);
+  });
+});
+
+describe("a call's PermissionRequest and its PostToolUse", () => {
+  // Claude Code sends the same tool_input in both (recorded with 2.1.317; see
+  // test/fixtures/agent/README.md), which is how a permission answered in the terminal is noticed.
+  it("carry equal call keys, whatever order the input's keys arrive in", async () => {
+    const held = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    await post("/hooks/post-tool-use", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { description: "Remove build output", command: "rm -rf build" },
+      tool_response: { stdout: "" },
+    });
+    const used = events.find((e) => e.kind === "tool_used");
+    expect(used?.kind === "tool_used" ? used.callKey : null).toBe(lastPermission().callKey);
+    lastPermission().resolve({ behavior: "passthrough" });
+    await held;
+  });
+
+  it("carry different keys for a different call", async () => {
+    const held = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    await post("/hooks/post-tool-use", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "rm -rf dist", description: "Remove build output" },
+    });
+    const used = events.find((e) => e.kind === "tool_used");
+    expect(used?.kind === "tool_used" ? used.callKey : null).not.toBe(lastPermission().callKey);
+    lastPermission().resolve({ behavior: "passthrough" });
+    await held;
+  });
+});
+
+describe("toolCallKey", () => {
+  it("sorts object keys at every depth but keeps array order", () => {
+    expect(toolCallKey("Edit", { b: 1, a: { d: [2, 1], c: null } })).toBe(toolCallKey("Edit", { a: { c: null, d: [2, 1] }, b: 1 }));
+    expect(toolCallKey("Edit", { a: [1, 2] })).not.toBe(toolCallKey("Edit", { a: [2, 1] }));
+  });
+
+  it("tells apart the same input given to different tools", () => {
+    expect(toolCallKey("Read", { file_path: "a.ts" })).not.toBe(toolCallKey("Edit", { file_path: "a.ts" }));
+  });
+
+  it("keys a call with no input", () => {
+    expect(toolCallKey("Bash", undefined)).toBe(toolCallKey("Bash", undefined));
+    expect(toolCallKey("Bash", undefined)).not.toBe(toolCallKey("Bash", {}));
   });
 });
 

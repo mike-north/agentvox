@@ -1,0 +1,8 @@
+{"at": 0, "input": "bind", "session": "known"}
+{"at": 723, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 1724, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 2724, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 3725, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4508, "input": "note", "note": "recording proxy holds the plugin's claim polls for 14000 ms"}
+{"at": 4516, "input": "handover", "request": "A"}
+{"at": 18509, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}

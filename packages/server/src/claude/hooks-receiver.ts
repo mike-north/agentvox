@@ -20,9 +20,11 @@
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
  * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
- * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
- * reported as `permission_withdrawn`, so the adapter forgets the hold and the router stops waiting
- * for a verdict nobody needs.
+ * (the hook timed out or the session ended), that is reported as `permission_withdrawn`, so the
+ * adapter forgets the hold and the router stops waiting for a verdict nobody needs. Answering the
+ * terminal dialog first does not close the held request (recorded with Claude Code 2.1.317: the
+ * hook stays open until this receiver's own hold runs out); the call then runs and its PostToolUse
+ * follows, so both hooks carry a {@link toolCallKey} that lets the adapter match the two.
  *
  * @see https://code.claude.com/docs/en/hooks
  */
@@ -184,6 +186,29 @@ export function describeToolRequest(toolName: string, toolInput: unknown): strin
   return describe(toolName, toolInput, "present");
 }
 
+/**
+ * Identifies one tool call across hooks: the tool's name and its input, serialized with object
+ * keys sorted. Claude Code sends the same `tool_input` in a call's PermissionRequest and in its
+ * PostToolUse, so the two carry equal keys; two calls with identical input are indistinguishable,
+ * which costs at most a hold released to the terminal early.
+ *
+ * @see ../../test/fixtures/agent/README.md (the recordings this relies on)
+ */
+export function toolCallKey(toolName: string, toolInput: unknown): string {
+  return JSON.stringify([toolName, canonical(toolInput)]);
+}
+
+/** `value` with every object's keys in sorted order, so equal inputs serialize equally. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!isJsonObject(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, canonical(value[key])]),
+  );
+}
+
 /** The JSON body that tells Claude Code how a held PermissionRequest was decided. */
 export function permissionResponseBody(decision: PermissionDecision): JsonObject {
   switch (decision.behavior) {
@@ -288,8 +313,8 @@ function permissionHandler(deps: HookRouteDeps): Handler {
       sendJson(res, 200, permissionResponseBody(decision));
     }
     const requestId = generateRequestId();
-    // The client went away before an answer (terminal answered first, hook timeout or session
-    // exit): nothing left to answer, and the router must stop waiting for a verdict.
+    // The client went away before an answer (hook timeout or session exit): nothing left to
+    // answer, and the router must stop waiting for a verdict.
     res.on("close", () => {
       if (answered) return;
       answered = true;
@@ -305,6 +330,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
         requestId,
         toolName,
         description: describeToolRequest(toolName, toolInput),
+        callKey: toolCallKey(toolName, toolInput),
         resolve: answer,
       });
     } catch {
@@ -371,7 +397,13 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
     observeHandler("post-tool-use", deps, (p, sessionId) => {
       const toolName = str(p, "tool_name");
       if (toolName === null) return null;
-      return { kind: "tool_used", sessionId, toolName, summary: summarizeToolUse(toolName, p["tool_input"]) };
+      return {
+        kind: "tool_used",
+        sessionId,
+        toolName,
+        summary: summarizeToolUse(toolName, p["tool_input"]),
+        callKey: toolCallKey(toolName, p["tool_input"]),
+      };
     }),
     policy,
   );

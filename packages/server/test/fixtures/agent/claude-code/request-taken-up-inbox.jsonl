@@ -1,0 +1,26 @@
+{"at": 0, "input": "bind", "session": "unknown"}
+{"at": 4510, "input": "handover", "request": "A"}
+{"at": 4532, "input": "hook", "hook": "user-prompt-submit", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "UserPromptSubmit", "permission_mode": "auto", "prompt": "[agentvox · request {A}] <spoken request A>"}}
+{"at": 7634, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 8635, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 9636, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 10637, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 11194, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "ToolSearch", "permission_mode": "auto", "tool_input": {"max_results": 3, "query": "<query 1>"}}}
+{"at": 11638, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 11784, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "Bash", "permission_mode": "auto", "tool_input": {"command": "<command 1>", "description": "<description 1>"}}}
+{"at": 12640, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 13641, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 14641, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 15642, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 16643, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 17643, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 18404, "input": "say", "body": {"text": "<spoken reply>", "sessionId": "sess-fixture"}}
+{"at": 18413, "input": "hook", "hook": "post-tool-use", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "PostToolUse", "tool_name": "mcp__vox__say", "permission_mode": "auto", "tool_input": {"text": "<text 1>"}}}
+{"at": 18644, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 19644, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 20645, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 21647, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 22647, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 23649, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 24650, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 25487, "input": "hook", "hook": "stop", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "Stop", "stop_hook_active": false, "permission_mode": "auto", "last_assistant_message": "<assistant text>"}}

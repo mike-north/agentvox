@@ -1,0 +1,8 @@
+{"at": 0, "input": "bind", "session": "known"}
+{"at": 869, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 1870, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 2871, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 3878, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4525, "input": "handover", "request": "A"}
+{"at": 4873, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4875, "input": "plugin", "call": "dropped", "body": {"sessionId": "sess-fixture", "requestId": "{A}", "reason": "the session was stopped and nobody has sent input since"}}

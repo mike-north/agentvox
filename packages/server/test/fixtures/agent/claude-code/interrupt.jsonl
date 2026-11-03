@@ -1,0 +1,28 @@
+{"at": 0, "input": "bind", "session": "known"}
+{"at": 219, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 1223, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 2223, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 3224, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4225, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 4511, "input": "handover", "request": "A"}
+{"at": 5227, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 5246, "input": "hook", "hook": "user-prompt-submit", "body": {"session_id": "sess-fixture", "cwd": "/fixture/project", "hook_event_name": "UserPromptSubmit", "permission_mode": "auto", "prompt": "[agentvox · request {A}] <spoken request A>"}}
+{"at": 5268, "input": "plugin", "call": "delivered", "body": {"sessionId": "sess-fixture", "requestId": "{A}"}}
+{"at": 6227, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 7229, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 8232, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 9253, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 10245, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 11245, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 12247, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 13247, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 13571, "input": "voice", "trigger": "stop"}
+{"at": 14259, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 15254, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 16254, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 17255, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 18256, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 19258, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 20258, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 21267, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}
+{"at": 22263, "input": "plugin", "call": "claim", "body": {"sessionId": "sess-fixture"}}

@@ -101,13 +101,22 @@ function attach(h: Harness): void {
   expect(h.adapter.claim(BOUND)).toBeNull();
 }
 
-function permissionRequest(requestId: string, decisions: PermissionDecision[], sessionId = BOUND): ClaudeEvent {
+/** The call key a permission request for `pnpm test` (and the PostToolUse of that call) carries. */
+const PNPM_TEST_CALL = '["Bash",{"command":"pnpm test"}]';
+
+function permissionRequest(
+  requestId: string,
+  decisions: PermissionDecision[],
+  sessionId = BOUND,
+  callKey = PNPM_TEST_CALL,
+): ClaudeEvent {
   return {
     kind: "permission_request",
     sessionId,
     requestId,
     toolName: "Bash",
     description: "run `pnpm test`",
+    callKey,
     resolve: (decision) => {
       decisions.push(decision);
     },
@@ -238,7 +247,7 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: "d_1" });
       h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
-      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited src/a.ts" });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited src/a.ts", callKey: '["Edit",{}]' });
       h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "All green.", stopHookActive: true });
       expect(h.events).toEqual([
         { kind: "turn.started", requestId: "d_1" },
@@ -343,6 +352,60 @@ describe("ClaudeCodeAdapter", () => {
       h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
       h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "never" });
       expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
+    });
+
+    // Regression: Claude Code keeps the held hook open when the user answers its terminal dialog
+    // first (recorded with 2.1.317, test/fixtures/agent/README.md), so no permission_withdrawn
+    // came and the voice kept offering the approval phrase until the hold expired.
+    it("lets go of a hold answered in the terminal, once the call it was for has run", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      // Withdrawn before the tool use is reported, so the router stops offering the phrase first.
+      expect(h.events.slice(1)).toEqual([
+        { kind: "permission.withdrawn", id: "abcde" },
+        { kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`" },
+      ]);
+      // The still-open hook is answered with no decision; Claude Code has already moved on.
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
+    });
+
+    it("keeps a hold while other calls run", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `ls`", callKey: '["Bash",{"command":"ls"}]' });
+      expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
+      expect(decisions).toEqual([]);
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(true);
+    });
+
+    it("lets go of every hold still open when the turn ends", () => {
+      const h = harness();
+      const first: PermissionDecision[] = [];
+      const second: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", first));
+      h.adapter.acceptHookEvent(permissionRequest("fghij", second, BOUND, '["Bash",{"command":"ls"}]'));
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "Done.", stopHookActive: false });
+      expect(h.events.slice(2)).toEqual([
+        { kind: "permission.withdrawn", id: "abcde" },
+        { kind: "permission.withdrawn", id: "fghij" },
+        { kind: "turn.finished", finalText: "Done." },
+      ]);
+      expect([...first, ...second]).toEqual([{ behavior: "passthrough" }, { behavior: "passthrough" }]);
+    });
+
+    it("reports nothing withdrawn at a turn's end when no hold is open", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      h.adapter.answerPermission("abcde", { behavior: "allow" });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "Done.", stopHookActive: false });
+      expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
+      expect(decisions).toEqual([{ behavior: "allow" }]);
     });
   });
 

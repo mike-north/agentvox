@@ -11,7 +11,10 @@
  *    the plugin's claim-leg reports and `say` calls become data-only {@link AgentEvent}s. Claude
  *    Code's own names (hook kinds, notification types) stay here and in the event log.
  *  - Permission holds. A held PermissionRequest's callback is kept here by its id and released
- *    through {@link answerPermission}; nothing carrying a callback leaves the adapter.
+ *    through {@link answerPermission}; nothing carrying a callback leaves the adapter. Claude Code
+ *    does not close a held hook when the user answers its terminal dialog first, so a hold is also
+ *    let go (and reported withdrawn) once Claude Code shows it no longer waits: the call it was
+ *    for ran (a PostToolUse with the same call key), or the turn ended.
  *  - The session's description: who it is (adopting an id from the first hook when binding did
  *    not know it), whether it is still running, and whether its hooks have been heard.
  *
@@ -23,7 +26,8 @@
  *    session is ignored (the routes still acknowledge it, as they always have).
  *  - A request is handed out at most once, and never after it was withdrawn or the adapter closed.
  *  - A held permission is answered at most once; closing answers every hold still open with no
- *    decision, so Claude Code's own terminal dialog decides it.
+ *    decision, so Claude Code's own terminal dialog decides it. A hold outlives neither the call
+ *    it was for nor the turn it was asked in.
  *  - Nothing is emitted after {@link close}.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
@@ -129,8 +133,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #closed = false;
   /** When each request still held for the plugin was offered, so the log can say how long a claim took. */
   readonly #offeredAt = new Map<string, number>();
-  /** Held PermissionRequest responses, by permission id, each answerable once. */
-  readonly #holds = new Map<string, (decision: PermissionDecision) => void>();
+  /**
+   * Held PermissionRequest responses by permission id, each answerable once, with the call key of
+   * the tool call each is for.
+   */
+  readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
   readonly #stopPresence: () => void;
 
   constructor(deps: ClaudeCodeAdapterDeps) {
@@ -228,10 +235,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   answerPermission(id: string, decision: PermissionDecision): boolean {
-    const resolve = this.#holds.get(id);
-    if (resolve === undefined) return false;
+    const hold = this.#holds.get(id);
+    if (hold === undefined) return false;
     this.#holds.delete(id);
-    resolve(decision);
+    hold.resolve(decision);
     return true;
   }
 
@@ -294,17 +301,23 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.#closed || event.sessionId === null || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
+        // Nothing asked in the turn still waits for an answer once it is over.
+        for (const id of [...this.#holds.keys()]) this.#releaseHold(id);
         this.#publish({ kind: "turn.finished", finalText: event.lastAssistantMessage });
         return;
-      case "tool_used":
+      case "tool_used": {
+        // The call ran, so its permission was answered in the terminal: stop waiting for a voice.
+        const held = [...this.#holds].find(([, hold]) => hold.callKey === event.callKey);
+        if (held !== undefined) this.#releaseHold(held[0]);
         this.#publish({ kind: "tool.used", toolName: event.toolName, summary: event.summary });
         return;
+      }
       case "prompt_submitted":
         this.#publish({ kind: "turn.started", requestId: event.requestId });
         return;
       case "permission_request":
         // Held before it is announced, so a listener may answer it while it is being emitted.
-        this.#holds.set(event.requestId, event.resolve);
+        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey });
         this.#publish({
           kind: "permission.requested",
           id: event.requestId,
@@ -406,6 +419,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /**
+   * Lets go of hold `id`, which Claude Code no longer waits on: its hook is answered with no
+   * decision (Claude Code has moved on and ignores it) and the hold is reported withdrawn.
+   */
+  #releaseHold(id: string): void {
+    if (!this.answerPermission(id, { behavior: "passthrough" })) return;
+    this.#publish({ kind: "permission.withdrawn", id });
+  }
 
   #onNotification(type: string, message: string): void {
     const request = this.#deps.requestInScope?.() ?? null;
