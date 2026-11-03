@@ -455,3 +455,83 @@ describe("deriveCallView remote link", () => {
     expect(deriveCallView(phone).remoteLink).toEqual({ canMint: false, hint: null });
   });
 });
+
+/**
+ * The delivery line's wording and tones are fixed by the architecture plan, Task 29. It reads only
+ * `BridgeState.agent`, so none of these tests involve an event or a click.
+ */
+describe("deriveCallView requestDelivery", () => {
+  /** An open stream carrying a state whose in-flight requests have the given delivery states. */
+  function viewWith(
+    deliveries: readonly ("queued" | "delivered" | "taken-up")[],
+    lastEnded: BridgeState["agent"]["lastEnded"] = null,
+    extra: Partial<BridgeState> = {},
+  ) {
+    const state: BridgeState = {
+      ...HEALTHY_STATE,
+      agent: { requests: deliveries.map((delivery, i) => ({ id: `r-${String(i)}`, delivery })), lastEnded },
+      ...extra,
+    };
+    return deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state } });
+  }
+
+  it("says the request is being sent while the oldest is queued", () => {
+    expect(viewWith(["queued"]).requestDelivery).toEqual({ tone: "pending", text: "Sending your request to Claude" });
+  });
+
+  it("says Claude has not yet received a delivered request", () => {
+    expect(viewWith(["delivered"]).requestDelivery).toEqual({
+      tone: "pending",
+      text: "Waiting for Claude to receive your request",
+    });
+  });
+
+  it("says Claude is working once the oldest is taken up", () => {
+    expect(viewWith(["taken-up"]).requestDelivery).toEqual({ tone: "working", text: "Claude is working" });
+  });
+
+  it("describes the oldest request and counts the later ones", () => {
+    expect(viewWith(["taken-up", "queued"]).requestDelivery).toEqual({
+      tone: "working",
+      text: "Claude is working · 1 more queued",
+    });
+    expect(viewWith(["delivered", "queued", "queued"]).requestDelivery).toEqual({
+      tone: "pending",
+      text: "Waiting for Claude to receive your request · 2 more queued",
+    });
+  });
+
+  it("warns, in problem tone, that the last request was not received", () => {
+    expect(viewWith([], { id: "r-9", delivery: "undelivered" }).requestDelivery).toEqual({
+      tone: "problem",
+      text: "Claude did not receive the last request",
+    });
+  });
+
+  it("keeps the warning only until a later request is in flight", () => {
+    expect(viewWith(["queued"], { id: "r-9", delivery: "undelivered" }).requestDelivery?.tone).toBe("pending");
+  });
+
+  it("shows nothing when nothing is in flight or the last request was answered", () => {
+    expect(viewWith([]).requestDelivery).toBeNull();
+    expect(viewWith([], { id: "r-9", delivery: "answered" }).requestDelivery).toBeNull();
+  });
+
+  it("keeps the line while a permission is pending, though the reel pauses", () => {
+    const view = viewWith(["taken-up"], null, { permission: { id: "p-1", toolName: "Bash", description: "ls" } });
+    expect(view.requestDelivery).toEqual({ tone: "working", text: "Claude is working" });
+    expect(view.claudeWorking).toBe(false);
+  });
+
+  it("hides a stale delivery state when the bridge is lost, waiting or unseen", () => {
+    const state = working("d-1");
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", state } }).requestDelivery).toBeNull();
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "waiting", state } }).requestDelivery).toBeNull();
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: null } }).requestDelivery).toBeNull();
+    expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).requestDelivery).toBeNull();
+  });
+
+  it("leaves the call's own status line untouched", () => {
+    expect(viewWith(["queued"]).status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+});

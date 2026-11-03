@@ -62,6 +62,7 @@ const startLabel = requireElement("start-label", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
 const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
+const requestStatus = requireElement("request-status", HTMLElement);
 const sheet = requireElement("sheet", HTMLElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const forgetButton = requireElement("forget", HTMLButtonElement);
@@ -213,6 +214,11 @@ function render(): void {
   viz.dataset["mode"] = view.visual;
   statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
+  requestStatus.hidden = view.requestDelivery === null;
+  if (view.requestDelivery !== null) {
+    requestStatus.dataset["tone"] = view.requestDelivery.tone;
+    requestStatus.textContent = view.requestDelivery.text;
+  }
 
   for (const node of view.nodes) {
     const el = nodeButtons.get(node.id);
