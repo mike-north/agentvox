@@ -183,7 +183,8 @@ Roughly today's `ServerStatus`, reorganized by meaning: `call` (`idle | connecti
 ending`, media `laptop | phone | null`), `muted`, `session` (the bound agent platform, label, cwd,
 id, whether it is reachable, and `activitySeen`: whether the adapter has heard from it since
 binding, by whatever channel),
-`agent` (working, the active request id and its delivery state), `permission` (pending question or
+`agent` (every spoken request in flight, oldest first, each with its delivery state, and the last
+one that ended), `permission` (pending question or
 null), `speaking` (`user | agent | none`, coarse), and `remoteLink` (laptop surfaces only). The
 builder settles the exact fields; the rule is one shape for every surface, with fields a surface
 may not see (the remote link on the phone) left out by the bridge, not reshaped.
@@ -220,20 +221,32 @@ mailbox). The conformance suite covers a disallowed command.
 
 ### Transports
 
-| Surface                  | Transport                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Claude Code mod band     | Every band polls (below). The bound session's band also runs `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin. Which comes first is pending Mike's Q1.                                                                                                                                                                                   |
-| Hosts that can only poll | `GET /api/surface/snapshot?since=rev` for the latest state, `POST /api/surface/commands` for commands; the sender's acks ride in its next poll response and are kept until a poll shows it has seen them.                                                                                                                                                                                                                                                                                                                                                          |
-| Phone (remote link)      | The S3 mailbox: the bridge writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes one sealed desired-state object `{ seq, muted, call }`, overwritten in place, which the bridge turns into commands (the mailbox design's posture: the laptop never reads instructions from the bucket). `seq` is the phone's own counter and `acks` answer it. Offer and answer slots carry an `attempt` number; how many attempts a link allows is pending Mike's Q4. Encryption, the one-shot link and latency stay inside this adapter. |
-| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Surface                  | Transport                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Laptop page, native app  | WebSocket on the loopback bridge, one envelope per text frame.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Claude Code mod band     | Every band polls (below). The bound session's band also runs `vox watch`: a child the mod runs for the session's life, relaying the WebSocket as JSONL on stdout, one envelope per line. Commands go as `POST` with the same `command` envelope through `$.http.fetch`, unless `$.process.spawn` turns out to support a streaming stdin. Polling is the band's primary transport and comes first; `vox watch` is a later upgrade.                                                                                                                     |
+| Hosts that can only poll | `GET /api/surface/snapshot?since=rev` for the latest state, `POST /api/surface/commands` for commands; the sender's acks ride in its next poll response and are kept until a poll shows it has seen them.                                                                                                                                                                                                                                                                                                                                             |
+| Phone (remote link)      | The S3 mailbox: the bridge writes one sealed `{ run, rev, state, acks }` object, overwritten in place; the phone writes one sealed desired-state object `{ seq, muted, call }`, overwritten in place, which the bridge turns into commands (the mailbox design's posture: the laptop never reads instructions from the bucket). `seq` is the phone's own counter and `acks` answer it. Offer and answer slots carry an `attempt` number. The first phone to use a link claims it (below). Encryption, the claim and latency stay inside this adapter. |
+| Herdr panel, MCP app     | Whichever of the above the host offers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 **Every band polls; only the bound band streams.** The band runs in every session where the
 plugin is enabled, and each polls the bridge cheaply, since any of them may be where the user
 binds the bridge (Mike, Q3). Only the bound session's band opens a stream. `$.process` is
 documented as CLI only, so `vox watch` serves the bound band in terminal Claude Code; in the
 desktop app it keeps polling. The mod finds `vox` the way the start script does (`$VOX_BIN`, then
-`vox` on PATH), and falls back to polling when it cannot.
+`vox` on PATH), and falls back to polling when it cannot. Polling is the band's transport in every
+host; the stream is an upgrade for the bound band only, so nothing on the band's critical path
+waits for it. A band's surface id is its own, made when the band loads, not the session id:
+`/clear` and resume change the session id under a running band, and the bridge needs the session
+id only as data in the commands that name one (`session.bind`, the request claim). A band's poll
+and its `vox watch` child share that one id.
+
+**A phone link is claimed by its first phone.** The first phone whose offer the bridge accepts
+claims the link and receives a reconnect credential, sealed in the answer to a key that phone sent
+in its offer, so other holders of the link cannot read it; the phone keeps it in its own storage.
+From then on the link is dead to every other holder, and the claimant may reconnect with later
+attempts for as long as the link lives. The credential never appears in a URL, in the bucket in
+the clear, or in a log. The concrete credential and lifetime design is in the plan's follow-up 5b.
 
 Server-sent events stay only as long as a surface still needs them. The surface routes share one
 prefix: the WebSocket upgrade at `/api/surface`, the `command` envelope's POST form at
@@ -265,16 +278,18 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   the turn the adapter started).
 - `answered`: the agent spoke (`say`) or finished the turn.
 - `undelivered`: not taken up within 10 s of the session being idle (the window renews while the
-  session is busy, so a request queued behind a running turn is not reported lost). The bridge tells
-  the voice agent aloud and clears the active request.
-- `superseded`: closed because a later request replaced it, so a report can say why it ended
-  without an answer.
+  session is busy, so a request queued behind a running turn is not reported lost), or refused or
+  lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
+  flight.
 
-Every request ends in one of these states explicitly; none is closed by being forgotten. **Pending
-Mike's Q2:** the router on `main` tracks one in-flight request, so a second spoken request before
-the first is confirmed drops the first's confirmation (architecture review B2). Whether a second
-request supersedes the first or queues behind it decides the ledger's shape, so restating the
-delivery work is a behavior change, not a restatement.
+Every request ends `answered` or `undelivered` explicitly; none is closed by being forgotten.
+**Requests queue.** A request spoken while another is in flight is handed over too and waits its
+turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
+id, each with its own confirmation window, and matches each delivery signal to its request by id.
+A `say` belongs to the request whose turn is running (the most recently taken-up one in the
+current turn), never to a request still waiting; a `say` in a turn with no spoken request belongs
+to none. The router on `main` keeps one in-flight request and forgets the earlier one's
+confirmation, so this is a behavior change, not a restatement.
 
 The claim stays the only hand-out of a request. Where the bound band streams, the bridge sends it a
 payload-free `request.offered` surface event and the band claims at once instead of waiting for
@@ -282,7 +297,9 @@ its one-second poll; the stream never carries the request (architecture review S
 
 Each adapter passes a conformance suite against recorded harness fixtures: a request taken up, a
 request never taken up (the idle case), an interrupt, a permission answered by voice, one answered
-in the terminal first, and an offer withdrawn before a late claim.
+in the terminal first, an offer withdrawn before a late claim, and two requests in flight (the
+second spoken before the first is confirmed: both reach a terminal state, and each `say` is
+attributed to the request whose turn it was).
 
 ## The voice contract
 
@@ -342,14 +359,17 @@ behavior unless it says so.
    The conformance suite lands here.
 3. **The band on the surface contract.** Every band polls `/api/surface/snapshot` instead of
    `/api/state`, and binds the bridge only on the user's "bind here" action; the bound band also
-   streams through `vox watch`. Verify whether `$.process.spawn` can stream stdin; if not,
-   commands go by `fetch`. Which of polling and `vox watch` comes first is pending Mike's Q1.
+   streams through `vox watch`. Polling comes first and is the band's transport everywhere;
+   `vox watch` follows as an upgrade for the bound band, off the critical path. Verify whether
+   `$.process.spawn` can stream stdin; if not, commands go by `fetch`.
 4. **Delivery acknowledgment as a contract.** The agent contract with a data-only `AgentEvent`,
    the request ledger, and the `request.offered` nudge to the bound band (the claim stays the only
-   hand-out). How two requests in flight behave, and so the ledger's shape, is pending Mike's Q2.
+   hand-out). Requests queue: the ledger tracks every request in flight by id, a deliberate
+   behavior change.
 5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`. Two fast follows
    come right after it: the phone can end the conversation, and a dropped phone connection can
-   reconnect (how long a link lives, designed with Mike first).
+   reconnect on its claimed link (the credential and lifetime design goes to Mike first). Steps 3,
+   4 and 5 depend only on step 2 and may run in parallel.
 6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`)
    along the seams the previous steps made explicit, leaving `agentvox` as the composition root.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
@@ -369,7 +389,7 @@ before step 1 (Decided).
 - The phone moves onto the shared envelopes through the mailbox, after the laptop page and the
   band (agreed on my recommendation).
 - The mailbox keeps its security posture: the phone's controls are a sealed desired-state object
-  with a revision, which the bridge turns into commands, never command envelopes read from the
+  with its own sequence number, which the bridge turns into commands, never command envelopes read from the
   bucket (Mike). It survives "mute, then hang up" landing between two polls.
 - Mute always takes effect on the device that holds the microphone (Mike, restated 2026-11-02).
   A press there mutes or unmutes the track at once, in both directions, and the button flips at
@@ -396,6 +416,13 @@ before step 1 (Decided).
 - The phone must be able to end the conversation, and a dropped phone connection must be able to
   reconnect. Both are fast follows after step 5; reconnecting is about how disposable links are,
   not about surviving a page reload (Mike, 2026-11-02).
+- Polling is the band's primary transport in every host and is built first; `vox watch` is a
+  later upgrade used only by the bound session's band (Mike, Q1, 2026-11-02).
+- Spoken requests queue: every request is tracked by id with its own confirmation window and ends
+  `answered` or `undelivered`; none is superseded or forgotten (Mike, Q2, 2026-11-02).
+- A phone link is claimed by the first phone that uses it, which keeps a reconnect credential in
+  its own storage; the link is then dead to every other holder, and the claimant may reconnect
+  within the link's lifetime (Mike, Q4, 2026-11-02).
 
 ## My calls (check these)
 
