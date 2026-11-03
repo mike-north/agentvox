@@ -50,3 +50,45 @@ export {
   voiceCallRequestSchema,
   type VoiceCallRequest,
 } from "./call.js";
+export {
+  bridgeStateSchema,
+  type BridgeSessionState,
+  type BridgeState,
+  type CallMedia,
+  type CallPhase,
+  type EndedDelivery,
+  type RequestInFlight,
+} from "./surface-state.js";
+export {
+  COMMAND_NAMES,
+  REJECT_REASONS,
+  commandArgsSchemas,
+  commandResultSchemas,
+  isCommandName,
+  rejectReasonSchema,
+  type CommandArgs,
+  type CommandName,
+  type CommandResult,
+  type RejectReason,
+} from "./surface-commands.js";
+export {
+  SURFACE_PROTOCOL,
+  SURFACE_ROLES,
+  bridgeEnvelopeSchema,
+  commandEnvelopeSchema,
+  surfaceEnvelopeSchema,
+  surfaceEventBodySchema,
+  surfaceIdentitySchema,
+  type AckEnvelope,
+  type BridgeEnvelope,
+  type CommandEnvelope,
+  type EventEnvelope,
+  type HelloEnvelope,
+  type RejectedEnvelope,
+  type StateEnvelope,
+  type SurfaceEnvelope,
+  type SurfaceEventBody,
+  type SurfaceIdentity,
+  type SurfaceRole,
+} from "./surface-envelopes.js";
+export { SOCKET_CLOSE, bridgeFrameSchema, type BridgeFrame, type HeartbeatFrame } from "./websocket-frames.js";
