@@ -26,7 +26,9 @@ with explicit seams inside it and at its edges.
   neighbours, and against the real neighbour in an integration test.
 - One domain model per boundary. A transport carries it; it never reshapes it.
 - Every surface renders from confirmed state. A user action is a command that the bridge
-  acknowledges, and the acknowledged state is what the button shows.
+  acknowledges, and the acknowledged state is what the button shows. The one exception is mute
+  on the device that holds the microphone, which acts at once and syncs to the bridge (see
+  Decided).
 - Every request that crosses a boundary is acknowledged or reported as failed. Nothing vanishes.
 - A failure can be attributed to one hop from the bridge's event log.
 
@@ -43,7 +45,8 @@ with explicit seams inside it and at its edges.
 
 - A different message shape per transport, or per surface.
 - A surface that keeps its own copy of state or decides anything (today's `MuteSync` guess about
-  stale statuses is the pattern to remove).
+  stale statuses is the pattern to remove). The mic holder's own mute is the deliberate exception
+  (see Decided).
 - A request that can be lost without the voice agent being told.
 
 ## The modules
@@ -118,8 +121,12 @@ contract belongs to the Claude Code adapter.
 
 Microphone, speaker and the WebRTC connection to OpenAI, on whichever device holds the mic: the
 laptop page today, the phone page through the mailbox, a native app later. It holds no secrets. It
-enforces mute on its audio track from bridge state, and its audio meter stays local (the voice meter
-is not sent anywhere). It is also a surface, since the same page shows state and sends commands.
+is authoritative for its own microphone's mute: a press there mutes or unmutes the audio track at
+once, in both directions, and syncs the new state to the bridge in the background, retrying until
+it lands; the bridge records it and never rejects or reverts it. A mute set from another surface
+(the band) goes through the bridge, and the media endpoint applies it from bridge state. Its audio
+meter stays local (the voice meter is not sent anywhere). It is also a surface, since the same page
+shows state and sends commands.
 
 _My call:_ in this cut the media endpoint may read GPT-Live's data channel (captions, speaking)
 because it is the device's own fast path, as the audio meter is. It turns what it reads into the
@@ -135,7 +142,8 @@ The domain model and the data flow are the contract; the transport is chosen per
 Surface to bridge:
 
 - `hello { protocol, surface: { kind, id }, user? }`: first message on a connection. `kind` is one
-  of `page`, `phone`, `band`, `herdr`, `mcp-app`, `native`.
+  of `page`, `phone`, `band`, `cli` (a one-shot command-line caller such as the start script),
+  `herdr`, `mcp-app`, `native`.
 - `command { id, name, args }`: an intent. `id` is unique per surface; the bridge treats a repeated
   id as the same command (idempotent).
 
@@ -177,17 +185,20 @@ its `result`). New controls become new commands, never new routes.
 
 Each surface kind has an allow list of commands; anything else is `rejected` with
 `reason: "not-allowed"`. The phone may send `call.setMuted`, `call.hangUp` and `conversation.end`,
-not `remoteLink.mint`, `page.focus` or `session.bind`. The conformance suite covers a disallowed
-command.
+not `remoteLink.mint`, `page.focus` or `session.bind` (it gains a way to express
+`conversation.end` in a fast follow after step 5). The `cli` kind may send `session.bind`,
+`page.focus` and `call.hangUp`; no other kind may send `session.bind`, so no session's band can
+re-bind the bridge to itself. The conformance suite covers a disallowed command.
 
 ### The cycle every surface follows
 
 1. Connect, send `hello`, receive `snapshot`.
-2. On a click, send `command` and show the control as pending. (Mute is the exception: it acts
-   on the mic at once, see Decided.)
+2. On a click, send `command` and show the control as pending. (Mute on the device holding the
+   mic is the exception: it acts on the mic at once and syncs in the background, see Decided.)
 3. On `ack`, the matching `changed` (same or earlier `rev`) is the truth; draw from it. On
    `rejected`, clear pending and show the message.
-4. Render only from the latest confirmed state.
+4. Render only from the latest confirmed state, except the mic holder's own mute, which shows the
+   device's state with a syncing cue until the bridge has recorded it.
 
 ### Transports
 
@@ -206,8 +217,9 @@ and falls back to polling when it cannot.
 
 Server-sent events stay only as long as a surface still needs them; the `command` envelope also
 has a POST form under `/api/`, for one-shot callers such as the start script and `$.http.fetch`. Every transport is a thin
-adapter over the same bridge port and must pass one shared conformance suite: the mute round trip (instant local effect, then ack, then
-confirmed state), a
+adapter over the same bridge port and must pass one shared conformance suite: the mute round trip (instant local effect, a background sync
+that never reverts the mic, then ack and recorded state), a mute from another surface reaching the
+mic holder, a
 rejected command, a repeated command id, a reconnect that resyncs from a snapshot, a bridge restart
 (new `run`), and a gap in `rev`.
 
@@ -259,20 +271,22 @@ no `taken-up` within 10 s → `undelivered`, spoken aloud.
 Today: `packages/server` (npm `agentvox`) holds everything above, and the plugin directory holds
 the Claude Code packaging. Target:
 
-| Package             | Holds                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------- |
-| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`). |
-| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.             |
-| `voice-gpt-live`    | The conversation engine.                                                                 |
-| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                       |
-| `agent-codex`       | Later, per the agent adapters design.                                                    |
-| `web-media`         | WebRTC, audio meter, mute enforcement.                                                   |
-| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.        |
-| `cli`               | `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity.         |
+| Package             | Holds                                                                                                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contracts`         | Domain types, envelopes, zod schemas (today `core/contracts.ts`, `mcp/tool-schemas.ts`).                                                                                                        |
+| `bridge`            | State, rules (the router), revisions, event log, HTTP server and transports.                                                                                                                    |
+| `voice-gpt-live`    | The conversation engine.                                                                                                                                                                        |
+| `agent-claude-code` | Inbox, hooks receiver, session discovery, interrupt, delivery ack.                                                                                                                              |
+| `agent-codex`       | Later, per the agent adapters design.                                                                                                                                                           |
+| `web-media`         | WebRTC, audio meter, mute enforcement.                                                                                                                                                          |
+| `web-surface`       | The call view, transcript, controls; built with `web-media` into the page bundle.                                                                                                               |
+| `cli`               | `vox` (`start`, `say`, `watch`, `doctor`) and `vox mcp`, keeping MCP/CLI parity for agent capabilities (today `say`); `start`, `probe` and `watch` are surface infrastructure with no MCP twin. |
 
 The plugin directory stays the Claude Code packaging (the band mod as a surface, hooks config, the
-etiquette skill). npm `agentvox` remains the one published package and bundles the internal ones;
-whether the internal packages are published separately is left to the builder.
+etiquette skill). npm `agentvox` remains the one published package and bundles the internal ones
+for now. Publishing the surface-facing packages is expected once surfaces other than Claude Code
+mods are in scope, so every package boundary stays publish-ready: one entry point and no deep
+imports, `contracts` depends only on zod, and nothing assumes it ships inside `agentvox`.
 
 ## Order of work
 
@@ -288,15 +302,17 @@ behavior unless it says so.
    `$.process.spawn` can stream stdin; if not, commands go by `fetch`.
 4. **Delivery acknowledgment as a contract.** Restate the merged delivery work in the agent
    contract, move the claim loop onto `vox watch` where it runs, and add the request ledger.
-5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`.
+5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`. Two fast follows
+   come right after it: the phone can end the conversation, and a dropped phone connection can
+   reconnect (how long a link lives, designed with Mike first).
 6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`,
    `cli`) along the seams the previous steps made explicit.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
 
 _My call:_ this plan implements the observability design's P0 where it touches these steps (the
 event log and correlation ids in step 2, the request ledger in step 4), with that design as their
-spec, rather than a second plan building them in parallel. The held observability commit
-(`d1ed861`, "log every hop") is Mike's decision before step 2 starts.
+spec, rather than a second plan building them in parallel. The held "log every hop" commit merges
+before step 1 (Decided).
 
 ## Decided
 
@@ -310,12 +326,28 @@ spec, rather than a second plan building them in parallel. The held observabilit
 - The mailbox keeps its security posture: the phone's controls are a sealed desired-state object
   with a revision, which the bridge turns into commands, never command envelopes read from the
   bucket (Mike). It survives "mute, then hang up" landing between two polls.
-- The mute button always responds instantly: pressing it mutes or unmutes the mic in the browser
-  that holds it at once, and the button flips at once. The button also shows, visually, whether
-  the bridge has confirmed that state, for example a pending look until the acknowledgment arrives
-  (eventual consistency), and it follows the bridge's state if the bridge settles differently
-  (Mike). This is the one deliberate exception to "surfaces decide nothing": the mic holder acts
-  locally first.
+- Mute always takes effect on the device that holds the microphone (Mike, restated 2026-11-02).
+  A press there mutes or unmutes the track at once, in both directions, and the button flips at
+  once. The new state syncs to the bridge in the background, retried until it lands, and the
+  button may show a syncing cue until then. The bridge records the device's state and never
+  rejects or rolls it back; neither a slow or failed sync nor a rejection reverts the mic or the
+  button. A mute from another surface (the band) goes through the bridge to the device, which
+  applies it. This is the one deliberate exception to "surfaces decide nothing": the mic holder is
+  authoritative for its own mic.
+- npm `agentvox` bundles the internal packages for now; publishing the surface-facing ones is
+  expected once surfaces other than Claude Code mods are in scope, so boundaries stay
+  publish-ready (Mike, 2026-11-02).
+- One-shot command-line callers such as the start script are a `cli` surface kind, the only kind
+  allowed `session.bind` (Mike, 2026-11-02).
+- MCP/CLI parity covers agent capabilities (today `say`), not surface infrastructure such as
+  `vox start`, `vox probe` and `vox watch` (Mike, 2026-11-02).
+- Spoken text goes in the local event log in full by default (`VOX_LOG_TRANSCRIPT=off` keeps only
+  lengths); `vox report` includes it only with `--with-transcript` (Mike, 2026-11-02).
+- The "log every hop" commit merges before step 1, without the approval codeword in its
+  permission log line (Mike, 2026-11-02).
+- The phone must be able to end the conversation, and a dropped phone connection must be able to
+  reconnect. Both are fast follows after step 5; reconnecting is about how disposable links are,
+  not about surviving a page reload (Mike, 2026-11-02).
 
 ## My calls (check these)
 
@@ -332,5 +364,5 @@ spec, rather than a second plan building them in parallel. The held observabilit
 ## Left to the builder
 
 Exact state fields and command names, the WebSocket route name (under `/api/`, per
-`interface-semantics.md`), framing details, timeout values, how acks batch on the polling and
-mailbox transports, and whether internal packages are published.
+`interface-semantics.md`), framing details, timeout values, and how acks batch on the polling and
+mailbox transports.

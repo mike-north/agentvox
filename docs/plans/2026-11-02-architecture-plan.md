@@ -57,8 +57,9 @@ does not test. Each line's test is added to the task named.
 2. **Secrets in surface traffic reach the event log.** `call.start` carries an SDP offer, and
    `remoteLink.mint`'s ack carries a link whose fragment is the key. Neither may appear in an
    event. Tests in Tasks 4 and 9.
-3. **Rapid mute presses, and a state that left the bridge before the press reached it.** A stale
-   `changed` must never unmute a mic the user just muted. Test in Task 15.
+3. **Rapid mute presses, a state that left the bridge before the press reached it, and a sync that
+   fails.** A stale `changed` must never unmute a mic the user just muted, and a slow, rejected or
+   failed sync must never revert the mic or the button. Tests in Task 15.
 4. **The bridge restarts while a command is pending.** The page must not resend an SDP offer to a
    new bridge, and must not unmute the mic. Test in Task 14.
 5. **An oversized or malformed frame.** It closes that one connection with a defined code, and
@@ -66,16 +67,38 @@ does not test. Each line's test is added to the task named.
 
 ---
 
+## Mike's answers (2026-11-02)
+
+The plan is approved with these answers. They are folded into the tasks below and into the
+architecture design.
+
+| Decision                         | Answer                                                                                                                                                                                                                                                                                                               | Where                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| The "log every hop" commit       | Merges before step 1, with the approval codeword removed from the permission log line.                                                                                                                                                                                                                               | "The 'log every hop' commit"; Tasks 5 and 6. |
+| Bundling internal packages       | Bundle into `agentvox` now. Publishing the surface-facing packages is expected once surfaces other than Claude Code mods are in scope, so boundaries stay publish-ready.                                                                                                                                             | Task 1 (module doc, boundary test), step 6.  |
+| Spoken text in the event log     | Full text in the local log by default (`VOX_LOG_TRANSCRIPT=off` keeps lengths). `vox report` includes transcripts only with `--with-transcript`.                                                                                                                                                                     | Task 6; whichever step builds `vox report`.  |
+| A surface kind for start scripts | A `cli` kind, allowed `session.bind`, `page.focus` and `call.hangUp`.                                                                                                                                                                                                                                                | Tasks 7 and 9, step 3.                       |
+| Parity and `vox watch`           | Parity covers agent capabilities (today `say`), not surface infrastructure (`vox start`, `vox probe`, `vox watch`). AGENTS.md says so.                                                                                                                                                                               | Task 1 (AGENTS.md), step 3.                  |
+| The phone ends the conversation  | Required, as a fast follow after step 5.                                                                                                                                                                                                                                                                             | Follow-up 5a.                                |
+| Reconnecting a dropped phone     | Required, as a fast follow: re-establish a dropped phone connection. The problem is how disposable links are, not surviving a page reload.                                                                                                                                                                           | Follow-up 5b (options for Mike).             |
+| Mute                             | The device holding the mic is authoritative for its own mic. A press acts at once in both directions and syncs in the background, retried until it lands; the button may show a syncing cue; the bridge records it and never rejects or rolls it back. Another surface's mute goes through the bridge to the device. | Tasks 10, 13, 14, 15, 16, 17; step 5.        |
+
+---
+
 ## The design's decisions and where the plan honors them
 
-| Decided in the design                                                                                                      | Implemented or preserved by                                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Packages with explicit contracts, not separate services.                                                                   | Tasks 1 to 3 (`@agtvox/contracts`, bundled into `agentvox`, no new process). Step 6 splits the rest the same way.                                                  |
-| One domain model and data flow per boundary; transports carry the same envelopes; JSONL over a child's stdout for the mod. | Task 7 (one schema for every transport), Tasks 12 and 13 (the WebSocket carries envelopes unchanged), step 3 (JSONL relay), step 5 (mailbox).                      |
-| Surfaces render from acknowledged state; the mute click, command, ack, state cycle is the model.                           | Tasks 9 (ack after apply), 12 (ack to the sender), 14 (client follows confirmed state), 15 and 17 (the page's mute).                                               |
-| The phone moves onto the shared envelopes through the mailbox, after the laptop page and the band.                         | Order of steps: 5 after 2 and 3. Task 16 keeps the phone on its mailbox status through a read-side adapter that step 5 deletes.                                    |
-| The mailbox keeps its posture: the phone writes a sealed desired-state object; the bridge never reads commands from it.    | Preserved in step 2: no task changes the mailbox's write or read format. Step 5 implements the `{ rev, muted, call }` object and its translation into commands.    |
-| The mute button responds at once in the browser holding the mic, shows bridge confirmation, follows the bridge.            | Task 15 (`MuteControl`), Task 16 (`CallView.muteConfirmed`), Task 17 (the page wired to it, with its pending look), Task 13 (round trip in the conformance suite). |
+| Decided in the design                                                                                                                                                                                                                                                                       | Implemented or preserved by                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packages with explicit contracts, not separate services.                                                                                                                                                                                                                                    | Tasks 1 to 3 (`@agtvox/contracts`, bundled into `agentvox`, no new process). Step 6 splits the rest the same way.                                                                                                                                                                 |
+| One domain model and data flow per boundary; transports carry the same envelopes; JSONL over a child's stdout for the mod.                                                                                                                                                                  | Task 7 (one schema for every transport), Tasks 12 and 13 (the WebSocket carries envelopes unchanged), step 3 (JSONL relay), step 5 (mailbox).                                                                                                                                     |
+| Surfaces render from acknowledged state; the mute click, command, ack, state cycle is the model.                                                                                                                                                                                            | Tasks 9 (ack after apply), 12 (ack to the sender), 14 (client follows confirmed state). The mic holder's own mute is the exception (Tasks 15 and 17).                                                                                                                             |
+| The phone moves onto the shared envelopes through the mailbox, after the laptop page and the band.                                                                                                                                                                                          | Order of steps: 5 after 2 and 3. Task 16 keeps the phone on its mailbox status through a read-side adapter that step 5 deletes.                                                                                                                                                   |
+| The mailbox keeps its posture: the phone writes a sealed desired-state object; the bridge never reads commands from it.                                                                                                                                                                     | Preserved in step 2: no task changes the mailbox's write or read format. Step 5 implements the `{ rev, muted, call }` object and its translation into commands.                                                                                                                   |
+| The device holding the mic is authoritative for its mute: it acts at once both ways and syncs in the background, retried until it lands, with an optional syncing cue; the bridge records it and never rejects or reverts it; another surface's mute reaches the device through the bridge. | Task 10 (the holder's `call.setMuted` is never refused while its call is up, including while it connects), Task 15 (`MuteControl`), Task 16 (`CallView.muteSyncing`), Task 17 (the page's syncing cue), Task 13 (round trip and a mute from another surface), step 5 (the phone). |
+| Bundle the internal packages into `agentvox` for now; keep their boundaries publish-ready.                                                                                                                                                                                                  | Task 1 (module doc, `exports` with only `"."`, contracts import only zod), step 6.                                                                                                                                                                                                |
+| A `cli` surface kind for one-shot callers such as the start script.                                                                                                                                                                                                                         | Task 7 (`SurfaceKind`), Task 9 (allow list), step 3 (`session.bind`).                                                                                                                                                                                                             |
+| MCP/CLI parity covers agent capabilities, not surface infrastructure.                                                                                                                                                                                                                       | Task 1 (AGENTS.md), step 3 (`vox watch` has no MCP twin).                                                                                                                                                                                                                         |
+| The phone can end the conversation; a dropped phone connection can reconnect.                                                                                                                                                                                                               | Follow-ups 5a and 5b, right after step 5.                                                                                                                                                                                                                                         |
 
 The design's "my calls", as this plan carries them:
 
@@ -93,18 +116,18 @@ The design's "my calls", as this plan carries them:
 
 ## Invariants from `AGENTS.md`
 
-| Invariant                              | How this plan keeps it                                                                                                                                                                                                                               |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Loopback only.                         | The WebSocket shares the loopback listener; the upgrade passes the same `Host` guard plus an `Origin` check (Task 11). `POST /api/commands` uses `registerLocalPost` (Task 10).                                                                      |
-| Secrets stay on the laptop.            | The event log redacts at the sink (Task 4); command arguments and ack results are never logged (Task 9); the state schema has no field for a link or key (Task 7); `/api/state` drops the link (Task 18).                                            |
-| The bridge never blocks Claude Code.   | Hook endpoints keep acknowledging first; the event log buffers and counts write errors, never throws (Task 4); hook events are emitted after the reply (Task 6).                                                                                     |
-| Consent only from trigger phrases.     | No task parses user speech. Surface commands cover the call (mute, hang up, start), never a permission verdict.                                                                                                                                      |
-| Only `say` text is spoken.             | Unchanged. Surface events carry captions to screens, never to the voice model.                                                                                                                                                                       |
-| MCP and CLI have parity.               | The `say` schema moves to `@agtvox/contracts` and both surfaces keep importing the one schema (Task 1). Step 2 adds no agent capability: surface commands are for surfaces, not agent tools. `vox watch` in step 3 is an open question (see report). |
-| Setup lets the user choose MCP or CLI. | Unchanged by steps 1 and 2.                                                                                                                                                                                                                          |
-| Hooks are machine-wide.                | Unchanged. Task 6 logs hooks from unbound sessions too, rate-limited, without acting on them.                                                                                                                                                        |
-| The project stays on 0.x.              | Every changeset below is `patch`, `minor` or empty.                                                                                                                                                                                                  |
-| No hardcoded versions.                 | Task 1 keeps `readPackageVersion` reading `package.json` from bundled output, with a packed-install test.                                                                                                                                            |
+| Invariant                              | How this plan keeps it                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loopback only.                         | The WebSocket shares the loopback listener; the upgrade passes the same `Host` guard plus an `Origin` check (Task 11). `POST /api/commands` uses `registerLocalPost` (Task 10).                                                                                                                                                       |
+| Secrets stay on the laptop.            | The event log redacts at the sink (Task 4); command arguments and ack results are never logged (Task 9); the state schema has no field for a link or key (Task 7); `/api/state` drops the link (Task 18).                                                                                                                             |
+| The bridge never blocks Claude Code.   | Hook endpoints keep acknowledging first; the event log buffers and counts write errors, never throws (Task 4); hook events are emitted after the reply (Task 6).                                                                                                                                                                      |
+| Consent only from trigger phrases.     | No task parses user speech. Surface commands cover the call (mute, hang up, start), never a permission verdict.                                                                                                                                                                                                                       |
+| Only `say` text is spoken.             | Unchanged. Surface events carry captions to screens, never to the voice model.                                                                                                                                                                                                                                                        |
+| MCP and CLI have parity.               | The `say` schema moves to `@agtvox/contracts` and both surfaces keep importing the one schema (Task 1). Step 2 adds no agent capability: surface commands are for surfaces, not agent tools. Parity covers agent capabilities, not surface infrastructure (`vox start`, `vox probe`, `vox watch`); Task 1 writes that into AGENTS.md. |
+| Setup lets the user choose MCP or CLI. | Unchanged by steps 1 and 2.                                                                                                                                                                                                                                                                                                           |
+| Hooks are machine-wide.                | Unchanged. Task 6 logs hooks from unbound sessions too, rate-limited, without acting on them.                                                                                                                                                                                                                                         |
+| The project stays on 0.x.              | Every changeset below is `patch`, `minor` or empty.                                                                                                                                                                                                                                                                                   |
+| No hardcoded versions.                 | Task 1 keeps `readPackageVersion` reading `package.json` from bundled output, with a packed-install test.                                                                                                                                                                                                                             |
 
 ## Where the plan cannot follow the design
 
@@ -139,30 +162,28 @@ The design's "my calls", as this plan carries them:
    Step 4 uses the architecture's `queued → delivered → taken-up → answered | undelivered`, the
    merged 10 s window, and the UserPromptSubmit hook and plugin claim as the "taken up" signals.
 8. **The desired-state object cannot express "end the conversation".** The phone's allow list
-   includes `conversation.end`, but its mailbox object is `{ rev, muted, call }`. Step 5 must add a
-   field or drop the command from the phone's list; this is a question for Mike (see the report).
+   includes `conversation.end`, but its mailbox object is `{ rev, muted, call }`. Decided: step 5
+   ships without it, and follow-up 5a adds it right after.
 
-## The held observability commit (`d1ed861`)
+## The "log every hop" commit
 
-`worktree-vox-observability` (`d1ed861`, merged up to `main` at `ec006c4`) turns the human log's
-stamp into a full ISO instant and logs most silent hops as text: inbox post duration and accepted
-bytes, appends sent to the voice model, tools used and how a turn ended, permission holds and
-expiry, superseded and orphaned delegations, voice start-up timing, the first hook from the bound
-session, page streams opening and closing, and the plugin's offer, claim and confirmation timings.
-It touches `cli.ts`, `server.ts`, `core/delegation-router.ts` and adds `test/server-log.test.ts`.
+The observability branch's "log every hop" work turns the human log's stamp into a full ISO
+instant and logs most silent hops as text: inbox post duration and accepted bytes, appends sent to
+the voice model, tools used and how a turn ended, permission holds and expiry, superseded and
+orphaned delegations, voice start-up timing, the first hook from the bound session, page streams
+opening and closing, and the plugin's offer, claim and confirmation timings. It touches `cli.ts`,
+`server.ts`, `core/delegation-router.ts` and adds `test/server-log.test.ts`.
 
-- **If it merges before step 2:** Task 5 converts its text lines into typed events (same call
-  sites, same facts) and rewrites `test/server-log.test.ts` to assert events; the ISO stamp is
-  already there. Task 6 shrinks to the hops that commit does not cover (hooks from unbound
-  sessions, `say` receipt, sideband errors joined to their command, sideband close reason). Its
-  changeset `.changeset/log-every-hop.md` stays; Task 5's changeset then says only what the event
-  log adds.
-- **If it does not merge:** Task 5 adds the ISO stamp itself, and Task 6 adds every hop event, using
-  `git show d1ed861 ec006c4 -- packages/server` as the checklist of facts to capture (its tests'
-  scenarios carry over as event assertions). The event kinds are the same either way.
-- **Either way:** decide before step 1 starts if possible. Step 1 rewrites imports in the three
-  files that commit touches, so merging it after step 1 costs a conflict resolution in
-  `server.ts` and the router.
+Decided (Mike, 2026-11-02): it merges to `main` before step 1, with the approval codeword removed
+from the permission log line (logs get pasted into bug reports, and the permission id is enough to
+debug with). So:
+
+- Task 5 converts its text lines into typed events (same call sites, same facts) and rewrites
+  `test/server-log.test.ts` to assert events; the ISO stamp is already there. Its changeset
+  `.changeset/log-every-hop.md` ships as merged; Task 5's changeset says only what the event log
+  adds.
+- Task 6 adds only the hops that commit does not cover (hooks from unbound sessions, `say`
+  receipt, sideband errors joined to their command, sideband close reason).
 
 ## Dependencies and parallel worktrees
 
@@ -190,6 +211,11 @@ step 2:  T4 ─┬─ T5 ── T6 ──┐
 | F    | T17 (after T12, T14, T15, T16), then T18           | T17 and T18 both edit `src/web/main.ts`, `src/web/transport.ts`, `server.ts`: sequential.                 |
 
 The critical path is T4 → T5 → T6 → T10 → T12 → T17 → T18.
+
+After step 5, follow-ups 5a (the phone ends the conversation) and 5b (a dropped phone connection
+reconnects) can run in parallel worktrees: 5a touches the desired-state object and its
+translation, 5b the link and the mailbox poll. They share `mailbox/mailbox.ts`, so whichever lands
+second rebases.
 
 ---
 
@@ -219,8 +245,10 @@ on both Node entry points.
   `packages/server/src/http/api.ts:21`, `packages/server/src/mcp/voice-tools.ts:27`
 - Delete: `packages/server/src/mcp/tool-schemas.ts`, `packages/server/tsconfig.build.json`
 - Modify docs: `AGENTS.md` (project map gains the contracts package; the parity invariant names
-  `@agtvox/contracts` `tools.ts` instead of `mcp/tool-schemas.ts`),
-  `.claude/rules/interface-semantics.md` rule 5
+  `@agtvox/contracts` `tools.ts` instead of `mcp/tool-schemas.ts`, and says parity covers the
+  capabilities the agent uses, today `say`, not surface infrastructure such as `vox start`,
+  `vox probe` and `vox watch`, which have no MCP twin), `.claude/rules/interface-semantics.md`
+  rule 5
 
 **Interfaces:**
 
@@ -229,6 +257,10 @@ on both Node entry points.
   `{ ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } }`, scripts `build`
   (`tsc -p tsconfig.build.json`), `check` (`tsc -p tsconfig.json --noEmit` and `eslint .`), `test`
   (`vitest run`), `clean`.
+- `src/index.ts` opens with the package's durable intent: it holds the types and schemas every
+  boundary shares; it is bundled into `agentvox` today; publishing the surface-facing packages is
+  expected once surfaces other than Claude Code mods are in scope, so it stays publish-ready (one
+  entry point, no runtime dependency but zod, nothing that assumes it ships inside `agentvox`).
 - Produces: `SAY_MAX_CHARS = 400`, `sayShape`, `sayInputSchema` exported from `@agtvox/contracts`,
   same definitions as today's `mcp/tool-schemas.ts`.
 - Produces: `versionFromNearestPackage(startDir: string, name: string): string | null` in
@@ -251,9 +283,11 @@ it("rejects text longer than 400 characters", () => {
 });
 ```
 
-`packages/contracts/test/boundary.test.ts`: reads `package.json` and asserts
-`Object.keys(pkg.dependencies)` equals `["zod"]`; reads every file under `src/` and asserts each
-`import … from "<spec>"` has a spec that is `"zod"` or starts with `"./"`.
+`packages/contracts/test/boundary.test.ts` (the publish-ready boundary): reads `package.json` and
+asserts `Object.keys(pkg.dependencies)` equals `["zod"]` and `Object.keys(pkg.exports)` equals
+`["."]` (no deep imports can resolve); reads every file under `src/` and asserts each
+`import … from "<spec>"` has a spec that is `"zod"` or starts with `"./"` (so nothing reaches into
+the server or assumes it ships inside `agentvox`).
 
 `packages/server/test/package-version.test.ts`: in a temp dir create
 `a/package.json` (`{ "name": "agentvox", "version": "0.7.1" }`) and `a/dist/mcp/`; assert
@@ -416,7 +450,7 @@ and keep Claude Code internals in the adapter".
 ## Step 2: commands, acks and revisions over WebSocket, the page on it, and the event log
 
 Exit criteria: the laptop page holds one WebSocket to the bridge for state, events and commands;
-the mute round trip works end to end with the instant local effect and the confirmed look; the
+the mute round trip works end to end with the instant local effect and the syncing cue; the
 conformance suite passes on the WebSocket; the page's SSE stream and page-only POST routes are
 gone; every log line is a typed event in `~/.agentvox/events/` with correlation ids, and surface
 traffic is logged with `surface` and `command` ids.
@@ -520,8 +554,8 @@ commit "Add the bridge's structured event log with sink redaction".
   `packages/server/src/observability/events.ts` (one catalogue entry per converted line)
 - Test: `packages/server/test/observability/server-events.test.ts`, `packages/server/test/cli/vox.test.ts`,
   `packages/server/test/core/delegation-router.test.ts`, `packages/server/test/mailbox/mailbox.test.ts`
-  (assertions on log text become assertions on events), and `test/server-log.test.ts` if
-  `d1ed861` merged
+  (assertions on log text become assertions on events), and `test/server-log.test.ts` (from the
+  "log every hop" commit)
 
 **Interfaces:**
 
@@ -558,7 +592,7 @@ Expected: FAIL (`emit` option unknown; the log line has no date).
 
 - [ ] **Step 3: Convert every `log` call to an `emit` with its kind and ids**
 
-No message loses information. Where `d1ed861` merged, its lines convert one for one.
+No message loses information. The "log every hop" lines convert one for one.
 
 - [ ] **Step 4: Verify**
 
@@ -568,9 +602,8 @@ Expected: PASS. `rg -n "#log\(|log\?\.\(" packages/server/src` prints nothing.
 - [ ] **Step 5: Changeset and commit**
 
 `.changeset/<name>.md`: `agentvox: minor`, "The bridge records a structured event log, one JSON
-event per line, in `~/.agentvox/events/`, kept for 14 days. Its console lines carry the full date."
-(Drop the second sentence if `d1ed861` merged.) Commit "Record every bridge log line as a typed
-event with correlation ids".
+event per line, in `~/.agentvox/events/`, kept for 14 days." Commit "Record every bridge log line
+as a typed event with correlation ids".
 
 ### Task 6: Events for the hops that are silent today
 
@@ -595,9 +628,12 @@ string | null, bound: boolean) => void`, called after the reply is sent),
   `voice.create.done`, `voice.ready { sinceCreateMs }`, `voice.command.sent { event, type, chars }`,
   `voice.error { code, clientEventId }` (joined to the command it rejected), `voice.closed { reason }`,
   `voice.disconnected`, `voice.said { text }`, `voice.trigger { trigger }`. `voice.error` exists
-  from Task 5; this task adds `clientEventId` to its data.
+  from Task 5; this task adds `clientEventId` to its data. Kinds whose facts the "log every hop"
+  commit already logs as text (inbox post timing, appends sent, voice start-up timing) come from
+  Task 5's conversion; this task adds only the rest.
 - `voice.said` logs the sentence in full unless `VOX_LOG_TRANSCRIPT=off`, which logs
-  `{ chars }` only (observability §3.2 "Transcripts").
+  `{ chars }` only (observability §3.2 "Transcripts"; Mike, 2026-11-02). Whichever step builds
+  `vox report` leaves transcripts out of the bundle unless `--with-transcript` is passed.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -644,7 +680,8 @@ is not bound to), `say` receipts, inbox post timing and voice model commands and
 **Interfaces (all exported from `@agtvox/contracts`):**
 
 - `SURFACE_PROTOCOL = 1`.
-- `type SurfaceKind = "page" | "phone" | "band" | "herdr" | "mcp-app" | "native"`;
+- `type SurfaceKind = "page" | "phone" | "band" | "cli" | "herdr" | "mcp-app" | "native"`
+  (`cli` is a one-shot command-line caller such as the start script; Mike, 2026-11-02);
   `interface SurfaceIdentity { readonly kind: SurfaceKind; readonly id: string }` (id 1 to 128
   characters).
 - `interface BridgeState`:
@@ -694,7 +731,8 @@ SurfaceIdentity }`, `{ type: "command"; id: string; name: string; args: unknown 
 
 - [ ] **Step 1: Write the failing tests**
 
-From the design's envelope list: a `hello` with protocol 1 parses; protocol 2 does not; a
+From the design's envelope list: a `hello` with protocol 1 parses, including one with
+`kind: "cli"`; protocol 2 does not; a `hello` with `kind: "terminal"` does not; a
 `command` named `"nope"` parses (so it can be rejected); `commandArgsSchemas["call.setMuted"]`
 rejects `{ muted: "yes" }`; `call.start` keeps `"v=0\r\n"` byte for byte (the CRLF rule in
 `http/api.ts`); a `snapshot` whose state has `remoteLink: { id: "m1", expiresAt: "…", link: "…" }`
@@ -765,8 +803,10 @@ Expected: FAIL, module not found.
 - Consumes: Task 7's commands and envelopes, Task 4's `EventSink`.
 - Produces: `SURFACE_ALLOW_LIST: Readonly<Record<SurfaceKind, readonly CommandName[]>>` with
   `page`: every command in Task 7; `phone`: `call.setMuted`, `call.hangUp`, `conversation.end`;
-  `band`: `call.setMuted`, `call.hangUp`, `page.focus`; `herdr`, `mcp-app`, `native`: none until
-  their step.
+  `band`: `call.setMuted`, `call.hangUp`, `page.focus`; `cli`: `call.hangUp`, `page.focus`
+  (`session.bind` joins in step 3, when the command exists); `herdr`, `mcp-app`, `native`: none
+  until their step. The phone keeps `conversation.end` as the design lists it, though the mailbox
+  cannot express it until follow-up 5a.
 - Produces: `class CommandRefusal extends Error { constructor(readonly reason: Exclude<RejectReason,
 "unknown-command" | "invalid-args" | "not-allowed">, message: string) }`;
   `type CommandHandlers = { [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>)
@@ -781,7 +821,8 @@ command: { id: string; name: string; args: unknown }): Promise<AckEnvelope | Rej
 - [ ] **Step 1: Write the failing test** (fake handlers that count calls)
 
 - an unknown name is `rejected` with `unknown-command` and calls no handler;
-- `remoteLink.mint` from a `band` is `rejected` with `not-allowed`;
+- `remoteLink.mint` from a `band` is `rejected` with `not-allowed`, and so is `call.setMuted` from
+  a `cli`;
 - `call.setMuted` with `{ muted: 1 }` is `rejected` with `invalid-args`;
 - a handler throwing `new CommandRefusal("not-allowed-now", "no call is up")` yields that reason and
   message; any other error yields `failed` with its message;
@@ -837,14 +878,14 @@ CommandEnvelope }`; answers `200` with the `ack` or `rejected` envelope, `400 { 
   `connecting` while `createVoiceSession` awaits OpenAI and `ending` while `live.close()` awaits,
   and handlers:
 
-  | Command            | Handler                                                                                                                                                                   |
-  | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `call.start`       | `createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null })`; `VoiceUnavailableError` → `unavailable`; any other error → `failed`.                    |
-  | `call.setMuted`    | `setMuted(muted)`; no call → `not-allowed-now`.                                                                                                                           |
-  | `call.hangUp`      | page: `endVoice(surface.id)`; a live call owned by another page → `not-allowed-now`; other kinds: `endVoice(null)`. No call up → ack (the asked-for state already holds). |
-  | `conversation.end` | `#delegation.endConversation()`.                                                                                                                                          |
-  | `remoteLink.mint`  | not configured → `unavailable`; `MailboxBusyError` → `not-allowed-now`.                                                                                                   |
-  | `page.focus`       | `{ focused: await focusPage() }`.                                                                                                                                         |
+  | Command            | Handler                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+  | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `call.start`       | `createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null })`; `VoiceUnavailableError` → `unavailable`; any other error → `failed`.                                                                                                                                                                                                                                                                                                                                                          |
+  | `call.setMuted`    | Records the mute and mirrors it to the voice model. From the call's owner (the device holding the mic) it is never refused while its call is `connecting` or `live`: a mute sent while connecting is kept and applied when the session opens, and a failure to mirror it to the voice model is logged, not turned into a rejection. From any other allowed surface while a call is up, the same change; the mic holder applies it from state (Task 15). No call up → `not-allowed-now` (no device holds a mic). |
+  | `call.hangUp`      | page: `endVoice(surface.id)`; a live call owned by another page → `not-allowed-now`; other kinds: `endVoice(null)`. No call up → ack (the asked-for state already holds).                                                                                                                                                                                                                                                                                                                                       |
+  | `conversation.end` | `#delegation.endConversation()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | `remoteLink.mint`  | not configured → `unavailable`; `MailboxBusyError` → `not-allowed-now`.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+  | `page.focus`       | `{ focused: await focusPage() }`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
   `#publishStatus()` also calls `stateStore.set(deriveBridgeState(…))`; `status()` and
   `/api/state` are unchanged.
@@ -852,8 +893,9 @@ CommandEnvelope }`; answers `200` with the `ack` or `rejected` envelope, `400 { 
 - [ ] **Step 1: Write the failing tests**
 
 `derive-state.test.ts`: a phone-owned live call (`callMedia: "phone"`) maps to
-`call: { phase: "live", media: "phone" }`; no bound session maps `session: null`; muted with no
-call maps `muted: false` (today's `voiceMuted` rule).
+`call: { phase: "live", media: "phone" }`; no bound session maps `session: null`; muted with
+`callPhase: "idle"` maps `muted: false` (today's `voiceMuted` rule), and muted while `connecting`
+maps `muted: true` (a mute pressed before the session opened).
 
 `commands-api.test.ts`, with a real `AgentVoxServer` and fake OpenAI deps whose sideband records
 sent events:
@@ -866,6 +908,13 @@ sent events:
 - `call.hangUp` from page `p2` while `p1` holds the call is `rejected` with `not-allowed-now`, and
   the call stays up;
 - `call.setMuted` with no call is `rejected` with `not-allowed-now`;
+- the mic holder's mute is never refused: `call.setMuted { muted: true }` from `p1` while its
+  `call.start` still awaits OpenAI (a deferred fake) answers an `ack`, and once the call is live
+  the sideband has seen `session.input_audio.mute` and the state has `muted: true`; with a fake
+  sideband whose `send` throws, `call.setMuted` from `p1` still answers an `ack` with
+  `muted: true` in the state;
+- a mute from another surface: `call.setMuted { muted: true }` from `{ kind: "band", id: "s1" }`
+  while `p1`'s call is live answers an `ack` and the state has `muted: true`;
 - a body without `surface` answers `400`; `Origin: https://evil.example` answers `403`.
 
 - [ ] **Step 2: Run to verify they fail**
@@ -1010,12 +1059,16 @@ void; close(): Promise<void> }`;
 - [ ] **Step 1: Write the suite and the WebSocket harness** (this task is all test). The cases,
       from the design's list:
 
-- **Mute round trip:** a `MuteControl` whose `sendCommand` sends `call.setMuted` through the
-  client: `press()` calls `applyToMic(true)` before any frame is sent and its view reads
-  `{ muted: true, confirmed: false }`; the client then receives a `changed` with `muted: true` at
-  some `rev` r and an `ack` with `rev` r; after both reach the control, the view reads
-  `{ muted: true, confirmed: true }`.
-- **Rejected command:** `call.setMuted` with no call is `rejected` with `not-allowed-now`.
+- **Mute round trip:** after `startCall()`, a `MuteControl` on the call owner's client whose
+  `sendCommand` sends `call.setMuted` through it: `press()` calls `applyToMic(true)` before any
+  frame is sent and its view reads `{ muted: true, syncing: true }`; the client then receives a
+  `changed` with `muted: true` at some `rev` r and an `ack` with `rev` r; after both reach the
+  control, the view reads `{ muted: true, syncing: false }`.
+- **Mute from another surface:** with the owner's `MuteControl` settled unmuted, a `band` client
+  sends `call.setMuted { muted: true }` and gets an `ack`; the owner's client receives the
+  `changed`, and its control calls `applyToMic(true)` and reads `{ muted: true, syncing: false }`.
+- **Rejected command:** after `startCall()`, `call.hangUp` from a page that does not own the call
+  is `rejected` with `not-allowed-now`, and the call stays up.
 - **Disallowed command:** `remoteLink.mint` from a `band` is `rejected` with `not-allowed`.
 - **Repeated command id:** two sends of one `call.setMuted` yield two identical `ack`s and one
   state change (the second `changed` never arrives within 200 ms).
@@ -1080,9 +1133,10 @@ Unit (fake socket, fake timers):
   pending `call.setMuted` across a reconnect with the same `run` is resent with the same id.
 
 Integration (real `AgentVoxServer`, fake OpenAI deps, `createSocket: (u) => new WebSocket(u)`):
-connect, get a state with `call.phase: "idle"`; `send("call.setMuted", { muted: true })` resolves
-`{ ok: false, reason: "not-allowed-now" }`; close the server and start a new one on the same port:
-`onState` is called with a different `run`.
+connect, get a state with `call.phase: "idle"`; `send("remoteLink.mint", {})` with no mailbox
+configured resolves `{ ok: false, reason: "unavailable" }` (a real rejection through the real
+socket; mute is not used here because the mic holder's mute is never refused); close the server
+and start a new one on the same port: `onState` is called with a different `run`.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -1096,7 +1150,7 @@ Expected: FAIL.
 
 - [ ] **Step 5: Changeset (empty) and commit** "Add the page's connection to the bridge".
 
-### Task 15: Mute control: instant at the mic, confirmed by the bridge
+### Task 15: Mute control: the mic holder decides, the bridge records
 
 **Files:**
 
@@ -1106,34 +1160,51 @@ Expected: FAIL.
 **Interfaces:**
 
 - Produces: `class MuteControl { constructor(deps: { applyToMic: (muted: boolean) => void;
-sendCommand: (muted: boolean) => Promise<{ ok: true; rev: number } | { ok: false }> });
-press(): void; onConfirmedState(muted: boolean, rev: number): void; view(): { muted: boolean;
-confirmed: boolean }; reset(): void }`.
-- Rules (the design's "Decided" mute item): `press()` flips the local value, calls `applyToMic`
-  synchronously, and sends. While a press is unsettled, confirmed states are recorded but never
-  applied to the mic. A press settles when its ack has arrived and a confirmed state with
-  `rev >= ack.rev` has arrived, in either order; if that state's `muted` differs from the local
-  value, the control follows it (`applyToMic`). A newer press supersedes an older one; the older
-  ack is ignored. A rejected or failed send settles the press without touching the mic. With no
-  press unsettled, a confirmed state that differs from the local value is applied at once (a mute
-  from the band). `view().confirmed` is true exactly when no press is unsettled and the last
-  confirmed `muted` equals the local value.
+sendCommand: (muted: boolean) => Promise<{ ok: true; rev: number } | { ok: false }>; setTimer?:
+(fn: () => void, ms: number) => () => void; retryDelaysMs?: readonly number[] }); press(): void;
+onConfirmedState(muted: boolean, rev: number): void; view(): { muted: boolean; syncing: boolean
+}; reset(): void }`. Default `retryDelaysMs` `[500, 1000, 2000, 5000]`, the last repeating.
+- Rules (the design's "Decided" mute item, as Mike restated it on 2026-11-02). The device holding
+  the mic is authoritative for its own mic:
+  - `press()` flips the local value and calls `applyToMic` synchronously, in both directions, then
+    syncs the new value to the bridge in the background. Nothing that happens to the sync (slow,
+    rejected, failed, thrown) ever calls `applyToMic` or changes the local value.
+  - A sync that resolves `{ ok: false }` or throws is retried with the latest local value after
+    the next delay in `retryDelaysMs`, until one is acked. A newer press cancels a pending retry
+    and supersedes the older sync; the older ack is ignored.
+  - The sync has landed when its ack has arrived and a confirmed state with `rev >= ack.rev` has
+    arrived, in either order. Until then, confirmed states are recorded but never applied to the
+    mic, so a stale state cannot undo the press.
+  - With no sync outstanding, a confirmed state that differs from the local value is a mute set
+    from another surface through the bridge, and is applied at once (`applyToMic`). That includes
+    a state at `rev > ack.rev` that differs once a sync has landed: the bridge never reverts the
+    holder's press, so a later difference can only be another surface's change.
+  - `view().syncing` is true exactly while a sync is outstanding (sent, waiting to retry, or acked
+    but its state not yet seen). It drives the button's syncing cue.
+  - `reset()` (the call ended or its media moved) cancels retries and forgets the outstanding sync.
 
-- [ ] **Step 1: Write the failing tests** (values from the design's mute decision and today's
-      `MuteSync` race)
+- [ ] **Step 1: Write the failing tests** (values from Mike's mute decision; fake timers)
 
 - `press()` calls `applyToMic(true)` before `sendCommand` resolves; `view()` is
-  `{ muted: true, confirmed: false }`;
-- ack rev 5, then confirmed `(true, 5)`: `{ muted: true, confirmed: true }`;
+  `{ muted: true, syncing: true }`;
+- ack rev 5, then confirmed `(true, 5)`: `{ muted: true, syncing: false }`;
 - confirmed `(true, 5)` first, then ack rev 5: the same;
-- ack rev 5, then confirmed `(false, 6)` (the bridge settled differently): `applyToMic(false)` and
-  `{ muted: false, confirmed: true }`;
+- ack rev 5, then confirmed `(false, 6)` (the band unmuted after the press landed):
+  `applyToMic(false)` and `{ muted: false, syncing: false }`;
 - **Review focus 3:** after `press()` (mute), a confirmed `(false, 4)` that left before the press
-  arrives: `applyToMic` is not called again and the view stays `{ muted: true, confirmed: false }`;
+  arrives: `applyToMic` is not called again and the view stays `{ muted: true, syncing: true }`;
   three presses in a row end muted with one `applyToMic` per press and only the third ack counted;
-- a rejected send: the mic stays muted and `view()` is `{ muted: true, confirmed: false }` until a
-  confirmed state agrees;
-- no press, confirmed `(true, 9)`: `applyToMic(true)` and `{ muted: true, confirmed: true }`.
+- **Review focus 3, unmute direction:** press to mute (acked, state `(true, 3)`), then press to
+  unmute whose sync resolves `{ ok: false }`: `applyToMic` was called with `false` once and never
+  again with `true`; the view is `{ muted: false, syncing: true }`; after 500 ms `sendCommand(false)`
+  is called again, and after its ack and state `(false, 4)` the view is
+  `{ muted: false, syncing: false }`;
+- a `sendCommand` that throws is retried the same way; two failures in a row retry at 500 then
+  1 000 ms;
+- a press while a retry is waiting cancels that retry and sends only the newer value;
+- after `reset()`, no retry fires and a confirmed state is applied as a remote change;
+- no sync outstanding, confirmed `(true, 9)`: `applyToMic(true)` and
+  `{ muted: true, syncing: false }`.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -1144,7 +1215,8 @@ Expected: FAIL.
 
 - [ ] **Step 4: Verify** with the same command; expected PASS.
 
-- [ ] **Step 5: Changeset (empty) and commit** "Add the page's mute control".
+- [ ] **Step 5: Changeset (empty) and commit** "Add the page's mute control, authoritative for its
+      own mic".
 
 ### Task 16: The call view reads `BridgeState`
 
@@ -1155,9 +1227,9 @@ wiring. The phone keeps reading its sealed `ServerStatus` through an adapter unt
 
 - Create: `packages/server/src/web/legacy-status.ts`
 - Modify: `packages/server/src/web/call-view.ts` (`BridgeFacts.status` becomes
-  `state: BridgeState | null`; `CallFacts` gains `muteConfirmed: boolean`; `CallView` gains
-  `muteConfirmed: boolean`), `packages/server/src/web/main.ts` (converts the SSE status and the
-  phone's reading with the adapter; sets `muteConfirmed: true` for now),
+  `state: BridgeState | null`; `CallFacts` gains `muteSyncing: boolean`; `CallView` gains
+  `muteSyncing: boolean`), `packages/server/src/web/main.ts` (converts the SSE status and the
+  phone's reading with the adapter; sets `muteSyncing: false` for now),
   `packages/server/src/web/transport-types.ts` (`BridgeReading.status` stays `ServerStatus`)
 - Test: `packages/server/test/web/call-view.test.ts`, `packages/server/test/web/legacy-status.test.ts`
 
@@ -1174,8 +1246,8 @@ wiring. The phone keeps reading its sealed `ServerStatus` through an adapter unt
 `legacy-status.test.ts` asserts each mapping above, field by field, and that the result passes
 `bridgeStateSchema`. In `call-view.test.ts`, replace the `ServerStatus` fixtures with the
 equivalent `BridgeState` fixtures and keep every expected value (the view must not change); add:
-with `muteConfirmed: false`, `view.muteConfirmed` is false and every other field equals the
-`muteConfirmed: true` view.
+with `muteSyncing: true`, `view.muteSyncing` is true and every other field, `muted` included,
+equals the `muteSyncing: false` view (the cue never changes what the button says).
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -1207,21 +1279,22 @@ Expected: FAIL.
 - Consumes: Tasks 12, 14, 15, 16.
 - `main.ts` behavior, by today's feature:
 
-  | Today                                             | On the WebSocket                                                                                                                                                                                         |
-  | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `EventSource` status, heartbeats, stream health   | `onState` sets `facts.bridge.state`; `onLink` sets `facts.bridge.stream`.                                                                                                                                |
-  | `caption`, `log`, `call` UI events                | `onEvent`: `caption`, `log`, `call.ended { by }`.                                                                                                                                                        |
-  | `POST /api/session`                               | `exchange` sends `call.start`; a rejection throws an `Error` with the bridge's `message`; an aborted exchange ignores the outcome.                                                                       |
-  | Mute press, `reportMute`, `MuteSync`              | Local page: `MuteControl` (`applyToMic` is `voice.setMuted`; `onConfirmedState` from each state while live); `facts.muteConfirmed` from its view. The phone keeps `MuteSync` and `reportMute`.           |
-  | `POST /api/mailbox/link`, link from status        | `remoteLink.mint`; the link from the ack's `result` is kept in memory with its id and shown while `state.remoteLink.id` matches. A reloaded page sees `remoteLink` without a link and offers "New link". |
-  | `POST /api/page/focus`                            | `page.focus`; `result.focused` false shows the same notice.                                                                                                                                              |
-  | `POST /api/conversation/end`                      | `conversation.end`.                                                                                                                                                                                      |
-  | `fetch("/api/state")` duplicate-tab check         | The first `snapshot`: a call not `idle` means another tab holds it. No snapshot within 3 s: autostart as today's fallback.                                                                               |
-  | `pagehide` `POST /api/voice/end` with `keepalive` | `pagehide` posts `{ surface, command: { type: "command", id, name: "call.hangUp", args: {} } }` to `/api/commands` with `keepalive`.                                                                     |
+  | Today                                             | On the WebSocket                                                                                                                                                                                                           |
+  | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `EventSource` status, heartbeats, stream health   | `onState` sets `facts.bridge.state`; `onLink` sets `facts.bridge.stream`.                                                                                                                                                  |
+  | `caption`, `log`, `call` UI events                | `onEvent`: `caption`, `log`, `call.ended { by }`.                                                                                                                                                                          |
+  | `POST /api/session`                               | `exchange` sends `call.start`; a rejection throws an `Error` with the bridge's `message`; an aborted exchange ignores the outcome.                                                                                         |
+  | Mute press, `reportMute`, `MuteSync`              | Local page: `MuteControl` (`applyToMic` is `voice.setMuted`; `onConfirmedState` from each state while live); `facts.muteSyncing` from its view; `reset()` when the call ends. The phone keeps `MuteSync` and `reportMute`. |
+  | `POST /api/mailbox/link`, link from status        | `remoteLink.mint`; the link from the ack's `result` is kept in memory with its id and shown while `state.remoteLink.id` matches. A reloaded page sees `remoteLink` without a link and offers "New link".                   |
+  | `POST /api/page/focus`                            | `page.focus`; `result.focused` false shows the same notice.                                                                                                                                                                |
+  | `POST /api/conversation/end`                      | `conversation.end`.                                                                                                                                                                                                        |
+  | `fetch("/api/state")` duplicate-tab check         | The first `snapshot`: a call not `idle` means another tab holds it. No snapshot within 3 s: autostart as today's fallback.                                                                                                 |
+  | `pagehide` `POST /api/voice/end` with `keepalive` | `pagehide` posts `{ surface, command: { type: "command", id, name: "call.hangUp", args: {} } }` to `/api/commands` with `keepalive`.                                                                                       |
 
-- The mute button carries `data-confirmed="true" | "false"` from `view.muteConfirmed`;
-  `style.css` gives `#mute[data-confirmed="false"]` a pending look (the design's "pending look
-  until the acknowledgment arrives"), distinct from the muted look.
+- The mute button carries `data-syncing="true" | "false"` from `view.muteSyncing`; `style.css`
+  gives `#mute[data-syncing="true"]` a syncing cue (Mike: "the button can have a visual cue for
+  that state synchronization, but it always responds immediately") that leaves the muted and
+  unmuted looks readable underneath.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1231,7 +1304,7 @@ Expected: FAIL.
   `{ ok: false, reason: "unavailable", message: "voice is off" }` rejects with "voice is off".
   Remove the cases for the retired fetch paths and `reportMute` of the local transport.
 - Page structural test: `style.css` has a rule whose selector includes
-  `#mute[data-confirmed="false"]`, and its declarations differ from the muted state's rule.
+  `#mute[data-syncing="true"]`, and its declarations differ from the muted state's rule.
 
 - [ ] **Step 2: Run to verify they fail**
 
@@ -1245,15 +1318,18 @@ Expected: FAIL.
 
 Run: `pnpm build && pnpm check && pnpm test`, expected PASS. Then, per the
 `run-agentvox-locally` and `preview-companion-page` skills, run a second bridge on port 7444 and
-check by hand: start a call; Mute flips the button and silences the mic at once with the pending
-look, then the confirmed look; a mute from `curl -X POST` of a `band` `call.setMuted` command to
+check by hand: start a call; Mute flips the button and silences the mic at once with the syncing
+cue, which clears when the bridge records it; Unmute opens the mic at once the same way; a mute
+from `curl -X POST` of a `band` `call.setMuted` command to
 `/api/commands` on 7444 flips the page; reload the page and the call ends after the grace or
 resumes; a second tab shows "see other tab"; make a remote link (if a bucket is configured).
 
 - [ ] **Step 5: Changeset and commit**
 
 `agentvox: minor`: "The companion page talks to the bridge over one WebSocket. Mute acts on the
-microphone at once and shows a pending look until the bridge confirms it. A remote link is shown
+microphone at once, in both directions, and never reverts; the button shows a syncing cue until
+the bridge has recorded it. A mute set elsewhere (the band) reaches the page through the bridge. A
+remote link is shown
 only on the page that made it; after a reload the page offers a new one." Commit "Move the
 companion page onto the bridge's WebSocket".
 
@@ -1316,10 +1392,15 @@ event stream and one-off routes".
 id: <session id> }` and relays every bridge envelope as one JSON line on stdout. The band in
 terminal Claude Code runs it for the session's life (found as `$VOX_BIN`, then `vox` on `PATH`)
 and sends commands by `$.http.fetch` to `POST /api/commands`, or on the child's stdin if the spike
-shows `$.process.spawn` can stream it. The band in the desktop app, and anywhere `vox` is not
+shows `$.process.spawn` can stream it. The band is not the mic holder: its mute follows the
+normal cycle (pending until acked), and the device holding the mic applies the change from state.
+The band in the desktop app, and anywhere `vox` is not
 found, uses a new polling transport: `GET /api/snapshot?since=<rev>` returns the latest snapshot
 and the caller's pending acks, results included, keyed by surface id. `session.bind` joins the
-command catalogue; the start script moves from `/api/bind` and `/api/page/focus` to commands. The
+command catalogue and the `cli` allow list; the start script sends commands as
+`{ kind: "cli", id }` and moves from `/api/bind`, `/api/page/focus` and `/api/voice/end` to them.
+`vox watch` is surface infrastructure, so it has no MCP twin (the parity invariant as Task 1
+words it). The
 shared routes from "cannot follow" item 4 retire once nothing calls them. The conformance suite
 runs on the JSONL relay and on polling.
 
@@ -1336,12 +1417,9 @@ both carry `minor` changesets.
   package, the way `transport.test.ts` pins route constants today.
 - **`$.process.spawn` stdin** is undocumented; spike it first, on a scratch session and a bridge on
   another port.
-- **The start script is not a surface kind.** The design's closed list (`page`, `phone`, `band`,
-  `herdr`, `mcp-app`, `native`) has no kind for a one-shot CLI caller; using `band` for it widens
-  the band's allow list to `session.bind`. Decide with Mike (see report).
-- **MCP/CLI parity for `vox watch`.** A stream is not a request/response tool, so an MCP twin
-  makes little sense; the invariant says every capability the agent can use has both. Whether
-  `watch` is an agent capability at all is Mike's call.
+- **`session.bind` is the most powerful command.** Only `cli` may send it; a test pins that a
+  `band` (any session's) is refused with `not-allowed`, so no session can re-bind the bridge to
+  itself.
 - **Every Claude session shows the band** (hooks and mods are machine-wide); each running
   `vox watch` is one more socket. Only the bound session's band should hold one.
 
@@ -1383,23 +1461,89 @@ sealed `{ run, rev, state, acks }` object, overwritten in place, with `state` st
 `remoteLink`. The phone writes one sealed desired-state object `{ rev, muted, call }`, overwritten
 in place; the bridge reads it, compares it with the last one it applied, and turns the difference
 into `call.setMuted` and `call.hangUp` commands from `{ kind: "phone", id: <mailbox id> }`, so the
-laptop never reads instructions from the bucket. The phone's page uses `MuteControl` and the
+laptop never reads instructions from the bucket. While the phone holds the mic it is authoritative
+for it, as the laptop page is: a press acts at once, `muted` in its desired-state object is the
+background sync, rewritten until an ack shows the bridge recorded it, and its syncing cue lasts
+about one poll interval. A mute from the band reaches the phone in the bridge's state object. The
+phone's page uses `MuteControl` and the
 `BridgeConnection`-shaped follower over the mailbox reader. `MuteSync`, `legacy-status.ts`,
 `ServerStatus` and the phone's `{ seq, muted }` control are deleted. The conformance suite runs on
 the mailbox transport with the fake store.
 
 **Exit criteria.** The design's "mute, then hang up" between two polls applies both; the phone's
-mute button shows the confirmed look from `acks`; no `ServerStatus` remains; crypto roles (AAD)
+mute button's syncing cue clears from `acks`; no `ServerStatus` remains; crypto roles (AAD)
 and the one-shot link are unchanged; `agentvox` `minor` changeset.
 
 **Known risks.**
 
 - **`conversation.end` from the phone** cannot be expressed in `{ rev, muted, call }` ("cannot
-  follow" item 8).
+  follow" item 8); follow-up 5a adds it.
+- **The voice model hears an unmute only once it syncs.** The bridge mirrors mute to GPT-Live's
+  input; on the phone the sync waits for a poll, so speech in that gap is not heard. Flagged to
+  Mike as a conflict with "always responds immediately"; the plan keeps today's mirror until he
+  decides.
 - **How acks batch** into `acks` (which of the phone's desired revisions each ack answers) is left
   to the builder by the design; it must survive a lost write and an out-of-order read.
 - **Overwrite-in-place on S3** relies on read-after-write consistency for the object, and on the
   existing presigned URL lifetimes covering a whole call.
+
+## Follow-up 5a: the phone can end the conversation
+
+**Scope.** Mike, 2026-11-02: required, as a fast follow after step 5. The phone's desired-state
+object gains a monotonic counter, `forgetRev` (how many times the phone has asked to end the
+conversation), so it states a fact rather than carrying a command, and the mailbox posture holds.
+When the bridge reads a `forgetRev` higher than the last it applied, it issues `conversation.end`
+from the phone surface, once per increase. The phone page gains the "Forget" control the laptop
+page has.
+
+**Exit criteria.** From the phone, "Forget" ends the conversation exactly once, even if the object
+is read twice or a later write also changes `muted`; a `forgetRev` that does not rise does
+nothing; the mailbox conformance suite has a case for it; `agentvox` `minor` changeset.
+
+**Known risks.**
+
+- **A lost write.** The phone overwrites one object, so a press followed quickly by a mute must
+  carry both; the counter makes that safe, since the bridge compares values, not messages.
+- **A new link resets the count.** The bridge's "last applied" is per mailbox id, and a fresh
+  link starts at 0 on both sides.
+
+## Follow-up 5b: a dropped phone connection can reconnect (link lifetime)
+
+**Scope.** Mike, 2026-11-02: required, as a fast follow after step 5. The need is "lose a
+connection and re-establish it", not "survive a page reload". Today a link is one-shot: the
+bridge answers one offer per mailbox and stops polling, and the phone page refuses to reuse it, so
+a phone whose network drops cannot get back on the call without a new link from the laptop. This
+is a small design piece; its options go to Mike before any code:
+
+- **A. Re-offer on the same mailbox while its call lives.** The bridge keeps polling the mailbox
+  for a new sealed offer for as long as the call it answered is up (plus a grace after the phone's
+  media drops), and answers it as a reconnect that resumes the conversation. One phone at a time
+  (the busy refusal stays). The upload URLs must live as long as the call, not 15 minutes. Cost:
+  anyone holding the link can join while the call lives, a longer exposure than one use.
+- **B. A rotating reconnect capability.** Each answer carries, sealed, a fresh one-shot capability
+  (new offer and answer URLs) that the phone keeps in memory, or in `sessionStorage` to survive a
+  reload. Each capability still works once and the original link stays one-shot, so a leaked link
+  is useless after first use. Cost: more moving parts, and a killed tab without storage still needs
+  a new link.
+- **C. The laptop re-mints on a drop.** When the phone's media drops, the bridge keeps the
+  conversation for a grace window and the laptop page shows a fresh link at once. No change to the
+  posture. Cost: the user must be back at the laptop to rescan.
+
+Leaning B: it keeps every capability one-shot, which is the mailbox design's guarantee. All three
+need the bridge to keep the conversation through the gap rather than ending it when the phone's
+media drops.
+
+**Exit criteria (for whichever option Mike picks).** A phone whose network drops mid-call
+reconnects to the same conversation without a new link from the laptop (C excepted); a second
+phone still gets the busy refusal; the crypto roles (AAD) are unchanged; the mailbox conformance
+suite has a reconnect case; `agentvox` `minor` changeset.
+
+**Known risks.**
+
+- **Presigned URL lifetime** is capped by the signing credential's remaining life, so a long call
+  on short-lived credentials may not be able to presign a reconnect.
+- **The voice session is gone after a drop.** The phone's WebRTC peer is OpenAI; a reconnect is a
+  new GPT-Live session, resumed through the router's conversation resume, not the same media leg.
 
 ## Step 6: split the remaining packages
 
@@ -1408,8 +1552,11 @@ rules, event log, HTTP server and transports), `voice-gpt-live` (SDP exchange, s
 trigger phrases, turn grouping), `agent-claude-code` (inbox, hooks receiver, session discovery,
 interrupt, envelope, delivery ack), `web-media` (WebRTC, audio meter, mute enforcement, reading
 GPT-Live's data channel into domain events), `web-surface` (call view, transcript, controls), and
-`cli` (`vox` and `vox mcp`, keeping parity). `agentvox` stays the one published package and
-bundles them, which Task 1's esbuild build already allows. The voice contract
+`cli` (`vox` and `vox mcp`, keeping parity for agent capabilities). `agentvox` stays the one
+published package and bundles them, which Task 1's esbuild build already allows. Each package
+keeps the publish-ready boundary Task 1 set for contracts (one entry point, no deep imports, no
+assumption that it ships inside `agentvox`), since publishing the surface-facing ones is expected
+once surfaces other than Claude Code mods are in scope. The voice contract
 (`request`, `verdict`, `stopRequested`, `hangUpRequested`, `transcript`, `speaking`, `ended`;
 `think`, `speak`, `instruct`, `close`) replaces the router's direct use of GPT-Live types, and
 `BridgeState` gains `speaking`.
