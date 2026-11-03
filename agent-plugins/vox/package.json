@@ -10,6 +10,11 @@
     "check:shell": "bash -n scripts/voice-start.sh",
     "check:lint": "eslint .",
     "fix": "eslint . --fix",
-    "test": "claude plugin test ."
+    "test": "pnpm test:engine && pnpm test:contract",
+    "test:engine": "claude plugin test .",
+    "test:contract": "vitest run"
+  },
+  "devDependencies": {
+    "@agtvox/contracts": "workspace:*"
   }
 }
