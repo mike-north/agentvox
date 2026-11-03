@@ -20,6 +20,7 @@
  * `contracts` and the root's use of it.
  */
 export {
+  doctorInputSchema,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_OUTCOMES,

@@ -31,6 +31,7 @@ import {
   SAY_RESULT_TEXT,
   sayTooLongMessage,
   type CommandArgs,
+  type BridgeState,
   type CommandResult,
   type SayOutcome,
   type ServerStatus,
@@ -80,6 +81,29 @@ let mints: { surface: SurfaceIdentity; args: CommandArgs<"remoteLink.mint"> }[];
 /** When set, the command route answers this instead of dispatching, as a differently built bridge might. */
 let commandAnswerOverride: CommandAnswer | null;
 
+/** What the fake bridge's snapshot route answers; null answers 404, as a bridge without the route would. */
+let snapshotAnswer: { status: number; body: unknown } | null;
+/** The query of every snapshot poll the fake bridge received. */
+let snapshotQueries: URLSearchParams[];
+
+/** An idle, unbound bridge state, which a case overrides field by field. */
+function bridgeState(overrides: Partial<BridgeState> = {}): BridgeState {
+  return {
+    call: { phase: "idle", media: null },
+    muted: false,
+    session: null,
+    agent: { requests: [], lastEnded: null },
+    permission: null,
+    features: { remoteLinks: false },
+    ...overrides,
+  };
+}
+
+/** The snapshot answer a poll with no cursors gets: the run, the revision and the full state. */
+function snapshotOf(state: BridgeState): { status: number; body: unknown } {
+  return { status: 200, body: { run: "run-test-1", rev: 12, state, answers: [] } };
+}
+
 /** The fake link the bridge mints: an obviously fake presigned page URL whose fragment is the key. */
 const FAKE_LINK = "https://fake-bucket.example/m-fake-1/page.html?X-Amz-Signature=not-real#m=fake-key-not-real";
 const FAKE_MINTED: CommandResult<"remoteLink.mint"> = {
@@ -125,7 +149,14 @@ beforeEach(async () => {
   mintHandler = () => Promise.resolve(FAKE_MINTED);
   mints = [];
   commandAnswerOverride = null;
+  snapshotAnswer = snapshotOf(bridgeState());
+  snapshotQueries = [];
   const router = new Router();
+  router.on("GET", "/api/surface/snapshot", (_req, res, ctx) => {
+    snapshotQueries.push(ctx.url.searchParams);
+    if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
+    else sendJson(res, snapshotAnswer.status, snapshotAnswer.body);
+  });
   registerApiRoutes(router, {
     getStatus: () => STATUS,
     say: (e) => {
@@ -384,7 +415,7 @@ describe("vox usage", () => {
     const res = await run(["--help"]);
 
     expect(res.code).toBe(0);
-    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox link [options]", "vox mcp"]) {
+    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox link [options]", "vox doctor", "vox mcp"]) {
       expect(res.stdout).toContain(usage);
     }
   });
@@ -392,7 +423,7 @@ describe("vox usage", () => {
   it("points to every subcommand's own help, probe included", async () => {
     const res = await run(["--help"]);
 
-    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox link --help", "vox mcp --help"]) {
+    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox link --help", "vox doctor --help", "vox mcp --help"]) {
       expect(res.stdout).toContain(help);
     }
   });
@@ -593,6 +624,144 @@ function installFixture({ built }: { built: boolean }): string {
   return onPath;
 }
 
+/**
+ * `vox doctor`: reports the running bridge from the surface snapshot, as the MCP `doctor` tool
+ * does, and prints no secret. The bridge here serves a snapshot route the test controls, so each
+ * field's wording is checked by hand-written expected text; the script runs from the
+ * installed-looking package, as a user's shell would run it.
+ *
+ * Exit status: 0 for a valid snapshot; 1 when no bridge answers or its answer is not a snapshot;
+ * 2 for a usage error, as `vox link`'s.
+ */
+describe("vox doctor", () => {
+  const doctor = (args: readonly string[] = [], env: Record<string, string> = {}): Promise<RunResult> =>
+    run(["doctor", ...args], { command: installFixture({ built: true }), env: { ...NODE_ENV_FOR_SOURCES, ...env } });
+
+  const header = (rev = 12): string => `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision ${String(rev)}\n`;
+
+  it("reports an idle, unbound bridge field by field, and exits 0", async () => {
+    const res = await doctor();
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toBe(
+      `${header()}Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured\n`,
+    );
+  });
+
+  it("reports a live call on the phone, a bound session and remote links being configured", async () => {
+    snapshotAnswer = snapshotOf(
+      bridgeState({
+        call: { phase: "live", media: "phone" },
+        session: { agent: "claude-code", label: "proj", cwd: "/x/proj", id: "s-42", reachable: true, activitySeen: true },
+        features: { remoteLinks: true },
+      }),
+    );
+    const res = await doctor();
+
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe(
+      `${header()}Call: live on the phone\nSession: proj (claude-code), id s-42, reachable, activity seen\n` +
+        "Requests in flight: none\nPermission: none pending\nRemote links: configured\n",
+    );
+  });
+
+  it("reports two requests in flight by delivery state, and the tool a permission is pending for", async () => {
+    snapshotAnswer = snapshotOf(
+      bridgeState({
+        call: { phase: "connecting", media: "laptop" },
+        agent: {
+          requests: [
+            { id: "r1", delivery: "delivered" },
+            { id: "r2", delivery: "queued" },
+          ],
+          lastEnded: null,
+        },
+        permission: { id: "perm-1", toolName: "Bash", description: "rm -rf build" },
+      }),
+    );
+    const res = await doctor();
+
+    expect(res.stdout).toBe(
+      `${header()}Call: connecting on the laptop\nSession: not bound\n` +
+        "Requests in flight: 2 (1 queued, 1 delivered)\nPermission: pending for Bash\nRemote links: not configured\n",
+    );
+    // The permission's description can carry a command's text; the report names only the tool.
+    expect(res.stdout).not.toContain("rm -rf build");
+  });
+
+  it("reports an unreachable session that has shown no activity, with its id unknown", async () => {
+    snapshotAnswer = snapshotOf(
+      bridgeState({
+        session: { agent: "claude-code", label: "proj", cwd: null, id: null, reachable: false, activitySeen: false },
+      }),
+    );
+    const res = await doctor();
+
+    expect(res.stdout).toContain("Session: proj (claude-code), id unknown, unreachable, no activity yet\n");
+  });
+
+  it("polls as a cli launcher with a fresh surface id per run and no cursors", async () => {
+    await doctor();
+    await doctor();
+
+    expect(snapshotQueries).toHaveLength(2);
+    const [first, second] = snapshotQueries;
+    expect(first?.get("host")).toBe("cli");
+    expect(first?.get("role")).toBe("launcher");
+    expect(first?.get("surfaceId")).toBeTruthy();
+    expect(first?.get("surfaceId")).not.toBe(second?.get("surfaceId"));
+    for (const cursor of ["run", "since", "seen"]) expect(first?.has(cursor)).toBe(false);
+  });
+
+  it("exits 1 with the not-running message, and no stack, when no bridge answers", async () => {
+    const res = await doctor([], { VOX_PORT: String(await freePort()) });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toMatch(/^vox: voice bridge is not running on port \d+; start it with \/vox:voice\n$/);
+  });
+
+  it("exits 1 when the bridge answers something that is not a snapshot", async () => {
+    snapshotAnswer = { status: 200, body: { run: "run-test-1", rev: 12, answers: [] } };
+    const res = await doctor();
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("the voice bridge's answer was not a state snapshot");
+    expect(res.stderr).not.toContain("    at ");
+  });
+
+  it("exits 1 for a bridge with no snapshot route, naming that it is older than this vox", async () => {
+    snapshotAnswer = null;
+    const res = await doctor();
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("older than this vox");
+  });
+
+  it.each([["--help"], ["-h"]])("%s prints doctor's own help and exits 0 without asking the bridge", async (flag) => {
+    const res = await doctor([flag]);
+
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("vox doctor");
+    expect(res.stdout).toContain("Bash(vox doctor:*)");
+    expect(snapshotQueries).toEqual([]);
+  });
+
+  it("is a usage error, exit 2, for an unknown option or a stray argument, with the doctor usage", async () => {
+    const option = await doctor(["--verbose"]);
+    expect(option.code).toBe(2);
+    expect(option.stderr).toContain("doctor: unknown option --verbose");
+    expect(option.stderr).toContain("Usage:");
+
+    const stray = await doctor(["now"]);
+    expect(stray.code).toBe(2);
+    expect(stray.stderr).toContain("doctor: unexpected argument: now");
+    expect(snapshotQueries).toEqual([]);
+  });
+});
+
 describe("vox node subcommands, reached through a PATH symlink", () => {
   it("vox start --help reaches the bridge CLI's own help", async () => {
     const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
@@ -672,7 +841,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
     } finally {
       await client.close();
     }

@@ -109,8 +109,19 @@ const skillMeta = frontmatter(skillPath);
 if (!/^description:\s*\S/m.test(skillMeta)) fail("SKILL.md: frontmatter needs a description");
 if (!/^name:\s*voice-etiquette\s*$/m.test(skillMeta))
   fail("SKILL.md: frontmatter `name` must be voice-etiquette");
-if (!existsSync(join(pluginRoot, "scripts", "voice-start.sh")))
+const voiceStartPath = join(pluginRoot, "scripts", "voice-start.sh");
+if (!existsSync(voiceStartPath)) {
   fail("scripts/voice-start.sh is missing (used by /voice)");
+} else {
+  // The launcher talks to a running bridge as a surface, through the surface command route; the
+  // retired control routes must not creep back in.
+  const launcher = readFileSync(voiceStartPath, "utf8");
+  if (!launcher.includes("/api/surface/commands"))
+    fail("scripts/voice-start.sh must send its commands to /api/surface/commands");
+  for (const retired of ["/api/bind", "/api/page/focus"]) {
+    if (launcher.includes(retired)) fail(`scripts/voice-start.sh must not use the retired ${retired} route`);
+  }
+}
 
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));

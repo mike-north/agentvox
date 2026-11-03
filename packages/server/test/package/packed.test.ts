@@ -119,7 +119,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       expect(stdout).toBe(`${manifest.version}\n`);
     });
 
-    it("the installed MCP server lists exactly the say tool and reports the packed version", async () => {
+    it("the installed MCP server lists exactly the say and doctor tools and reports the packed version", async () => {
       const client = new Client({ name: "packed-uat-host", version: "0.0.0" }, { capabilities: {} });
       await client.connect(
         new StdioClientTransport({
@@ -132,7 +132,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       try {
         expect(client.getServerVersion()).toEqual({ name: "vox", version: manifest.version });
         const { tools } = await client.listTools();
-        expect(tools.map((t) => t.name)).toEqual(["say"]);
+        expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
       } finally {
         await client.close();
       }

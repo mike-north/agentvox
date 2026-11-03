@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  doctorInputSchema,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_OUTCOMES,
@@ -50,5 +51,21 @@ describe("say result", () => {
   it("gives every outcome its one-line result", () => {
     expect(Object.keys(SAY_RESULT_TEXT).sort()).toEqual([...SAY_OUTCOMES].sort());
     expect(SAY_RESULT_TEXT.sent).toBe("Sent to the voice agent.");
+  });
+});
+
+describe("doctor input", () => {
+  it("is a strict object with no fields: both agent surfaces take no arguments", () => {
+    expect(doctorInputSchema.parse({})).toEqual({});
+  });
+
+  it("rejects any field, so the CLI and the MCP tool cannot grow different options", () => {
+    expect(doctorInputSchema.safeParse({ verbose: true }).success).toBe(false);
+    expect(doctorInputSchema.safeParse({ port: 7331 }).success).toBe(false);
+  });
+
+  it("rejects a non-object", () => {
+    expect(doctorInputSchema.safeParse(undefined).success).toBe(false);
+    expect(doctorInputSchema.safeParse("doctor").success).toBe(false);
   });
 });

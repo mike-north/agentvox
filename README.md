@@ -127,6 +127,12 @@ For the CLI:
 }
 ```
 
+Both paths also give Claude a read-only `doctor`: it reports what the running bridge is doing
+(the call, the bound session, spoken requests in flight, a pending permission, whether remote
+links are configured) and prints no secret. Claude runs `vox doctor` on the CLI path and calls
+`mcp__vox__doctor` on the MCP path; allow `Bash(vox doctor:*)` or `mcp__vox__doctor` the same
+way as the rule for `say`.
+
 If the file already exists, merge instead of pasting over it: add the rule as one more string in
 its existing `permissions.allow` array, creating `permissions` or `allow` only if it is missing.
 Do not add a second `"permissions"` key, because JSON keeps only one of them. Settings files are

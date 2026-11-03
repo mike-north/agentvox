@@ -3,7 +3,7 @@
  * the input to Claude, and `/api/tools/say` imports it to re-validate each call on arrival and
  * answer with an outcome; `bin/vox` repeats its limit and wording, pinned here by the `vox` UAT.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
- * about it.
+ * about it. The agent's other capability, `doctor`, takes no input; its schema lives here too.
  */
 import { z } from "zod";
 
@@ -72,3 +72,10 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   "not-bound-session":
     "Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal.",
 };
+
+/**
+ * The `doctor` tool's input: none. `doctor` reports what the running bridge is doing, read-only,
+ * and has no option on either agent surface, so `vox doctor` and the MCP tool validate against
+ * this one empty, strict schema and cannot drift into different options.
+ */
+export const doctorInputSchema = z.strictObject({});

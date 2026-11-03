@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server `vox` (run as `vox mcp`), exposing the `say` tool to Claude Code.
+ * Stdio MCP server `vox` (run as `vox mcp`), exposing the agent's two capabilities to Claude Code:
+ * `say` and `doctor`.
  *
- * The tool is Claude's voice. Each call is a thin proxy: it validates the arguments, POSTs them to the local Agent Vox bridge (`/api/tools/<name>`) tagged with the
+ * `say` is Claude's voice. `doctor` reports what the running bridge is doing, read-only; it is the
+ * twin of `vox doctor` and returns the same report from the same inspector (`doctor-command.ts`),
+ * and an absent or invalid bridge is an error result. Each `say` call is a thin proxy: it validates the arguments, POSTs them to the local Agent Vox bridge (`/api/tools/<name>`) tagged with the
  * calling Claude session, and reports the outcome as a tool result. All behavior lives in the
  * server.
  *
@@ -24,7 +27,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, bridgePortFromEnv, isConnectionFailure } from "../bridge-port.js";
 import { readPackageVersion } from "../package-version.js";
-import { SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "@agtvox/contracts";
+import { doctorInputSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "@agtvox/contracts";
+import { inspectBridge } from "../doctor-command.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -105,6 +109,20 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
       inputSchema: sayInputSchema,
     },
     ({ text }) => callBridge("say", { text }, target, fetchImpl),
+  );
+
+  server.registerTool(
+    "doctor",
+    {
+      title: "Check the voice bridge",
+      description:
+        "Report what the running voice bridge is doing, without changing anything: the call, the bound session, spoken requests in flight, a pending permission and whether remote links are configured.",
+      inputSchema: doctorInputSchema,
+    },
+    async () => {
+      const outcome = await inspectBridge(target.port, fetchImpl);
+      return outcome.ok ? textResult(outcome.report) : textResult(outcome.message, true);
+    },
   );
 
   return server;

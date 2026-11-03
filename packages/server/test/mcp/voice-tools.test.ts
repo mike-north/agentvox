@@ -40,7 +40,9 @@ async function startFakeBridge(status = 200, body: unknown = { ok: true, outcome
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
-      requests.push({ method: req.method, url: req.url, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown });
+      const text = Buffer.concat(chunks).toString("utf8");
+      // A GET (the doctor's snapshot poll) has no body.
+      requests.push({ method: req.method, url: req.url, body: text === "" ? null : (JSON.parse(text) as unknown) });
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(status === 200 ? body : { error: "nope" }));
     });
@@ -100,12 +102,12 @@ afterEach(async () => {
 });
 
 describe("vox MCP server", () => {
-  it("identifies itself with the package.json version and lists only say", async () => {
+  it("identifies itself with the package.json version and lists exactly say and doctor", async () => {
     const client = await connectHost({ VOX_PORT: "1" });
 
     expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
@@ -228,6 +230,89 @@ describe("vox MCP server", () => {
 
     const failed = result instanceof Error || (result as { isError?: boolean }).isError === true;
     expect(failed).toBe(true);
+    expect(bridge.requests).toEqual([]);
+  });
+});
+
+/**
+ * The `doctor` tool: the MCP twin of `vox doctor`. It polls the bridge's surface snapshot as a
+ * `launcher` and answers with the same report text the CLI prints (their parity is pinned in
+ * `test/cli/doctor-parity.test.ts`); an absent or invalid bridge is an error result, not a stack.
+ */
+describe("vox MCP server: doctor", () => {
+  const IDLE_SNAPSHOT = {
+    run: "run-test-1",
+    rev: 12,
+    state: {
+      call: { phase: "idle", media: null },
+      muted: false,
+      session: null,
+      agent: { requests: [], lastEnded: null },
+      permission: null,
+      features: { remoteLinks: false },
+    },
+    answers: [],
+  };
+
+  it("takes no arguments: its input schema is an empty object that allows nothing else", async () => {
+    const client = await connectHost({ VOX_PORT: "1" });
+
+    const { tools } = await client.listTools();
+    const doctor = tools.find((t) => t.name === "doctor");
+    expect(doctor?.inputSchema).toMatchObject({ type: "object", properties: {}, additionalProperties: false });
+  });
+
+  it("polls the snapshot as a cli launcher and returns the report as a non-error result", async () => {
+    const bridge = await withBridge(200, IDLE_SNAPSHOT);
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "doctor", arguments: {} });
+
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(
+      `Agent Vox bridge on port ${String(bridge.port)}\nRun: run-test-1, revision 12\nCall: idle\nSession: not bound\n` +
+        "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
+    );
+    expect(bridge.requests).toHaveLength(1);
+    const url = new URL(bridge.requests[0]?.url ?? "", "http://127.0.0.1");
+    expect(bridge.requests[0]?.method).toBe("GET");
+    expect(url.pathname).toBe("/api/surface/snapshot");
+    expect(url.searchParams.get("host")).toBe("cli");
+    expect(url.searchParams.get("role")).toBe("launcher");
+    expect(url.searchParams.get("surfaceId")).toBeTruthy();
+  });
+
+  it("returns the not-running message as an error result when no bridge answers", async () => {
+    const port = await closedPort();
+    const client = await connectHost({ VOX_PORT: String(port) });
+
+    const result = await client.callTool({ name: "doctor", arguments: {} });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(`voice bridge is not running on port ${String(port)}; start it with /vox:voice`);
+  });
+
+  it("returns an error result, not a stack, for an answer that is not a state snapshot", async () => {
+    const bridge = await withBridge(200, { run: "run-test-1", rev: 12, answers: [] });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const result = await client.callTool({ name: "doctor", arguments: {} });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("the voice bridge's answer was not a state snapshot");
+    expect(textOf(result)).not.toContain("    at ");
+  });
+
+  it("refuses an argument the schema does not have", async () => {
+    const bridge = await withBridge(200, IDLE_SNAPSHOT);
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+    const outcome = await client.callTool({ name: "doctor", arguments: { verbose: true } }).then(
+      (r) => ({ isError: r.isError === true }),
+      () => ({ isError: true }),
+    );
+
+    expect(outcome.isError).toBe(true);
     expect(bridge.requests).toEqual([]);
   });
 });
