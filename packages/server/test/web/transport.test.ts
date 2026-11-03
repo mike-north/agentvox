@@ -7,16 +7,24 @@
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CommandName } from "@agtvox/contracts";
 import * as api from "../../src/http/api.js";
+import * as commandsApi from "../../src/http/commands-api.js";
+import * as surfaceSocket from "../../src/http/surface-socket.js";
 import { encodeLink } from "../../src/mailbox/link.js";
 import {
   CONVERSATION_END_PATH,
   MAILBOX_LINK_PATH,
   PAGE_FOCUS_PATH,
   VOICE_END_PATH,
+  SURFACE_COMMANDS_PATH,
+  SURFACE_SOCKET_PATH,
   VOICE_MUTE_PATH,
   localTransport,
+  pageSurface,
   resolveTransport,
+  surfaceSocketUrl,
+  type BridgeLink,
 } from "../../src/web/transport.js";
 
 const VALID_HASH = `#${
@@ -35,6 +43,11 @@ afterEach(() => {
 });
 
 describe("mirrored route constants", () => {
+  it("match the bridge's surface routes", () => {
+    expect(SURFACE_SOCKET_PATH).toBe(surfaceSocket.SURFACE_SOCKET_PATH);
+    expect(SURFACE_COMMANDS_PATH).toBe(commandsApi.SURFACE_COMMANDS_PATH);
+  });
+
   it("match the bridge's routes", () => {
     expect(VOICE_END_PATH).toBe(api.VOICE_END_PATH);
     expect(VOICE_MUTE_PATH).toBe(api.VOICE_MUTE_PATH);
@@ -44,92 +57,134 @@ describe("mirrored route constants", () => {
   });
 });
 
+/** A bridge connection that records each command and answers it with `answer`. */
+function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknown>): {
+  bridge: BridgeLink;
+  sent: { name: CommandName; args: unknown }[];
+} {
+  const sent: { name: CommandName; args: unknown }[] = [];
+  const send = (name: CommandName, args: unknown): Promise<unknown> => {
+    sent.push({ name, args });
+    return answer(name, args);
+  };
+  // The fake answers every command name alike, which the generic signature cannot express.
+  const bridge = { start: () => undefined, stop: () => undefined, send: send as BridgeLink["send"] };
+  return { bridge, sent };
+}
+
 describe("localTransport", () => {
-  it("talks same-origin and names this page on the event stream", () => {
-    const t = localTransport("tab-1");
+  it("talks to the bridge over its connection, with no event stream, fetch or mute report of its own", () => {
+    const { bridge } = fakeBridge(() => Promise.resolve({ ok: true, rev: 0, result: undefined }));
+    const t = localTransport("tab-1", null, bridge);
     expect(t.mode).toBe("local");
     expect(t.clientId).toBe("tab-1");
-    expect(t.eventsUrl).toBe("/api/events?client=tab-1");
+    expect(t.bridge).toBe(bridge);
     expect(t.watchBridge).toBeNull();
-    expect(t.fetch).not.toBeNull();
+    expect(t.reportMute).toBeNull();
+    expect(Object.hasOwn(t, "fetch")).toBe(false);
+    expect(Object.hasOwn(t, "eventsUrl")).toBe(false);
   });
 
-  it("exchanges the SDP by posting it with the client id to /api/session", async () => {
-    const seen: { url: string; method: string | undefined; body: unknown }[] = [];
-    const signals: (AbortSignal | null | undefined)[] = [];
-    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-      signals.push(init?.signal);
-      seen.push({ url, method: init?.method, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
-      return Promise.resolve(Response.json({ sdp: "answer-sdp", sessionId: "sess-1" }));
-    });
-    const signal = new AbortController().signal;
-    const answer = await localTransport("tab-1").exchange("offer-sdp", "tab-1", signal);
-    expect(answer).toEqual({ sdp: "answer-sdp" });
-    // Hanging up while connecting aborts the request rather than leaving it to settle later.
-    expect(signals).toEqual([signal]);
-    expect(seen).toEqual([{ url: "/api/session", method: "POST", body: { sdp: "offer-sdp", clientId: "tab-1" } }]);
+  it("exchanges the SDP by sending call.start and resolves with the answer from its ack", async () => {
+    const { bridge, sent } = fakeBridge(() => Promise.resolve({ ok: true, rev: 1, result: { sdpAnswer: "v=0 a" } }));
+    const answer = await localTransport("tab-1", null, bridge).exchange("v=0\r\n", "tab-1", new AbortController().signal);
+    expect(answer).toEqual({ sdp: "v=0 a" });
+    expect(sent).toEqual([{ name: "call.start", args: { sdpOffer: "v=0\r\n" } }]);
   });
 
-  it("names the call's user in the session request when the page has one", async () => {
-    const bodies: unknown[] = [];
-    vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
-      bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
-      return Promise.resolve(Response.json({ sdp: "answer-sdp", sessionId: "sess-1" }));
-    });
-    const t = localTransport("tab-1", "Ada");
+  it("names the call's user in call.start when the page has one", async () => {
+    const { bridge, sent } = fakeBridge(() => Promise.resolve({ ok: true, rev: 1, result: { sdpAnswer: "v=0 a" } }));
+    const t = localTransport("tab-1", "Ada", bridge);
     expect(t.userName).toBe("Ada");
-    await t.exchange("offer-sdp", "tab-1", new AbortController().signal);
-    expect(bodies).toEqual([{ sdp: "offer-sdp", clientId: "tab-1", user: "Ada" }]);
+    await t.exchange("v=0 offer", "tab-1", new AbortController().signal);
+    expect(sent).toEqual([{ name: "call.start", args: { sdpOffer: "v=0 offer", user: "Ada" } }]);
   });
 
-  it("reports this page's mute by posting it to the bridge's mute route", async () => {
-    const seen: { url: string; method: string | undefined; body: unknown }[] = [];
-    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-      seen.push({ url, method: init?.method, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
-      return Promise.resolve(Response.json({ ok: true }));
-    });
-    localTransport("tab-1").reportMute?.(true);
-    await vi.waitFor(() => {
-      expect(seen).toEqual([{ url: "/api/voice/mute", method: "POST", body: { muted: true } }]);
-    });
+  it("rejects with the bridge's message when call.start is refused", async () => {
+    const { bridge } = fakeBridge(() => Promise.resolve({ ok: false, reason: "unavailable", message: "voice is off" }));
+    await expect(localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", new AbortController().signal)).rejects.toThrow(
+      "voice is off",
+    );
   });
 
-  it("swallows a failed mute report: the bridge's status corrects the page later", async () => {
-    vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
-    expect(() => localTransport("tab-1").reportMute?.(false)).not.toThrow();
-    await new Promise((resolve) => setImmediate(resolve));
+  it("abandons an aborted exchange: rejects with the abort, ignores the late answer, and hangs up the set-up", async () => {
+    let answer: (outcome: unknown) => void = () => undefined;
+    const { bridge, sent } = fakeBridge((name) =>
+      name === "call.start"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve({ ok: true, rev: 2, result: undefined }),
+    );
+    const controller = new AbortController();
+    const exchange = localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", controller.signal);
+    controller.abort(new Error("ended"));
+    await expect(exchange).rejects.toThrow("ended");
+    answer({ ok: true, rev: 1, result: { sdpAnswer: "v=0 late" } });
+    expect(sent.map((c) => c.name)).toEqual(["call.start", "call.hangUp"]);
   });
 
-  it("surfaces the bridge's error message when the session request fails", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ error: "Voice is busy" }, { status: 409 })));
-    await expect(localTransport("tab-1").exchange("offer-sdp", "tab-1", new AbortController().signal)).rejects.toThrow("Voice is busy");
+  it("does not send call.start at all when already aborted", async () => {
+    const { bridge, sent } = fakeBridge(() => Promise.resolve({ ok: true, rev: 1, result: { sdpAnswer: "v=0 a" } }));
+    const controller = new AbortController();
+    controller.abort(new Error("ended"));
+    await expect(localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", controller.signal)).rejects.toThrow("ended");
+    expect(sent).toEqual([]);
   });
 });
 
+describe("the page's surface", () => {
+  it("is the media role on the page host, identified by the page's client id", () => {
+    expect(pageSurface("tab-1")).toEqual({ host: "page", role: "media", id: "tab-1" });
+  });
+
+  it("reaches the bridge's socket on the page's own host, ws for http and wss for https", () => {
+    expect(surfaceSocketUrl({ protocol: "http:", host: "127.0.0.1:7331" })).toBe("ws://127.0.0.1:7331/api/surface");
+    expect(surfaceSocketUrl({ protocol: "https:", host: "example.test" })).toBe("wss://example.test/api/surface");
+  });
+});
+
+/** A bridge factory for loads that must never reach for a bridge, or whose bridge is not under test. */
+function connectNothing(): BridgeLink {
+  return fakeBridge(() => Promise.resolve({ ok: true, rev: 0, result: undefined })).bridge;
+}
+
 describe("resolveTransport", () => {
+  it("connects the local page to the bridge as itself, and a remote link's page not at all", () => {
+    const surfaces: unknown[] = [];
+    const connect = (surface: unknown): BridgeLink => {
+      surfaces.push(surface);
+      return connectNothing();
+    };
+    const local = resolveTransport("", NO_SEALS, null, connect);
+    expect(surfaces).toEqual([{ host: "page", role: "media", id: local.clientId }]);
+    expect(local.bridge).not.toBeNull();
+    resolveTransport(VALID_HASH, { routes: "sealed-routes", caller: null }, null, connect);
+    expect(surfaces).toHaveLength(1);
+  });
+
   it("is local without a remote-link fragment", () => {
-    expect(resolveTransport("", NO_SEALS, null).mode).toBe("local");
-    expect(resolveTransport("#other", NO_SEALS, null).mode).toBe("local");
+    expect(resolveTransport("", NO_SEALS, null, connectNothing).mode).toBe("local");
+    expect(resolveTransport("#other", NO_SEALS, null, connectNothing).mode).toBe("local");
   });
 
   it("gives the local page the user its URL names", () => {
-    expect(resolveTransport("", NO_SEALS, "Ada").userName).toBe("Ada");
-    expect(resolveTransport("", NO_SEALS, null).userName).toBeNull();
+    expect(resolveTransport("", NO_SEALS, "Ada", connectNothing).userName).toBe("Ada");
+    expect(resolveTransport("", NO_SEALS, null, connectNothing).userName).toBeNull();
   });
 
   it("ignores the URL's user on a remote link's page, whose name travels sealed in its offer", () => {
-    expect(resolveTransport(VALID_HASH, { routes: "sealed-routes", caller: null }, "Ada").userName).toBeNull();
+    expect(resolveTransport(VALID_HASH, { routes: "sealed-routes", caller: null }, "Ada", connectNothing).userName).toBeNull();
   });
 
-  it("is mailbox for a valid remote-link fragment, with no bridge to fetch from", () => {
-    const t = resolveTransport(VALID_HASH, { routes: "sealed-routes", caller: null }, null);
+  it("is mailbox for a valid remote-link fragment, with no bridge connection", () => {
+    const t = resolveTransport(VALID_HASH, { routes: "sealed-routes", caller: null }, null, connectNothing);
     expect(t.mode).toBe("mailbox");
-    expect(t.fetch).toBeNull();
-    expect(t.eventsUrl).toBeNull();
+    expect(t.bridge).toBeNull();
     expect(t.clientId.length).toBeGreaterThan(0);
   });
 
   it("falls back to local for a malformed remote-link fragment", () => {
-    expect(resolveTransport("#m=not-a-link", { routes: "sealed-routes", caller: null }, null).mode).toBe("local");
+    expect(resolveTransport("#m=not-a-link", { routes: "sealed-routes", caller: null }, null, connectNothing).mode).toBe("local");
   });
 });

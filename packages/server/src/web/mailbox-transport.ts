@@ -245,7 +245,7 @@ export function mailboxTransport(
     );
     void reporter.then((report) => report?.(muted));
   };
-  return { mode: "mailbox", clientId, userName: null, exchange, fetch: null, eventsUrl: null, watchBridge, reportMute };
+  return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, watchBridge, reportMute };
 }
 
 /** The user name sealed in the page copy, or null when there is none or it does not open. */
@@ -277,8 +277,7 @@ export function spentLinkTransport(clientId: string = newClientId()): Transport 
     clientId,
     userName: null,
     exchange: () => Promise.reject(new LinkSpentError()),
-    fetch: null,
-    eventsUrl: null,
+    bridge: null,
     watchBridge: null,
     reportMute: null,
   };

@@ -772,6 +772,22 @@ body.sheet-open .status {
   display: block;
 }
 
+/*
+ * A press acts on the mic at once; until the bridge has recorded it, a dashed ring breathes around
+ * the button. It sits outside the button, so the muted and unmuted looks stay readable inside.
+ */
+#mute[data-syncing="true"] {
+  outline: var(--rule) dashed var(--line);
+  outline-offset: 3px;
+  animation: mute-syncing 1.2s ease-in-out infinite;
+}
+
+@keyframes mute-syncing {
+  50% {
+    outline-color: transparent;
+  }
+}
+
 /* Remote link for a phone (local page only, when remote links are configured). */
 .remote {
   align-self: center;
@@ -883,7 +899,8 @@ body.sheet-open .status {
   }
 
   .start,
-  .status[data-tone="replying"]::after {
+  .status[data-tone="replying"]::after,
+  #mute[data-syncing="true"] {
     animation: none;
   }
 }
