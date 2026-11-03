@@ -17,15 +17,24 @@
  *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
  *    stop Claude, or hang up the call.
+ *  - Spoken requests queue; none replaces another. Each is handed over the moment it is spoken and
+ *    tracked by id in the delivery ledger (`bridge/request-ledger.ts`) until it ends `answered` or
+ *    `undelivered`. Nothing is superseded or forgotten, not even when the call ends.
  *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
  *    the desktop app may drop it unseen), so the router waits for the session to report the
- *    request entered (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
- *    which may belong to an earlier turn): within a short window of idle time, and for as long as
- *    a turn it may be queued behind is still running. When nothing confirms it, the voice model is
- *    told so and the delegation ends.
- *  - A turn that ends before the request entered was not the request's turn: its Stop neither
- *    ends the delegation nor confirms it, and anything Claude said in it is not the request's
- *    answer.
+ *    request taken up (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
+ *    which may belong to an earlier turn): within its own short window of idle time, renewed for
+ *    as long as a turn it may be queued behind is still running. When nothing confirms it, the
+ *    voice model is told so and the request ends undelivered.
+ *  - Only the end of a turn answers a request. A request belongs to the turn that took it up
+ *    (Claude Code may fold a prompt queued mid-turn into the running turn, so one turn can take up
+ *    several); that turn's Stop answers them all. A `say` never does: Claude may speak mid-turn,
+ *    to ask a question or report progress, and keep working.
+ *  - Claude's words, tools and permission requests belong to the current turn's most recently
+ *    taken-up request. A request still waiting behind the turn is never their target, and a held
+ *    permission keeps the request it was asked for.
+ *  - No append is keyed to a request spoken in a call that has since ended: the voice session
+ *    that delegated it is gone, and the next one never knew it.
  *  - Nothing the router holds outlives what it belongs to. The session counts as busy only until
  *    its turn visibly ends (Stop, an interrupt, an idle notification, a re-bind, the session
  *    going away, or a long silence); a re-bind or an unreachable session ends what was in flight
@@ -49,8 +58,17 @@ import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
 import { addressee, type Addressee } from "./user-name.js";
-import type { AgentEvent, DeliveryState, PermissionDecision, ServerStatus, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
+import type {
+  AgentEvent,
+  DeliveryState,
+  EndedDelivery,
+  PermissionDecision,
+  ServerStatus,
+  SurfaceEventBody,
+  VoiceCommand,
+} from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
+import { RequestLedger, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import type { CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, UndeliveredReason } from "../observability/events.js";
 
@@ -94,8 +112,8 @@ export interface DelegationRouterDeps {
   readonly permissionHoldMs?: number;
   /**
    * How long the session may stay idle after a request was handed over (or after the turn it
-   * was queued behind ended) without reporting it entered, before the router declares it lost.
-   * Defaults to {@link DEFAULT_DELIVERY_CONFIRM_MS}.
+   * was queued behind ended) without reporting it taken up, before the router declares it lost.
+   * Each request has its own window. Defaults to {@link DEFAULT_DELIVERY_CONFIRM_MS}.
    */
   readonly deliveryConfirmMs?: number;
   /**
@@ -154,13 +172,21 @@ export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
  */
 export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 
-/** A handed-over request the router is still waiting to hear entered the session. */
-interface PendingDelivery {
-  readonly requestId: string;
-  /** Wall-clock time the request was handed over; kept across renewed windows, for the log. */
-  readonly handedOverAt: number;
-  readonly cancelTimer: () => void;
-}
+/** What the voice model is told once a request is handed over and nothing is ahead of it. */
+const HANDED_OVER_ACK =
+  "The request was handed to Claude Code, which is now working in the terminal. Acknowledge briefly and wait; results will arrive as commentary.";
+
+/** What the voice model is told once a request is handed over behind work already in flight. */
+const QUEUED_ACK =
+  "The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. Acknowledge briefly and wait; results will arrive as commentary.";
+
+/** The ledger transitions recorded as their own event; `undelivered` is recorded with its reason instead. */
+const TRANSITION_EVENTS = {
+  queued: "request.queued",
+  delivered: "request.delivered",
+  "taken-up": "request.taken-up",
+  answered: "request.answered",
+} as const;
 
 /**
  * Upper bound on how long the bridge waits for the hang-up phrase's audio to finish, measured
@@ -189,8 +215,19 @@ export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
   readonly #splitter = new SentenceSplitter();
-  #activeDelegationId: string | null = null;
-  #saidThisTurn = false;
+  /** Every spoken request handed over, by id, and how each ended. */
+  readonly #ledger: RequestLedger;
+  /** The number of the newest turn opened; turns are numbered from 1 per router. */
+  #turnCount = 0;
+  /** The turn running in the session, as its start and end signals report it; null between turns. */
+  #openTurn: number | null = null;
+  /** Whether Claude spoke (`say`) for one of the open turn's requests. */
+  #saidInTurn = false;
+  /**
+   * In-flight requests spoken in a call that has since ended. Appends about them are not sent:
+   * the voice session that delegated them is gone. Cleared as each one ends.
+   */
+  readonly #outlivedCall = new Set<string>();
   #pending: PendingPermission | null = null;
   #lastCodeword: string | null = null;
   #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
@@ -200,8 +237,6 @@ export class DelegationRouter {
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
   /** Cancels the scheduled hang-up; non-null from the hang-up phrase until the call ends. */
   #cancelHangUp: (() => void) | null = null;
-  /** The request handed over most recently and not yet confirmed as entered; null otherwise. */
-  #pendingDelivery: PendingDelivery | null = null;
   /**
    * Whether the bound session is in a turn, as its hooks report: from a submitted prompt or a
    * finished tool until its Stop. False until the session shows activity.
@@ -223,18 +258,36 @@ export class DelegationRouter {
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
+    this.#ledger = new RequestLedger({
+      now: () => this.#now(),
+      onTransition: (record, transition) => {
+        this.#onTransition(record, transition);
+      },
+    });
   }
 
   /**
    * The spoken requests in flight, oldest first, each with how far its delivery has got: what
-   * the bridge state's `agent.requests` shows. With one request tracked at a time this holds at
-   * most one entry: the active request, `delivered` while its confirmation window is open and
-   * `taken-up` once the session confirmed it entered.
+   * the bridge state's `agent.requests` shows.
    */
   requestsInFlight(): readonly { id: string; delivery: DeliveryState }[] {
-    const id = this.#activeDelegationId;
-    if (id === null) return [];
-    return [{ id, delivery: this.#pendingDelivery?.requestId === id ? "delivered" : "taken-up" }];
+    return this.#ledger.inFlight().map((r) => ({ id: r.id, delivery: r.state }));
+  }
+
+  /** The spoken request that ended most recently and how it ended, or null when none has. */
+  lastEndedRequest(): { id: string; delivery: EndedDelivery } | null {
+    const last = this.#ledger.lastEnded();
+    if (last === null || (last.state !== "answered" && last.state !== "undelivered")) return null;
+    return { id: last.id, delivery: last.state };
+  }
+
+  /**
+   * The request Claude's words, tools and permission requests belong to right now: the current
+   * turn's most recently taken-up open request, or null. A request still waiting behind the turn
+   * never is.
+   */
+  requestInScope(): string | null {
+    return this.#attributionTarget()?.id ?? null;
   }
 
   /**
@@ -245,10 +298,14 @@ export class DelegationRouter {
     return this.#userName;
   }
 
-  /** Router-owned slice of {@link ServerStatus}. The server merges in connection state. */
+  /**
+   * Router-owned slice of {@link ServerStatus}. The server merges in connection state.
+   * `activeDelegationId` is a legacy projection of the ledger for the phone: the request in scope
+   * ({@link requestInScope}), else the oldest request in flight, else null.
+   */
   status(): Pick<ServerStatus, "activeDelegationId" | "pendingPermission"> {
     return {
-      activeDelegationId: this.#activeDelegationId,
+      activeDelegationId: this.#activeProjection(),
       pendingPermission: this.#pending
         ? {
             requestId: this.#pending.requestId,
@@ -286,7 +343,12 @@ export class DelegationRouter {
     }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
   }
 
-  /** A new client delegation: hand the spoken request to Claude Code. */
+  /**
+   * A new client delegation: queue the spoken request and hand it to the agent at once, whatever
+   * else is in flight. Its confirmation window opens before the hand-over is awaited, since the
+   * session may take the request up while the hand-over is still settling (the inbox post waits
+   * out a reply window).
+   */
   async onDelegation(event: DelegationCreatedEvent): Promise<void> {
     if (event.delegation.target !== "client") return;
     const text = this.#assembler.requestTextSince(
@@ -296,8 +358,7 @@ export class DelegationRouter {
     this.#assembler.markDelegation(event.offset_ms);
     const id = event.delegation.id;
     if (text.trim() === "") {
-      // Nothing is handed over, so nothing becomes active: a delegation already under way stays
-      // the one Claude's progress is reported against.
+      // Nothing is handed over, so nothing is queued: the requests in flight are unaffected.
       this.#emit({
         level: "warn",
         kind: "request.no-text",
@@ -313,23 +374,12 @@ export class DelegationRouter {
       });
       return;
     }
-    const superseded = this.#activeDelegationId;
-    if (superseded !== null && superseded !== id) {
-      this.#emit({
-        level: "warn",
-        kind: "request.overlapped",
-        msg: `arrived while ${superseded} was still open, which Claude never reported finishing`,
-        ids: { request: id },
-        data: { previous: superseded },
-      });
-    }
-    this.#activeDelegationId = id;
-    this.#saidThisTurn = false;
-    this.#statusChanged();
-    // The window opens before the hand-over is awaited: the session may take the request up and
-    // report it while the hand-over is still settling (the inbox post waits out a reply window).
+    // GPT-Live delegates each id once; a repeat is not tracked twice.
+    if (this.#known(id)) return;
+    const behind = this.#ledger.inFlight().length > 0;
+    this.#ledger.queue(id);
+    this.#armWindow(id);
     const startedAt = this.#now();
-    this.#awaitDeliveryConfirmation(id, startedAt);
     try {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
@@ -343,13 +393,10 @@ export class DelegationRouter {
         data: { chars: text.length },
         durMs: handoverMs,
       });
-      if (this.#activeDelegationId !== id) return; // already finished, or superseded meanwhile
-      this.#voice({
-        kind: "thinking",
-        delegationId: id,
-        content:
-          "The request was handed to Claude Code, which is now working in the terminal. Acknowledge briefly and wait; results will arrive as commentary.",
-      });
+      // False when the session already took it up during the hand-over, or it has ended.
+      this.#ledger.delivered(id);
+      if (this.#inFlight(id) === null) return;
+      this.#voiceAbout(id, "thinking", behind ? QUEUED_ACK : HANDED_OVER_ACK);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#emit({
@@ -359,15 +406,13 @@ export class DelegationRouter {
         ids: { request: id },
         data: { error: message },
       });
-      if (this.#pendingDelivery?.requestId === id) this.#forgetDelivery();
-      if (this.#activeDelegationId === id) {
-        this.#activeDelegationId = null;
-        this.#statusChanged();
-      }
-      this.#voice({
-        kind: "commentary",
-        delegationId: id,
-        content: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell ${this.#user().name}.`,
+      // A session that already reported it taken up has it, whatever the hand-over said.
+      if (this.#inFlight(id)?.state === "taken-up") return;
+      this.#undeliver(id, {
+        reason: "post-failed",
+        why: "no path to the session accepted it",
+        withdraw: false,
+        tell: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell ${this.#user().name}.`,
       });
     }
   }
@@ -393,10 +438,10 @@ export class DelegationRouter {
     const recap = buildRecap({
       turns: this.#assembler.turns(),
       assistantTail: this.#assembler.recentAssistantText(400),
-      activeDelegationId: this.#activeDelegationId,
+      activeDelegationId: this.#activeProjection(),
     });
     if (recap === null) return;
-    this.#voice({ kind: "instructions", delegationId: this.#activeDelegationId, content: recap });
+    this.#voice({ kind: "instructions", delegationId: this.#keyFor(this.#activeProjection()), content: recap });
     this.#emit({
       level: "info",
       kind: "conversation.resumed",
@@ -409,9 +454,10 @@ export class DelegationRouter {
   /**
    * The voice session ended; drop voice-specific state but keep the transcript (see
    * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter. A permission held
-   * for a voice verdict goes to the terminal, since nobody is left to say the phrase. A request
-   * still waiting to be taken up is left to run: hanging up leaves Claude working, and the user
-   * spoke it before they hung up.
+   * for a voice verdict goes to the terminal, since nobody is left to say the phrase. The requests
+   * in flight stay tracked until the agent finishes them: hanging up leaves Claude working, and
+   * the user spoke them before they hung up. Nothing more about them is spoken, in this call or
+   * the next.
    */
   onVoiceEnded(): void {
     this.#cancelQuietTimer?.();
@@ -419,27 +465,16 @@ export class DelegationRouter {
     this.#cancelHangUp?.();
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
-    if (this.#activeDelegationId !== null) {
+    for (const record of this.#ledger.inFlight()) {
+      this.#outlivedCall.add(record.id);
       this.#emit({
         level: "warn",
         kind: "request.voice-ended",
-        msg: "voice ended while the request was still open; Claude's result for it will not be spoken",
-        ids: { request: this.#activeDelegationId },
+        msg: `the call ended while the request was ${record.state}; it stays tracked, but nothing more about it will be spoken`,
+        ids: { request: record.id },
         data: {},
       });
     }
-    this.#activeDelegationId = null;
-    const pending = this.#pendingDelivery;
-    if (pending !== null) {
-      this.#emit({
-        level: "info",
-        kind: "request.unfollowed",
-        msg: `the call ended ${this.#sinceHandover(pending)}, before the session confirmed it; left to run unfollowed`,
-        ids: { request: pending.requestId },
-        data: { why: "call-ended", sinceHandoverMs: this.#msSinceHandover(pending) },
-      });
-    }
-    this.#forgetDelivery();
     this.#releasePermissionToTerminal("the call ended");
     this.#splitter.flush();
     this.#statusChanged();
@@ -449,40 +484,24 @@ export class DelegationRouter {
 
   /**
    * The bridge was bound to a session (possibly another one, possibly the same one again). What
-   * the router knew about the previous binding no longer holds: its busy state is not the new
-   * session's, a request waiting to be taken up there is withdrawn and the delegation following
-   * it ends (the voice model is told), and a permission held for it goes to that session's
-   * terminal.
+   * the router knew about the previous binding no longer holds: its busy state and turn are not
+   * the new session's, every request in flight there ends undelivered (each one not yet taken up
+   * is withdrawn, and the voice model is told about each), and a permission held for it goes to
+   * that session's terminal.
    */
   onSessionBound(): void {
     this.#sessionBusy = false;
     this.#sessionReachable = true;
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
-    const pending = this.#pendingDelivery;
-    if (pending !== null) {
-      this.#emit({
-        level: "warn",
-        kind: "request.undelivered",
-        msg: `not confirmed ${this.#sinceHandover(pending)} when the bridge was re-bound; withdrawing it`,
-        ids: { request: pending.requestId },
-        data: { reason: "re-bound", sinceHandoverMs: this.#msSinceHandover(pending) },
+    this.#forgetTurn();
+    for (const record of this.#ledger.inFlight()) {
+      const takenUp = record.state === "taken-up";
+      this.#undeliver(record.id, {
+        reason: "re-bound",
+        why: takenUp ? "no longer followed after a re-bind" : `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound`,
+        withdraw: !takenUp,
+        tell: `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${this.#user().name} and offer to send it again.`,
       });
-      this.#forgetDelivery();
-      this.#deps.agent()?.withdraw(pending.requestId);
-    }
-    const active = this.#activeDelegationId;
-    if (active !== null) {
-      this.#emit({
-        level: "info",
-        kind: "request.unfollowed",
-        msg: "no longer followed after a re-bind",
-        ids: { request: active },
-        data: { why: "re-bound", sinceHandoverMs: null },
-      });
-      this.#endDelegationUndelivered(
-        active,
-        `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${this.#user().name} and offer to send it again.`,
-      );
     }
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
     if (released !== null) this.#permissionNowInTerminal(released.delegationId);
@@ -490,33 +509,36 @@ export class DelegationRouter {
 
   /**
    * The bound session is no longer reachable (its process exited or its inbox socket is gone).
-   * Its turn is over, and no confirmation or Stop will come from it: a request waiting to be
-   * taken up is withdrawn and reported lost at once, and a delegation whose request was running
-   * there ends.
+   * Its turn is over, and no confirmation or Stop will come from it: every request in flight there
+   * ends undelivered at once, each one not yet taken up withdrawn, and the voice model is told
+   * about each.
    */
   #onSessionUnreachable(): void {
     this.#sessionBusy = false;
-    const pending = this.#pendingDelivery;
-    if (pending !== null) {
-      this.#withdrawUndelivered(
-        pending,
-        "session-gone",
-        "its session is no longer running",
-        `The request did not reach Claude Code: its session is no longer running. Tell ${this.#user().name} it was not received.`,
-      );
-    } else if (this.#activeDelegationId !== null) {
-      const active = this.#activeDelegationId;
-      this.#emit({
-        level: "warn",
-        kind: "request.session-gone",
-        msg: "the session went away before its turn ended",
-        ids: { request: active },
-        data: {},
-      });
-      this.#endDelegationUndelivered(
-        active,
-        `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`,
-      );
+    this.#forgetTurn();
+    for (const record of this.#ledger.inFlight()) {
+      if (record.state === "taken-up") {
+        this.#emit({
+          level: "warn",
+          kind: "request.session-gone",
+          msg: "the session went away before its turn ended",
+          ids: { request: record.id },
+          data: {},
+        });
+        this.#undeliver(record.id, {
+          reason: "session-gone",
+          why: "the session went away before its turn ended",
+          withdraw: false,
+          tell: `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`,
+        });
+      } else {
+        this.#undeliver(record.id, {
+          reason: "session-gone",
+          why: "its session is no longer running",
+          withdraw: true,
+          tell: `The request did not reach Claude Code: its session is no longer running. Tell ${this.#user().name} it was not received.`,
+        });
+      }
     }
     const released = this.#releasePermissionToTerminal("the session is no longer reachable");
     if (released !== null) this.#permissionNowInTerminal(released.delegationId);
@@ -558,15 +580,18 @@ export class DelegationRouter {
         return;
       case "agent.idle":
         // The agent waits for the user's input: whatever turn was running is over, even one that
-        // ended without a Stop (an interrupt in the terminal).
+        // ended without a Stop (an interrupt in the terminal), so its requests are answered.
         this.#sessionBusy = false;
+        this.#closeTurn(null);
         this.#logNotice(event.reason);
         return;
       case "agent.notice":
         this.#onNotice(event.category, event.message);
         return;
       case "turn.started":
+        // A start signal while a turn is open joins it: a prompt queued mid-turn may be folded in.
         this.#sessionBusy = true;
+        this.#openTurnIfNone();
         this.#emit({
           level: "info",
           kind: "session.prompt-submitted",
@@ -577,6 +602,9 @@ export class DelegationRouter {
         if (event.requestId !== null) this.#onRequestReceived(event.requestId, "hook");
         return;
       case "request.taken-up":
+        // The plugin reports once the prompt is submitted, so the turn has begun.
+        this.#sessionBusy = true;
+        this.#openTurnIfNone();
         this.#onRequestReceived(event.requestId, "plugin");
         return;
       case "request.dropped":
@@ -592,73 +620,190 @@ export class DelegationRouter {
     if (wasReachable && !reachable) this.#onSessionUnreachable();
   }
 
+  // ---------------------------------------------------------------- the ledger and turns
+
+  /** Records a ledger transition as its event, timed from the handover, and republishes status. */
+  #onTransition(record: RequestRecord, transition: RequestTransition): void {
+    this.#statusChanged();
+    if (transition.state === "undelivered") return; // recorded by #undeliver, with its reason
+    const durMs = transition.at - record.handedOverAt;
+    const ids = { request: record.id };
+    switch (transition.state) {
+      case "queued":
+        this.#emit({ level: "info", kind: TRANSITION_EVENTS.queued, msg: "queued for hand-over", ids, data: {}, durMs });
+        return;
+      case "delivered":
+        this.#emit({ level: "info", kind: TRANSITION_EVENTS.delivered, msg: "delivered; waiting for the session to take it up", ids, data: {}, durMs });
+        return;
+      case "taken-up":
+      case "answered": {
+        const turn = record.turn ?? 0;
+        const msg = transition.state === "taken-up" ? `taken up in turn ${String(turn)}` : `answered: turn ${String(turn)} ended`;
+        this.#emit({ level: "info", kind: TRANSITION_EVENTS[transition.state], msg, ids, data: { turn }, durMs });
+        return;
+      }
+    }
+  }
+
+  /** The record for `id` while it is in flight, or null. */
+  #inFlight(id: string): RequestRecord | null {
+    return this.#ledger.inFlight().find((r) => r.id === id) ?? null;
+  }
+
+  /** Whether `id` is in flight or among the ended requests the ledger remembers. */
+  #known(id: string): boolean {
+    return this.#inFlight(id) !== null || this.#ledger.recent().some((r) => r.id === id);
+  }
+
+  /** The requests handed over and not yet taken up, oldest first. */
+  #waiting(): readonly RequestRecord[] {
+    return this.#ledger.inFlight().filter((r) => r.state === "queued" || r.state === "delivered");
+  }
+
+  /** The current turn's most recently taken-up open request: whom Claude's activity belongs to. */
+  #attributionTarget(): RequestRecord | null {
+    return this.#openTurn === null ? null : this.#ledger.mostRecentlyTakenUp(this.#openTurn);
+  }
+
+  /** The legacy single request in scope: the attribution target, else the oldest in flight. */
+  #activeProjection(): string | null {
+    return this.#attributionTarget()?.id ?? this.#ledger.inFlight()[0]?.id ?? null;
+  }
+
+  /** Opens the next turn unless one is open; returns the open turn's number. */
+  #openTurnIfNone(): number {
+    if (this.#openTurn === null) {
+      this.#turnCount += 1;
+      this.#openTurn = this.#turnCount;
+      this.#saidInTurn = false;
+    }
+    return this.#openTurn;
+  }
+
+  /** Forgets the open turn without answering anything: its requests are being ended otherwise. */
+  #forgetTurn(): void {
+    this.#openTurn = null;
+    this.#saidInTurn = false;
+  }
+
+  /**
+   * Ends the open turn and answers every request it took up; returns how many. `finalText` is the
+   * turn's last assistant message when a Stop ended it, or null when the turn is known to be over
+   * some other way (an idle notice, an interrupt, a long silence); only a Stop tells the voice
+   * model a turn finished without a spoken summary.
+   */
+  #closeTurn(finalText: string | null): number {
+    const turn = this.#openTurn;
+    const said = this.#saidInTurn;
+    this.#forgetTurn();
+    if (turn === null) return 0;
+    const records = this.#ledger.openForTurn(turn);
+    const last = this.#ledger.mostRecentlyTakenUp(turn);
+    for (const record of records) {
+      this.#emit({
+        level: "info",
+        kind: "request.turn-ended",
+        msg: `Claude finished (${said ? "spoke a summary" : "said nothing"})`,
+        ids: { request: record.id },
+        data: { summary: said ? "spoken" : "silent" },
+      });
+      this.#ledger.answer(record.id);
+    }
+    if (finalText !== null && !said && last !== null) {
+      const excerpt = truncate(finalText.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
+      this.#voiceAbout(
+        last.id,
+        "thinking",
+        `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} it is done and offer to summarize if asked.`,
+      );
+    }
+    for (const record of records) this.#outlivedCall.delete(record.id);
+    return records.length;
+  }
+
+  /**
+   * Ends request `id` undelivered: withdraws it first when `withdraw` (so an offer still held for
+   * the plugin cannot be claimed later), records why, and tells the voice model `tell`, unless
+   * null. Does nothing once the request has ended.
+   */
+  #undeliver(
+    id: string,
+    how: { readonly reason: UndeliveredReason; readonly why: string; readonly withdraw: boolean; readonly tell: string | null },
+  ): void {
+    const record = this.#inFlight(id);
+    if (record === null) return;
+    if (how.withdraw) this.#deps.agent()?.withdraw(id);
+    const sinceHandoverMs = this.#msSinceHandover(record);
+    this.#ledger.undeliver(id);
+    this.#emit({
+      level: "warn",
+      kind: "request.undelivered",
+      msg: `${how.why}${how.withdraw ? "; withdrawing it" : ""}`,
+      ids: { request: id },
+      data: { reason: how.reason, sinceHandoverMs },
+      durMs: sinceHandoverMs,
+    });
+    if (how.tell !== null) this.#voiceAbout(id, "commentary", how.tell);
+    this.#outlivedCall.delete(id);
+  }
+
   // ---------------------------------------------------------------- delivery confirmation
 
   /**
-   * Starts (or restarts) the window in which the session must report `requestId` entered as a
-   * turn; `handedOverAt` is when its hand-over began (kept when a window is renewed). A different
-   * request still waiting is no longer followed, but is not withdrawn: the user still wants it,
-   * and it may yet run.
+   * Starts (or restarts) request `requestId`'s own window in which the session must report it
+   * taken up. Other requests' windows are untouched.
    */
-  #awaitDeliveryConfirmation(requestId: string, handedOverAt: number): void {
-    this.#forgetDelivery();
+  #armWindow(requestId: string): void {
     const windowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
-    const cancelTimer = this.#setTimer(() => {
-      this.#onDeliveryUnconfirmed(requestId, windowMs);
+    const cancel = this.#setTimer(() => {
+      this.#onWindowLapsed(requestId, windowMs);
     }, windowMs);
-    this.#pendingDelivery = { requestId, handedOverAt, cancelTimer };
+    this.#ledger.setWindow(requestId, { cancel });
   }
 
-  /** How long ago `delivery` was handed over, worded for the log. */
-  #sinceHandover(delivery: PendingDelivery): string {
-    return `${String(this.#msSinceHandover(delivery))} ms after handover`;
+  /** How long ago `record` was handed over, worded for the log. */
+  #sinceHandover(record: RequestRecord): string {
+    return `${String(this.#msSinceHandover(record))} ms after handover`;
   }
 
-  /** How long ago `delivery` was handed over, in milliseconds. */
-  #msSinceHandover(delivery: PendingDelivery): number {
-    return this.#now() - delivery.handedOverAt;
+  /** How long ago `record` was handed over, in milliseconds. */
+  #msSinceHandover(record: RequestRecord): number {
+    return this.#now() - record.handedOverAt;
   }
 
-  /** Stops waiting for a confirmation, whichever way the wait ended. */
-  #forgetDelivery(): void {
-    this.#pendingDelivery?.cancelTimer();
-    this.#pendingDelivery = null;
-  }
-
-  /** `via` names who reported the request entered: its UserPromptSubmit hook or its plugin. */
+  /** `via` names who reported the request taken up: its UserPromptSubmit hook or its plugin. */
   #onRequestReceived(requestId: string, via: EntrySource): void {
     const source = via === "hook" ? "its UserPromptSubmit hook" : "its plugin";
-    const pending = this.#pendingDelivery;
-    if (pending?.requestId !== requestId) {
-      // A second report for a request already confirmed is routine (hook and plugin both report).
-      // One for a request the bridge stopped waiting on is not: it may be running after the user
-      // was told it was lost.
-      if (requestId !== this.#activeDelegationId) {
-        this.#emit({
-          level: "warn",
-          kind: "request.entered-late",
-          msg: `${source} reports it entered, but the bridge was no longer waiting for it`,
-          ids: { request: requestId },
-          data: { via },
-        });
-      }
+    const record = this.#inFlight(requestId);
+    if (record?.state === "taken-up") return; // hook and plugin both report: the second is routine
+    if (record === null) {
+      // A report after its turn already answered it is routine too. One for a request the bridge
+      // gave up on is not: it may be running after the user was told it was lost.
+      if (this.#ledger.recent().some((r) => r.id === requestId && r.state === "answered")) return;
+      this.#emit({
+        level: "warn",
+        kind: "request.entered-late",
+        msg: `${source} reports it entered, but the bridge was no longer waiting for it`,
+        ids: { request: requestId },
+        data: { via },
+      });
       return;
     }
-    this.#forgetDelivery();
+    const sinceHandoverMs = this.#msSinceHandover(record);
+    this.#ledger.clearWindow(requestId);
+    this.#ledger.takenUp(requestId, this.#openTurnIfNone());
     this.#emit({
       level: "info",
       kind: "request.entered",
-      msg: `entered the session ${this.#sinceHandover(pending)}, per ${source}`,
+      msg: `entered the session ${String(sinceHandoverMs)} ms after handover, per ${source}`,
       ids: { request: requestId },
-      data: { via, sinceHandoverMs: this.#msSinceHandover(pending) },
+      data: { via, sinceHandoverMs },
     });
-    // The request moved from delivered to taken-up (see requestsInFlight).
-    this.#statusChanged();
   }
 
   #onRequestDropped(requestId: string, reason: string): void {
-    const pending = this.#pendingDelivery;
-    if (pending?.requestId !== requestId) {
+    const record = this.#inFlight(requestId);
+    if (record === null || record.state === "taken-up") {
       this.#emit({
         level: "warn",
         kind: "request.refused-late",
@@ -668,23 +813,24 @@ export class DelegationRouter {
       });
       return;
     }
-    this.#forgetDelivery();
     this.#emit({
       level: "warn",
       kind: "request.refused",
-      msg: `the session refused the request ${this.#sinceHandover(pending)}: ${reason}`,
+      msg: `the session refused the request ${this.#sinceHandover(record)}: ${reason}`,
       ids: { request: requestId },
-      data: { reason, sinceHandoverMs: this.#msSinceHandover(pending) },
+      data: { reason, sinceHandoverMs: this.#msSinceHandover(record) },
     });
-    this.#endDelegationUndelivered(
-      requestId,
-      `The request did not reach Claude Code: its session refused it (${truncate(reason, 120)}). Tell ${this.#user().name} and offer to try again.`,
-    );
+    this.#undeliver(requestId, {
+      reason: "refused",
+      why: "the session's plugin refused it",
+      withdraw: false,
+      tell: `The request did not reach Claude Code: its session refused it (${truncate(reason, 120)}). Tell ${this.#user().name} and offer to try again.`,
+    });
   }
 
-  #onDeliveryUnconfirmed(requestId: string, windowMs: number): void {
-    const pending = this.#pendingDelivery;
-    if (pending?.requestId !== requestId) return;
+  #onWindowLapsed(requestId: string, windowMs: number): void {
+    const record = this.#inFlight(requestId);
+    if (record === null || record.state === "taken-up") return;
     if (this.#sessionBusy) {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
       if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
@@ -692,11 +838,11 @@ export class DelegationRouter {
         this.#emit({
           level: "info",
           kind: "request.confirm-extended",
-          msg: `not confirmed ${this.#sinceHandover(pending)}, but the session is mid-turn; waiting another ${String(windowMs)} ms`,
+          msg: `not confirmed ${this.#sinceHandover(record)}, but the session is mid-turn; waiting another ${String(windowMs)} ms`,
           ids: { request: requestId },
-          data: { sinceHandoverMs: this.#msSinceHandover(pending), windowMs },
+          data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs },
         });
-        this.#awaitDeliveryConfirmation(requestId, pending.handedOverAt);
+        this.#armWindow(requestId);
         return;
       }
       // A turn that reports nothing for this long has ended without a Stop.
@@ -708,129 +854,78 @@ export class DelegationRouter {
         data: { silentMs },
       });
       this.#sessionBusy = false;
+      this.#closeTurn(null);
     }
-    this.#withdrawUndelivered(
-      pending,
-      "idle",
-      `not confirmed ${this.#sinceHandover(pending)} and the session is idle`,
-      `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
-    );
-  }
-
-  /**
-   * Gives up on the request `pending` waits for, which nothing confirmed: takes it back so a late
-   * claim cannot run it, and ends its delegation with `content` for the voice model. `reason`
-   * classifies the loss and `why` words it, both for the log.
-   */
-  #withdrawUndelivered(pending: PendingDelivery, reason: UndeliveredReason, why: string, content: string): void {
-    const { requestId } = pending;
-    if (this.#pendingDelivery?.requestId === requestId) this.#forgetDelivery();
-    this.#emit({
-      level: "warn",
-      kind: "request.undelivered",
-      msg: `${why}; withdrawing it`,
-      ids: { request: requestId },
-      data: { reason, sinceHandoverMs: this.#msSinceHandover(pending) },
+    this.#undeliver(requestId, {
+      reason: "idle",
+      why: `not confirmed ${this.#sinceHandover(record)} and the session is idle`,
+      withdraw: true,
+      tell: `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
     });
-    this.#deps.agent()?.withdraw(requestId);
-    this.#endDelegationUndelivered(requestId, content);
-  }
-
-  /** Ends the delegation for a request that never ran, telling the voice model why. */
-  #endDelegationUndelivered(requestId: string, content: string): void {
-    if (this.#activeDelegationId === requestId) {
-      this.#activeDelegationId = null;
-      this.#saidThisTurn = false;
-      this.#statusChanged();
-    }
-    this.#voice({ kind: "commentary", delegationId: requestId, content });
   }
 
   #onToolUsed(summary: string): void {
-    if (this.#activeDelegationId === null) return;
+    const target = this.#attributionTarget();
+    if (target === null) return;
     this.#emit({
       level: "info",
       kind: "request.tool-used",
       msg: `Claude ${summary}`,
-      ids: { request: this.#activeDelegationId },
+      ids: { request: target.id },
       data: { summary },
     });
     const now = this.#now();
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
-    this.#voice({
-      kind: "thinking",
-      delegationId: this.#activeDelegationId,
-      content: `Claude ${summary}.`,
-    });
+    this.#voiceAbout(target.id, "thinking", `Claude ${summary}.`);
   }
 
   /**
-   * Claude spoke. Before the pending request entered, the turn running is an earlier one (a
-   * request's UserPromptSubmit precedes anything Claude says in its turn), so the words are that
-   * turn's: spoken, but neither proof the request arrived nor its answer.
+   * Claude spoke. The words belong to the current turn's most recently taken-up request and reach
+   * the voice keyed to it, but do not answer it: only the turn's end does. With no such request
+   * the words are spoken unattributed; while a request still waits to be taken up they are an
+   * earlier turn's, neither proof it arrived nor its answer.
    */
   #onSay(text: string): void {
-    const pending = this.#pendingDelivery;
-    const requestsOwnTurn = pending === null;
-    if (requestsOwnTurn) this.#saidThisTurn = true;
+    const target = this.#attributionTarget();
+    if (target !== null) this.#saidInTurn = true;
+    const waiting = target === null ? this.#waiting()[0] : undefined;
+    const earlierTurn = waiting !== undefined;
     this.#emit({
       level: "info",
       kind: "request.said",
-      msg: requestsOwnTurn
-        ? `say${this.#quote(text, 80)}`
-        : `say from an earlier turn, before the request entered${this.#quote(text, 80, ":")}`,
-      ids: requestsOwnTurn ? this.#requestIds() : { request: pending.requestId },
-      data: { chars: text.length, earlierTurn: !requestsOwnTurn },
+      msg: earlierTurn
+        ? `say from an earlier turn, before the request entered${this.#quote(text, 80, ":")}`
+        : `say${this.#quote(text, 80)}`,
+      ids: target !== null ? { request: target.id } : waiting !== undefined ? { request: waiting.id } : {},
+      data: { chars: text.length, earlierTurn },
     });
-    this.#voice({
-      kind: "commentary",
-      delegationId: requestsOwnTurn ? this.#activeDelegationId : null,
-      content: text,
-    });
+    this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text });
     this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });
   }
 
+  /**
+   * The turn ended. It answers every request it took up; a request still waiting was queued
+   * behind it and may enter next, so its window starts afresh.
+   */
   #onStop(lastAssistantMessage: string): void {
     this.#sessionBusy = false;
-    const pending = this.#pendingDelivery;
-    if (pending !== null) {
-      // The request has not entered yet, so this turn was not its turn. A request queued behind
-      // it enters now; give it a fresh idle window rather than ending the delegation.
+    const answered = this.#closeTurn(lastAssistantMessage);
+    const waiting = this.#waiting();
+    for (const record of waiting) {
       this.#emit({
         level: "info",
         kind: "request.queued-behind-turn",
         msg: "a turn ended before the request entered; waiting for it to enter next",
-        ids: { request: pending.requestId },
+        ids: { request: record.id },
         data: {},
       });
-      this.#saidThisTurn = false;
-      this.#awaitDeliveryConfirmation(pending.requestId, pending.handedOverAt);
-      return;
+      this.#armWindow(record.id);
     }
-    if (this.#activeDelegationId === null) {
-      this.#emit({ level: "info", kind: "session.turn-ended", msg: "Claude finished a turn with no delegation open", data: {} });
-      return;
+    if (answered === 0 && waiting.length === 0) {
+      this.#emit({ level: "info", kind: "session.turn-ended", msg: "Claude finished a turn with no request open", data: {} });
     }
-    this.#emit({
-      level: "info",
-      kind: "request.turn-ended",
-      msg: `Claude finished (${this.#saidThisTurn ? "spoke a summary" : "said nothing"})`,
-      ids: { request: this.#activeDelegationId },
-      data: { summary: this.#saidThisTurn ? "spoken" : "silent" },
-    });
-    if (!this.#saidThisTurn) {
-      const excerpt = truncate(lastAssistantMessage.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
-      this.#voice({
-        kind: "thinking",
-        delegationId: this.#activeDelegationId,
-        content: `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} it is done and offer to summarize if asked.`,
-      });
-    }
-    this.#activeDelegationId = null;
-    this.#saidThisTurn = false;
-    this.#statusChanged();
   }
 
   #onPermissionRequest(event: Extract<AgentEvent, { kind: "permission.requested" }>): void {
@@ -845,9 +940,10 @@ export class DelegationRouter {
       });
       return;
     }
+    const delegationId = this.requestInScope();
     const announced = this.#voice({
       kind: "commentary",
-      delegationId: this.#activeDelegationId,
+      delegationId: this.#keyFor(delegationId),
       content: `Claude wants to ${event.description}. Ask ${this.#user().name} whether to allow it.`,
     });
     if (!announced) {
@@ -857,7 +953,7 @@ export class DelegationRouter {
         level: "info",
         kind: "permission.fell-through",
         msg: "no voice session; falling through to terminal",
-        ids: { permission: event.id, ...this.#requestIds() },
+        ids: { permission: event.id, ...this.#requestIds(delegationId) },
         data: { reason: "no-voice" },
       });
       return;
@@ -868,24 +964,25 @@ export class DelegationRouter {
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
     // stops offering the phrases.
     const cancelTimer = this.#setTimer(() => {
-      if (this.#pending?.requestId !== event.id) return;
+      const held = this.#pending;
+      if (held?.requestId !== event.id) return;
       this.#pending = null;
       this.#statusChanged();
       this.#emit({
         level: "info",
         kind: "permission.expired",
         msg: `no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`,
-        ids: { permission: event.id, ...this.#requestIds() },
+        ids: { permission: event.id, ...this.#requestIds(held.delegationId) },
         data: { holdMs },
       });
-      this.#permissionNowInTerminal(this.#activeDelegationId);
+      this.#permissionNowInTerminal(held.delegationId);
     }, holdMs);
     this.#pending = {
       requestId: event.id,
       toolName: event.toolName,
       description: event.description,
       codeword,
-      delegationId: this.#activeDelegationId,
+      delegationId,
       cancelTimer,
     };
     this.#lastPermissionHandledAt = this.#now();
@@ -894,12 +991,12 @@ export class DelegationRouter {
       level: "info",
       kind: "permission.held",
       msg: `Claude wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
-      ids: { permission: event.id, ...this.#requestIds() },
+      ids: { permission: event.id, ...this.#requestIds(delegationId) },
       data: { tool: event.toolName, holdMs },
     });
     this.#voice({
       kind: "instructions",
-      delegationId: this.#activeDelegationId,
+      delegationId: this.#keyFor(delegationId),
       content: permissionInstructions(codeword, event.toolName, event.description),
     });
   }
@@ -924,7 +1021,7 @@ export class DelegationRouter {
     });
     this.#voice({
       kind: "instructions",
-      delegationId: pending.delegationId,
+      delegationId: this.#keyFor(pending.delegationId),
       content:
         "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
     });
@@ -955,7 +1052,7 @@ export class DelegationRouter {
   #permissionNowInTerminal(delegationId: string | null): void {
     this.#voice({
       kind: "instructions",
-      delegationId,
+      delegationId: this.#keyFor(delegationId),
       content: `The permission prompt is now shown in Claude's terminal; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
     });
   }
@@ -971,7 +1068,7 @@ export class DelegationRouter {
       if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
       this.#voice({
         kind: "commentary",
-        delegationId: this.#activeDelegationId,
+        delegationId: this.#keyFor(this.requestInScope()),
         content: "Claude is waiting for a permission answer in the terminal.",
       });
       return;
@@ -1068,7 +1165,7 @@ export class DelegationRouter {
     });
     this.#voice({
       kind: "thinking",
-      delegationId: pending.delegationId,
+      delegationId: this.#keyFor(pending.delegationId),
       content:
         decision.behavior === "allow"
           ? "Permission granted; Claude is continuing."
@@ -1077,12 +1174,13 @@ export class DelegationRouter {
   }
 
   async #stopClaude(): Promise<void> {
-    const delegationId = this.#activeDelegationId;
+    const inScope = this.#activeProjection();
+    const delegationId = this.#keyFor(inScope);
     this.#emit({
       level: "info",
       kind: "interrupt.requested",
       msg: "voice agent said the stop phrase; interrupting Claude",
-      ids: this.#requestIds(delegationId),
+      ids: this.#requestIds(inScope),
       data: {},
     });
     let interrupted = false;
@@ -1090,13 +1188,13 @@ export class DelegationRouter {
       interrupted = (await this.#deps.agent()?.interrupt()) ?? false;
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(delegationId), data: { error } });
+      this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(inScope), data: { error } });
     }
     this.#emit({
       level: "info",
       kind: "interrupt.sent",
       msg: interrupted ? "Claude was interrupted with Escape" : "no Escape path; queueing a stop message instead",
-      ids: this.#requestIds(delegationId),
+      ids: this.#requestIds(inScope),
       data: { via: interrupted ? "escape" : "queued-message" },
     });
     if (interrupted) {
@@ -1107,15 +1205,11 @@ export class DelegationRouter {
       });
       // Claude Code sends no Stop for an interrupted turn, so the turn ends here.
       this.#sessionBusy = false;
-      this.#activeDelegationId = null;
-      this.#saidThisTurn = false;
-      const pending = this.#pendingDelivery;
-      if (pending !== null) {
-        // The user asked Claude to stop: a request not yet taken up must not start afterwards.
-        this.#forgetDelivery();
-        this.#deps.agent()?.withdraw(pending.requestId);
+      this.#closeTurn(null);
+      // The user asked Claude to stop: a request not yet taken up must not start afterwards.
+      for (const record of this.#waiting()) {
+        this.#undeliver(record.id, { reason: "stopped", why: "Claude was stopped before it took the request up", withdraw: true, tell: null });
       }
-      this.#statusChanged();
       return;
     }
     try {
@@ -1170,8 +1264,36 @@ export class DelegationRouter {
     return true;
   }
 
-  /** The `request` id for `requestId` (the open delegation by default), or none. */
-  #requestIds(requestId: string | null = this.#activeDelegationId): CorrelationIds {
+  /**
+   * The id an append concerning request `requestId` is keyed to: the id itself, or null when the
+   * request was spoken in a call that has since ended, since the voice session holding it now
+   * never delegated it.
+   */
+  #keyFor(requestId: string | null): string | null {
+    return requestId !== null && this.#outlivedCall.has(requestId) ? null : requestId;
+  }
+
+  /**
+   * Sends the voice model an append about request `requestId` alone (an acknowledgement, progress,
+   * a loss, a finished turn). Not sent when the request was spoken in a call that has since ended:
+   * it would mean nothing to the voice session now up, or reach no one.
+   */
+  #voiceAbout(requestId: string, kind: "thinking" | "commentary", content: string): boolean {
+    if (this.#outlivedCall.has(requestId)) {
+      this.#emit({
+        level: "info",
+        kind: "voice.command.dropped",
+        msg: `the call that delegated the request has ended; dropped ${kind}${this.#quote(content, 80, ":")}`,
+        ids: { request: requestId },
+        data: { kind, chars: content.length },
+      });
+      return false;
+    }
+    return this.#voice({ kind, delegationId: requestId, content });
+  }
+
+  /** The `request` id for `requestId` (the legacy request in scope by default), or none. */
+  #requestIds(requestId: string | null = this.#activeProjection()): CorrelationIds {
     return requestId === null ? {} : { request: requestId };
   }
 

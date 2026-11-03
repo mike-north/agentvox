@@ -36,8 +36,12 @@ type NoData = Record<string, never>;
 /** Who reported that a spoken request entered the session as a turn. */
 export type EntrySource = "hook" | "plugin";
 
-/** Why the bridge gave up on a spoken request nothing confirmed. */
-export type UndeliveredReason = "re-bound" | "session-gone" | "idle";
+/**
+ * Why a spoken request ended undelivered: the bridge was bound to another session, the session
+ * went away, the session stayed idle through the request's confirmation window, no path to the
+ * session accepted it, the session's plugin refused it, or Claude was stopped before taking it up.
+ */
+export type UndeliveredReason = "re-bound" | "session-gone" | "idle" | "post-failed" | "refused" | "stopped";
 
 /**
  * Text someone spoke, as the transcript policy allows it into the log: the words in full by
@@ -115,10 +119,16 @@ export interface EventCatalogue {
   /** The voice model delegated, but no spoken request text was captured to hand over. */
   "request.no-text": NoData;
   /**
-   * A request arrived while `previous` was still open. The single-slot router follows only the
-   * newer one; queueing replaces this.
+   * The request entered the delivery ledger, before its hand-over. This and the next three record
+   * the ledger's transitions; `durMs` is the time since the request was queued.
    */
-  "request.overlapped": { readonly previous: string };
+  "request.queued": NoData;
+  /** The hand-over settled and the request waits for the session to take it up. */
+  "request.delivered": NoData;
+  /** The session took the request up in agent turn `turn` (numbered per bridge run). */
+  "request.taken-up": { readonly turn: number };
+  /** Turn `turn`, which took the request up, ended: the request is answered. */
+  "request.answered": { readonly turn: number };
   /** The request was handed to the session (`durMs`: how long the hand-over took). */
   "request.handed-over": { readonly chars: number };
   /** No path to the session accepted the request. */
@@ -145,19 +155,23 @@ export interface EventCatalogue {
   "request.confirm-extended": { readonly sinceHandoverMs: number; readonly windowMs: number };
   /** A turn ended before the request entered; the request may enter next. */
   "request.queued-behind-turn": NoData;
-  /** Nothing confirmed the request; the bridge withdrew it and told the voice model. */
+  /**
+   * The request ended undelivered (`reason`); a request not yet taken up was withdrawn first, and
+   * the voice model was told when one could hear it. `durMs` is the time since the handover.
+   */
   "request.undelivered": { readonly reason: UndeliveredReason; readonly sinceHandoverMs: number };
-  /** The bridge stopped following the request, leaving it to run. */
-  "request.unfollowed": { readonly why: "call-ended" | "re-bound"; readonly sinceHandoverMs: number | null };
   /** The session went away while the request's turn was running. */
   "request.session-gone": NoData;
-  /** The call ended while the request was open; its result will not be spoken. */
+  /** The call ended while the request was in flight; it stays tracked, but nothing more about it is spoken. */
   "request.voice-ended": NoData;
   /** Claude used a tool during the request (`summary`, e.g. "read src/a.ts"). */
   "request.tool-used": { readonly summary: string };
-  /** Claude called `say`; `earlierTurn` when it belongs to a turn before the request entered. */
+  /**
+   * Claude called `say`, attributed to the current turn's most recently taken-up request;
+   * `earlierTurn` when no request is in scope but one waits, so the words are an earlier turn's.
+   */
   "request.said": { readonly chars: number; readonly earlierTurn: boolean };
-  /** The request's turn ended; whether Claude spoke a summary or said nothing. */
+  /** The turn that took the request up ended; whether Claude spoke for it or said nothing. */
   "request.turn-ended": { readonly summary: "spoken" | "silent" };
   /** The bridge briefed a resumed call with the retained conversation. */
   "conversation.resumed": NoData;

@@ -80,8 +80,9 @@ export interface ClaudeCodeAdapterDeps {
   /** The name the current call gives its user (null: none), for the request envelope. */
   readonly userName: () => string | null;
   /**
-   * The spoken request the bridge is following, if any, so a log entry the adapter records about
-   * the session's activity (a `say` arriving, a notification) names the request it concerns.
+   * The spoken request the session's activity belongs to right now (the current turn's most
+   * recently taken-up request), if any, so a log entry the adapter records about that activity (a
+   * `say` arriving, a notification) names the request it concerns.
    */
   readonly requestInScope?: () => string | null;
 }

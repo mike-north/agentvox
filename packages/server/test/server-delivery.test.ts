@@ -291,6 +291,62 @@ describe("spoken-request delivery through the assembled bridge", () => {
   });
 });
 
+// Mike's Q2 answer (queue): a second spoken request queues behind the first instead of replacing
+// it, and each is followed to its own end (architecture plan, Task 27).
+describe("queued spoken requests through the assembled bridge", () => {
+  /** The user speaks `words` at `start` ms into the call, then the voice model delegates them as `id`. */
+  function speakAt(id: string, words: string, start: number): void {
+    sideband.emit({ type: "session.input_transcript.delta", event_id: `in_${id}`, delta: words, start_ms: start, end_ms: start + 500 });
+    sideband.emit({
+      type: "session.delegation.created",
+      event_id: `ev_${id}`,
+      offset_ms: start + 600,
+      delegation: { id, target: "client", type: "delegation" },
+    });
+  }
+
+  const published = (): BridgeState["agent"] => server.stateStore.state.agent;
+
+  async function hook(name: "user-prompt-submit" | "stop", body: Record<string, unknown>): Promise<void> {
+    expect((await postJson(`${baseUrl}/hooks/${name}`, { session_id: SESSION_ID, ...body })).status).toBe(200);
+  }
+
+  /** The commentary appends sent to the voice model, as `[delegation id, text]`. */
+  function commentary(): [unknown, unknown][] {
+    return sideband.sent
+      .filter((event) => event.type === "session.commentary.append")
+      .map((event) => [(event as { delegation_id?: unknown }).delegation_id, (event as { content?: unknown }).content]);
+  }
+
+  it("publishes both requests until each ends, attributes A's say to A, and answers each at its own Stop", async () => {
+    speakAt("d_a", "fix the parser", 100);
+    speakAt("d_b", "then update the docs", 5_000);
+    await eventually(() => (inboxLines.length === 2 ? true : undefined));
+    await eventually(() => (published().requests.every((r) => r.delivery === "delivered") ? true : undefined));
+    expect(published().requests).toEqual([
+      { id: "d_a", delivery: "delivered" },
+      { id: "d_b", delivery: "delivered" },
+    ]);
+
+    await hook("user-prompt-submit", { prompt: '[agentvox · request d_a] Spoken request from the user:\n"fix the parser"' });
+    expect((await postJson(`${baseUrl}/api/tools/say`, { text: "Parser fixed.", sessionId: SESSION_ID })).status).toBe(200);
+    expect(commentary()).toContainEqual(["d_a", "Parser fixed."]);
+    expect(published().requests).toEqual([
+      { id: "d_a", delivery: "taken-up" },
+      { id: "d_b", delivery: "delivered" },
+    ]);
+
+    await hook("stop", { last_assistant_message: "Parser fixed.", stop_hook_active: false });
+    expect(published().lastEnded).toEqual({ id: "d_a", delivery: "answered" });
+    expect(published().requests).toEqual([{ id: "d_b", delivery: "delivered" }]);
+
+    await hook("user-prompt-submit", { prompt: '[agentvox · request d_b] Spoken request from the user:\n"then update the docs"' });
+    await hook("stop", { last_assistant_message: "Docs updated.", stop_hook_active: false });
+    expect(published().lastEnded).toEqual({ id: "d_b", delivery: "answered" });
+    expect(published().requests).toEqual([]);
+  });
+});
+
 describe("re-binding replaces the bound session's adapter", () => {
   const NEW_SESSION = "sess-rebound";
   let newInbox: Server;

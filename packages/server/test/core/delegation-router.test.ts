@@ -408,11 +408,17 @@ describe("DelegationRouter", () => {
       expect(h.router.status().activeDelegationId).toBe("d_1");
     });
 
-    it("stops waiting when the call ends, so no alarm sounds into the next call", async () => {
+    it("keeps waiting when the call ends, but no alarm sounds into the next call", async () => {
       const h = harness();
       await delegate(h);
       h.router.onVoiceEnded();
-      expect(confirmTimer(h)).toBeUndefined();
+      // Mike's Q2 answer (queue): ending the call no longer forgets the request; it still ends.
+      expect(confirmTimer(h)).toBeDefined();
+      h.router.onVoiceStarted(2_000_000, null);
+      h.voice.length = 0;
+      confirmTimer(h)?.fn();
+      expect(h.voice).toEqual([]);
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_1", delivery: "undelivered" });
     });
 
     describe("requestsInFlight", () => {
@@ -517,16 +523,16 @@ describe("DelegationRouter", () => {
       expect(h.voice.at(-1)?.content).toContain("All green.");
     });
 
-    it("replaces the window when a second request follows before the first was confirmed", async () => {
+    it("keeps each request's own window when a second request follows before the first was confirmed", async () => {
       const h = harness();
       await delegate(h, "d_1");
       const first = confirmTimer(h);
       await delegate(h, "d_2");
-      expect(first?.cancelled).toBe(true);
-      expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(1);
-      // The first request is no longer waited for; only the second can time out.
-      confirmTimer(h)?.fn();
-      expect(h.withdrawn).toEqual(["d_2"]);
+      // Mike's Q2 answer (queue): the second request no longer replaces the first's window.
+      expect(first?.cancelled).toBe(false);
+      expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(2);
+      first?.fn();
+      expect(h.withdrawn).toEqual(["d_1"]);
     });
 
     it("honours a configured window", async () => {
@@ -706,14 +712,16 @@ describe("DelegationRouter", () => {
       expectEvent(h, "info", "request.turn-ended", { request: "d_1" }, { summary: "silent" });
     });
 
-    it("warns when a request overlaps an open one, or is outlived by the call", async () => {
+    it("records no overlap when requests queue, and warns about each request the call outlived", async () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("first", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
       h.router.onInputTranscript(inputDelta("second", 2000, 2500));
       await h.router.onDelegation(delegation("d_2", 2600));
-      expectEvent(h, "warn", "request.overlapped", { request: "d_2" }, { previous: "d_1" });
+      // Mike's Q2 answer (queue): overlap is normal, so nothing records it.
+      expect(h.events.map((e) => e.kind)).not.toContain("request.overlapped");
       h.router.onVoiceEnded();
+      expectEvent(h, "warn", "request.voice-ended", { request: "d_1" });
       expectEvent(h, "warn", "request.voice-ended", { request: "d_2" });
     });
 
@@ -738,6 +746,8 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
+      // The request's turn holds the permission: a request still waiting is never the target.
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
       expectEvent(h, "info", "permission.held", { permission: "abcde", request: "d_1" }, { holdMs: 20_000 }, {
@@ -756,6 +766,8 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
+      // The request's turn holds the permission: a request still waiting is never the target.
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       const decisions: PermissionDecision[] = [];
 
       // Arrival, a wrong phrase, and approval by voice.
@@ -791,6 +803,8 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
+      // The request's turn holds the permission: a request still waiting is never the target.
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("p_1", decisions));
       h.router.onAgentEvent({ kind: "permission.withdrawn", id: "p_1" });
@@ -815,7 +829,8 @@ describe("DelegationRouter", () => {
       h.nowMs += 400;
       h.router.onSessionBound();
       expectEvent(h, "warn", "request.undelivered", { request: "d_1" }, { reason: "re-bound", sinceHandoverMs: 400 });
-      expectEvent(h, "info", "request.unfollowed", { request: "d_1" }, { why: "re-bound" });
+      // Mike's Q2 answer (queue): the request ends undelivered; none is left "unfollowed".
+      expect(h.events.map((e) => e.kind)).not.toContain("request.unfollowed");
 
       h.router.onInputTranscript(inputDelta("run the tests", 2000, 2500));
       await h.router.onDelegation(delegation("d_2", 2600));
@@ -833,13 +848,15 @@ describe("DelegationRouter", () => {
       expectEvent(h, "warn", "request.session-gone", { request: "d_3" });
     });
 
-    it("records a request left unfollowed when the call ends before it entered", async () => {
+    it("records a request the call outlived before it entered, which stays tracked", async () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("list the files", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
       h.nowMs += 250;
       h.router.onVoiceEnded();
-      expectEvent(h, "info", "request.unfollowed", { request: "d_1" }, { why: "call-ended", sinceHandoverMs: 250 });
+      // Mike's Q2 answer (queue): ending the call no longer forgets the request.
+      expectEvent(h, "warn", "request.voice-ended", { request: "d_1" });
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_1", delivery: "delivered" }]);
     });
 
     it("records the busy-silence backstop lapsing before the withdrawal", async () => {
@@ -858,6 +875,8 @@ describe("DelegationRouter", () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("fix it", 100, 600));
     await h.router.onDelegation(delegation("d_1", 700));
+    // Progress is reported for the request a turn took up, never one still waiting.
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.voice.length = 0;
     h.router.onAgentEvent(toolUsed("edited a.ts"));
     h.nowMs += 1_000;
@@ -1544,7 +1563,8 @@ describe("DelegationRouter", () => {
       await say(h, "run the tests", "d_1", 100);
       h.router.onVoiceEnded();
       expect(h.withdrawn).toEqual([]);
-      expect(confirmTimer(h)).toBeUndefined();
+      // Mike's Q2 answer (queue): the request stays tracked, so its window keeps running.
+      expect(confirmTimer(h)).toBeDefined();
     });
   });
 });
@@ -1693,3 +1713,473 @@ describe("what the voice model said", () => {
   });
 });
 
+
+/**
+ * Spoken requests queue (Mike's Q2 answer: queue). A request spoken while another is in flight is
+ * handed over at once and tracked by id in the delivery ledger, with its own confirmation window,
+ * until it ends `answered` (the Stop of the turn that took it up) or `undelivered`. Nothing is
+ * superseded or forgotten. A `say` never ends a request (Mike's answer "Answer at Stop"); it belongs
+ * to the current turn's most recently taken-up open request.
+ *
+ * Claude Code folds an inbox prompt posted mid-turn into the running turn: the second prompt's
+ * UserPromptSubmit arrives at the next tool boundary with no Stop in between, and one Stop ends
+ * both (spike against Claude Code 2.1.317). The plugin path waits for the turn to end instead.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 27")
+ * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
+ */
+describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
+  /** Request ids in hand-over order, with the transcript offsets each one's words were spoken at. */
+  const SPOKEN: Record<string, { words: string; start: number }> = {
+    d_a: { words: "fix the parser", start: 1_000 },
+    d_b: { words: "then update the docs", start: 5_000 },
+    d_c: { words: "and bump the version", start: 9_000 },
+  };
+
+  /** The user speaks request `id`'s words and the voice model delegates them. */
+  async function speak(h: Harness, id: string): Promise<void> {
+    const spoken = SPOKEN[id];
+    if (spoken === undefined) throw new Error(`no words for ${id}`);
+    h.router.onInputTranscript(inputDelta(spoken.words, spoken.start, spoken.start + 500));
+    await h.router.onDelegation(delegation(id, spoken.start + 600));
+  }
+
+  /** The confirmation windows still armed, in the order they were armed. */
+  function armedWindows(h: Harness): Harness["timers"] {
+    return h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled);
+  }
+
+  const takenUp = (requestId: string | null): AgentEvent => ({ kind: "turn.started", requestId });
+  const stop = (finalText = "Done."): AgentEvent => ({ kind: "turn.finished", finalText });
+  const say = (text: string): AgentEvent => ({ kind: "say", text });
+
+  /** The kinds of the ledger's transition events for `id`, in order. */
+  function transitions(h: Harness, id: string): string[] {
+    const kinds = new Set(["request.queued", "request.delivered", "request.taken-up", "request.answered", "request.undelivered"]);
+    return h.events.filter((e) => kinds.has(e.kind) && e.ids?.request === id).map((e) => e.kind);
+  }
+
+  it("hands over A and B spoken before either confirms, tracks both in order, and records no overlap", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+
+    // Q2: B no longer replaces A; both are posted at once and both are followed.
+    expect(h.delivered).toEqual([
+      { id: "d_a", text: "fix the parser" },
+      { id: "d_b", text: "then update the docs" },
+    ]);
+    expect(h.router.requestsInFlight()).toEqual([
+      { id: "d_a", delivery: "delivered" },
+      { id: "d_b", delivery: "delivered" },
+    ]);
+    expect(armedWindows(h)).toHaveLength(2);
+    expect(h.events.map((e) => e.kind)).not.toContain("request.overlapped");
+    // The voice hears that B waits behind work already in flight; A had nothing ahead of it.
+    const acks = h.voice.filter((v) => v.kind === "thinking");
+    expect(acks.map((v) => v.delegationId)).toEqual(["d_a", "d_b"]);
+    expect(acks[0]?.content).not.toMatch(/queued/);
+    expect(acks[1]?.content).toMatch(/queued behind/);
+  });
+
+  it("attributes A's say to A while B waits, answers A only at its Stop, then B in its own turn", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.voice.length = 0;
+
+    h.router.onAgentEvent(say("The parser is fixed."));
+    expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." }]);
+    // Answer at Stop: the say leaves A taken up.
+    expect(h.router.requestsInFlight()).toEqual([
+      { id: "d_a", delivery: "taken-up" },
+      { id: "d_b", delivery: "delivered" },
+    ]);
+
+    h.router.onAgentEvent(stop());
+    expect(h.router.requestsInFlight()).toEqual([{ id: "d_b", delivery: "delivered" }]);
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
+
+    h.router.onAgentEvent(takenUp("d_b"));
+    h.router.onAgentEvent(say("Docs updated."));
+    expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_b", content: "Docs updated." });
+    h.router.onAgentEvent(stop());
+
+    expect(h.router.requestsInFlight()).toEqual([]);
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "answered" });
+    const said = h.events.filter((e) => e.kind === "request.said").map((e) => e.ids?.request);
+    expect(said).toEqual(["d_a", "d_b"]);
+    const answered = h.events.filter((e) => e.kind === "request.answered").map((e) => e.ids?.request);
+    expect(answered).toEqual(["d_a", "d_b"]);
+  });
+
+  it("keeps A taken up through a mid-turn question and more tools; only its Stop answers it, once", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(say("Which branch should I use?"));
+    expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
+    h.router.onAgentEvent(toolUsed("edited parser.ts"));
+    h.router.onAgentEvent(say("Done on main."));
+    expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
+
+    h.router.onAgentEvent(stop());
+    h.router.onAgentEvent(stop());
+
+    expect(h.events.filter((e) => e.kind === "request.answered").map((e) => e.ids?.request)).toEqual(["d_a"]);
+    expect(h.events.filter((e) => e.kind === "request.turn-ended")).toHaveLength(1);
+    // The second Stop belongs to no request.
+    expect(h.events.at(-1)?.kind).toBe("session.turn-ended");
+  });
+
+  it("names A on its tool and permission events while B waits, and A's verdict cannot answer B's later hold", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(toolUsed("ran the tests"));
+    expect(h.events.find((e) => e.kind === "request.tool-used")?.ids).toEqual({ request: "d_a" });
+
+    const forA: PermissionDecision[] = [];
+    h.router.onAgentEvent(permissionEvent("perm1", forA));
+    expect(h.events.find((e) => e.kind === "permission.held")?.ids).toEqual({ permission: "perm1", request: "d_a" });
+    expect(h.voice.filter((v) => v.kind === "instructions").map((v) => v.delegationId)).toEqual(["d_a"]);
+    h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 100, 500));
+    await flushMicrotasks();
+    expect(forA).toEqual([{ behavior: "allow" }]);
+    expect(h.events.find((e) => e.kind === "permission.resolved")?.ids).toEqual({ permission: "perm1", request: "d_a" });
+
+    h.router.onAgentEvent(stop());
+    h.router.onAgentEvent(takenUp("d_b"));
+    const forB: PermissionDecision[] = [];
+    h.router.onAgentEvent(permissionEvent("perm2", forB));
+    expect(forB).toEqual([]);
+    expect(forA).toEqual([{ behavior: "allow" }]);
+    expect(h.events.filter((e) => e.kind === "permission.held").at(-1)?.ids).toEqual({ permission: "perm2", request: "d_b" });
+  });
+
+  it("keeps a held permission on its own request when the hold expires after another request was taken up", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(permissionEvent("perm1", []));
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_b")); // folded into A's turn
+    h.voice.length = 0;
+
+    h.timers.find((t) => t.ms === 20_000)?.fn();
+
+    expect(h.events.find((e) => e.kind === "permission.expired")?.ids).toEqual({ permission: "perm1", request: "d_a" });
+    expect(h.voice).toEqual([expect.objectContaining({ kind: "instructions", delegationId: "d_a" })]);
+  });
+
+  it("attributes a say to the later of two requests folded into one turn; its Stop answers both, once each", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(toolUsed("read parser.ts"));
+    // Claude Code folds B into A's turn: B's UserPromptSubmit arrives with no Stop between.
+    h.router.onAgentEvent(takenUp("d_b"));
+    expect(h.router.requestsInFlight()).toEqual([
+      { id: "d_a", delivery: "taken-up" },
+      { id: "d_b", delivery: "taken-up" },
+    ]);
+    h.voice.length = 0;
+
+    h.router.onAgentEvent(say("Both done."));
+    expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_b", content: "Both done." }]);
+    expect(h.router.requestsInFlight()).toHaveLength(2);
+
+    h.router.onAgentEvent(stop());
+    expect(h.router.requestsInFlight()).toEqual([]);
+    expect(h.events.filter((e) => e.kind === "request.answered").map((e) => e.ids?.request)).toEqual(["d_a", "d_b"]);
+    // A say was heard this turn, so no "finished without a spoken summary" note follows.
+    expect(h.voice).toHaveLength(1);
+  });
+
+  it("reports B alone lost after its own idle window when it is never taken up", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(say("Parser fixed."));
+    h.router.onAgentEvent(stop());
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
+    // B's window restarted when A's turn ended (it may have been queued behind it).
+    const windows = armedWindows(h);
+    expect(windows).toHaveLength(1);
+    h.voice.length = 0;
+
+    windows[0]?.fn();
+
+    expect(h.withdrawn).toEqual(["d_b"]);
+    expect(h.voice).toHaveLength(1);
+    expect(h.voice[0]).toMatchObject({ kind: "commentary", delegationId: "d_b" });
+    expect(h.voice[0]?.content).toMatch(/did not reach Claude/);
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "undelivered" });
+    expect(h.router.requestsInFlight()).toEqual([]);
+  });
+
+  it("speaks a say heard before any request was taken up unattributed, as an earlier turn's", async () => {
+    const h = harness();
+    h.router.onAgentEvent(takenUp(null));
+    await speak(h, "d_a");
+    h.voice.length = 0;
+
+    h.router.onAgentEvent(say("Earlier work is done."));
+
+    expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: "Earlier work is done." }]);
+    expect(h.events.find((e) => e.kind === "request.said")?.data).toEqual({ chars: 21, earlierTurn: true });
+    expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "delivered" }]);
+  });
+
+  it("does not report a waiting request's progress: only a taken-up request is a tool event's target", async () => {
+    const h = harness();
+    h.router.onAgentEvent(takenUp(null));
+    await speak(h, "d_a");
+    h.router.onAgentEvent(toolUsed("ran `ls`"));
+    expect(h.events.filter((e) => e.kind === "request.tool-used")).toEqual([]);
+  });
+
+  it("an interrupt answers the running request and ends each waiting one undelivered, withdrawn, unspoken", async () => {
+    const h = harness();
+    h.interruptResult = true;
+    await speak(h, "d_a");
+    await speak(h, "d_b");
+    await speak(h, "d_c");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.voice.length = 0;
+
+    h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 20_000, 20_500));
+    await flushMicrotasks();
+
+    expect(h.router.requestsInFlight()).toEqual([]);
+    expect(transitions(h, "d_a").at(-1)).toBe("request.answered");
+    expect(h.withdrawn).toEqual(["d_b", "d_c"]);
+    expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => [e.ids?.request, (e.data as { reason: string }).reason])).toEqual([
+      ["d_b", "stopped"],
+      ["d_c", "stopped"],
+    ]);
+    // The user asked for the stop, so the voice hears only that Claude was interrupted.
+    expect(h.voice.map((v) => v.kind)).toEqual(["thinking"]);
+  });
+
+  it("an idle notice ends a turn that sent no Stop, answering its request without a summary note", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.voice.length = 0;
+
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "Claude is waiting for your input" });
+
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
+    expect(h.voice).toEqual([]);
+  });
+
+  describe("a failure names one request", () => {
+    it("a failed post undelivers only that request, and its late report cannot resurrect it", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      h.postShouldFail = true;
+      await speak(h, "d_b");
+      h.postShouldFail = false;
+
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "delivered" }]);
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "undelivered" });
+      expect(h.events.find((e) => e.kind === "request.undelivered")).toMatchObject({
+        ids: { request: "d_b" },
+        data: expect.objectContaining({ reason: "post-failed" }) as unknown,
+      });
+      expect(armedWindows(h)).toHaveLength(1);
+
+      h.router.onAgentEvent(takenUp("d_b"));
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "delivered" }]);
+      expect(h.events.filter((e) => e.kind === "request.entered-late").map((e) => e.ids?.request)).toEqual(["d_b"]);
+    });
+
+    it("a plugin drop undelivers only that request, and a late claim report cannot resurrect it", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "a Stop stands" });
+
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_b", delivery: "delivered" }]);
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_a" });
+      expect(armedWindows(h)).toHaveLength(1);
+
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_a" });
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_b", delivery: "delivered" }]);
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "undelivered" });
+    });
+
+    it("an expired window withdraws only its own request, before recording it undelivered", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      // Withdrawal must come first, so an offer still held for the plugin cannot be claimed later.
+      const withdrawnWhenRecorded: string[][] = [];
+      const record = h.events.push.bind(h.events);
+      h.events.push = (...items) => {
+        for (const e of items) if (e.kind === "request.undelivered") withdrawnWhenRecorded.push([...h.withdrawn]);
+        return record(...items);
+      };
+
+      armedWindows(h)[0]?.fn();
+
+      expect(h.withdrawn).toEqual(["d_a"]);
+      expect(withdrawnWhenRecorded).toEqual([["d_a"]]);
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_b", delivery: "delivered" }]);
+      expect(armedWindows(h)).toHaveLength(1);
+    });
+
+    it("renews each waiting request's window on its own while a turn is busy", async () => {
+      const h = harness();
+      h.router.onAgentEvent(takenUp(null));
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      const [windowA, windowB] = armedWindows(h);
+      windowA?.fn();
+      expect(h.events.filter((e) => e.kind === "request.confirm-extended").map((e) => e.ids?.request)).toEqual(["d_a"]);
+      windowB?.fn();
+      expect(h.events.filter((e) => e.kind === "request.confirm-extended").map((e) => e.ids?.request)).toEqual(["d_a", "d_b"]);
+      expect(armedWindows(h)).toHaveLength(2);
+      expect(h.withdrawn).toEqual([]);
+    });
+  });
+
+  describe("the session changing ends every open request separately", () => {
+    it("a re-bind undelivers each open request and tells the voice about each", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.voice.length = 0;
+
+      h.router.onSessionBound();
+
+      expect(h.router.requestsInFlight()).toEqual([]);
+      expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => [e.ids?.request, (e.data as { reason: string }).reason])).toEqual([
+        ["d_a", "re-bound"],
+        ["d_b", "re-bound"],
+      ]);
+      // Only the request not yet taken up can still be withdrawn from the old session.
+      expect(h.withdrawn).toEqual(["d_b"]);
+      expect(h.voice.map((v) => [v.kind, v.delegationId])).toEqual([
+        ["commentary", "d_a"],
+        ["commentary", "d_b"],
+      ]);
+      expect(armedWindows(h)).toEqual([]);
+    });
+
+    it("an unreachable session undelivers each open request and tells the voice about each", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.voice.length = 0;
+
+      goneAway(h);
+
+      expect(h.router.requestsInFlight()).toEqual([]);
+      expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => e.ids?.request)).toEqual(["d_a", "d_b"]);
+      expect(h.withdrawn).toEqual(["d_b"]);
+      expect(h.voice.map((v) => v.delegationId)).toEqual(["d_a", "d_b"]);
+      expect(h.voice[0]?.content).toMatch(/may not have finished/);
+      expect(h.voice[1]?.content).toMatch(/did not reach Claude/);
+    });
+
+    it("ending the call leaves every request tracked until agent events finish it", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+
+      h.router.onVoiceEnded();
+      h.voiceUp = false;
+
+      expect(h.router.requestsInFlight()).toEqual([
+        { id: "d_a", delivery: "taken-up" },
+        { id: "d_b", delivery: "delivered" },
+      ]);
+      expect(armedWindows(h)).toHaveLength(1);
+      h.router.onAgentEvent(stop());
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
+      armedWindows(h)[0]?.fn();
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "undelivered" });
+      expect(h.withdrawn).toEqual(["d_b"]);
+    });
+
+    it("never keys an append to a request from a call that has ended, so nothing about it reaches the next call", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(2_000_000, null);
+      h.voice.length = 0;
+
+      h.router.onAgentEvent(say("Parser fixed."));
+      h.router.onAgentEvent(stop());
+      armedWindows(h)[0]?.fn();
+
+      // Claude's own words are still spoken, but unattributed: the new call never had d_a.
+      expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: "Parser fixed." }]);
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "undelivered" });
+    });
+  });
+
+  describe("the event log", () => {
+    it("records queued, handed over, delivered, taken up and answered, each timed from the handover", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      h.nowMs += 1_500;
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.nowMs += 4_000;
+      h.router.onAgentEvent(stop());
+
+      const kinds = new Set(["request.queued", "request.handed-over", "request.delivered", "request.taken-up", "request.answered"]);
+      const hops = h.events.filter((e) => kinds.has(e.kind)).map((e) => [e.kind, e.ids?.request, e.durMs]);
+      expect(hops).toEqual([
+        ["request.queued", "d_a", 0],
+        ["request.handed-over", "d_a", 0],
+        ["request.delivered", "d_a", 0],
+        ["request.taken-up", "d_a", 1_500],
+        ["request.answered", "d_a", 5_500],
+      ]);
+    });
+
+    it("records delivered then undelivered after ten idle seconds, with no superseded or overlapped event", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.nowMs += DEFAULT_DELIVERY_CONFIRM_MS;
+      for (const window of armedWindows(h)) window.fn();
+
+      expect(transitions(h, "d_a")).toEqual(["request.queued", "request.delivered", "request.undelivered"]);
+      expect(transitions(h, "d_b")).toEqual(["request.queued", "request.delivered", "request.undelivered"]);
+      expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => e.durMs)).toEqual([10_000, 10_000]);
+      expect(h.events.map((e) => e.kind).filter((k) => /overlapped|superseded/.test(k))).toEqual([]);
+    });
+  });
+
+  describe("legacy projections", () => {
+    it("status().activeDelegationId is the turn's most recently taken-up request, else the oldest in flight", async () => {
+      const h = harness();
+      expect(h.router.status().activeDelegationId).toBeNull();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      expect(h.router.status().activeDelegationId).toBe("d_a");
+      h.router.onAgentEvent(takenUp("d_b"));
+      expect(h.router.status().activeDelegationId).toBe("d_b");
+      expect(h.router.requestInScope()).toBe("d_b");
+    });
+
+    it("requestInScope() is null while only waiting requests are in flight", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      expect(h.router.requestInScope()).toBeNull();
+    });
+  });
+});
