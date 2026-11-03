@@ -24,7 +24,7 @@ export const SURFACE_PROTOCOL = 1;
 /**
  * What a surface is: `media` holds the mic on this machine (the laptop page); `control` shows
  * state and sends controls without a mic (the band); `remote-media` holds the mic through the
- * mailbox (the phone); `launcher` is a one-shot command-line caller (the start script).
+ * mailbox (the phone); `launcher` is a one-shot command-line caller (the start script, `vox link`).
  */
 export const SURFACE_ROLES = ["media", "control", "remote-media", "launcher"] as const;
 export type SurfaceRole = (typeof SURFACE_ROLES)[number];

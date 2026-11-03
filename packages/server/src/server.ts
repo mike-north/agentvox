@@ -49,7 +49,7 @@ import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js
 import { MailboxBusyError, MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
-import { createS3Store } from "./mailbox/s3-store.js";
+import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
   BridgeState,
@@ -85,6 +85,11 @@ export interface AgentVoxServerOptions {
   readonly liveSessionDeps?: LiveSessionDeps;
   /** How the bound session's presence is checked; the real system calls when omitted. */
   readonly presence?: WatchPresenceOptions;
+  /**
+   * Storage seam of the remote-link mailbox, used only when `config.mailbox` turns remote links
+   * on; the S3 bucket that config names when omitted (tests replace it).
+   */
+  readonly mailboxStore?: MailboxStore;
 }
 
 /**
@@ -267,7 +272,7 @@ export class AgentVoxServer {
       mailboxConfig === null
         ? null
         : new MailboxService({
-            store: createS3Store(mailboxConfig),
+            store: opts.mailboxStore ?? createS3Store(mailboxConfig),
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             answerOffer: async (call) =>
