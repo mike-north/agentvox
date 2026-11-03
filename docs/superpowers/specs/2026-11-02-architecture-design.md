@@ -379,6 +379,9 @@ behavior unless it says so.
 6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`)
    along the seams the previous steps made explicit, leaving `agentvox` as the composition root.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
+8. **A library for agents hosted on an SDK**, so a program built on the Claude Agent SDK or Codex's
+   can put Agent Vox in front of its agent. It comes after Codex (Mike), and needs its own design
+   first.
 
 _My call:_ this plan implements the observability design's P0 where it touches these steps (the
 event log and correlation ids in step 2, the request ledger in step 4), with that design as their
