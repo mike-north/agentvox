@@ -69,7 +69,7 @@ Usage:
 Claude Code starts this server itself; you register it once:
   claude mcp add -s user vox -- vox mcp
 For a bridge on another port, pass the port to the server:
-  claude mcp add -s user -e VOX_PORT=<port> vox -- vox mcp
+  claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp
 
 The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
 for approval. The tool takes the same text, with the same 400-character limit, as `vox say`.
@@ -117,7 +117,11 @@ cmd_say() {
   local text="$*"
   # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
   if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
-  [ -n "${text//[[:space:]]/}" ] || usage_error "say needs the text to speak"
+  if [ -z "${text//[[:space:]]/}" ]; then
+    echo "vox: say needs the text to speak" >&2
+    say_usage >&2
+    exit 2
+  fi
   post say "Sent to the voice agent." --data-urlencode "text=${text}"
 }
 

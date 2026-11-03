@@ -193,11 +193,13 @@ describe("vox say", () => {
     expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "-5 degrees outside." }]);
   });
 
-  it("is a usage error with no text", async () => {
+  it("is a usage error with no text, showing the say usage rather than every command", async () => {
     const res = await run(["say"]);
 
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("say needs the text to speak");
+    expect(res.stderr).toContain("vox say -- <text...>");
+    expect(res.stderr).not.toContain("vox start [options]");
   });
 });
 
@@ -276,6 +278,13 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     expect(res.stdout).not.toContain("(used by /voice)");
   });
 
+  it("vox start --help says the plugin's hooks report only to the default port", async () => {
+    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res.stdout).toMatch(/--port <n>\s+HTTP port \(default 7331\)/);
+    expect(res.stdout).toContain("the plugin's hooks report only to 7331");
+  });
+
   it("vox --version prints the package.json version", async () => {
     const res = await run(["--version"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
 
@@ -325,6 +334,15 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("claude mcp add -s user vox -- vox mcp");
     expect(res.stdout).toContain("mcp__vox__say");
+  });
+
+  // Bug: help showed `claude mcp add -s user -e VOX_PORT=<port> vox -- vox mcp`, which fails
+  // because `-e` takes every following word as a variable, so the server name has to come first.
+  it("vox mcp --help names the server before -e when registering another port", async () => {
+    const res = await run(["mcp", "--help"], { command: installFixture({ built: false }), env: { PATH: NODE_PATH } });
+
+    expect(res.stdout).toContain("claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp");
+    expect(res.stdout).not.toMatch(/-e VOX_PORT=\S+ vox --/);
   });
 
   it.each([

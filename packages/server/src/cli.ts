@@ -65,7 +65,8 @@ Session selection (one of):
                             (or, failing that, in a parent directory)
 
 Options:
-  --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)})
+  --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)}); the plugin's hooks report only to ${String(DEFAULT_CONFIG.port)},
+                    so a bridge on another port gets no hook events
   --voice <name>    GPT-Live voice (default ${DEFAULT_CONFIG.voice})
   --user <name>     name the voice agent calls you, added to the page address
                     as ?user=<name> (or set VOX_USER_NAME); without it, "the user"
