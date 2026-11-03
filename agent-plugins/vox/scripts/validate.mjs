@@ -109,6 +109,16 @@ const skillMeta = frontmatter(skillPath);
 if (!/^description:\s*\S/m.test(skillMeta)) fail("SKILL.md: frontmatter needs a description");
 if (!/^name:\s*voice-etiquette\s*$/m.test(skillMeta))
   fail("SKILL.md: frontmatter `name` must be voice-etiquette");
+// The skill is guidance Claude loads on `[agentvox · request` messages; a user never runs it, so it
+// stays out of the `/` menu (`user-invocable: false`) while the model can still load it (so
+// `disable-model-invocation` must not be set).
+// @see https://code.claude.com/docs/en/skills (frontmatter reference)
+if (!/^user-invocable:\s*false\s*$/m.test(skillMeta))
+  fail("SKILL.md: frontmatter must set `user-invocable: false` (keep it out of the / menu)");
+if (/^disable-model-invocation:\s*true\s*$/m.test(skillMeta))
+  fail(
+    "SKILL.md: frontmatter must not set `disable-model-invocation: true` (Claude loads this skill)",
+  );
 const voiceStartPath = join(pluginRoot, "scripts", "voice-start.sh");
 if (!existsSync(voiceStartPath)) {
   fail("scripts/voice-start.sh is missing (used by /voice)");
@@ -119,7 +129,8 @@ if (!existsSync(voiceStartPath)) {
   if (!launcher.includes("/api/surface/commands"))
     fail("scripts/voice-start.sh must send its commands to /api/surface/commands");
   for (const retired of ["/api/bind", "/api/page/focus"]) {
-    if (launcher.includes(retired)) fail(`scripts/voice-start.sh must not use the retired ${retired} route`);
+    if (launcher.includes(retired))
+      fail(`scripts/voice-start.sh must not use the retired ${retired} route`);
   }
 }
 
