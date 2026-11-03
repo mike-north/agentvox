@@ -3,8 +3,8 @@
  *
  *  - the Claude Code side (hook receiver + the `say` tool) produces {@link ClaudeEvent}s,
  *  - the OpenAI GPT-Live side produces typed server events (see `openai/live`),
- *  - the delegation router consumes both and emits {@link VoiceCommand}s toward GPT-Live and
- *    {@link UiEvent}s toward the browser companion.
+ *  - the delegation router consumes both and emits {@link VoiceCommand}s toward GPT-Live and UI
+ *    events (`UiEvent` in `@agtvox/contracts`) toward the browser companion.
  *
  * Everything here is transport-agnostic data. Nothing in this module touches sockets or HTTP.
  */
@@ -159,56 +159,6 @@ export type VoiceCommand =
   | { readonly kind: "thinking"; readonly content: string; readonly delegationId: string | null }
   | { readonly kind: "commentary"; readonly content: string; readonly delegationId: string | null }
   | { readonly kind: "instructions"; readonly content: string; readonly delegationId: string | null };
-
-/** State pushed to the browser companion over its event stream. */
-export type UiEvent =
-  | { readonly kind: "status"; readonly status: ServerStatus }
-  | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
-  | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string }
-  /**
-   * Liveness beat sent to each subscriber every `everyMs` while the stream is otherwise idle,
-   * so the page can tell a healthy quiet stream from a dead one. `at` is wall-clock ms.
-   */
-  | { readonly kind: "heartbeat"; readonly at: number; readonly everyMs: number }
-  /**
-   * The page's call was ended by the bridge: from the terminal side (the status bar's
-   * Disconnect), by the voice agent because the user asked it to hang up, or because a phone
-   * opened a remote link and the call moved to it. The page drops its media and shows itself as
-   * finished; the tab has nothing further to do.
-   */
-  | {
-      readonly kind: "call";
-      readonly state: "ended-by-terminal" | "ended-by-agent" | "moved-to-phone";
-    };
-
-/** Snapshot of server state for the companion page and `/api/state`. */
-export interface ServerStatus {
-  readonly boundSession: Pick<BoundSession, "label" | "cwd" | "sessionId"> | null;
-  /**
-   * Whether the bound session is still there to talk to: its Claude Code process runs and its
-   * inbox socket exists, rechecked every few seconds. False when no session is bound.
-   */
-  readonly sessionReachable: boolean;
-  readonly voiceConnected: boolean;
-  /** Whether the microphone is muted at the bridge's request (the terminal's Mute button). */
-  readonly voiceMuted: boolean;
-  readonly activeDelegationId: string | null;
-  readonly pendingPermission: { readonly requestId: string; readonly toolName: string; readonly description: string } | null;
-  readonly hooksSeen: boolean;
-  /** Remote-link mailbox state, when remote links are configured; null otherwise. */
-  readonly mailbox: MailboxStatus | null;
-}
-
-/**
- * State of the S3 mailbox that lets a phone join a call without reaching the laptop directly.
- * `pending` is the one disposable link currently waiting for a phone's offer (null when none was
- * minted, it expired, or it was consumed); `remoteLive` is true while a call answered through the
- * mailbox is in progress.
- */
-export interface MailboxStatus {
-  readonly pending: { readonly id: string; readonly link: string; readonly expiresAt: string } | null;
-  readonly remoteLive: boolean;
-}
 
 /**
  * The prompt envelope posted into Claude Code for a delegated spoken request. The tag reads as

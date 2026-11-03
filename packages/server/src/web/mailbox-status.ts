@@ -9,12 +9,11 @@
  * that does not open under the link's key for the status role is ignored, never trusted.
  */
 import { z } from "zod";
-import type { ServerStatus } from "../core/contracts.js";
 import { open } from "../mailbox/crypto.js";
 import { statusAad, type MailboxLink } from "../mailbox/link.js";
-import { serverStatusSchema } from "./ui-events.js";
 import type { PollTimers } from "./mailbox-transport.js";
 import type { BridgeReading } from "./transport-types.js";
+import { serverStatusSchema, type ServerStatus } from "@agtvox/contracts";
 
 /** Interval between GETs of the status object. */
 export const STATUS_POLL_MS = 3000;

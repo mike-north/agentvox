@@ -38,9 +38,9 @@ import {
   type MailboxServiceOptions,
   type PhoneCallRequest,
 } from "../../src/mailbox/mailbox.js";
-import type { ServerStatus } from "../../src/core/contracts.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
+import type { ServerStatus } from "@agtvox/contracts";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";

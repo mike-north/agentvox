@@ -13,8 +13,8 @@
  * session nodes as the event stream does on the laptop; outside a call those nodes read as
  * "unknown" there, never "down".
  */
-import type { ServerStatus } from "../core/contracts.js";
 import type { VoiceState } from "./voice-state.js";
+import type { ServerStatus } from "@agtvox/contracts";
 
 /** How one pipeline node reads. "unknown" means this page cannot observe it at all. */
 export type NodeState = "off" | "connecting" | "on" | "warning" | "unknown";

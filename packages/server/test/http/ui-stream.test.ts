@@ -4,10 +4,10 @@
  * @see https://html.spec.whatwg.org/multipage/server-sent-events.html
  */
 import { afterEach, describe, expect, it } from "vitest";
-import type { ServerStatus, UiEvent } from "../../src/core/contracts.js";
 import { Router } from "../../src/http/router.js";
 import { UiStream } from "../../src/http/ui-stream.js";
 import { listen, SseReader, type RunningServer } from "./helpers.js";
+import type { ServerStatus, UiEvent } from "@agtvox/contracts";
 
 const STATUS: ServerStatus = {
   boundSession: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
