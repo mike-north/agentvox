@@ -1,24 +1,33 @@
-/** What the band knows about the voice bridge, refreshed by polling its `/api/state`. */
+/**
+ * What the band draws: the bridge's state as the band's last poll of the surface snapshot read it,
+ * seen from this session, plus which of the band's own commands still wait for the bridge. Every
+ * value but the two pending cues is the bridge's confirmed state; a press never changes one.
+ */
 export interface VoiceStatus {
-  /** Whether `GET /api/state` answered at all. */
+  /** Whether the last poll got a well-formed snapshot; false draws no band. */
   reachable: boolean;
-  /** Label of the Claude Code session the bridge is bound to, if any. */
+  /** Label of the agent session the bridge is bound to, if any. */
   boundLabel: string | null;
-  /** Whether the bound session is this one (by session id). */
+  /** Whether the bound session is this one (the bridge's session id equals this session's id now). */
   boundHere: boolean;
-  /** Whether a GPT-Live voice call is up. */
+  /** Whether a voice call is up: the bridge's call phase is `live` or `ending`. */
   voiceConnected: boolean;
-  /** Whether the terminal has muted the microphone. */
+  /** Whether the bridge has the call's microphone muted. */
   muted: boolean;
-  /** Whether a spoken request is being worked on. */
+  /** Whether a mute press of this band waits for its ack and the state that reflects it. */
+  mutePending: boolean;
+  /** Whether a spoken request is in flight (the bridge's `agent.requests` is not empty). */
   working: boolean;
   /** Tool awaiting a permission answer, if any. */
   pendingTool: string | null;
   /**
-   * State of the disposable remote link: "pending" while a minted link waits for a phone,
-   * "joined" once a remote page has taken the call (joined wins over pending), else "none".
+   * The disposable remote link, where the bridge has remote links configured: "joined" while a
+   * phone holds the call's microphone, "pending" while a minted link waits for a phone (joined wins
+   * over pending), else "none".
    */
   remoteLink: "none" | "pending" | "joined";
+  /** Whether this band's Bind here press waits for the bridge's answer. */
+  bindPending: boolean;
 }
 
 declare module "claude-code" {

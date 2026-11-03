@@ -1,7 +1,8 @@
 /**
  * The voice band above the prompt: while a call is live on this session it says what the call
  * is doing and offers its buttons, without printing the companion page's address (the Open page
- * button reaches the page).
+ * button reaches the page). Its controls are surface-contract commands posted for a poll answer
+ * (packages/server src/http/commands-api.ts).
  */
 import { expect, test } from "claude-code/testing";
 
@@ -15,9 +16,11 @@ const LIVE: VoiceStatus = {
   boundHere: true,
   voiceConnected: true,
   muted: false,
+  mutePending: false,
   working: false,
   pendingTool: null,
   remoteLink: "none",
+  bindPending: false,
 };
 
 const BAND = {
@@ -53,11 +56,21 @@ for (const surface of SURFACES) {
 }
 
 for (const surface of SURFACES) {
-  test(`the microphone toggle shows the call's mute state and asks the bridge for the other (${surface})`, async ($, on) => {
+  test(`the microphone toggle shows the call's mute state and sends the bridge a command for the other (${surface})`, async ($, on) => {
     let muted = false;
+    // The band writes its pending cue on a press, so the stand-in keeps what is written.
+    const written = new Map<string, { value: unknown; version: number }>();
     on("state.get", (_, e) => ({
-      value: { value: e.key === "status" ? { ...LIVE, muted } : null, version: 1 },
+      value: written.get(e.key) ?? {
+        value: e.key === "status" ? { ...LIVE, muted } : null,
+        version: 1,
+      },
     }));
+    on("state.set", (_, e) => {
+      const version = (written.get(e.key)?.version ?? 1) + 1;
+      written.set(e.key, { value: e.value, version });
+      return { value: { isSet: true as const, version } };
+    });
     const posted: unknown[] = [];
     on("http.fetch", (_, e) => {
       posted.push({
@@ -69,12 +82,20 @@ for (const surface of SURFACES) {
     const live = await $.ui.mount({ ...BAND, surface });
     expect((await live.find({ key: "mute" }))?.props["label"]).toBe("🎙");
     await live.press({ key: "mute" });
-    expect(posted).toEqual([
-      { url: "http://127.0.0.1:7331/api/voice/mute", body: { muted: true } },
+    expect(posted).toMatchObject([
+      {
+        url: "http://127.0.0.1:7331/api/surface/commands",
+        body: {
+          surface: { host: "claude-code", role: "control" },
+          command: { type: "command", name: "call.setMuted", args: { muted: true } },
+          answer: "poll",
+        },
+      },
     ]);
     await live.unmount();
 
     muted = true;
+    written.clear();
     const quiet = await $.ui.mount({ ...BAND, surface });
     expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe("🔇");
     expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" · muted");

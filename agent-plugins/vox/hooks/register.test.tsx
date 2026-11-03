@@ -13,6 +13,7 @@ import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
 
 import type { VoiceStatus } from "../types";
+import { idleState, liveState, standIn } from "./testing/fake-bridge";
 
 const SURFACES = ["terminal", "desktop"] as const;
 
@@ -154,8 +155,8 @@ for (const surface of SURFACES) {
 }
 
 /**
- * The band above the prompt, drawn from the bridge state the session's poll stored. The state
- * and the clock are answered by hooks standing for the engine.
+ * The band above the prompt, drawn from what the session's poll of the surface snapshot stored.
+ * The state and the clock are answered by hooks standing for the engine.
  */
 const BAND = {
   plugin: "vox",
@@ -179,9 +180,11 @@ function bridge(overrides: Partial<VoiceStatus>): VoiceStatus {
     boundHere: true,
     voiceConnected: false,
     muted: false,
+    mutePending: false,
     working: false,
     pendingTool: null,
     remoteLink: "none",
+    bindPending: false,
     ...overrides,
   };
 }
@@ -236,20 +239,6 @@ for (const surface of SURFACES) {
   });
 }
 
-/** The bridge's `/api/state` answer for a bridge bound to `sessionId`. */
-function bridgeState(sessionId: string, voiceConnected: boolean): string {
-  return JSON.stringify({
-    boundSession: { label: "agentvox", cwd: "/repo", sessionId },
-    sessionReachable: true,
-    voiceConnected,
-    voiceMuted: false,
-    activeDelegationId: null,
-    pendingPermission: null,
-    hooksSeen: true,
-    mailbox: { pending: null, remoteLive: false },
-  });
-}
-
 for (const surface of SURFACES) {
   // Regression: the poll read the session id once, at session.start. After the conversation was
   // resumed under a new id (no session.start fires for that), the bridge bound to the new id never
@@ -257,28 +246,14 @@ for (const surface of SURFACES) {
   // call ended until Disconnect was pressed.
   test(`the band clears after a call on a session resumed under a new id (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
-    let sessionId = "old-id";
-    let live = true;
-    const kept = new Map<string, { value: unknown; version: number }>();
-    on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
-    on("state.set", (_, e) => {
-      const version = (kept.get(e.key)?.version ?? 0) + 1;
-      kept.set(e.key, { value: e.value, version });
-      return { value: { isSet: true as const, version } };
-    });
-    on("session.start", () => ({ cwd: "/repo" }));
-    on("command.run", () => ({}));
+    const engine = standIn(on, "old-id", liveState("new-id"));
     // What the engine draws when the band passes: its own prompt chrome, here an empty box.
     on("ui.render", { component: "AbovePrompt" }, ($, e) => {
       const { Box } = $.ui.resolve(e);
       return <Box />;
     });
-    on("session.id", () => ({ value: sessionId }));
-    on("http.fetch", () => ({
-      value: { status: 200, ok: true, headers: {}, text: bridgeState("new-id", live) },
-    }));
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
-    sessionId = "new-id";
+    engine.sessionId = "new-id";
     await $.command.run({
       command: "vox:voice",
       args: "",
@@ -289,7 +264,7 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     await ui.unmount();
-    live = false;
+    engine.bridge.change({ call: idleState("new-id").call });
     await clock.advance(3000);
     // The state stand-in does not redraw a mounted band, so the band is drawn afresh.
     const after = await $.ui.mount({ ...BAND, surface });
@@ -317,14 +292,25 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
-  test(`a bridge bound to another session says which, with no buttons (${surface})`, async ($, on) => {
+  // Open page stays away while the bridge is bound elsewhere: the page would voice the other
+  // session. Bind here is the one control, and it binds only when pressed.
+  test(`a bridge bound to another session says which and offers only Bind here (${surface})`, async ($, on) => {
     seed(on, bridge({ boundHere: false, boundLabel: "other-project" }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
       "voice · bridge on · bound to other-project",
     );
+    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
     expect(await ui.find({ key: "open" })).toBeUndefined();
     expect(await ui.find({ key: "disconnect" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a Bind here press waiting for its answer shows a pending cue (${surface})`, async ($, on) => {
+    seed(on, bridge({ boundHere: false, boundLabel: "other-project", bindPending: true }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
+    expect(await ui.find({ type: "Text", text: /^…$/ })).toBeDefined();
     await ui.unmount();
   });
 
@@ -338,12 +324,13 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
-  test(`an unbound bridge says so (${surface})`, async ($, on) => {
+  test(`an unbound bridge says so and offers Bind here (${surface})`, async ($, on) => {
     seed(on, bridge({ boundHere: false, boundLabel: null }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
       "voice · bridge on · not bound to a session",
     );
+    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
     await ui.unmount();
   });
 
@@ -378,39 +365,23 @@ for (const surface of SURFACES) {
 
   test(`the wheel turns on the timer only while a request is being worked on (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
-    let working = true;
-    const kept = new Map<string, { value: unknown; version: number }>();
-    on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
-    on("state.set", (_, e) => {
-      const version = (kept.get(e.key)?.version ?? 0) + 1;
-      kept.set(e.key, { value: e.value, version });
-      return { value: { isSet: true as const, version } };
-    });
-    on("session.start", () => ({ cwd: "/repo" }));
-    on("session.id", () => ({ value: "here" }));
-    on("http.fetch", () => ({
-      value: {
-        status: 200,
-        ok: true,
-        headers: {},
-        text: JSON.stringify({
-          boundSession: { label: "agentvox", cwd: "/repo", sessionId: "here" },
-          voiceConnected: true,
-          voiceMuted: false,
-          activeDelegationId: working ? "d-1" : null,
-          pendingPermission: null,
-          mailbox: null,
-        }),
-      },
-    }));
-    const frame = (): unknown => kept.get("wheelFrame")?.value ?? null;
+    const engine = standIn(
+      on,
+      "here",
+      liveState("here", {
+        agent: { requests: [{ id: "d-1", delivery: "taken-up" }], lastEnded: null },
+      }),
+    );
+    const frame = (): unknown => engine.stored("wheelFrame");
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.advance(250);
     const first = frame();
     await clock.advance(250);
     expect(frame()).not.toBe(first);
 
-    working = false;
+    engine.bridge.change({
+      agent: { requests: [], lastEnded: { id: "d-1", delivery: "answered" } },
+    });
     await clock.advance(3000);
     const stopped = frame();
     await clock.advance(1000);
