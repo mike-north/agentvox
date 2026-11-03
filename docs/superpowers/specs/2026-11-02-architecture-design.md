@@ -402,7 +402,11 @@ before step 1 (Decided).
   rejects or rolls it back; neither a slow or failed sync nor a rejection reverts the mic or the
   button. A mute from another surface (the band) goes through the bridge to the device, which
   applies it. This is the one deliberate exception to "surfaces decide nothing": the mic holder is
-  authoritative for its own mic.
+  authoritative for its own mic. Two consequences follow, both decided (Mike): the voice model's
+  input follows the bridge's record of the mute, so after an unmute it hears the user only once
+  that unmute has synced (up to one poll late on the phone); and a mute from another surface that
+  arrives while the device's own press is still syncing is recorded but not applied, so the
+  device's later press wins.
 - npm `agentvox` bundles the internal packages for now; publishing the surface-facing ones is
   expected once surfaces other than Claude Code mods are in scope, so boundaries stay
   publish-ready (Mike, 2026-11-02).
