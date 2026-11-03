@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds } from "@agtvox/contracts";
+import type { CorrelationIds, RejectReason } from "@agtvox/contracts";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -31,6 +31,16 @@ export interface EventCatalogue {
   "bridge.started": { readonly version: string; readonly port: number; readonly pid: number };
   /** The bridge process is shutting down. */
   "bridge.stopped": Record<string, never>;
+  /**
+   * A surface sent a command the dispatcher had not seen (ids: `surface`, `command`). `name` is
+   * as sent, so an unknown command shows up too. Its arguments are never recorded: `call.start`
+   * carries an SDP offer.
+   */
+  "surface.command": { readonly name: string };
+  /** A command was applied and the state at `rev` reflects it. Its result is never recorded. */
+  "surface.ack": { readonly name: string; readonly rev: number };
+  /** A command was not applied, and why. */
+  "surface.rejected": { readonly name: string; readonly reason: RejectReason };
 }
 
 /** The name of an event kind. */

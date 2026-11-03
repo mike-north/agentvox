@@ -1,0 +1,368 @@
+/**
+ * The surface command dispatcher: the role's allow list, the secret-result rule for stored
+ * transports, argument validation, idempotency by (surface id, command id) under one bound, the
+ * ack read after the handler applied the command, and events that never carry arguments or
+ * results.
+ *
+ * Expected values follow the architecture design's "Commands" section and the plan's Task 9
+ * (including review focus 2: no SDP or link in an event), written by hand.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Envelopes")
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 9, review focus 2)
+ */
+import type { CommandName, SurfaceIdentity } from "@agtvox/contracts";
+import { describe, expect, it } from "vitest";
+import { SECRET_RESULT_COMMANDS, SURFACE_ALLOW_LIST } from "../../src/bridge/allow-list.js";
+import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "../../src/bridge/commands.js";
+import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
+
+const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
+const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
+const HERDR: SurfaceIdentity = { host: "herdr", role: "control", id: "panel-1" };
+const LAUNCHER: SurfaceIdentity = { host: "cli", role: "launcher", id: "start-1" };
+
+/** A promise whose settlement the test controls. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Handlers that count their calls and answer with fixed, fake results. */
+function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
+  handlers: CommandHandlers;
+  calls: Record<CommandName, number>;
+} {
+  const calls: Record<CommandName, number> = {
+    "call.start": 0,
+    "call.setMuted": 0,
+    "call.hangUp": 0,
+    "conversation.end": 0,
+    "remoteLink.mint": 0,
+    "page.focus": 0,
+  };
+  const base: CommandHandlers = {
+    "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
+    "call.setMuted": () => Promise.resolve(undefined),
+    "call.hangUp": () => Promise.resolve(undefined),
+    "conversation.end": () => Promise.resolve(undefined),
+    "remoteLink.mint": () =>
+      Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
+    "page.focus": () => Promise.resolve({ focused: true }),
+  };
+  const merged = { ...base, ...overrides };
+  const handlers: CommandHandlers = {
+    "call.start": (s, a) => {
+      calls["call.start"] += 1;
+      return merged["call.start"](s, a);
+    },
+    "call.setMuted": (s, a) => {
+      calls["call.setMuted"] += 1;
+      return merged["call.setMuted"](s, a);
+    },
+    "call.hangUp": (s, a) => {
+      calls["call.hangUp"] += 1;
+      return merged["call.hangUp"](s, a);
+    },
+    "conversation.end": (s, a) => {
+      calls["conversation.end"] += 1;
+      return merged["conversation.end"](s, a);
+    },
+    "remoteLink.mint": (s, a) => {
+      calls["remoteLink.mint"] += 1;
+      return merged["remoteLink.mint"](s, a);
+    },
+    "page.focus": (s, a) => {
+      calls["page.focus"] += 1;
+      return merged["page.focus"](s, a);
+    },
+  };
+  return { handlers, calls };
+}
+
+/** An event sink that keeps what it is given. */
+function recordingSink(): { emit: EventSink; events: EmitInput<EventKind>[] } {
+  const events: EmitInput<EventKind>[] = [];
+  const emit: EventSink = (event) => {
+    events.push(event);
+  };
+  return { emit, events };
+}
+
+describe("SURFACE_ALLOW_LIST", () => {
+  it("gives each role the design's commands", () => {
+    expect([...SURFACE_ALLOW_LIST.media].sort()).toEqual(
+      ["call.hangUp", "call.setMuted", "call.start", "conversation.end", "page.focus", "remoteLink.mint"].sort(),
+    );
+    expect([...SURFACE_ALLOW_LIST["remote-media"]].sort()).toEqual(
+      ["call.hangUp", "call.setMuted", "conversation.end"].sort(),
+    );
+    expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(["call.hangUp", "call.setMuted", "page.focus"].sort());
+    expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(["call.hangUp", "page.focus"].sort());
+  });
+
+  it("marks the commands whose result carries a secret", () => {
+    expect([...SECRET_RESULT_COMMANDS].sort()).toEqual(["call.start", "remoteLink.mint"]);
+  });
+});
+
+describe("CommandDispatcher", () => {
+  it("rejects an unknown command name without calling a handler", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(PAGE, { id: "c1", name: "nope", args: {} }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", commandId: "c1", reason: "unknown-command" });
+    expect(Object.values(calls).every((n) => n === 0)).toBe(true);
+  });
+
+  it("rejects remoteLink.mint from a control surface as not-allowed", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(BAND, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", commandId: "c1", reason: "not-allowed" });
+    expect(calls["remoteLink.mint"]).toBe(0);
+  });
+
+  it("rejects call.setMuted from a launcher as not-allowed", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(
+      LAUNCHER,
+      { id: "c1", name: "call.setMuted", args: { muted: true } },
+      "connection",
+    );
+    expect(answer).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(calls["call.setMuted"]).toBe(0);
+  });
+
+  it("answers two hosts with one role the same way, since the role is what counts", async () => {
+    const { handlers } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 7 });
+    const fromBand = await dispatcher.dispatch(BAND, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    const fromHerdr = await dispatcher.dispatch(HERDR, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    expect(fromHerdr).toEqual(fromBand);
+    const muteFromBand = await dispatcher.dispatch(
+      BAND,
+      { id: "c2", name: "call.setMuted", args: { muted: true } },
+      "connection",
+    );
+    const muteFromHerdr = await dispatcher.dispatch(
+      HERDR,
+      { id: "c2", name: "call.setMuted", args: { muted: true } },
+      "connection",
+    );
+    expect(muteFromBand).toEqual({ type: "ack", commandId: "c2", rev: 7 });
+    expect(muteFromHerdr).toEqual(muteFromBand);
+  });
+
+  it("refuses a secret-result command over a stored transport, whatever the role allows", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const stored = await dispatcher.dispatch(PAGE, { id: "c1", name: "remoteLink.mint", args: {} }, "stored");
+    expect(stored).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(calls["remoteLink.mint"]).toBe(0);
+    const start = await dispatcher.dispatch(
+      PAGE,
+      { id: "c2", name: "call.start", args: { sdpOffer: "v=0\r\n" } },
+      "stored",
+    );
+    expect(start).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    const connection = await dispatcher.dispatch(PAGE, { id: "c3", name: "remoteLink.mint", args: {} }, "connection");
+    expect(connection).toMatchObject({ type: "ack", commandId: "c3" });
+    expect(calls["remoteLink.mint"]).toBe(1);
+  });
+
+  it("lets a stored transport carry a command whose result holds no secret", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 2 });
+    const answer = await dispatcher.dispatch(PAGE, { id: "c1", name: "call.setMuted", args: { muted: true } }, "stored");
+    expect(answer).toEqual({ type: "ack", commandId: "c1", rev: 2 });
+    expect(calls["call.setMuted"]).toBe(1);
+  });
+
+  it("rejects call.setMuted with { muted: 1 } as invalid-args", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(PAGE, { id: "c1", name: "call.setMuted", args: { muted: 1 } }, "connection");
+    expect(answer).toMatchObject({ type: "rejected", commandId: "c1", reason: "invalid-args" });
+    expect(calls["call.setMuted"]).toBe(0);
+  });
+
+  it("passes a handler's CommandRefusal through as its reason and message", async () => {
+    const { handlers } = fakeHandlers({
+      "call.hangUp": () => Promise.reject(new CommandRefusal("not-allowed-now", "no call is up")),
+    });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(PAGE, { id: "c1", name: "call.hangUp", args: {} }, "connection");
+    expect(answer).toEqual({ type: "rejected", commandId: "c1", reason: "not-allowed-now", message: "no call is up" });
+  });
+
+  it("turns any other handler error into failed, with its message", async () => {
+    const { handlers } = fakeHandlers({ "page.focus": () => Promise.reject(new Error("osascript exited 1")) });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const answer = await dispatcher.dispatch(PAGE, { id: "c1", name: "page.focus", args: {} }, "connection");
+    expect(answer).toEqual({ type: "rejected", commandId: "c1", reason: "failed", message: "osascript exited 1" });
+  });
+
+  it("acks with the rev read after the handler resolved, and a result only when the command has one", async () => {
+    let rev = 4;
+    const { handlers } = fakeHandlers({
+      "call.setMuted": () => {
+        rev = 5;
+        return Promise.resolve(undefined);
+      },
+      "page.focus": () => {
+        rev = 6;
+        return Promise.resolve({ focused: false });
+      },
+    });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => rev });
+    const mute = await dispatcher.dispatch(PAGE, { id: "c1", name: "call.setMuted", args: { muted: true } }, "connection");
+    expect(mute).toEqual({ type: "ack", commandId: "c1", rev: 5 });
+    expect(Object.hasOwn(mute, "result")).toBe(false);
+    const focus = await dispatcher.dispatch(PAGE, { id: "c2", name: "page.focus", args: {} }, "connection");
+    expect(focus).toEqual({ type: "ack", commandId: "c2", rev: 6, result: { focused: false } });
+  });
+
+  it("hands the handler the validated arguments and the sending surface", async () => {
+    const seen: unknown[] = [];
+    const { handlers } = fakeHandlers({
+      "call.start": (surface, args) => {
+        seen.push(surface, args);
+        return Promise.resolve({ sdpAnswer: "v=0 answer" });
+      },
+    });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    await dispatcher.dispatch(
+      PAGE,
+      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\n", user: " Ada " } },
+      "connection",
+    );
+    expect(seen).toEqual([PAGE, { sdpOffer: "v=0\r\n", user: "Ada" }]);
+  });
+
+  it("runs a repeated (surface, command id) once, even while the first is running, and answers both alike", async () => {
+    const gate = deferred<undefined>();
+    const { handlers, calls } = fakeHandlers({ "call.setMuted": () => gate.promise });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3 });
+    const command = { id: "c1", name: "call.setMuted", args: { muted: true } };
+    const first = dispatcher.dispatch(PAGE, command, "connection");
+    const second = dispatcher.dispatch(PAGE, command, "connection");
+    gate.resolve(undefined);
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual({ type: "ack", commandId: "c1", rev: 3 });
+    expect(b).toEqual(a);
+    const third = await dispatcher.dispatch(PAGE, command, "connection");
+    expect(third).toEqual(a);
+    expect(calls["call.setMuted"]).toBe(1);
+  });
+
+  it("runs the same command id again when it comes from another surface id", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    const command = { id: "c1", name: "call.setMuted", args: { muted: true } };
+    await dispatcher.dispatch(PAGE, command, "connection");
+    await dispatcher.dispatch({ ...PAGE, id: "p2" }, command, "connection");
+    expect(calls["call.setMuted"]).toBe(2);
+  });
+
+  it("keeps one bound for all surfaces: with room for 3, a fourth pair evicts the oldest", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, rememberCommands: 3 });
+    const mute = (id: string): { id: string; name: string; args: unknown } => ({
+      id,
+      name: "call.setMuted",
+      args: { muted: true },
+    });
+    await dispatcher.dispatch({ ...PAGE, id: "s1" }, mute("c1"), "connection");
+    await dispatcher.dispatch({ ...PAGE, id: "s2" }, mute("c1"), "connection");
+    await dispatcher.dispatch({ ...PAGE, id: "s3" }, mute("c1"), "connection");
+    await dispatcher.dispatch({ ...PAGE, id: "s1" }, mute("c2"), "connection");
+    expect(calls["call.setMuted"]).toBe(4);
+    // s2/c1 and s3/c1 and s1/c2 are remembered; s1/c1 was evicted and runs again.
+    await dispatcher.dispatch({ ...PAGE, id: "s3" }, mute("c1"), "connection");
+    expect(calls["call.setMuted"]).toBe(4);
+    await dispatcher.dispatch({ ...PAGE, id: "s1" }, mute("c1"), "connection");
+    expect(calls["call.setMuted"]).toBe(5);
+  });
+
+  it("does not confuse surface and command ids that join to the same text", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
+    await dispatcher.dispatch({ ...PAGE, id: "a:b" }, { id: "c", name: "page.focus", args: {} }, "connection");
+    await dispatcher.dispatch({ ...PAGE, id: "a" }, { id: "b:c", name: "page.focus", args: {} }, "connection");
+    expect(calls["page.focus"]).toBe(2);
+  });
+
+  it("emits surface.command and surface.ack, with surface and command ids", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 9, emit });
+    await dispatcher.dispatch(PAGE, { id: "c1", name: "call.setMuted", args: { muted: true } }, "connection");
+    expect(events.map((e) => [e.src, e.kind, e.data, e.ids])).toEqual([
+      ["surface", "surface.command", { name: "call.setMuted" }, { surface: "p1", command: "c1" }],
+      ["surface", "surface.ack", { name: "call.setMuted", rev: 9 }, { surface: "p1", command: "c1" }],
+    ]);
+  });
+
+  it("emits surface.rejected with the reason", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    await dispatcher.dispatch(BAND, { id: "c1", name: "remoteLink.mint", args: {} }, "connection");
+    expect(events.map((e) => [e.kind, e.data, e.ids])).toEqual([
+      ["surface.command", { name: "remoteLink.mint" }, { surface: "band-1", command: "c1" }],
+      ["surface.rejected", { name: "remoteLink.mint", reason: "not-allowed" }, { surface: "band-1", command: "c1" }],
+    ]);
+  });
+
+  it("emits nothing more for a repeated command id", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    const command = { id: "c1", name: "page.focus", args: {} };
+    await dispatcher.dispatch(PAGE, command, "connection");
+    await dispatcher.dispatch(PAGE, command, "connection");
+    expect(events.map((e) => e.kind)).toEqual(["surface.command", "surface.ack"]);
+  });
+
+  it("review focus 2: no event carries an SDP offer, an SDP answer or a minted link", async () => {
+    const { handlers } = fakeHandlers({
+      "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
+      "remoteLink.mint": () =>
+        Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
+    });
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
+    const start = await dispatcher.dispatch(
+      PAGE,
+      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp" } },
+      "connection",
+    );
+    const mint = await dispatcher.dispatch(PAGE, { id: "c2", name: "remoteLink.mint", args: {} }, "connection");
+    // The sender does get the results; they just never reach an event.
+    expect(start).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+    expect(mint).toMatchObject({ type: "ack", result: { link: "https://b.example/p#m=key-not-real" } });
+    expect(events.length).toBeGreaterThan(0);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("secret-sdp");
+    expect(serialized).not.toContain("v=0 answer");
+    expect(serialized).not.toContain("key-not-real");
+  });
+
+  it("review focus 2: an invalid argument's value does not reach an event either", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
+    await dispatcher.dispatch(
+      PAGE,
+      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp", extra: "secret-extra" } },
+      "connection",
+    );
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("secret-sdp");
+    expect(serialized).not.toContain("secret-extra");
+  });
+});
