@@ -1,0 +1,297 @@
+/**
+ * The WebSocket surface transport at `/api/surface`: the surface contract's envelopes, one per
+ * text frame, on a loopback WebSocket. The laptop page (and later `vox watch`) holds one such
+ * connection for state, events and commands.
+ *
+ * What a connection goes through:
+ *  - its first frame must be `hello` (closed `4002` otherwise, or when none arrives in time; `4001`
+ *    for a protocol the bridge does not speak). The identity it names is kept for the
+ *    connection's life; a later `hello` only asks for the state again;
+ *  - after `hello` it gets the full `state`, and again after every change of the state store;
+ *  - each `command` goes to the dispatcher as a `connection` transport, and its `ack` or
+ *    `rejected` goes to this connection only, so a command's result (an SDP answer, a minted link)
+ *    never reaches another surface;
+ *  - `event`s go to every greeted connection;
+ *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
+ *    (enforced by `ws` itself). Either way only that connection closes;
+ *  - a heartbeat frame every `heartbeatMs` lets the surface judge the link's health, and a
+ *    WebSocket ping with it lets the bridge drop a connection that missed two pongs.
+ *
+ * Field visibility keys on the surface's role: `remoteLink` is left out of the state for
+ * `remote-media`. Resync needs nothing special: every `state` is complete, and a surface sends
+ * `hello` again only on reconnect or a new `run`.
+ *
+ * Upgrades reach this module only through the router's Host and Origin guards.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc6455 (WebSocket; §7.4 close codes)
+ * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes", "Transports")
+ */
+import {
+  SOCKET_CLOSE,
+  SURFACE_PROTOCOL,
+  surfaceEnvelopeSchema,
+  type BridgeFrame,
+  type BridgeState,
+  type StateEnvelope,
+  type SurfaceEventBody,
+  type SurfaceIdentity,
+  type SurfaceRole,
+} from "@agtvox/contracts";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import { z } from "zod";
+import type { CommandDispatcher } from "../bridge/commands.js";
+import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
+import type { EventSink } from "../observability/events.js";
+import type { Router } from "./router.js";
+
+/** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
+export const SURFACE_SOCKET_PATH = "/api/surface";
+
+/** How often the bridge sends a heartbeat frame and a ping, by default. */
+export const DEFAULT_SURFACE_HEARTBEAT_MS = 15_000;
+
+/** How long a new connection has to say `hello`, by default. */
+export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
+
+/** The largest frame a surface may send, by default: far above any envelope, including an SDP offer. */
+export const DEFAULT_SURFACE_MAX_PAYLOAD_BYTES = 262_144;
+
+/** How many heartbeats may pass without a pong before the connection is dropped. */
+const MAX_MISSED_PONGS = 2;
+
+/** How long a closing connection may take to finish its close handshake when the bridge stops. */
+const SHUTDOWN_CLOSE_GRACE_MS = 1_000;
+
+/** Standard close code for an endpoint going away (RFC 6455 §7.4.1). */
+const CLOSE_GOING_AWAY = 1001;
+
+/** Just enough of a `hello` to tell an unsupported protocol from a malformed frame. */
+const anyHelloSchema = z.object({ type: z.literal("hello"), protocol: z.unknown() });
+
+export interface SurfaceSocketDeps {
+  readonly store: BridgeStateStore;
+  readonly dispatch: CommandDispatcher["dispatch"];
+  readonly emit?: EventSink;
+  readonly heartbeatMs?: number;
+  readonly helloTimeoutMs?: number;
+  readonly maxPayloadBytes?: number;
+  /** A surface id gained its first open connection. */
+  readonly onSurfaceSeen?: (id: string) => void;
+  /** A surface id lost its last open connection. */
+  readonly onSurfaceGone?: (id: string) => void;
+}
+
+/** One surface's connection. */
+interface Connection {
+  readonly ws: WebSocket;
+  /** Who it is, once it said `hello`; null until then. */
+  surface: SurfaceIdentity | null;
+  helloTimer: ReturnType<typeof setTimeout> | null;
+  missedPongs: number;
+}
+
+export class SurfaceSocket {
+  readonly #deps: SurfaceSocketDeps;
+  readonly #heartbeatMs: number;
+  readonly #wss: WebSocketServer;
+  readonly #connections = new Set<Connection>();
+  /** Open, greeted connections per surface id, so a second tab or a quick reconnect is not "gone". */
+  readonly #surfaces = new Map<string, number>();
+  readonly #heartbeat: ReturnType<typeof setInterval>;
+  readonly #unsubscribe: () => void;
+
+  constructor(deps: SurfaceSocketDeps) {
+    this.#deps = deps;
+    this.#heartbeatMs = deps.heartbeatMs ?? DEFAULT_SURFACE_HEARTBEAT_MS;
+    this.#wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: deps.maxPayloadBytes ?? DEFAULT_SURFACE_MAX_PAYLOAD_BYTES,
+    });
+    this.#unsubscribe = deps.store.subscribe((change) => {
+      this.#broadcastState(change);
+    });
+    this.#heartbeat = setInterval(() => {
+      this.#beat();
+    }, this.#heartbeatMs);
+    this.#heartbeat.unref();
+  }
+
+  /** Mounts the upgrade at {@link SURFACE_SOCKET_PATH} on `router`. */
+  register(router: Router): void {
+    router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
+      this.#wss.handleUpgrade(req, socket, head, (ws) => {
+        this.#accept(ws);
+      });
+    });
+  }
+
+  /** Sends `event` to every greeted connection. */
+  broadcastEvent(event: SurfaceEventBody): void {
+    for (const conn of this.#connections) {
+      if (conn.surface !== null) this.#send(conn, { type: "event", event });
+    }
+  }
+
+  /** Whether a surface with this id holds at least one greeted connection. */
+  hasSurface(id: string): boolean {
+    return (this.#surfaces.get(id) ?? 0) > 0;
+  }
+
+  /** Closes every connection (going away) and stops the heartbeat; used when the bridge stops. */
+  close(): void {
+    clearInterval(this.#heartbeat);
+    this.#unsubscribe();
+    for (const conn of this.#connections) {
+      conn.ws.close(CLOSE_GOING_AWAY, "bridge stopping");
+      setTimeout(() => {
+        conn.ws.terminate();
+      }, SHUTDOWN_CLOSE_GRACE_MS).unref();
+    }
+    this.#wss.close();
+  }
+
+  #accept(ws: WebSocket): void {
+    const conn: Connection = { ws, surface: null, helloTimer: null, missedPongs: 0 };
+    this.#connections.add(conn);
+    conn.helloTimer = setTimeout(() => {
+      this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
+    }, this.#deps.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS);
+    conn.helloTimer.unref();
+    ws.on("message", (data, isBinary) => {
+      this.#onFrame(conn, data, isBinary);
+    });
+    ws.on("pong", () => {
+      conn.missedPongs = 0;
+    });
+    // `ws` closes the connection itself after an error (1009 for an oversized frame); the error
+    // only needs a listener so it is not thrown.
+    ws.on("error", () => undefined);
+    ws.on("close", (code) => {
+      this.#onClose(conn, code);
+    });
+  }
+
+  #onFrame(conn: Connection, data: RawData, isBinary: boolean): void {
+    if (isBinary) {
+      this.#closeConnection(conn, SOCKET_CLOSE.invalidFrame, "frames are JSON text");
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText(data));
+    } catch {
+      this.#closeConnection(conn, SOCKET_CLOSE.invalidFrame, "frame is not JSON");
+      return;
+    }
+    const hello = anyHelloSchema.safeParse(parsed);
+    if (hello.success && hello.data.protocol !== SURFACE_PROTOCOL) {
+      this.#closeConnection(conn, SOCKET_CLOSE.protocol, `protocol ${String(SURFACE_PROTOCOL)} only`);
+      return;
+    }
+    const envelope = surfaceEnvelopeSchema.safeParse(parsed);
+    if (!envelope.success) {
+      this.#closeConnection(conn, SOCKET_CLOSE.invalidFrame, "frame is not a surface envelope");
+      return;
+    }
+    const surface = conn.surface;
+    if (envelope.data.type === "hello") {
+      if (surface === null) this.#greet(conn, envelope.data.surface);
+      else this.#sendState(conn, surface.role, this.#deps.store);
+      return;
+    }
+    if (surface === null) {
+      this.#closeConnection(conn, SOCKET_CLOSE.noHello, "hello must come first");
+      return;
+    }
+    const { id, name, args } = envelope.data;
+    void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
+      this.#send(conn, answer);
+    });
+  }
+
+  #greet(conn: Connection, surface: SurfaceIdentity): void {
+    if (conn.helloTimer !== null) clearTimeout(conn.helloTimer);
+    conn.helloTimer = null;
+    conn.surface = surface;
+    const open = this.#surfaces.get(surface.id) ?? 0;
+    this.#surfaces.set(surface.id, open + 1);
+    this.#deps.emit?.({
+      level: "info",
+      src: "surface",
+      kind: "surface.connected",
+      msg: `${surface.role} ${surface.host} connected`,
+      ids: { surface: surface.id },
+      data: { host: surface.host, role: surface.role },
+    });
+    if (open === 0) this.#deps.onSurfaceSeen?.(surface.id);
+    this.#sendState(conn, surface.role, this.#deps.store);
+  }
+
+  #onClose(conn: Connection, code: number): void {
+    if (conn.helloTimer !== null) clearTimeout(conn.helloTimer);
+    this.#connections.delete(conn);
+    const surface = conn.surface;
+    if (surface === null) return;
+    this.#deps.emit?.({
+      level: "info",
+      src: "surface",
+      kind: "surface.closed",
+      msg: `${surface.role} ${surface.host} disconnected (${String(code)})`,
+      ids: { surface: surface.id },
+      data: { code },
+    });
+    const open = (this.#surfaces.get(surface.id) ?? 1) - 1;
+    if (open > 0) {
+      this.#surfaces.set(surface.id, open);
+      return;
+    }
+    this.#surfaces.delete(surface.id);
+    this.#deps.onSurfaceGone?.(surface.id);
+  }
+
+  #broadcastState(change: StateChange): void {
+    for (const conn of this.#connections) {
+      if (conn.surface !== null) this.#sendState(conn, conn.surface.role, change);
+    }
+  }
+
+  #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role) };
+    this.#send(conn, envelope);
+  }
+
+  #beat(): void {
+    for (const conn of this.#connections) {
+      if (conn.missedPongs >= MAX_MISSED_PONGS) {
+        conn.ws.terminate();
+        continue;
+      }
+      conn.missedPongs += 1;
+      conn.ws.ping();
+      if (conn.surface !== null) this.#send(conn, { type: "heartbeat", everyMs: this.#heartbeatMs });
+    }
+  }
+
+  #send(conn: Connection, frame: BridgeFrame): void {
+    if (conn.ws.readyState !== conn.ws.OPEN) return;
+    conn.ws.send(JSON.stringify(frame));
+  }
+
+  #closeConnection(conn: Connection, code: number, reason: string): void {
+    conn.ws.close(code, reason);
+  }
+}
+
+/** The state as a surface with `role` may see it: `remote-media` never sees the remote link. */
+function visibleState(state: BridgeState, role: SurfaceRole): BridgeState {
+  if (role !== "remote-media") return state;
+  const { remoteLink: _remoteLink, ...rest } = state;
+  return rest;
+}
+
+/** A text frame's payload as a string, however `ws` delivered it. */
+function rawText(data: RawData): string {
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
+  return data.toString("utf8");
+}

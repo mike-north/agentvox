@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds, RejectReason } from "@agtvox/contracts";
+import type { CorrelationIds, RejectReason, SurfaceRole } from "@agtvox/contracts";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -41,6 +41,10 @@ export interface EventCatalogue {
   "surface.ack": { readonly name: string; readonly rev: number };
   /** A command was not applied, and why. */
   "surface.rejected": { readonly name: string; readonly reason: RejectReason };
+  /** A surface said `hello` on the WebSocket (ids: `surface`). */
+  "surface.connected": { readonly host: string; readonly role: SurfaceRole };
+  /** A greeted surface's WebSocket closed, with its close code (ids: `surface`). */
+  "surface.closed": { readonly code: number };
 }
 
 /** The name of an event kind. */

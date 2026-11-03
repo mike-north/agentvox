@@ -41,6 +41,7 @@ import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
+import { SurfaceSocket } from "./http/surface-socket.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { UiStream } from "./http/ui-stream.js";
@@ -56,6 +57,7 @@ import type {
   SayOutcome,
   ServerStatus,
   SpokenRequest,
+  SurfaceEventBody,
   UiEvent,
   VoiceCallRequest,
   VoiceCommand,
@@ -182,6 +184,8 @@ export class AgentVoxServer {
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
   readonly #dispatcher: CommandDispatcher;
+  /** The surfaces' WebSocket at `/api/surface`. */
+  readonly #surfaces: SurfaceSocket;
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
@@ -266,8 +270,21 @@ export class AgentVoxServer {
       handlers: this.#commandHandlers(),
       currentRev: () => this.#stateStore.rev,
     });
+    this.#surfaces = new SurfaceSocket({
+      store: this.#stateStore,
+      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      onSurfaceSeen: (id) => {
+        this.#log("info", `page ${id}: surface socket opened`);
+        this.#pageBack(id);
+      },
+      onSurfaceGone: (id) => {
+        this.#log("info", `page ${id}: surface socket closed${this.#callOwner === id ? " (it holds the call)" : ""}`);
+        this.#pageGone(id);
+      },
+    });
 
     this.#ui.register(this.#router);
+    this.#surfaces.register(this.#router);
     registerHookRoutes(this.#router, {
       isBoundSession: (sessionId, cwd) => this.#isBoundSession(sessionId, cwd),
       onEvent: (event) => {
@@ -488,11 +505,16 @@ export class AgentVoxServer {
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = setTimeout(() => {
       this.#ownerGoneTimer = null;
-      if (this.#live === null || this.#callOwner !== clientId || this.#ui.hasClient(clientId)) return;
+      if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId)) return;
       this.#log("info", "the page holding the call is gone; hanging up");
       void this.endVoice();
     }, PAGE_GONE_GRACE_MS);
     this.#ownerGoneTimer.unref();
+  }
+
+  /** Whether the page holds an event stream or a surface socket. */
+  #pagePresent(clientId: string): boolean {
+    return this.#ui.hasClient(clientId) || this.#surfaces.hasSurface(clientId);
   }
 
   #pageBack(clientId: string): void {
@@ -656,6 +678,7 @@ export class AgentVoxServer {
     this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#ui.close();
+    this.#surfaces.close();
     const http = this.#http;
     if (http !== null) {
       await new Promise<void>((resolve) => {
@@ -872,15 +895,41 @@ export class AgentVoxServer {
     };
   }
 
-  /** Sends a UI event to the local pages' event streams. */
+  /** Sends a UI event to the local pages' event streams, and its surface event to the surface socket. */
   #broadcast(event: UiEvent): void {
     this.#ui.broadcast(event);
+    const surfaceEvent = toSurfaceEvent(event);
+    if (surfaceEvent !== null) this.#surfaces.broadcastEvent(surfaceEvent);
   }
 
   #log(level: LogLevel, message: string): void {
     this.#opts.log?.(level, message);
   }
 }
+
+/**
+ * The surface contract's event for a page event, or null when it has none: status is state, not
+ * an event, and the stream's heartbeat is the event stream's own framing.
+ */
+function toSurfaceEvent(event: UiEvent): SurfaceEventBody | null {
+  switch (event.kind) {
+    case "caption":
+      return { kind: "caption", role: event.role, text: event.text, final: event.final };
+    case "log":
+      return { kind: "log", level: event.level, message: event.message };
+    case "call":
+      return { kind: "call.ended", by: CALL_ENDED_BY[event.state] };
+    default:
+      return null;
+  }
+}
+
+/** Who ended a call, by the page event's wording. */
+const CALL_ENDED_BY = {
+  "ended-by-terminal": "terminal",
+  "ended-by-agent": "agent",
+  "moved-to-phone": "moved-to-phone",
+} as const;
 
 /** Human label for a session when only its working directory is known. */
 export function labelForCwd(cwd: string): string {
