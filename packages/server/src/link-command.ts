@@ -1,0 +1,186 @@
+/**
+ * `vox link`: mints a remote (phone) link from the terminal and prints it for the person there.
+ *
+ * It is a surface command, not a route of its own: the command posts `remoteLink.mint` to
+ * `POST /api/surface/commands` as a one-shot `launcher` surface, `{ host: "cli", role:
+ * "launcher", id }` with a fresh id per run, exactly as the page's "New remote link" button sends
+ * it over its socket. That transport answers on the same request, so the link (whose `#m=`
+ * fragment is its key) comes back to this caller only.
+ *
+ * It is a tool for the human at the terminal, like `vox start` and `vox probe`, with no MCP twin:
+ * a link that Claude minted would land in the transcript, key and all. The link goes to stdout and
+ * nowhere else; refusals and errors go to stderr and never contain it.
+ *
+ * Exit status: 0 when a link was printed; 1 when no bridge answered or the bridge did not mint
+ * one; 2 for a usage error, as for `vox say`.
+ *
+ * @see ../../../docs/phone-link.md
+ * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Transports")
+ */
+import { randomUUID } from "node:crypto";
+import { parseArgs } from "node:util";
+import {
+  MAX_USER_NAME_CHARS,
+  bridgeEnvelopeSchema,
+  commandResultSchemas,
+  parseUserName,
+  type CommandArgs,
+  type CommandEnvelope,
+  type SurfaceIdentity,
+} from "@agtvox/contracts";
+import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
+
+/**
+ * How long `vox link` waits for the bridge's answer. Longer than `vox say`'s five seconds: a mint
+ * presigns several URLs and uploads the phone's page copy to S3 before it answers.
+ */
+const LINK_TIMEOUT_MS = 20_000;
+
+/** `vox link --help`. */
+export const LINK_HELP = `Usage:
+  vox link [options]
+
+Mints a link for one phone call through the running bridge and prints it: the link on a line
+of its own, then when it expires. Open it on your phone (or send it to yourself) and the call
+starts there. It does what "New remote link" does on the companion page, and needs the bridge
+to have remote links turned on (VOX_MAILBOX_BUCKET and AWS_REGION when it starts; see the
+phone link guide).
+
+The link's #m= fragment is its key: anyone who has the link can take that call until it
+expires, so keep it out of chats, logs and transcripts.
+
+Options:
+  --user <name>     name the voice agent calls you on the phone (or set VOX_USER_NAME);
+                    without it, "the user"
+  --help, -h        this help
+
+Exit status: 0 when the link was printed; 1 when no bridge is running on the port or the
+bridge did not mint a link, with the reason on stderr; 2 for a usage error.
+
+Environment: VOX_PORT (default 7331), VOX_USER_NAME
+`;
+
+/** A mistake in how `vox link` was called; exits 2 with the usage. */
+export class LinkUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LinkUsageError";
+  }
+}
+
+/** What `vox link`'s arguments ask for: its help, or a mint naming this user (or nobody). */
+export type LinkRequest = { readonly help: true } | { readonly help: false; readonly user: string | null };
+
+/**
+ * Reads `vox link`'s arguments. The user's name comes from `--user`, else `VOX_USER_NAME`; an
+ * empty one names nobody, and one the phone page could not use is a usage error rather than being
+ * silently dropped.
+ */
+export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): LinkRequest {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...argv],
+      allowPositionals: true,
+      strict: true,
+      options: { user: { type: "string" }, help: { type: "boolean", short: "h" } },
+    });
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+    if (code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
+      const option = /'([^']+)'/.exec((err as Error).message)?.[1] ?? "";
+      throw new LinkUsageError(`link: unknown option ${option}`);
+    }
+    throw new LinkUsageError(`link: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const { values, positionals } = parsed;
+  if (values.help === true) return { help: true };
+  if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
+  const [raw, source] = values.user !== undefined ? [values.user, "--user"] : [env["VOX_USER_NAME"] ?? "", "VOX_USER_NAME"];
+  if (raw.trim() === "") return { help: false, user: null };
+  const user = parseUserName(raw);
+  if (user === null) {
+    throw new LinkUsageError(`invalid ${source}: use 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`);
+  }
+  return { help: false, user };
+}
+
+/** What `vox link` ends with: the text for each stream and the exit status. */
+export interface LinkOutcome {
+  readonly code: 0 | 1;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function failure(message: string): LinkOutcome {
+  return { code: 1, stdout: "", stderr: `vox: ${message}\n` };
+}
+
+/**
+ * Asks the bridge on `port` for a remote link naming `user`, and turns its answer into what the
+ * person at the terminal sees. Never rejects.
+ */
+export async function mintLink(port: number, user: string | null, fetchImpl: typeof fetch = fetch): Promise<LinkOutcome> {
+  const surface: SurfaceIdentity = { host: "cli", role: "launcher", id: `link-${randomUUID()}` };
+  const args: CommandArgs<"remoteLink.mint"> = user === null ? {} : { user };
+  const command: CommandEnvelope = { type: "command", id: "mint", name: "remoteLink.mint", args };
+  let response: Response;
+  try {
+    response = await fetchImpl(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface, command }),
+      signal: AbortSignal.timeout(LINK_TIMEOUT_MS),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") return failure("the voice bridge did not answer in time");
+    if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
+    return failure(`voice bridge request failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (response.status === 404) {
+    return failure(
+      `the bridge on port ${String(port)} has no surface command route (HTTP 404); it is older than this vox, so restart it with this version`,
+    );
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    return failure(`the voice bridge refused the request (HTTP ${String(response.status)}): ${detail}`);
+  }
+  const answer = bridgeEnvelopeSchema.safeParse(await response.json().catch(() => null));
+  if (!answer.success) return failure("the voice bridge's answer was not a command answer");
+  const envelope = answer.data;
+  if (envelope.type === "rejected") return refusal(envelope.reason, envelope.message);
+  if (envelope.type !== "ack") return failure("the voice bridge's answer was not a command answer");
+  const minted = commandResultSchemas["remoteLink.mint"].safeParse(envelope.result);
+  if (!minted.success) return failure("the voice bridge acknowledged the mint without a link");
+  const { link, expiresAt } = minted.data;
+  return {
+    code: 0,
+    stdout:
+      `${link}\n` +
+      `Good for one call; expires at ${expiresAt}.\n` +
+      "Anyone who has this link can take that call until then, so open it only on your own phone.\n",
+    stderr: "",
+  };
+}
+
+/** The message for each reason the bridge gives for not minting a link. */
+function refusal(reason: string, message: string): LinkOutcome {
+  switch (reason) {
+    case "unavailable":
+      return failure(
+        "remote links are not configured on this bridge: start it with VOX_MAILBOX_BUCKET and AWS_REGION set (see the phone link guide)",
+      );
+    case "not-allowed":
+      return failure(
+        `this bridge does not let the terminal mint links (${message}); it may be older than this vox, so restart it with this version`,
+      );
+    case "not-allowed-now":
+      return failure(`no link minted: ${message}`);
+    case "failed":
+      return failure(`minting the link failed: ${message}`);
+    default:
+      return failure(`the voice bridge refused the mint (${reason}): ${message}; it may be older than this vox`);
+  }
+}

@@ -7,8 +7,8 @@
 #    outcome. Built for speed: bash and curl only, no Node startup per spoken reply. Fields travel
 #    form-encoded (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge
 #    validates them against the same schema the MCP tool uses.
-#  - `vox start`, `vox probe` and `vox mcp` hand over to the Node programs in this package's
-#    `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
+#  - `vox start`, `vox probe`, `vox link` and `vox mcp` hand over to the Node programs in this
+#    package's `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
 #
@@ -30,7 +30,7 @@ set -uo pipefail
 PORT="${VOX_PORT:-7331}"
 BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
-# Same text as the MCP tool's BRIDGE_NOT_RUNNING_MESSAGE (mcp/voice-tools.ts): MCP and CLI parity.
+# Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
 NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voice"
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
@@ -48,11 +48,12 @@ Usage:
   vox say <text...>          speak one or two short sentences (text from stdin when omitted)
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
+  vox link [options]         mint a link for one phone call and print it
   vox mcp                    run the stdio MCP server that gives Claude the `say` tool
   vox --version              print the version
 
-Run `vox say --help`, `vox start --help`, `vox probe --help` or `vox mcp --help` for a
-subcommand's details.
+Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help` or
+`vox mcp --help` for a subcommand's details.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
@@ -229,6 +230,7 @@ case ${1:-} in
   say) shift; cmd_say "$@" ;;
   start) shift; run_node dist/cli.js start "$@" ;;
   probe) shift; run_node dist/cli.js probe "$@" ;;
+  link) shift; run_node dist/cli.js link "$@" ;;
   mcp)
     shift
     case ${1:-} in -h | --help) mcp_usage; exit 0 ;; esac

@@ -21,15 +21,20 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CommandDispatcher, CommandRefusal, type CommandAnswer, type CommandHandlers } from "../../src/bridge/commands.js";
 import { registerApiRoutes } from "../../src/http/api.js";
+import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
   sayTooLongMessage,
+  type CommandArgs,
+  type CommandResult,
   type SayOutcome,
   type ServerStatus,
+  type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
@@ -68,10 +73,57 @@ let events: ClaudeEvent[];
 let port: number;
 /** What the fake bridge reports it did with each `say` call. */
 let sayOutcome: SayOutcome;
+/** What the fake bridge's `remoteLink.mint` handler does: resolve a link or throw a refusal. */
+let mintHandler: () => Promise<CommandResult<"remoteLink.mint">>;
+/** Every `remoteLink.mint` the fake bridge's handler ran: who sent it, and its arguments. */
+let mints: { surface: SurfaceIdentity; args: CommandArgs<"remoteLink.mint"> }[];
+/** When set, the command route answers this instead of dispatching, as a differently built bridge might. */
+let commandAnswerOverride: CommandAnswer | null;
+
+/** The fake link the bridge mints: an obviously fake presigned page URL whose fragment is the key. */
+const FAKE_LINK = "https://fake-bucket.example/m-fake-1/page.html?X-Amz-Signature=not-real#m=fake-key-not-real";
+const FAKE_MINTED: CommandResult<"remoteLink.mint"> = {
+  id: "m-fake-1",
+  link: FAKE_LINK,
+  expiresAt: "2026-11-02T19:16:13.412Z",
+};
+
+/** Handlers for the fake bridge's commands: only `remoteLink.mint` does anything. */
+function fakeCommandHandlers(): CommandHandlers {
+  const none = () => Promise.resolve(undefined);
+  return {
+    "call.start": () => Promise.reject(new CommandRefusal("unavailable", "no voice in this fake")),
+    "call.setMuted": none,
+    "call.hangUp": none,
+    "conversation.end": none,
+    "remoteLink.mint": (surface, args) => {
+      mints.push({ surface, args });
+      return mintHandler();
+    },
+    "page.focus": () => Promise.resolve({ focused: false }),
+  };
+}
+
+/** A port the OS reports free right now. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const address = probe.address();
+  await new Promise<void>((resolve) =>
+    probe.close(() => {
+      resolve();
+    }),
+  );
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return address.port;
+}
 
 beforeEach(async () => {
   events = [];
   sayOutcome = "sent";
+  mintHandler = () => Promise.resolve(FAKE_MINTED);
+  mints = [];
+  commandAnswerOverride = null;
   const router = new Router();
   registerApiRoutes(router, {
     getStatus: () => STATUS,
@@ -83,6 +135,12 @@ beforeEach(async () => {
     endVoice: () => Promise.resolve(false),
     setMuted: () => false,
     focusPage: () => Promise.resolve(false),
+  });
+  // The real surface command route and dispatcher (with its real allow list), fake handlers.
+  const dispatcher = new CommandDispatcher({ handlers: fakeCommandHandlers(), currentRev: () => 7 });
+  registerCommandRoutes(router, {
+    dispatch: (surface, command, transport) =>
+      commandAnswerOverride === null ? dispatcher.dispatch(surface, command, transport) : Promise.resolve(commandAnswerOverride),
   });
   server = await listen(router);
   port = Number(new URL(server.baseUrl).port);
@@ -325,7 +383,7 @@ describe("vox usage", () => {
     const res = await run(["--help"]);
 
     expect(res.code).toBe(0);
-    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox mcp"]) {
+    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox link [options]", "vox mcp"]) {
       expect(res.stdout).toContain(usage);
     }
   });
@@ -333,7 +391,7 @@ describe("vox usage", () => {
   it("points to every subcommand's own help, probe included", async () => {
     const res = await run(["--help"]);
 
-    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox mcp --help"]) {
+    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox link --help", "vox mcp --help"]) {
       expect(res.stdout).toContain(help);
     }
   });
@@ -343,6 +401,171 @@ describe("vox usage", () => {
 
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("missing command");
+  });
+});
+
+/**
+ * `vox link`: mints a remote link through the surface command contract as a one-shot `launcher`
+ * surface and prints it for the person at the terminal. The bridge here is the real command route
+ * and dispatcher on its own port, with a fake `remoteLink.mint` handler; the script runs from the
+ * installed-looking package, so `bin/vox` hands `link` to the Node CLI as a user's shell would.
+ *
+ * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
+ * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
+ */
+describe("vox link", () => {
+  const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
+    run(["link", ...args], { command: installFixture({ built: true }), env: { ...NODE_ENV_FOR_SOURCES, ...env } });
+
+  it("prints the minted link on a line of its own, then when it expires, and exits 0", async () => {
+    const res = await link([]);
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    const lines = res.stdout.split("\n");
+    expect(lines[0]).toBe(FAKE_LINK);
+    expect(lines[1]).toBe("Good for one call; expires at 2026-11-02T19:16:13.412Z.");
+    expect(res.stdout).toMatch(/Anyone who has this link can take that call/);
+  });
+
+  it("sends remoteLink.mint as a cli launcher surface, with a fresh surface id on every run", async () => {
+    await link([]);
+    await link([]);
+
+    expect(mints).toHaveLength(2);
+    const [first, second] = mints;
+    expect(first?.surface).toMatchObject({ host: "cli", role: "launcher" });
+    expect(second?.surface).toMatchObject({ host: "cli", role: "launcher" });
+    expect(first?.surface.id).not.toBe(second?.surface.id);
+    expect(first?.args).toEqual({});
+  });
+
+  it("names the user on the link with --user, or VOX_USER_NAME when no --user is given", async () => {
+    await link(["--user", "Ada"]);
+    await link([], { VOX_USER_NAME: "Grace" });
+    await link(["--user", "Ada"], { VOX_USER_NAME: "Grace" });
+
+    expect(mints.map((m) => m.args)).toEqual([{ user: "Ada" }, { user: "Grace" }, { user: "Ada" }]);
+  });
+
+  it("refuses a name the phone page could not use, as a usage error, and mints nothing", async () => {
+    const res = await link(["--user", "x".repeat(41)]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("vox: invalid --user: use 1 to 40 printable characters");
+    expect(mints).toEqual([]);
+  });
+
+  it("says which settings turn remote links on, never their values, when the bridge has none configured", async () => {
+    mintHandler = () => Promise.reject(new CommandRefusal("unavailable", "Remote links are not configured."));
+
+    const res = await link([], { VOX_MAILBOX_BUCKET: "bucket-value-not-real", AWS_REGION: "region-value-not-real" });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("remote links are not configured on this bridge");
+    expect(res.stderr).toContain("VOX_MAILBOX_BUCKET");
+    expect(res.stderr).toContain("AWS_REGION");
+    expect(res.stderr).not.toContain("bucket-value-not-real");
+    expect(res.stderr).not.toContain("region-value-not-real");
+  });
+
+  it("reports a bridge that does not let the terminal mint, with exit status 1", async () => {
+    commandAnswerOverride = {
+      type: "rejected",
+      commandId: "x",
+      reason: "not-allowed",
+      message: "A launcher surface may not send remoteLink.mint.",
+    };
+
+    const res = await link([]);
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("this bridge does not let the terminal mint links");
+    expect(res.stderr).toContain("A launcher surface may not send remoteLink.mint.");
+  });
+
+  it("reports a mint that failed upstream with the bridge's reason, and exit status 1", async () => {
+    mintHandler = () => Promise.reject(new Error("S3 PutObject denied"));
+
+    const res = await link([]);
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: minting the link failed: S3 PutObject denied\n");
+  });
+
+  it("reports a mint refused for now, such as while a phone holds the call", async () => {
+    mintHandler = () => Promise.reject(new CommandRefusal("not-allowed-now", "A phone already holds the call."));
+
+    const res = await link([]);
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe("vox: no link minted: A phone already holds the call.\n");
+  });
+
+  it("says the bridge is not running on its port, with exit status 1, when nothing listens there", async () => {
+    const nobody = await freePort();
+
+    const res = await link([], { VOX_PORT: String(nobody) });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(`vox: voice bridge is not running on port ${String(nobody)}; start it with /vox:voice\n`);
+  });
+
+  it("says the bridge is too old when it has no surface command route", async () => {
+    const bare = await listen(new Router());
+    try {
+      const res = await link([], { VOX_PORT: new URL(bare.baseUrl).port });
+
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain("has no surface command route (HTTP 404)");
+      expect(res.stderr).toContain("restart it");
+    } finally {
+      await bare.close();
+    }
+  });
+
+  it.each([["--help"], ["-h"]])("%s prints link's own help and mints nothing", async (flag) => {
+    const res = await link([flag]);
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toContain("vox link [options]");
+    expect(res.stdout).toContain("--user <name>");
+    expect(res.stdout).toContain("VOX_PORT");
+    expect(res.stdout).toMatch(/Exit status: 0 when the link was printed; 1 when/);
+    expect(res.stdout).not.toContain("vox start [options]");
+    expect(mints).toEqual([]);
+  });
+
+  it("is a usage error, exit 2, for a stray argument, even after --", async () => {
+    for (const args of [["bogus"], ["--", "bogus"]]) {
+      const res = await link(args);
+
+      expect(res.code).toBe(2);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("vox: link: unexpected argument: bogus");
+      expect(res.stderr).toContain("vox link [options]");
+    }
+    expect(mints).toEqual([]);
+  });
+
+  it("is a usage error, exit 2, for an unknown option", async () => {
+    const res = await link(["--port", "7444"]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("vox: link: unknown option --port");
+    expect(mints).toEqual([]);
+  });
+
+  it("accepts a bare -- with nothing after it", async () => {
+    const res = await link(["--"]);
+
+    expect(res.code).toBe(0);
+    expect(mints).toHaveLength(1);
   });
 });
 
@@ -494,18 +717,6 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
 describe("vox start, naming the user in the page address", () => {
-  /** A port the OS reports free right now. */
-  async function freePort(): Promise<number> {
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const address = probe.address();
-    await new Promise<void>((resolve) => probe.close(() => {
-      resolve();
-    }));
-    if (address === null || typeof address === "string") throw new Error("no port");
-    return address.port;
-  }
-
   /**
    * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
    * to that address. `VOX_USER_NAME` defaults to empty so a developer's own `.env` cannot leak in.

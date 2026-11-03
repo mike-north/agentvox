@@ -22,17 +22,9 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { DEFAULT_PORT } from "../config.js";
+import { bridgeNotRunningMessage, bridgePortFromEnv, isConnectionFailure } from "../bridge-port.js";
 import { readPackageVersion } from "../package-version.js";
 import { SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "@agtvox/contracts";
-
-/**
- * Text returned (without `isError`) when nothing is listening on `port`; Claude should just
- * continue. `vox say` prints the same text (MCP and CLI parity).
- */
-export function bridgeNotRunningMessage(port: number): string {
-  return `voice bridge is not running on port ${String(port)}; start it with /vox:voice`;
-}
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -45,24 +37,15 @@ export interface BridgeTarget {
 
 /** Derives the bridge target from the process environment. */
 export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
-  const parsed = Number.parseInt(env["VOX_PORT"] ?? "", 10);
   const sessionId = env["CLAUDE_CODE_SESSION_ID"];
   return {
-    port: Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT,
+    port: bridgePortFromEnv(env),
     sessionId: sessionId !== undefined && sessionId !== "" ? sessionId : null,
   };
 }
 
 function textResult(text: string, isError = false): CallToolResult {
   return { content: [{ type: "text", text }], isError };
-}
-
-/**
- * True when a `fetch` rejection means the server could not be reached at all. Node's fetch
- * (undici) reports every network-level failure, including ECONNREFUSED, as `TypeError: fetch failed`.
- */
-function isConnectionFailure(err: unknown): boolean {
-  return err instanceof TypeError && err.message === "fetch failed";
 }
 
 /**

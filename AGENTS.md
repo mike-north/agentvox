@@ -22,7 +22,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | server package, npm `agentvox`         | The bridge, the `vox` command and the companion page.                                                                                                              |
 | `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                            |
-| `src/cli.ts`                           | `vox start` / `vox probe`: argument parsing, `.env` loading, binding a session.                                                                                    |
+| `src/cli.ts`                           | `vox start` / `vox probe` / `vox link`: argument parsing, `.env` loading, binding a session; `link-command.ts` mints a phone link as a `launcher` surface.         |
 | `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                   |
 | `src/claude/`                          | Claude Code side: inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).                           |
 | `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                               |
@@ -89,8 +89,9 @@ These hold across the codebase; a change that breaks one needs a design discussi
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`), not surface infrastructure such as `vox start`, `vox probe` and `vox watch`, which
-  have no MCP twin.
+  (today `say`), not surface infrastructure such as `vox start`, `vox probe`, `vox link` and
+  `vox watch`, which have no MCP twin. `vox link` is for the human at the terminal: a link Claude
+  minted would put its key in the transcript.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
   permission rule). Neither is forced; the docs and any setup flow describe both paths.

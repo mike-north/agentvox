@@ -231,15 +231,15 @@ Agent Vox reads settings from the environment. The bridge also loads the nearest
 searching the current directory and up to six parent directories, then the installed package. A
 variable already set in your shell wins over the file.
 
-| Setting              | Purpose                                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                    |
-| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                |
-| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                   |
-| `VOX_PORT`           | Port of the bridge (default `7331`), for `/vox:voice`, `vox say` and the `say` tool. See [Another port](#another-port). |
-| `VOX_BIN`            | Path to the `vox` command, for when `/vox:voice` cannot find it on your `PATH`.                                         |
-| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.         |
-| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                    |
+| Setting              | Purpose                                                                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                |
+| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                            |
+| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                               |
+| `VOX_PORT`           | Port of the bridge (default `7331`), for `/vox:voice`, `vox say`, `vox link` and the `say` tool. See [Another port](#another-port). |
+| `VOX_BIN`            | Path to the `vox` command, for when `/vox:voice` cannot find it on your `PATH`.                                                     |
+| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                     |
+| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                                |
 
 `vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
 `--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the
@@ -295,7 +295,7 @@ from a named page addresses the same person. A name is at most 40 characters.
 ## Phone link (optional)
 
 With a private S3 bucket configured, the phone button on the companion page opens a panel where
-**New link** mints a link and QR code for one call. Open it on your phone and the call starts there, with audio flowing between the
+**New link** mints a link and QR code for one call; `vox link` mints one from a terminal and prints it. Open it on your phone and the call starts there, with audio flowing between the
 phone and OpenAI directly. Each link works for one call and expires after 15 minutes. The bucket
 only ever holds a sealed WebRTC offer and answer; it never holds a secret or any audio, and you
 run no server. Bucket setup, the access policy and the full security model are in
