@@ -3,7 +3,7 @@
  * inbox socket is, the messaging token it exported, and how its terminal can be interrupted.
  *
  * Adapter internals, not a contract: the socket path and token never leave the laptop, and only
- * the label, cwd and session id are published, as `ServerStatus.boundSession` in
+ * the label, cwd and session id are published, as the bridge state's `session` in
  * `@agtvox/contracts`.
  */
 

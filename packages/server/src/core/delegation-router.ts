@@ -63,7 +63,6 @@ import type {
   DeliveryState,
   EndedDelivery,
   PermissionDecision,
-  ServerStatus,
   SurfaceEventBody,
   VoiceCommand,
 } from "@agtvox/contracts";
@@ -134,6 +133,13 @@ export interface DelegationRouterDeps {
  */
 export function queuedStopMessage(userName: string | null): string {
   return `[agentvox] ${addressee(userName).nameAtStart} asked you to stop. Stop what you are doing, leave the working tree in a safe state, and wait for instructions.`;
+}
+
+/** A permission request the router holds for the user's spoken answer, as others may see it. */
+export interface HeldPermission {
+  readonly requestId: string;
+  readonly toolName: string;
+  readonly description: string;
 }
 
 interface PendingPermission {
@@ -299,21 +305,14 @@ export class DelegationRouter {
   }
 
   /**
-   * Router-owned slice of {@link ServerStatus}. The server merges in connection state.
-   * `activeDelegationId` is a legacy projection of the ledger for the phone: the request in scope
-   * ({@link requestInScope}), else the oldest request in flight, else null.
+   * The permission request held for a spoken answer, as the bridge's state shows it; null when
+   * none is held.
    */
-  status(): Pick<ServerStatus, "activeDelegationId" | "pendingPermission"> {
-    return {
-      activeDelegationId: this.#activeProjection(),
-      pendingPermission: this.#pending
-        ? {
-            requestId: this.#pending.requestId,
-            toolName: this.#pending.toolName,
-            description: this.#pending.description,
-          }
-        : null,
-    };
+  pendingPermission(): HeldPermission | null {
+    const pending = this.#pending;
+    return pending === null
+      ? null
+      : { requestId: pending.requestId, toolName: pending.toolName, description: pending.description };
   }
 
   // ---------------------------------------------------------------- voice → router
@@ -665,7 +664,10 @@ export class DelegationRouter {
     return this.#openTurn === null ? null : this.#ledger.mostRecentlyTakenUp(this.#openTurn);
   }
 
-  /** The legacy single request in scope: the attribution target, else the oldest in flight. */
+  /**
+   * The one request a recap or a stop concerns: the request in scope ({@link requestInScope}),
+   * else the oldest in flight, else null.
+   */
   #activeProjection(): string | null {
     return this.#attributionTarget()?.id ?? this.#ledger.inFlight()[0]?.id ?? null;
   }

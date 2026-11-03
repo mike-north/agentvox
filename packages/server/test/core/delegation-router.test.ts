@@ -100,6 +100,11 @@ function goneAway(h: Harness): void {
 }
 
 /** `logTranscript: false` stands for `VOX_LOG_TRANSCRIPT=off`: events keep lengths, not words. */
+/** Ids of the requests the router's ledger holds in flight, oldest first. */
+function inFlightIds(h: Harness): string[] {
+  return h.router.requestsInFlight().map((r) => r.id);
+}
+
 function harness(opts: { logTranscript?: boolean } = {}): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -232,7 +237,7 @@ describe("DelegationRouter", () => {
     expect(h.delivered).toEqual([{ id: "d_1", text: "Please refactor the parser module" }]);
     expect(h.voice).toHaveLength(1);
     expect(h.voice[0]).toMatchObject({ kind: "thinking", delegationId: "d_1" });
-    expect(h.router.status().activeDelegationId).toBe("d_1");
+    expect(inFlightIds(h)).toContain("d_1");
   });
 
   it("scopes a second delegation to speech after the first one", async () => {
@@ -320,7 +325,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     expect(h.voice[0]).toMatchObject({ kind: "commentary", delegationId: "d_1" });
     expect(h.voice[0]?.content).toContain("socket refused");
-    expect(h.router.status().activeDelegationId).toBeNull();
+    expect(inFlightIds(h)).toEqual([]);
     expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(0);
   });
 
@@ -354,7 +359,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       await delegate(h);
       confirmTimer(h)?.fn();
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.withdrawn).toEqual(["d_1"]);
       const last = h.voice.at(-1);
       expect(last).toMatchObject({ kind: "commentary", delegationId: "d_1" });
@@ -367,7 +372,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
       expect(confirmTimer(h)).toBeUndefined();
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
       expect(h.withdrawn).toEqual([]);
       expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(0);
     });
@@ -384,7 +389,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "say", text: "On it." });
       expect(confirmTimer(h)).toBeDefined();
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
     });
 
     it("reports a dropped request at once, with the reason, and clears the delegation", async () => {
@@ -392,7 +397,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: "a Stop stands" });
       expect(confirmTimer(h)).toBeUndefined();
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       const last = h.voice.at(-1);
       expect(last).toMatchObject({ kind: "commentary", delegationId: "d_1" });
       expect(last?.content).toContain("a Stop stands");
@@ -405,7 +410,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_old", reason: "late" });
       expect(confirmTimer(h)).toBeDefined();
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
     });
 
     it("keeps waiting when the call ends, but no alarm sounds into the next call", async () => {
@@ -462,7 +467,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       expect(confirmTimer(h)).toBeUndefined();
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
     });
 
     it("keeps waiting while a turn runs, since the request may be queued behind it", async () => {
@@ -473,7 +478,7 @@ describe("DelegationRouter", () => {
       first?.fn();
       expect(h.withdrawn).toEqual([]);
       expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(0);
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
       // The window was renewed, not dropped.
       expect(confirmTimer(h)).toBeDefined();
       expect(confirmTimer(h)).not.toBe(first);
@@ -497,7 +502,7 @@ describe("DelegationRouter", () => {
       const before = confirmTimer(h);
       const voiceBefore = h.voice.length;
       h.router.onAgentEvent({ kind: "turn.finished", finalText: "Earlier work done." });
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
       expect(h.voice).toHaveLength(voiceBefore);
       expect(before?.cancelled).toBe(true);
       expect(confirmTimer(h)).toBeDefined();
@@ -510,7 +515,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent({ kind: "turn.finished", finalText: "Earlier work done." });
       confirmTimer(h)?.fn();
       expect(h.withdrawn).toEqual(["d_1"]);
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)?.content).toMatch(/did not reach Claude/);
     });
 
@@ -519,7 +524,7 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent({ kind: "turn.finished", finalText: "All green." });
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)?.content).toContain("All green.");
     });
 
@@ -564,7 +569,7 @@ describe("DelegationRouter", () => {
     h.router.onAgentEvent({ kind: "say", text: "Three files, all TypeScript." });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "```json\n{...}\n```" });
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_1", content: "Three files, all TypeScript." }]);
-    expect(h.router.status().activeDelegationId).toBeNull();
+    expect(inFlightIds(h)).toEqual([]);
   });
 
   it("adds a quiet excerpt when Claude finishes without saying anything", async () => {
@@ -972,12 +977,12 @@ describe("DelegationRouter", () => {
       expect(h.voice[0]?.content).toContain("run `pnpm test`");
       expect(h.voice[1]).toMatchObject({ kind: "instructions" });
       expect(h.voice[1]?.content).toContain(approvalPhrase("maple"));
-      expect(h.router.status().pendingPermission?.requestId).toBe("abcde");
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
 
       h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 100, 500));
       await flushMicrotasks();
       expect(decisions).toEqual([{ behavior: "allow" }]);
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(h.timers[0]?.cancelled).toBe(true);
     });
 
@@ -1015,7 +1020,7 @@ describe("DelegationRouter", () => {
       const hold = h.timers.find((t) => t.ms === 20_000);
       expect(hold).toBeDefined();
       hold?.fn();
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
       // The hook receiver answers the HTTP response itself on timeout; the router must not.
       expect(decisions).toEqual([]);
@@ -1039,7 +1044,7 @@ describe("DelegationRouter", () => {
       h.router.onOutputTranscript(outputDelta(`Okay, ${STOP_PHRASE}. `, 2000, 2500));
       await flushMicrotasks();
       expect(h.voice.at(-1)?.content).toContain("interrupted");
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.posted).toHaveLength(1);
     });
 
@@ -1200,7 +1205,7 @@ describe("DelegationRouter", () => {
       hangUpTimers(h)[0]?.fn();
       await flushMicrotasks();
       expect(h.posted).toHaveLength(1);
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
     });
 
     it("records when the phrase is heard, and a warning when hanging up fails", async () => {
@@ -1307,7 +1312,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent(stopHook("Earlier work done."));
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent(stopHook("a.ts and b.ts"));
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)).toMatchObject({ kind: "thinking", delegationId: "d_1" });
       expect(h.voice.at(-1)?.content).toContain('"a.ts and b.ts"');
     });
@@ -1322,7 +1327,7 @@ describe("DelegationRouter", () => {
       expect(undelivered(h)).toEqual([]);
       expect(h.withdrawn).toEqual([]);
       expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_1", content: "Two files." });
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
     });
 
     it("B3: an interrupted turn does not keep renewing the delivery window", async () => {
@@ -1335,7 +1340,7 @@ describe("DelegationRouter", () => {
       expect(lapseWindow(h)).toBe(true);
       expect(h.withdrawn).toEqual(["d_2"]);
       expect(undelivered(h)).toHaveLength(1);
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(confirmTimer(h)).toBeUndefined();
     });
 
@@ -1387,7 +1392,7 @@ describe("DelegationRouter", () => {
       h.router.onSessionBound();
       expect(h.withdrawn).toEqual(["d_1"]);
       expect(confirmTimer(h)).toBeUndefined();
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
       expect(h.voice.at(-1)?.content).toMatch(/another Claude Code session|re-attached/);
       // The new session starts idle: an unconfirmed request is reported lost after one window.
@@ -1402,7 +1407,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onSessionBound();
       expect(h.withdrawn).toEqual([]);
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
     });
 
@@ -1413,7 +1418,7 @@ describe("DelegationRouter", () => {
       const hold = h.timers.find((t) => t.ms === 20_000);
       h.router.onSessionBound();
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(hold?.cancelled).toBe(true);
       expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
       expect(h.voice.at(-1)?.content).toMatch(/Do not say the approval or denial phrase/);
@@ -1426,7 +1431,7 @@ describe("DelegationRouter", () => {
       goneAway(h);
       expect(h.withdrawn).toEqual(["d_1"]);
       expect(confirmTimer(h)).toBeUndefined();
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(undelivered(h)).toHaveLength(1);
       expect(undelivered(h)[0]?.delegationId).toBe("d_1");
     });
@@ -1437,7 +1442,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       goneAway(h);
       expect(h.withdrawn).toEqual([]);
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
       expect(h.voice.at(-1)?.content).toMatch(/no longer running/);
     });
@@ -1458,7 +1463,7 @@ describe("DelegationRouter", () => {
       await say(h, "run the tests", "d_1", 100);
       expect(confirmTimer(h)).toBeUndefined();
       h.router.onAgentEvent(stopHook("All green."));
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(h.voice.at(-1)?.content).toContain("All green.");
       expect(undelivered(h)).toEqual([]);
     });
@@ -1477,14 +1482,14 @@ describe("DelegationRouter", () => {
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(h.timers.filter((t) => t.ms === 20_000 && !t.cancelled)).toHaveLength(0);
       // The next request is still offered by voice once a call is up.
       h.voiceUp = true;
       const next: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("fghij", next));
       expect(next).toEqual([]);
-      expect(h.router.status().pendingPermission?.requestId).toBe("fghij");
+      expect(h.router.pendingPermission()?.requestId).toBe("fghij");
     });
 
     it("B6: ending the call releases a pending permission to the terminal", () => {
@@ -1494,7 +1499,7 @@ describe("DelegationRouter", () => {
       const hold = h.timers.find((t) => t.ms === 20_000);
       h.router.onVoiceEnded();
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(hold?.cancelled).toBe(true);
     });
 
@@ -1504,7 +1509,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
       const hold = h.timers.find((t) => t.ms === 20_000);
       h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
-      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.router.pendingPermission()).toBeNull();
       expect(hold?.cancelled).toBe(true);
       expect(decisions).toEqual([]); // nothing left to answer
       expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
@@ -1515,14 +1520,14 @@ describe("DelegationRouter", () => {
       const next: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("fghij", next));
       expect(next).toEqual([]);
-      expect(h.router.status().pendingPermission?.requestId).toBe("fghij");
+      expect(h.router.pendingPermission()?.requestId).toBe("fghij");
     });
 
     it("B6: a withdrawal for some other permission request leaves the pending one alone", () => {
       const h = harness();
       h.router.onAgentEvent(permissionEvent("abcde", []));
       h.router.onAgentEvent({ kind: "permission.withdrawn", id: "zzzzz" });
-      expect(h.router.status().pendingPermission?.requestId).toBe("abcde");
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
     });
 
     it("B8: an empty delegation leaves nothing active", async () => {
@@ -1530,7 +1535,7 @@ describe("DelegationRouter", () => {
       h.router.onVoiceStarted(h.nowMs, null);
       await h.router.onDelegation(delegation("d-empty", 700));
       expect(h.delivered).toEqual([]);
-      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(inFlightIds(h)).toEqual([]);
       expect(confirmTimer(h)).toBeUndefined();
       // Unrelated terminal work is not narrated as if it were a voice request.
       h.voice.length = 0;
@@ -1545,7 +1550,7 @@ describe("DelegationRouter", () => {
       h.router.endConversation(); // no earlier turn left to re-send
       await h.router.onDelegation(delegation("d-empty", 2_000));
       expect(h.delivered.map((r) => r.id)).toEqual(["d_1"]);
-      expect(h.router.status().activeDelegationId).toBe("d_1");
+      expect(inFlightIds(h)).toContain("d_1");
     });
 
     it("B9: stopping Claude withdraws an unclaimed request", async () => {
@@ -1582,7 +1587,7 @@ describe("the agent seam", () => {
         content: "The request could not reach Claude Code: no Claude Code session is bound. Tell the user.",
       },
     ]);
-    expect(h.router.status().activeDelegationId).toBeNull();
+    expect(inFlightIds(h)).toEqual([]);
   });
 
   it("reports a failed stop while no session is bound", async () => {
@@ -1604,11 +1609,11 @@ describe("the agent seam", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     // A description change that keeps the session reachable (first activity, an adopted id).
     h.router.onAgentEvent({ kind: "agent.changed", description: description(true) });
-    expect(h.router.status().activeDelegationId).toBe("d_1");
+    expect(inFlightIds(h)).toContain("d_1");
     expect(h.withdrawn).toEqual([]);
     goneAway(h);
     expect(h.withdrawn).toEqual(["d_1"]);
-    expect(h.router.status().activeDelegationId).toBeNull();
+    expect(inFlightIds(h)).toEqual([]);
     // Reported unreachable again with no change in between: nothing more to end or say.
     const said = h.voice.length;
     goneAway(h);
@@ -2165,14 +2170,13 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
   });
 
   describe("legacy projections", () => {
-    it("status().activeDelegationId is the turn's most recently taken-up request, else the oldest in flight", async () => {
+    it("requestInScope() is the turn's most recently taken-up request", async () => {
       const h = harness();
-      expect(h.router.status().activeDelegationId).toBeNull();
       await speak(h, "d_a");
       await speak(h, "d_b");
-      expect(h.router.status().activeDelegationId).toBe("d_a");
+      h.router.onAgentEvent(takenUp("d_a"));
+      expect(h.router.requestInScope()).toBe("d_a");
       h.router.onAgentEvent(takenUp("d_b"));
-      expect(h.router.status().activeDelegationId).toBe("d_b");
       expect(h.router.requestInScope()).toBe("d_b");
     });
 
