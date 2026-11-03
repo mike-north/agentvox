@@ -1,6 +1,6 @@
 {
   "name": "agentvox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Agent Vox: talk to a running Claude Code session by voice, through OpenAI's GPT-Live voice model",
   "keywords": [
     "agent-vox",
