@@ -13,7 +13,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_EVENTS_DIR, EventLog, eventsDirFromEnv, humanLine, newRunId } from "../../src/observability/event-log.js";
+import { DEFAULT_EVENTS_DIR, EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "../../src/observability/event-log.js";
 import type { EmitInput, LoggedEvent } from "../../src/observability/events.js";
 
 /** The fixed instant every test's clock reports. */
@@ -254,5 +254,24 @@ describe("eventsDirFromEnv", () => {
 
   it("uses VOX_EVENTS_DIR when it is set", () => {
     expect(eventsDirFromEnv({ VOX_EVENTS_DIR: "/tmp/somewhere" })).toBe("/tmp/somewhere");
+  });
+});
+
+describe("terminalStream", () => {
+  it("prints errors on stderr, warnings and information on stdout, and debug events nowhere", () => {
+    expect(terminalStream("error")).toBe("stderr");
+    expect(terminalStream("warn")).toBe("stdout");
+    expect(terminalStream("info")).toBe("stdout");
+    expect(terminalStream("debug")).toBeNull();
+  });
+});
+
+describe("transcriptLoggingFromEnv", () => {
+  it("logs spoken text in full unless VOX_LOG_TRANSCRIPT is off", () => {
+    expect(transcriptLoggingFromEnv({})).toBe(true);
+    expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: "" })).toBe(true);
+    expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: "on" })).toBe(true);
+    expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: "off" })).toBe(false);
+    expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: " OFF " })).toBe(false);
   });
 });

@@ -15,6 +15,9 @@ import {
 } from "../../src/claude/hooks-receiver.js";
 import { Router } from "../../src/http/router.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
+import { HookArrivals, UNBOUND_HOOK_REPORT_INTERVAL_MS } from "../../src/observability/hook-arrivals.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import type { ServerResponse } from "node:http";
 
 const BOUND = "sess-bound-1";
 const OTHER = "sess-other-2";
@@ -373,6 +376,125 @@ describe("unbound and malformed input", () => {
     const res = await post(path, "{not json");
     expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([]);
+  });
+});
+
+/**
+ * Starts a hook server of its own whose `onHookReceived` the test supplies, runs `body` against
+ * its base URL, and stops it. `onResponse` sees each response object as the request arrives.
+ */
+async function withHookServer(
+  deps: Pick<Parameters<typeof registerHookRoutes>[1], "onHookReceived">,
+  body: (url: string) => Promise<void>,
+  opts: { maxBodyBytes?: number; onResponse?: (res: ServerResponse) => void } = {},
+): Promise<void> {
+  const router = new Router(opts.maxBodyBytes === undefined ? {} : { maxBodyBytes: opts.maxBodyBytes });
+  registerHookRoutes(router, { isBoundSession: (id) => id === BOUND, onEvent: () => undefined, ...deps });
+  const own = router.createServer();
+  if (opts.onResponse !== undefined) {
+    const onResponse = opts.onResponse;
+    own.prependListener("request", (_req, res: ServerResponse) => {
+      onResponse(res);
+    });
+  }
+  await new Promise<void>((ready) => own.listen(0, "127.0.0.1", ready));
+  try {
+    await body(`http://127.0.0.1:${String((own.address() as AddressInfo).port)}`);
+  } finally {
+    own.closeAllConnections();
+    await new Promise<void>((done) => own.close(() => { done(); }));
+  }
+}
+
+async function postTo(url: string, path: string, body: unknown): Promise<{ status: number; json: unknown }> {
+  const res = await fetch(`${url}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json() };
+}
+
+describe("every hook arrival is reported, after its reply", () => {
+  it("reports a stop hook from an unbound session once its 200 reply is already sent", async () => {
+    const order: string[] = [];
+    let response: ServerResponse | undefined;
+    await withHookServer(
+      {
+        onHookReceived: (hook, sessionId, bound) => {
+          order.push(`received ${hook} ${String(sessionId)} ${String(bound)} replied=${String(response?.writableEnded)}`);
+        },
+      },
+      async (url) => {
+        const res = await postTo(url, "/hooks/stop", { ...COMMON, session_id: "other", hook_event_name: "Stop" });
+        expect(res).toEqual({ status: 200, json: {} });
+      },
+      { onResponse: (res) => { response = res; } },
+    );
+    expect(order).toEqual(["received stop other false replied=true"]);
+  });
+
+  it("reports a bound session's hooks as bound, named after their endpoint", async () => {
+    const seen: [string, string | null, boolean][] = [];
+    await withHookServer({ onHookReceived: (...args) => { seen.push(args); } }, async (url) => {
+      await postTo(url, "/hooks/post-tool-use", { ...COMMON, session_id: BOUND, tool_name: "Read", tool_input: {} });
+      await postTo(url, "/hooks/user-prompt-submit", { ...COMMON, session_id: BOUND, prompt: "hi" });
+      await postTo(url, "/hooks/notification", { ...COMMON, session_id: BOUND, message: "m" });
+    });
+    expect(seen).toEqual([
+      ["post-tool-use", BOUND, true],
+      ["user-prompt-submit", BOUND, true],
+      ["notification", BOUND, true],
+    ]);
+  });
+
+  it("reports a payload with no session id as unbound with a null session", async () => {
+    const seen: [string, string | null, boolean][] = [];
+    await withHookServer({ onHookReceived: (...args) => { seen.push(args); } }, async (url) => {
+      await postTo(url, "/hooks/stop", "{not json");
+    });
+    expect(seen).toEqual([["stop", null, false]]);
+  });
+
+  it("acknowledges an oversized payload with 200 and reports nothing", async () => {
+    const seen: unknown[] = [];
+    await withHookServer(
+      { onHookReceived: (...args) => { seen.push(args); } },
+      async (url) => {
+        const res = await postTo(url, "/hooks/stop", { session_id: "other", pad: "x".repeat(4096) });
+        expect(res).toEqual({ status: 200, json: {} });
+      },
+      { maxBodyBytes: 1024 },
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it("still acknowledges a hook when the arrival callback throws", async () => {
+    await withHookServer(
+      { onHookReceived: () => { throw new Error("reporter broke"); } },
+      async (url) => {
+        expect(await postTo(url, "/hooks/stop", { session_id: "other" })).toEqual({ status: 200, json: {} });
+      },
+    );
+  });
+
+  it("reports an unbound session at most once a minute, counting the hooks it skipped", async () => {
+    let clock = Date.parse("2026-11-02T19:00:00.000Z");
+    const events: EmitInput<EventKind>[] = [];
+    const arrivals = new HookArrivals({ emit: (e) => { events.push(e); }, now: () => clock });
+    await withHookServer({ onHookReceived: (...args) => { arrivals.record(...args); } }, async (url) => {
+      for (const at of [0, 10_000, 59_000]) {
+        clock = Date.parse("2026-11-02T19:00:00.000Z") + at;
+        await postTo(url, "/hooks/stop", { session_id: "other" });
+      }
+      clock = Date.parse("2026-11-02T19:00:00.000Z") + UNBOUND_HOOK_REPORT_INTERVAL_MS;
+      await postTo(url, "/hooks/notification", { session_id: "other", message: "m" });
+    });
+    expect(UNBOUND_HOOK_REPORT_INTERVAL_MS).toBe(60_000);
+    expect(events).toEqual([
+      expect.objectContaining({ kind: "hooks.received", src: "hooks", ids: { session: "other" }, data: { hook: "stop", bound: false, suppressed: 0 } }) as unknown,
+      expect.objectContaining({ kind: "hooks.received", ids: { session: "other" }, data: { hook: "notification", bound: false, suppressed: 2 } }) as unknown,
+    ]);
   });
 });
 

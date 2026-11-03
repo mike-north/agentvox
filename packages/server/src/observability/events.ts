@@ -13,7 +13,9 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds, RejectReason, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
+import type { CorrelationIds, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
+import type { HookName } from "../claude/hooks-receiver.js";
+import type { Trigger } from "../core/triggers.js";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -22,8 +24,11 @@ import type { CorrelationIds, RejectReason, SurfaceRole, VoiceCommand } from "@a
  */
 export type EventSource = "bridge" | "router" | "inbox" | "hooks" | "voice" | "tool" | "surface" | "mailbox" | "cli";
 
-/** How much an event matters to someone reading the log. */
-export type EventLevel = "info" | "warn" | "error";
+/**
+ * How much an event matters to someone reading the log. `debug` marks events too frequent to
+ * print (one per tool call, for instance): they go to the file, not the terminal.
+ */
+export type EventLevel = "debug" | "info" | "warn" | "error";
 
 /** `data` of an event whose kind and ids say everything. */
 type NoData = Record<string, never>;
@@ -33,6 +38,14 @@ export type EntrySource = "hook" | "plugin";
 
 /** Why the bridge gave up on a spoken request nothing confirmed. */
 export type UndeliveredReason = "re-bound" | "session-gone" | "idle";
+
+/**
+ * Text someone spoke, as the transcript policy allows it into the log: the words in full by
+ * default, or only their length in characters when `VOX_LOG_TRANSCRIPT=off`.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, "Transcripts")
+ */
+export type SpokenText = { readonly text: string } | { readonly chars: number };
 
 /**
  * Every event kind the bridge records, mapped to the type of its `data`. Grouped by the noun:
@@ -156,8 +169,26 @@ export interface EventCatalogue {
   "voice.ready": { readonly sinceCreateMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
   "voice.ended": { readonly reason: string };
-  /** The voice session reported an error, or its connection failed. */
-  "voice.error": { readonly source: "server" | "client"; readonly code: string | null; readonly message: string };
+  /**
+   * GPT-Live finalized the session (`session.closed`) and said why, e.g. `close_requested`,
+   * `expired` or `connection_lost`. Recorded even when the bridge had already moved to another call.
+   */
+  "voice.closed": { readonly reason: string };
+  /**
+   * The voice session reported an error, or its connection failed. `clientEventId` is the
+   * `vc_<n>` id of the command the error answered (the id `voice.command.sent` went out under),
+   * null when the error answered none.
+   */
+  "voice.error": {
+    readonly source: "server" | "client";
+    readonly code: string | null;
+    readonly message: string;
+    readonly clientEventId: string | null;
+  };
+  /** One sentence the voice model spoke, per the transcript policy ({@link SpokenText}). */
+  "voice.said": SpokenText;
+  /** A sentence the voice model spoke was a trigger phrase, which the bridge acts on. */
+  "voice.trigger": { readonly trigger: Trigger["kind"] };
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
@@ -210,13 +241,21 @@ export interface EventCatalogue {
   "inbox.post.done": {
     readonly what: "request" | "message";
     readonly bytes: number;
+    /** How long the socket took to accept the connection, part of `totalMs`. */
+    readonly connectMs: number;
     readonly totalMs: number;
     readonly replyBytes: number;
   };
   /** A hook payload over the body cap was acknowledged and discarded unread (logged once). */
   "hooks.payload-dropped": NoData;
+  /**
+   * A hook arrived, from the bound session (`bound`) or any other. Hooks from another session are
+   * reported at most once a minute per session; `suppressed` counts that session's hooks not
+   * reported since its previous event (always 0 for the bound session).
+   */
+  "hooks.received": { readonly hook: HookName; readonly bound: boolean; readonly suppressed: number };
   /** A `say` call arrived; `outcome` is what the bridge did with it. */
-  "tool.say.received": { readonly chars: number; readonly outcome: "not-bound-session" };
+  "tool.say.received": { readonly chars: number; readonly outcome: SayOutcome };
 
   // ------------------------------------------------------------ mailbox (remote links)
   /** A minted link expired without a phone sending an offer. */

@@ -38,6 +38,7 @@ import { watchSessionPresence, type WatchPresenceOptions } from "./claude/sessio
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
+import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
@@ -177,6 +178,8 @@ export class AgentVoxServer {
   /** Pending hang-up after the owning page's stream vanished; cancelled if it reconnects. */
   #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
+  /** Reports hook arrivals as events, rate-limiting sessions other than the bound one. */
+  readonly #hookArrivals = new HookArrivals({ emit: (event) => { this.#emit(event); } });
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
   #http: HttpServer | null = null;
@@ -276,6 +279,7 @@ export class AgentVoxServer {
         this.#publishStatus();
       },
       emit: this.#emit,
+      logTranscript: opts.config.logTranscript,
     });
 
     const mailboxConfig = opts.config.mailbox;
@@ -337,6 +341,9 @@ export class AgentVoxServer {
         this.#onClaudeEvent(event);
       },
       emit: this.#emit,
+      onHookReceived: (hook, sessionId, bound) => {
+        this.#hookArrivals.record(hook, sessionId, bound);
+      },
     });
     registerRequestRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
@@ -730,7 +737,7 @@ export class AgentVoxServer {
     live.on("error", (error) => {
       const message =
         error.source === "server"
-          ? `${error.event.error.code}: ${error.event.error.message}`
+          ? `${error.event.error.code}: ${error.event.error.message}${error.event.client_event_id === undefined ? "" : ` (answering ${error.event.client_event_id})`}`
           : error.error.message;
       this.#emit({
         level: "error",
@@ -740,8 +747,13 @@ export class AgentVoxServer {
         ids: { call: live.sessionId },
         data:
           error.source === "server"
-            ? { source: "server", code: error.event.error.code, message: error.event.error.message }
-            : { source: "client", code: null, message: error.error.message },
+            ? {
+                source: "server",
+                code: error.event.error.code,
+                message: error.event.error.message,
+                clientEventId: error.event.client_event_id ?? null,
+              }
+            : { source: "client", code: null, message: error.error.message, clientEventId: null },
       });
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${message}` });
     });
@@ -761,6 +773,14 @@ export class AgentVoxServer {
       this.#publishStatus();
     };
     live.on("closed", (event) => {
+      this.#emit({
+        level: "info",
+        src: "voice",
+        kind: "voice.closed",
+        msg: `voice session ${live.sessionId} closed: ${event.reason}`,
+        ids: { call: live.sessionId },
+        data: { reason: event.reason },
+      });
       ended(event.reason);
     });
     live.on("disconnected", () => {
@@ -901,18 +921,15 @@ export class AgentVoxServer {
    * request the text carries, or is null for a plain message.
    */
   async #postToInbox(bound: BoundSession, text: string, ids: { readonly request: string } | null): Promise<void> {
-    const startedAt = Date.now();
-    const result = await postToSession(bound, text);
-    const totalMs = Date.now() - startedAt;
+    const { connectMs, totalMs, replyBytes } = await postToSession(bound, text);
     const bytes = Buffer.byteLength(text);
-    const replyBytes = Buffer.byteLength(result.reply);
     this.#emit({
       level: "info",
       src: "inbox",
       kind: "inbox.post.done",
-      msg: `${bound.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms (${String(replyBytes)} reply bytes)`,
+      msg: `${bound.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms, connected in ${String(connectMs)} ms (${String(replyBytes)} reply bytes)`,
       ...(ids === null ? {} : { ids }),
-      data: { what: ids === null ? "message" : "request", bytes, totalMs, replyBytes },
+      data: { what: ids === null ? "message" : "request", bytes, connectMs, totalMs, replyBytes },
     });
   }
 
@@ -946,6 +963,18 @@ export class AgentVoxServer {
       });
       return "not-bound-session";
     }
+    const request = this.#delegation.status().activeDelegationId;
+    this.#emit({
+      level: "info",
+      src: "tool",
+      kind: "tool.say.received",
+      msg: `say received (${String(call.text.length)} chars)`,
+      ids: {
+        ...(request === null ? {} : { request }),
+        ...(call.sessionId === null ? {} : { session: call.sessionId }),
+      },
+      data: { chars: call.text.length, outcome: "sent" },
+    });
     this.#onClaudeEvent(call);
     return "sent";
   }

@@ -12,6 +12,11 @@
  * holds for a payload over the router's body cap too: it is discarded unread and acknowledged,
  * never refused with 413, and the loss is logged once so it can be diagnosed.
  *
+ * Every hook that is read, from any session, is also reported through `onHookReceived` once its
+ * reply is sent (a held PermissionRequest once its hold starts), so diagnosing a session that
+ * sends no hooks never waits on the hook path. A payload over the body cap is not read, so it is
+ * not reported.
+ *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
  * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
  * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
@@ -41,6 +46,13 @@ const SUMMARY_MAX_CHARS = 60;
 const REQUEST_ID_ALPHABET = "abcdefghijkmnopqrstuvwxyz";
 const REQUEST_ID_LENGTH = 5;
 
+/**
+ * The hook endpoints, by the path segment each is served under (`/hooks/<name>`): how a hook is
+ * named in events and diagnostics.
+ */
+export const HOOK_NAMES = ["user-prompt-submit", "stop", "post-tool-use", "notification", "permission-request"] as const;
+export type HookName = (typeof HOOK_NAMES)[number];
+
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {
   /**
@@ -54,6 +66,12 @@ export interface HookRouteDeps {
   permissionHoldMs?: number;
   /** Records what the receiver itself observed, such as a hook payload too large to read. */
   emit?: EventSink;
+  /**
+   * Told of every hook payload that was read, after its reply: which endpoint, the payload's
+   * `session_id` (null when it names none or is not a JSON object) and whether that is the bound
+   * session. Failures are contained, like {@link onEvent}'s.
+   */
+  onHookReceived?: (hook: HookName, sessionId: string | null, bound: boolean) => void;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -184,9 +202,11 @@ export function permissionResponseBody(decision: PermissionDecision): JsonObject
 /**
  * Reads the body as a JSON object and applies the bound-session filter. A body that is not JSON
  * is acknowledged like any other payload the bridge cannot use: an error status would surface in
- * Claude Code as a hook failure.
+ * Claude Code as a hook failure. A payload that is not the bound session's is acknowledged here
+ * and then reported as an unbound arrival.
  */
 async function readBoundPayload(
+  hook: HookName,
   ctx: Parameters<Handler>[2],
   res: ServerResponse,
   deps: HookRouteDeps,
@@ -195,15 +215,24 @@ async function readBoundPayload(
   try {
     body = await ctx.json();
   } catch {
-    sendJson(res, 200, {});
-    return null;
+    body = undefined;
   }
   const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
   if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
     sendJson(res, 200, {});
+    reportArrival(deps, hook, sessionId, false);
     return null;
   }
   return { payload: body, sessionId };
+}
+
+/** Tells the arrival observer about a hook, containing its failures: a hook ack must never fail. */
+function reportArrival(deps: HookRouteDeps, hook: HookName, sessionId: string | null, bound: boolean): void {
+  try {
+    deps.onHookReceived?.(hook, sessionId, bound);
+  } catch {
+    // Reporting is diagnostics only; the hook has already been acknowledged.
+  }
 }
 
 /** Delivers an event to the consumer, containing its failures: a hook ack must never fail. */
@@ -217,14 +246,16 @@ function containedEmit(deps: HookRouteDeps, event: ClaudeEvent): void {
 
 /** Builds a handler for hooks that are observed and acknowledged immediately. */
 function observeHandler(
+  hook: HookName,
   deps: HookRouteDeps,
   toEvent: (payload: JsonObject, sessionId: string) => ClaudeEvent | null,
 ): Handler {
   return async (_req, res, ctx) => {
-    const bound = await readBoundPayload(ctx, res, deps);
+    const bound = await readBoundPayload(hook, ctx, res, deps);
     if (bound === null) return;
     const event = toEvent(bound.payload, bound.sessionId);
     sendJson(res, 200, {});
+    reportArrival(deps, hook, bound.sessionId, true);
     if (event) containedEmit(deps, event);
   };
 }
@@ -232,13 +263,16 @@ function observeHandler(
 function permissionHandler(deps: HookRouteDeps): Handler {
   const holdMs = deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
   return async (_req, res, ctx) => {
-    const bound = await readBoundPayload(ctx, res, deps);
+    const bound = await readBoundPayload("permission-request", ctx, res, deps);
     if (bound === null) return;
     const toolName = str(bound.payload, "tool_name");
     if (toolName === null) {
       sendJson(res, 200, {});
+      reportArrival(deps, "permission-request", bound.sessionId, true);
       return;
     }
+    // The response is held for a verdict, so the arrival is reported as the hold starts.
+    reportArrival(deps, "permission-request", bound.sessionId, true);
 
     let answered = false;
     const timer = setTimeout(() => {
@@ -311,7 +345,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
   router.on(
     "POST",
     "/hooks/user-prompt-submit",
-    observeHandler(deps, (p, sessionId) => {
+    observeHandler("user-prompt-submit", deps, (p, sessionId) => {
       const prompt = str(p, "prompt");
       if (prompt === null) return null;
       return { kind: "prompt_submitted", sessionId, requestId: delegationIdOfPrompt(prompt) };
@@ -321,7 +355,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
   router.on(
     "POST",
     "/hooks/stop",
-    observeHandler(deps, (p, sessionId) => ({
+    observeHandler("stop", deps, (p, sessionId) => ({
       kind: "stop",
       sessionId,
       lastAssistantMessage: str(p, "last_assistant_message") ?? "",
@@ -332,7 +366,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
   router.on(
     "POST",
     "/hooks/post-tool-use",
-    observeHandler(deps, (p, sessionId) => {
+    observeHandler("post-tool-use", deps, (p, sessionId) => {
       const toolName = str(p, "tool_name");
       if (toolName === null) return null;
       return { kind: "tool_used", sessionId, toolName, summary: summarizeToolUse(toolName, p["tool_input"]) };
@@ -342,7 +376,7 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
   router.on(
     "POST",
     "/hooks/notification",
-    observeHandler(deps, (p, sessionId) => {
+    observeHandler("notification", deps, (p, sessionId) => {
       const message = str(p, "message");
       if (message === null) return null;
       return {

@@ -91,6 +91,11 @@ export interface DelegationRouterDeps {
    * bound session, the call).
    */
   readonly emit?: EventSink;
+  /**
+   * Whether events may quote spoken text: the user's request, what Claude had spoken and what the
+   * voice model said. Defaults to true; false (`VOX_LOG_TRANSCRIPT=off`) records only lengths.
+   */
+  readonly logTranscript?: boolean;
   /** Minimum spacing between tool-progress thinking appends. */
   readonly toolProgressThrottleMs?: number;
   /** Silence after the last assistant delta before the sentence buffer is flushed. */
@@ -325,7 +330,7 @@ export class DelegationRouter {
       this.#emit({
         level: "info",
         kind: "request.handed-over",
-        msg: `handed over in ${String(handoverMs)} ms (${String(text.length)} chars) "${truncate(text, 80)}"; waiting for the session to confirm it`,
+        msg: `handed over in ${String(handoverMs)} ms (${String(text.length)} chars)${this.#quote(text, 80)}; waiting for the session to confirm it`,
         ids: { request: id },
         data: { chars: text.length },
         durMs: handoverMs,
@@ -747,8 +752,8 @@ export class DelegationRouter {
       level: "info",
       kind: "request.said",
       msg: requestsOwnTurn
-        ? `say "${truncate(text, 80)}"`
-        : `say from an earlier turn, before the request entered: "${truncate(text, 80)}"`,
+        ? `say${this.#quote(text, 80)}`
+        : `say from an earlier turn, before the request entered${this.#quote(text, 80, ":")}`,
       ids: requestsOwnTurn ? this.#requestIds() : { request: pending.requestId },
       data: { chars: text.length, earlierTurn: !requestsOwnTurn },
     });
@@ -960,11 +965,28 @@ export class DelegationRouter {
   // ---------------------------------------------------------------- triggers
 
   #handleAssistantSentence(sentence: string): void {
+    // The pending permission's codeword is a one-time consent token: it never reaches the log,
+    // even inside the sentence that speaks it.
+    const said = this.#pending === null ? sentence : maskWord(sentence, this.#pending.codeword, "[codeword]");
+    this.#emit({
+      level: "info",
+      kind: "voice.said",
+      msg: `voice model said${this.#quote(said, 160)}${this.#logTranscript() ? "" : ` (${String(sentence.length)} chars)`}`,
+      ids: this.#requestIds(),
+      data: this.#logTranscript() ? { text: said } : { chars: sentence.length },
+    });
     const trigger = detectTrigger(
       sentence,
       this.#pending ? { codeword: this.#pending.codeword } : null,
     );
     if (trigger === null) return;
+    this.#emit({
+      level: "info",
+      kind: "voice.trigger",
+      msg: `voice model spoke the ${trigger.kind} trigger`,
+      ids: this.#pending === null ? this.#requestIds() : { permission: this.#pending.requestId, ...this.#requestIds() },
+      data: { trigger: trigger.kind },
+    });
     switch (trigger.kind) {
       case "approve":
         this.#resolvePending({ behavior: "allow" });
@@ -1105,7 +1127,7 @@ export class DelegationRouter {
    * its one-time codeword.
    */
   #voice(command: VoiceCommand): boolean {
-    const quoted = command.kind === "instructions" ? "" : `: "${truncate(command.content, 80)}"`;
+    const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const ids = this.#requestIds(command.delegationId);
     const data = { kind: command.kind, chars: command.content.length };
     if (!this.#deps.sendVoice(command)) {
@@ -1129,6 +1151,18 @@ export class DelegationRouter {
     this.#deps.emit?.({ ...event, src: "router" });
   }
 
+  #logTranscript(): boolean {
+    return this.#deps.logTranscript ?? true;
+  }
+
+  /**
+   * Spoken text as an event message may show it: ` "<text>"` (cut to `max`, after `lead` when
+   * given) while the transcript is logged, and nothing when it is off.
+   */
+  #quote(text: string, max: number, lead = ""): string {
+    return this.#logTranscript() ? `${lead} "${truncate(text, max)}"` : "";
+  }
+
   #now(): number {
     return this.#deps.now?.() ?? Date.now();
   }
@@ -1136,6 +1170,12 @@ export class DelegationRouter {
   #setTimer(fn: () => void, ms: number): () => void {
     return (this.#deps.setTimer ?? defaultSetTimer)(fn, ms);
   }
+}
+
+/** `text` with every whole-word, case-insensitive occurrence of `word` replaced by `mask`. */
+function maskWord(text: string, word: string, mask: string): string {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`\\b${escaped}\\b`, "giu"), mask);
 }
 
 function truncate(text: string, max: number): string {

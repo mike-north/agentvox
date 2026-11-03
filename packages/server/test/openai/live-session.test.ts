@@ -158,6 +158,29 @@ describe("event fan-out", () => {
     expect(errors).toEqual([{ source: "server", event: errorEvt }]);
   });
 
+  it("reports an error answering a command with the event id that command was sent under", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    session.on("error", (e) => errors.push(e));
+    const sentAs = session.send({ kind: "commentary", delegationId: "deleg_1", content: "hi" });
+    sideband.receive({
+      type: "error",
+      event_id: "e10",
+      client_event_id: sentAs,
+      error: { type: "invalid_request_error", code: "delegation_not_found", message: "no such delegation" },
+    });
+    expect(sentAs).toBe("vc_1");
+    expect(errors).toEqual([expect.objectContaining({ source: "server", event: expect.objectContaining({ client_event_id: "vc_1" }) as unknown })]);
+  });
+
+  it("reports session.closed with the reason the API gave", () => {
+    const { session, sideband } = setup();
+    const reasons: string[] = [];
+    session.on("closed", (e) => reasons.push(e.reason));
+    sideband.receive({ ...closedEvent, reason: "expired" });
+    expect(reasons).toEqual(["expired"]);
+  });
+
   it("surfaces transport failures as transport errors", () => {
     const { session, sideband } = setup();
     const errors: LiveSessionError[] = [];
