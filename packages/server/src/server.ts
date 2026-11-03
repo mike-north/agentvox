@@ -34,6 +34,7 @@ import type {
   BoundSession,
   ClaudeEvent,
   ServerStatus,
+  SpokenRequest,
   UiEvent,
   VoiceCallRequest,
   VoiceCommand,
@@ -79,12 +80,18 @@ const PAGE_GONE_GRACE_MS = 5000;
 
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
-  readonly #router = new Router();
+  readonly #router = new Router({
+    log: (level, message) => {
+      this.#log(level, `http: ${message}`);
+    },
+  });
   readonly #ui = new UiStream({
     onClientGone: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream closed${this.#callOwner === clientId ? " (it holds the call)" : ""}`);
       this.#pageGone(clientId);
     },
     onClientSeen: (clientId) => {
+      this.#log("info", `page ${clientId}: event stream opened`);
       this.#pageBack(clientId);
     },
   });
@@ -105,6 +112,8 @@ export class AgentVoxServer {
   #hooksSeen = false;
   /** Spoken requests held for the bound session's plugin to claim. */
   readonly #handoff = new RequestHandoff();
+  /** When each request still held for the plugin was offered, so the log can say how long a claim took. */
+  readonly #offeredAt = new Map<string, number>();
   /** Whether the bound session is still running; see `claude/session-presence.ts`. */
   #sessionReachable = false;
   /** Stops watching the bound session's presence; set while a session is bound. */
@@ -123,19 +132,28 @@ export class AgentVoxServer {
         if (bound === null) throw new Error("no Claude Code session is bound");
         if (bound.sessionId !== null && this.#handoff.isAttached(bound.sessionId)) {
           this.#handoff.offer(request);
-          this.#log("info", `delegation ${request.id}: offered to the session's plugin`);
+          this.#offeredAt.set(request.id, Date.now());
+          this.#log(
+            "info",
+            `delegation ${request.id}: offered to the session's plugin (${String(this.#handoff.pendingCount)} waiting to be claimed)`,
+          );
           return;
         }
-        await postToSession(bound, request.text);
+        await this.#postToInbox(bound, request.text, `delegation ${request.id}`);
         this.#log("info", `delegation ${request.id}: posted to the inbox socket (no plugin polling)`);
       },
       withdrawRequest: (requestId) => {
-        if (this.#handoff.withdraw(requestId)) this.#log("info", `delegation ${requestId}: withdrawn before any claim`);
+        const offeredAt = this.#offeredAt.get(requestId);
+        this.#offeredAt.delete(requestId);
+        if (this.#handoff.withdraw(requestId)) {
+          const waited = offeredAt === undefined ? "" : ` after ${String(Date.now() - offeredAt)} ms unclaimed`;
+          this.#log("info", `delegation ${requestId}: withdrawn before any claim${waited}`);
+        }
       },
       postToClaude: async (text) => {
         const bound = this.#bound;
         if (bound === null) throw new Error("no Claude Code session is bound");
-        await postToSession(bound, text);
+        await this.#postToInbox(bound, text, "message");
       },
       sendVoice: (command: VoiceCommand) => {
         if (this.#live === null) return false;
@@ -197,7 +215,7 @@ export class AgentVoxServer {
     });
     registerRequestRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
-      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#handoff.claim(sessionId) : null),
+      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#claimRequest(sessionId) : null),
       onEvent: (event) => {
         this.#onClaudeEvent(event);
       },
@@ -254,6 +272,7 @@ export class AgentVoxServer {
     this.#hooksSeen = false;
     // Requests held for the previous session's plugin must not reach the new one.
     this.#handoff.clear();
+    this.#offeredAt.clear();
     this.#delegation.onSessionBound();
     this.#watchPresence(session);
     this.#log(
@@ -407,6 +426,7 @@ export class AgentVoxServer {
       this.#live = null;
     }
     const bound = this.#bound;
+    const createStartedAt = Date.now();
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#opts.config.openaiProjectId,
@@ -426,6 +446,7 @@ export class AgentVoxServer {
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
     this.#delegation.onVoiceStarted(Date.now(), userName);
     live.on("started", () => {
+      this.#log("info", `voice session ${live.sessionId}: session.started after ${String(Date.now() - createStartedAt)} ms`);
       this.#delegation.onVoiceReady();
     });
     live.on("delegation", (event) => {
@@ -459,7 +480,10 @@ export class AgentVoxServer {
     live.on("disconnected", () => {
       ended("disconnected");
     });
-    this.#log("info", `voice session ${live.sessionId} started`);
+    this.#log(
+      "info",
+      `voice session ${live.sessionId} started: created in ${String(Date.now() - createStartedAt)} ms for page ${clientId ?? "(unidentified)"}, user ${userName === null ? "unnamed" : "named"}, bound to ${bound?.label ?? "no session"}`,
+    );
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
@@ -523,9 +547,42 @@ export class AgentVoxServer {
     const matches = bound.sessionId === sessionId;
     if (matches && !this.#hooksSeen) {
       this.#hooksSeen = true;
+      this.#log("info", `first hook from the bound session ${sessionId}`);
       this.#publishStatus();
     }
     return matches;
+  }
+
+  /**
+   * Hands the bound session's plugin its next request, logging the plugin attaching (its first
+   * poll after a gap) and each claim with how long the request waited. Polls that find nothing
+   * are not logged: the plugin polls every second.
+   */
+  #claimRequest(sessionId: string): SpokenRequest | null {
+    const wasAttached = this.#handoff.isAttached(sessionId);
+    const request = this.#handoff.claim(sessionId);
+    if (!wasAttached) this.#log("info", `the plugin in session ${sessionId} is polling for spoken requests`);
+    if (request !== null) {
+      const offeredAt = this.#offeredAt.get(request.id);
+      this.#offeredAt.delete(request.id);
+      const waited = offeredAt === undefined ? "" : ` ${String(Date.now() - offeredAt)} ms after it was offered`;
+      this.#log("info", `delegation ${request.id}: claimed by the session's plugin${waited}`);
+    }
+    return request;
+  }
+
+  /**
+   * Posts `text` to the bound session's inbox socket and logs what the socket took. Accepted
+   * means the socket took the bytes, not that the session acted on them; `what` names the text
+   * for the log (a delegation, or a plain message).
+   */
+  async #postToInbox(bound: BoundSession, text: string, what: string): Promise<void> {
+    const startedAt = Date.now();
+    const result = await postToSession(bound, text);
+    this.#log(
+      "info",
+      `inbox: ${bound.socketPath} accepted ${what} (${String(Buffer.byteLength(text))} bytes) in ${String(Date.now() - startedAt)} ms (${String(result.reply.length)} reply bytes)`,
+    );
   }
 
   /**

@@ -125,6 +125,13 @@ export function sendText(res: ServerResponse, status: number, body: string): voi
 export interface RouterOptions {
   /** Overrides {@link MAX_BODY_BYTES}; exists so tests need not upload megabytes. */
   readonly maxBodyBytes?: number;
+  /**
+   * Receives one line for each request a request-wide policy refused: a non-loopback `Host`, a
+   * cross-site `Origin`, or a body over the cap answered with the default 413 (a route with its
+   * own {@link RouteOptions.onOversizedBody} policy reports its own losses). Lines name the
+   * method, path and what was refused, never any of the body.
+   */
+  readonly log?: (level: "warn", message: string) => void;
 }
 
 /** A registered route: its handler and the policies it set at registration. */
@@ -136,10 +143,12 @@ interface Route {
 export class Router {
   readonly #routes = new Map<string, Route>();
   readonly #maxBodyBytes: number;
+  readonly #log: (level: "warn", message: string) => void;
   #staticDir: string | null = null;
 
   constructor(options: RouterOptions = {}) {
     this.#maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
+    this.#log = options.log ?? (() => undefined);
   }
 
   /** Register an exact-path route. `method` is upper-case. */
@@ -164,19 +173,27 @@ export class Router {
   }
 
   async #dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const method = (req.method ?? "GET").toUpperCase();
     if (!isAllowedHost(req.headers.host)) {
+      this.#log("warn", `refused ${method} ${url.pathname}: Host ${quoteHeader(req.headers.host)} is not a loopback name`);
       sendJson(res, 403, { error: "host not allowed" });
       return;
     }
     if (!isLocalOrigin(req.headers.origin)) {
+      this.#log("warn", `refused ${method} ${url.pathname}: cross-site Origin ${quoteHeader(req.headers.origin)}`);
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const method = (req.method ?? "GET").toUpperCase();
     const route = this.#routes.get(`${method} ${url.pathname}`);
     const received = await receiveBody(req, this.#maxBodyBytes);
     if (received.outcome === "too-large") {
+      if (route === undefined || route.onOversizedBody === refuseOversizedBody) {
+        this.#log(
+          "warn",
+          `refused ${method} ${url.pathname}: body over the ${String(this.#maxBodyBytes)}-byte cap (declared ${quoteHeader(req.headers["content-length"])} bytes), discarded unread`,
+        );
+      }
       (route?.onOversizedBody ?? refuseOversizedBody)(res);
       return;
     }
@@ -234,6 +251,15 @@ export class Router {
       sendText(res, 404, "not found");
     }
   }
+}
+
+/**
+ * A request header's value as a log line shows it: quoted, cut to a readable length, and "none"
+ * when the header was absent.
+ */
+function quoteHeader(value: string | undefined): string {
+  if (value === undefined) return "none";
+  return JSON.stringify(value.length <= 120 ? value : `${value.slice(0, 119)}…`);
 }
 
 /** The media type of a `Content-Type` header, lower-cased and without parameters; null when absent or blank. */

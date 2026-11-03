@@ -161,8 +161,12 @@ function openBrowser(url: string): void {
   });
 }
 
+/**
+ * Writes one log line. The stamp is the full UTC instant, not just the time of day: the log
+ * file is appended to across restarts and days, and a line must date itself.
+ */
 function log(level: "info" | "warn" | "error", message: string): void {
-  const stamp = new Date().toISOString().slice(11, 19);
+  const stamp = new Date().toISOString();
   const line = `${stamp} ${level.padEnd(5)} ${message}`;
   if (level === "error") process.stderr.write(`${line}\n`);
   else process.stdout.write(`${line}\n`);
