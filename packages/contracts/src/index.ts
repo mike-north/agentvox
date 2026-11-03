@@ -52,6 +52,7 @@ export {
 } from "./call.js";
 export {
   bridgeStateSchema,
+  type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,
   type CallMedia,

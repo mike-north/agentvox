@@ -1,6 +1,7 @@
 /**
  * The bridge state every surface renders from: the call, the mute, the bound agent session, the
- * spoken requests in flight, a pending permission question and the remote link's public half.
+ * spoken requests in flight, a pending permission question, the remote link's public half, and
+ * which optional features the bridge has configured.
  *
  * State is the contract. A surface must be able to draw itself from state alone, since the
  * polling transport carries no events; events only enrich it. The bridge sends one shape to every
@@ -44,6 +45,15 @@ export interface RequestInFlight {
   readonly delivery: DeliveryState;
 }
 
+/**
+ * The optional features this bridge has configured, so a surface offers only what can work.
+ * Grouped so each later capability has one home. Holds no secret, so every role sees it.
+ */
+export interface BridgeFeatures {
+  /** Whether remote links (a phone joining through the mailbox) are configured. */
+  readonly remoteLinks: boolean;
+}
+
 /** The full state of a bridge, as every surface receives it. */
 export interface BridgeState {
   readonly call: { readonly phase: CallPhase; readonly media: CallMedia | null };
@@ -64,6 +74,7 @@ export interface BridgeState {
    * fragment is its key); null when none. Absent for a surface whose role may not see it.
    */
   readonly remoteLink?: { readonly id: string; readonly expiresAt: string } | null;
+  readonly features: BridgeFeatures;
 }
 
 /** Runtime schema of a {@link BridgeState}; strict at every level. */
@@ -89,4 +100,5 @@ export const bridgeStateSchema = z.strictObject({
   }),
   permission: z.strictObject({ id: z.string(), toolName: z.string(), description: z.string() }).nullable(),
   remoteLink: z.strictObject({ id: z.string(), expiresAt: z.string() }).nullable().exactOptional(),
+  features: z.strictObject({ remoteLinks: z.boolean() }),
 });

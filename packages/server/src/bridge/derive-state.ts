@@ -31,6 +31,8 @@ export interface BridgeStateInput {
   readonly lastEndedRequest: { readonly id: string; readonly delivery: EndedDelivery } | null;
   readonly pendingPermission: { readonly requestId: string; readonly toolName: string; readonly description: string } | null;
   readonly pendingLink: { readonly id: string; readonly expiresAt: string } | null;
+  /** Whether remote links are configured (the bridge has a mailbox). */
+  readonly remoteLinksConfigured: boolean;
 }
 
 /** The bridge state every surface renders from, derived from `input`. */
@@ -63,5 +65,6 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         ? null
         : { id: pendingPermission.requestId, toolName: pendingPermission.toolName, description: pendingPermission.description },
     remoteLink: pendingLink === null ? null : { id: pendingLink.id, expiresAt: pendingLink.expiresAt },
+    features: { remoteLinks: input.remoteLinksConfigured },
   };
 }

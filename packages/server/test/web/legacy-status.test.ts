@@ -44,7 +44,16 @@ describe("bridgeStateFromStatus", () => {
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
+      features: { remoteLinks: false },
     });
+  });
+
+  it("maps a configured mailbox to the remote links feature, whether or not a link is pending", () => {
+    expect(bridgeStateFromStatus(BUSY_LIVE, "laptop").features).toEqual({ remoteLinks: true });
+    expect(bridgeStateFromStatus({ ...BUSY_LIVE, mailbox: { pending: null, remoteLive: false } }, "laptop").features).toEqual({
+      remoteLinks: true,
+    });
+    expect(bridgeStateFromStatus(UNBOUND_IDLE, "laptop").features).toEqual({ remoteLinks: false });
   });
 
   it("maps voiceConnected to a live call carried by the given media", () => {

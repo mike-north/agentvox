@@ -185,9 +185,13 @@ id, whether it is reachable, and `activitySeen`: whether the adapter has heard f
 binding, by whatever channel),
 `agent` (every spoken request in flight, oldest first, each with its delivery state, and the last
 one that ended), `permission` (pending question or
-null), `speaking` (`user | agent | none`, coarse), and `remoteLink` (laptop surfaces only). The
-builder settles the exact fields; the rule is one shape for every surface, with fields a surface
-may not see (the remote link on the phone) left out by the bridge, not reshaped.
+null), `speaking` (`user | agent | none`, coarse), `remoteLink` (laptop surfaces only), and
+`features`, the optional capabilities this bridge has configured (`{ remoteLinks }` today), so a
+surface offers only what can work. `features` is grouped so a later capability (voice configured,
+say) has one home rather than a new top-level field; it holds no secret and goes to every role,
+since a polling surface learns everything from state. The builder settles the exact fields; the
+rule is one shape for every surface, with fields a surface may not see (the remote link on the
+phone) left out by the bridge, not reshaped.
 
 ### Commands
 
