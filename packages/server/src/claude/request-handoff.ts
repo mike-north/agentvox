@@ -10,11 +10,12 @@ import type { SpokenRequest } from "@agtvox/contracts";
  * goes through the engine's own prompt path and starts a turn whether the session was idle or
  * busy, in any host.
  *
- * This module owns no HTTP and no router state. It answers two questions for the server:
- * whether the bound session's plugin is attached (polling for requests recently enough that a
- * request offered here will be picked up), and what the next request for a claiming session is.
- * A claim takes the request off the bridge; whether it then entered the session is the plugin's
- * to report, and the delegation router's to wait for.
+ * This module owns no HTTP and no router state. It answers two questions for the Claude Code
+ * adapter (`adapter.ts`), which owns one per bound session: whether the bound session's plugin is
+ * attached (polling for requests recently enough that a request offered here will be picked up),
+ * and what the next request for a claiming session is. A claim takes the request off the bridge;
+ * whether it then entered the session is the plugin's to report, and the delegation router's to
+ * wait for.
  *
  * Invariant: a request is handed out at most once, and never after it was withdrawn.
  */

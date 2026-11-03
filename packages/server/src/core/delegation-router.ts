@@ -4,11 +4,13 @@
  *
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
  *    appends.
- *  - Claude Code (work): receives spoken requests (by whichever path the server has to the
- *    session; the router only hands them over); reports back through hooks (`tool_used`, `stop`,
- *    `permission_request`, `permission_withdrawn`, `notification`, `prompt_submitted`), its plugin
- *    (`request_received`, `request_dropped`), the `say` tool, and the server's view of the session
- *    (bound anew, or no longer reachable).
+ *  - The agent (work, today Claude Code): receives spoken requests through the bound session's
+ *    {@link AgentAdapter}, which owns how they reach the session and the envelope they travel in
+ *    (the router hands over only the request's id and words); reports back as data-only
+ *    {@link AgentEvent}s (turns, tools, permission holds, idleness, notices, `say`, requests taken
+ *    up or dropped, and changes to its description such as the session going away). The server
+ *    tells the router when it binds a session anew. The router never names an agent platform's
+ *    own events or envelope.
  *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
@@ -47,35 +49,23 @@ import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
 import { addressee, type Addressee } from "./user-name.js";
-import type { DeliveryState, PermissionDecision, ServerStatus, SpokenRequest, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
-import type { ClaudeEvent } from "../claude/events.js";
-import { renderDelegationEnvelope } from "../claude/envelope.js";
+import type { AgentEvent, DeliveryState, PermissionDecision, ServerStatus, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
+import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import type { CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, UndeliveredReason } from "../observability/events.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {
   /**
-   * Hands a spoken request to the bound Claude Code session by whatever path reaches it (its
-   * plugin's pull, or the inbox socket). Resolving means handed over, not taken up: the router
-   * still waits for a `request_received` event. Rejects when no path accepts it.
+   * The adapter for the bound agent session, or null while nothing is bound. Read at each use, so
+   * a re-bind is followed. Through it the router posts spoken requests (handed over, not yet taken
+   * up: the router still waits for the session to confirm), withdraws one nothing confirmed so a
+   * late claim cannot run it, posts the queued stop message, interrupts a turn, and gives a held
+   * permission its verdict.
    */
-  readonly deliverRequest: (request: SpokenRequest) => Promise<void>;
-  /**
-   * Takes back a spoken request nothing confirmed, so a session that only now claims it does not
-   * run a request the user has already been told was lost. Optional: a server whose paths cannot
-   * take anything back omits it.
-   */
-  readonly withdrawRequest?: (requestId: string) => void;
-  /**
-   * Posts a plain user message into the bound Claude Code session, for texts that are not spoken
-   * requests (the queued stop message). Rejects when it cannot.
-   */
-  readonly postToClaude: (text: string) => Promise<void>;
+  readonly agent: () => AgentAdapter | null;
   /** Sends an append to the live voice session; returns false when no voice session is up. */
   readonly sendVoice: (command: VoiceCommand) => boolean;
-  /** Attempts to interrupt Claude's current turn (Escape). Resolves true on success. */
-  readonly interruptClaude: () => Promise<boolean>;
   /**
    * Ends the live call because the voice model spoke the hang-up phrase, by whichever path the
    * call is on (laptop page or phone). Claude's work in the terminal is left running.
@@ -133,7 +123,6 @@ interface PendingPermission {
   readonly codeword: string;
   readonly toolName: string;
   readonly description: string;
-  readonly resolve: (decision: PermissionDecision) => void;
   readonly delegationId: string | null;
   readonly cancelTimer: () => void;
 }
@@ -142,6 +131,9 @@ const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
+
+/** Why a request or the stop message cannot reach the agent: no session is bound. */
+const NO_SESSION_BOUND = "no Claude Code session is bound";
 
 /**
  * Default idle time a handed-over request may go unconfirmed. Long enough for the session's
@@ -218,6 +210,12 @@ export class DelegationRouter {
   /** When the bound session last reported anything (a hook, its plugin, a `say`). */
   #lastSessionActivityAt = Number.NEGATIVE_INFINITY;
   /**
+   * Whether the bound session was reachable when its adapter last described it. A bind starts
+   * reachable (binding has just found the session), so only a change to unreachable ends what was
+   * in flight there.
+   */
+  #sessionReachable = true;
+  /**
    * User name the latest call carries (null: none). Kept after the call ends, since Claude's
    * work for that call may still finish and be reported in its words.
    */
@@ -237,6 +235,14 @@ export class DelegationRouter {
     const id = this.#activeDelegationId;
     if (id === null) return [];
     return [{ id, delivery: this.#pendingDelivery?.requestId === id ? "delivered" : "taken-up" }];
+  }
+
+  /**
+   * The name the latest call gives its user (null: none). Kept after the call ends, since Claude's
+   * work for that call may still finish; the adapter addresses spoken requests with it.
+   */
+  callUserName(): string | null {
+    return this.#userName;
   }
 
   /** Router-owned slice of {@link ServerStatus}. The server merges in connection state. */
@@ -325,7 +331,9 @@ export class DelegationRouter {
     const startedAt = this.#now();
     this.#awaitDeliveryConfirmation(id, startedAt);
     try {
-      await this.#deps.deliverRequest({ id, text: renderDelegationEnvelope(id, text, this.#userName) });
+      const agent = this.#deps.agent();
+      if (agent === null) throw new Error(NO_SESSION_BOUND);
+      await agent.post({ id, text });
       const handoverMs = this.#now() - startedAt;
       this.#emit({
         level: "info",
@@ -448,6 +456,7 @@ export class DelegationRouter {
    */
   onSessionBound(): void {
     this.#sessionBusy = false;
+    this.#sessionReachable = true;
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
     const pending = this.#pendingDelivery;
     if (pending !== null) {
@@ -459,7 +468,7 @@ export class DelegationRouter {
         data: { reason: "re-bound", sinceHandoverMs: this.#msSinceHandover(pending) },
       });
       this.#forgetDelivery();
-      this.#deps.withdrawRequest?.(pending.requestId);
+      this.#deps.agent()?.withdraw(pending.requestId);
     }
     const active = this.#activeDelegationId;
     if (active !== null) {
@@ -485,7 +494,7 @@ export class DelegationRouter {
    * taken up is withdrawn and reported lost at once, and a delegation whose request was running
    * there ends.
    */
-  onSessionUnreachable(): void {
+  #onSessionUnreachable(): void {
     this.#sessionBusy = false;
     const pending = this.#pendingDelivery;
     if (pending !== null) {
@@ -521,31 +530,42 @@ export class DelegationRouter {
     this.#assembler.clear();
   }
 
-  // ---------------------------------------------------------------- claude → router
+  // ---------------------------------------------------------------- agent → router
 
-  onClaudeEvent(event: ClaudeEvent): void {
+  onAgentEvent(event: AgentEvent): void {
+    if (event.kind === "agent.changed") {
+      // A change of description is the bridge's view of the session, not activity in it.
+      this.#onAgentChanged(event.description.session.reachable);
+      return;
+    }
     this.#lastSessionActivityAt = this.#now();
     switch (event.kind) {
-      case "tool_used":
+      case "tool.used":
         this.#sessionBusy = true;
         this.#onToolUsed(event.summary);
         return;
-      case "stop":
-        this.#onStop(event.lastAssistantMessage);
+      case "turn.finished":
+        this.#onStop(event.finalText);
         return;
       case "say":
         this.#onSay(event.text);
         return;
-      case "permission_request":
+      case "permission.requested":
         this.#onPermissionRequest(event);
         return;
-      case "permission_withdrawn":
-        this.#onPermissionWithdrawn(event.requestId);
+      case "permission.withdrawn":
+        this.#onPermissionWithdrawn(event.id);
         return;
-      case "notification":
-        this.#onNotification(event.notificationType, event.message);
+      case "agent.idle":
+        // The agent waits for the user's input: whatever turn was running is over, even one that
+        // ended without a Stop (an interrupt in the terminal).
+        this.#sessionBusy = false;
+        this.#logNotice(event.reason);
         return;
-      case "prompt_submitted":
+      case "agent.notice":
+        this.#onNotice(event.category, event.message);
+        return;
+      case "turn.started":
         this.#sessionBusy = true;
         this.#emit({
           level: "info",
@@ -556,13 +576,20 @@ export class DelegationRouter {
         });
         if (event.requestId !== null) this.#onRequestReceived(event.requestId, "hook");
         return;
-      case "request_received":
+      case "request.taken-up":
         this.#onRequestReceived(event.requestId, "plugin");
         return;
-      case "request_dropped":
+      case "request.dropped":
         this.#onRequestDropped(event.requestId, event.reason);
         return;
     }
+  }
+
+  /** The adapter re-described the session; a change to unreachable ends what was in flight there. */
+  #onAgentChanged(reachable: boolean): void {
+    const wasReachable = this.#sessionReachable;
+    this.#sessionReachable = reachable;
+    if (wasReachable && !reachable) this.#onSessionUnreachable();
   }
 
   // ---------------------------------------------------------------- delivery confirmation
@@ -705,7 +732,7 @@ export class DelegationRouter {
       ids: { request: requestId },
       data: { reason, sinceHandoverMs: this.#msSinceHandover(pending) },
     });
-    this.#deps.withdrawRequest?.(requestId);
+    this.#deps.agent()?.withdraw(requestId);
     this.#endDelegationUndelivered(requestId, content);
   }
 
@@ -806,14 +833,14 @@ export class DelegationRouter {
     this.#statusChanged();
   }
 
-  #onPermissionRequest(event: Extract<ClaudeEvent, { kind: "permission_request" }>): void {
+  #onPermissionRequest(event: Extract<AgentEvent, { kind: "permission.requested" }>): void {
     if (this.#pending !== null) {
-      event.resolve({ behavior: "passthrough" });
+      this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
         level: "warn",
         kind: "permission.fell-through",
         msg: "another request is pending; falling through to terminal",
-        ids: { permission: event.requestId, ...this.#requestIds() },
+        ids: { permission: event.id, ...this.#requestIds() },
         data: { reason: "another-pending" },
       });
       return;
@@ -825,12 +852,12 @@ export class DelegationRouter {
     });
     if (!announced) {
       // No voice session: nobody can say the phrase, so do not hold the terminal dialog's twin.
-      event.resolve({ behavior: "passthrough" });
+      this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
         level: "info",
         kind: "permission.fell-through",
         msg: "no voice session; falling through to terminal",
-        ids: { permission: event.requestId, ...this.#requestIds() },
+        ids: { permission: event.id, ...this.#requestIds() },
         data: { reason: "no-voice" },
       });
       return;
@@ -838,24 +865,25 @@ export class DelegationRouter {
     const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#lastCodeword);
     this.#lastCodeword = codeword;
     const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
+    // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
+    // stops offering the phrases.
     const cancelTimer = this.#setTimer(() => {
-      if (this.#pending?.requestId !== event.requestId) return;
+      if (this.#pending?.requestId !== event.id) return;
       this.#pending = null;
       this.#statusChanged();
       this.#emit({
         level: "info",
         kind: "permission.expired",
         msg: `no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`,
-        ids: { permission: event.requestId, ...this.#requestIds() },
+        ids: { permission: event.id, ...this.#requestIds() },
         data: { holdMs },
       });
       this.#permissionNowInTerminal(this.#activeDelegationId);
     }, holdMs);
     this.#pending = {
-      requestId: event.requestId,
+      requestId: event.id,
       toolName: event.toolName,
       description: event.description,
-      resolve: event.resolve,
       codeword,
       delegationId: this.#activeDelegationId,
       cancelTimer,
@@ -866,7 +894,7 @@ export class DelegationRouter {
       level: "info",
       kind: "permission.held",
       msg: `Claude wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
-      ids: { permission: event.requestId, ...this.#requestIds() },
+      ids: { permission: event.id, ...this.#requestIds() },
       data: { tool: event.toolName, holdMs },
     });
     this.#voice({
@@ -910,7 +938,7 @@ export class DelegationRouter {
     const pending = this.#pending;
     if (pending === null) return null;
     pending.cancelTimer();
-    pending.resolve({ behavior: "passthrough" });
+    this.#answerPermission(pending.requestId, { behavior: "passthrough" });
     this.#pending = null;
     this.#statusChanged();
     this.#emit({
@@ -932,21 +960,14 @@ export class DelegationRouter {
     });
   }
 
-  #onNotification(type: string, message: string): void {
-    this.#emit({
-      level: "info",
-      kind: "agent.notification",
-      msg: `notification ${type}: ${truncate(message, 120)}`,
-      ids: this.#requestIds(),
-      data: { type },
-    });
-    if (type === "idle_prompt") {
-      // Claude Code waits for the user's input: whatever turn was running is over, even one that
-      // ended without a Stop (an interrupt in the terminal).
-      this.#sessionBusy = false;
-    }
-    if (type === "permission_prompt") {
-      // The PermissionRequest hook normally announces first; avoid a double announcement.
+  /**
+   * Something the agent wants the user to know. A permission prompt shown in the terminal is
+   * announced by voice, unless the permission request itself was just announced; anything else is
+   * shown on the surfaces' log.
+   */
+  #onNotice(category: "permission" | "other", message: string): void {
+    if (category === "permission") {
+      // The permission request normally announces first; avoid a double announcement.
       if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
       this.#voice({
         kind: "commentary",
@@ -955,11 +976,12 @@ export class DelegationRouter {
       });
       return;
     }
-    this.#deps.ui({
-      kind: "log",
-      level: "info",
-      message: `notification ${type}: ${truncate(message, 120)}`,
-    });
+    this.#logNotice(message);
+  }
+
+  /** Shows an agent notice on the surfaces' log. */
+  #logNotice(message: string): void {
+    this.#deps.ui({ kind: "log", level: "info", message: `notification: ${truncate(message, 120)}` });
   }
 
   // ---------------------------------------------------------------- triggers
@@ -1034,7 +1056,7 @@ export class DelegationRouter {
     const pending = this.#pending;
     if (pending === null) return;
     pending.cancelTimer();
-    pending.resolve(decision);
+    this.#answerPermission(pending.requestId, decision);
     this.#pending = null;
     this.#statusChanged();
     this.#emit({
@@ -1065,7 +1087,7 @@ export class DelegationRouter {
     });
     let interrupted = false;
     try {
-      interrupted = await this.#deps.interruptClaude();
+      interrupted = (await this.#deps.agent()?.interrupt()) ?? false;
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(delegationId), data: { error } });
@@ -1091,13 +1113,15 @@ export class DelegationRouter {
       if (pending !== null) {
         // The user asked Claude to stop: a request not yet taken up must not start afterwards.
         this.#forgetDelivery();
-        this.#deps.withdrawRequest?.(pending.requestId);
+        this.#deps.agent()?.withdraw(pending.requestId);
       }
       this.#statusChanged();
       return;
     }
     try {
-      await this.#deps.postToClaude(queuedStopMessage(this.#userName));
+      const agent = this.#deps.agent();
+      if (agent === null) throw new Error(NO_SESSION_BOUND);
+      await agent.postMessage(queuedStopMessage(this.#userName));
       this.#voice({
         kind: "thinking",
         delegationId,
@@ -1114,6 +1138,14 @@ export class DelegationRouter {
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /**
+   * Gives the agent's held permission `id` its verdict. Whether a hold was still there to answer
+   * changes nothing here: one released by a re-bind or withdrawn meanwhile needs no answer.
+   */
+  #answerPermission(id: string, decision: PermissionDecision): void {
+    this.#deps.agent()?.answerPermission(id, decision);
+  }
 
   /** How the router's texts refer to the current call's user. */
   #user(): Addressee {

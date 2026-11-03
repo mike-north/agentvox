@@ -1,10 +1,11 @@
 /**
- * The events the Claude Code adapter reports to the bridge, normalized from hook payloads, MCP
- * tool calls and the session's own plugin.
+ * Claude Code's own events as the bridge first hears them, normalized from hook payloads, MCP
+ * tool calls and the session's own plugin: the input of the Claude Code adapter (`adapter.ts`),
+ * which translates them into the agent contract's data-only `AgentEvent`s.
  *
  * Not a contract: a `permission_request` carries `resolve`, a live callback that releases the
- * held hook response, so these events never cross a wire. They stay in the adapter until the
- * agent contract defines a data-only replacement, with the hold answered through the adapter.
+ * held hook response, so these events never leave `claude/`. The adapter keeps that callback by
+ * permission id and answers the hold through `answerPermission`.
  */
 import type { PermissionDecision } from "@agtvox/contracts";
 
