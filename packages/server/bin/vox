@@ -12,11 +12,15 @@
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
 #
+# `say` checks its text against the shared `say` schema (src/mcp/tool-schemas.ts) before posting,
+# so a bridge being down never hides text the MCP tool would refuse: not empty, and at most
+# SAY_MAX_CHARS Unicode code points once trimmed.
+#
 # Exit status of `say`: 0 when the call was delivered, and also when no bridge is running or the
 # bridge is bound to another session (so Claude simply carries on in the terminal, as the MCP tool
-# does); 1 when the bridge rejected the call or did not answer. Usage errors exit 2. `say -h`/`--help`
-# prints help and sends nothing; a leading `--` marks the rest as text, so text that looks like an
-# option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
+# does); 1 when the bridge rejected the call or did not answer. Usage errors, including text the
+# schema refuses, exit 2. `say -h`/`--help` prints help and sends nothing; a leading `--` marks the
+# rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
 # package has not been built.
 #
 # Environment: VOX_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
@@ -33,6 +37,10 @@ NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voi
 SENT="Sent to the voice agent."
 NOT_BOUND="Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal."
 TIMEOUT_SECONDS=5
+# The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
+# sayTooLongMessage in src/mcp/tool-schemas.ts (the UAT pins them together).
+SAY_MAX_CHARS=400
+SAY_EMPTY="say needs the text to speak"
 
 usage() {
   cat <<'USAGE'
@@ -43,7 +51,8 @@ Usage:
   vox mcp                    run the stdio MCP server that gives Claude the `say` tool
   vox --version              print the version
 
-Run `vox say --help`, `vox start --help` or `vox mcp --help` for a subcommand's details.
+Run `vox say --help`, `vox start --help`, `vox probe --help` or `vox mcp --help` for a
+subcommand's details.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
@@ -56,11 +65,16 @@ Usage:
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
 
-The text is at most 400 characters; code, paths and lists belong in the terminal. To let Claude
-run this without an approval prompt each time, allow the permission rule Bash(vox say:*).
+With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
+must close before anything is sent; from a terminal it reads nothing and reports the missing text.
+
+The text is at most 400 characters once trimmed, counted in Unicode code points (an emoji or an
+accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
+without an approval prompt each time, allow the permission rule Bash(vox say:*).
 
 Exit status: 0 when the bridge took the text, and also when no bridge is running (Claude carries
-on in the terminal); 1 when the bridge rejected the text or did not answer; 2 for a usage error.
+on in the terminal); 1 when the bridge rejected the text or did not answer; 2 for a usage error,
+including empty or over-long text, which is checked before anything is sent.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
@@ -87,6 +101,51 @@ usage_error() {
   echo "vox: $1" >&2
   usage >&2
   exit 2
+}
+
+# say_usage_error <message>: a usage error of `vox say`, shown with the say usage only.
+say_usage_error() {
+  echo "vox: $1" >&2
+  say_usage >&2
+  exit 2
+}
+
+# Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
+# JSON Schema's maxLength count. In UTF-8 every byte outside 80-BF starts a code point, so the
+# count is the bytes left once continuation bytes are deleted. Counts with tr and wc in the C
+# locale, so the user's locale cannot change it and a large stdin stays fast.
+code_point_length() {
+  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
+}
+
+# Sets TEXT_BYTES to the length of $1 in bytes (the C locale makes ${#} count bytes).
+byte_length() {
+  local LC_ALL=C
+  TEXT_BYTES=${#1}
+}
+
+# Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
+# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
+# [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
+# Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
+# bytes cannot be too long (every code point takes at least one byte), so the common case runs no
+# subprocess; only longer text is counted exactly.
+SAY_PROBLEM=""
+check_say_text() {
+  local text=$1
+  text=${text#"${text%%[![:space:]]*}"}
+  text=${text%"${text##*[![:space:]]}"}
+  if [ -z "${text}" ]; then
+    SAY_PROBLEM=${SAY_EMPTY}
+    return 1
+  fi
+  byte_length "${text}"
+  [ "${TEXT_BYTES}" -le "${SAY_MAX_CHARS}" ] && return 0
+  code_point_length "${text}"
+  if [ "${TEXT_POINTS}" -gt "${SAY_MAX_CHARS}" ]; then
+    SAY_PROBLEM="say text is ${TEXT_POINTS} characters; the limit is ${SAY_MAX_CHARS}"
+    return 1
+  fi
 }
 
 # post <tool> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
@@ -119,14 +178,15 @@ cmd_say() {
   case ${1:-} in
     -h | --help) say_usage; exit 0 ;;
     --) shift ;;
-    --?*) usage_error "say: unknown option $1 (put -- before text that starts with a dash)" ;;
+    --?*) say_usage_error "say: unknown option $1 (put -- before text that starts with a dash)" ;;
   esac
   local text="$*"
   # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
   if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
-  if [ -z "${text//[[:space:]]/}" ]; then
-    echo "vox: say needs the text to speak" >&2
-    say_usage >&2
+  if ! check_say_text "${text}"; then
+    # Missing text is a usage mistake, so it shows the usage; too-long text needs only the reason.
+    [ "${SAY_PROBLEM}" = "${SAY_EMPTY}" ] && say_usage_error "${SAY_PROBLEM}"
+    echo "vox: ${SAY_PROBLEM}" >&2
     exit 2
   fi
   post say --data-urlencode "text=${text}"

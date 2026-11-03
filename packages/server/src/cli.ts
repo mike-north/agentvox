@@ -11,6 +11,8 @@
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *
+ * Each command has its own `--help` page.
+ *
  * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
  * does not set.
@@ -44,17 +46,8 @@ function readVersion(): string {
   }
 }
 
-const HELP = `Agent Vox ${readVersion()}
-
-Usage:
-  vox start [options]                 start the bridge and open the companion page
-  vox probe [options] <text>          post <text> into the session as a message, as a
-                                      connection check, and print any reply
-
-The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
-inside that session, starts it for you; vox start is for starting it by hand.
-
-Session selection (one of):
+/** How either command picks its Claude Code session; shared by both help pages. */
+const SESSION_SELECTION_HELP = `Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
   --socket <path>           bind directly to an inbox socket (used by /vox:voice)
     --token <token>         messaging token exported by the session (optional on macOS)
@@ -62,7 +55,20 @@ Session selection (one of):
     --cwd <dir>             the session's working directory, when known
   (none)                    the single session running in the current directory
                             (or, failing that, in a parent directory)
+`;
 
+/** `vox start --help` (and `vox --help` from the Node side): the bridge and its options. */
+const START_HELP = `Agent Vox ${readVersion()}
+
+Usage:
+  vox start [options]                 start the bridge and open the companion page
+  vox probe [options] <text>          post <text> into the session as a message, as a
+                                      connection check, and print any reply (vox probe --help)
+
+The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
+inside that session, starts it for you; vox start is for starting it by hand.
+
+${SESSION_SELECTION_HELP}
 Options:
   --port <n>        HTTP port (default ${String(DEFAULT_CONFIG.port)}); the plugin's hooks report only to ${String(DEFAULT_CONFIG.port)},
                     so a bridge on another port gets no hook events
@@ -72,6 +78,31 @@ Options:
   --no-open         do not open the browser
   --version, -v     print the version
   --help, -h        this help
+`;
+
+/**
+ * `vox probe --help`. Probe is a real write into someone's session, so the page says so plainly,
+ * along with what it needs, what it prints and how it exits.
+ */
+const PROBE_HELP = `Agent Vox ${readVersion()}
+
+Usage:
+  vox probe [session options] <text>
+
+Posts <text> into a running interactive Claude Code session through that session's inbox
+socket, as a connection check. The text arrives as a real message typed into the session:
+Claude reads it and acts on it like anything you type there, so send something harmless.
+
+It needs that session to be running (it finds one as below); it does not need the bridge, the
+companion page or an OpenAI key, and it does not speak anything.
+
+${SESSION_SELECTION_HELP}
+Output (stdout, two log lines):
+  ... posting to <session> via <socket path>
+  ... posted; no reply bytes        or   ... reply: <what the socket wrote back>
+
+Exit status: 0 when the message was written to the socket; 1 when no session was found, the
+text is empty or the post failed, with the reason on stderr.
 `;
 
 interface ParsedCli {
@@ -89,7 +120,12 @@ interface ParsedCli {
   readonly open: boolean;
 }
 
-function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
+/** A request for one command's help page. */
+interface HelpRequest {
+  readonly help: ParsedCli["command"];
+}
+
+function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" {
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
@@ -107,11 +143,11 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) return "help";
-  if (values.version) return "version";
   const [first, ...rest] = positionals;
   // `start` may be named or implied, so `node dist/cli.js --port …` keeps working.
   const command = first === "probe" ? "probe" : "start";
+  if (values.help) return { help: command };
+  if (values.version) return "version";
   if (first !== undefined && first !== "probe" && first !== "start") throw new Error(`unknown command: ${first}`);
   if (command === "start" && rest.length > 0) throw new Error(`unexpected argument: ${rest.join(" ")}`);
   const text = command === "probe" ? rest.join(" ") : "";
@@ -249,12 +285,12 @@ async function runServer(cli: ParsedCli): Promise<void> {
 
 async function main(): Promise<void> {
   const parsed = parseCli(process.argv.slice(2));
-  if (parsed === "help") {
-    process.stdout.write(HELP);
-    return;
-  }
   if (parsed === "version") {
     process.stdout.write(`${readVersion()}\n`);
+    return;
+  }
+  if ("help" in parsed) {
+    process.stdout.write(parsed.help === "probe" ? PROBE_HELP : START_HELP);
     return;
   }
   if (parsed.command === "probe") await runProbe(parsed);

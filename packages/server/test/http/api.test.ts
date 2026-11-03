@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
-import type { SayOutcome } from "../../src/mcp/tool-schemas.js";
+import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome } from "../../src/mcp/tool-schemas.js";
 import {
   MAILBOX_LINK_PATH,
   registerApiRoutes,
@@ -453,6 +453,19 @@ describe("POST /api/tools/say", () => {
     expect(ok.status).toBe(200);
     expect(tooLong.status).toBe(400);
     expect(h.events).toHaveLength(1);
+  });
+
+  // Bug: the refusal was raw zod text, worded unlike `vox say`'s; every surface now shares one.
+  it("refuses over-long text with the shared wording, counting the trimmed text", async () => {
+    const res = await postJson(url("/api/tools/say"), { text: `  ${"a".repeat(401)}  ` });
+
+    expect(res).toEqual({ status: 400, body: { error: `text: ${sayTooLongMessage(401)}` } });
+  });
+
+  it("refuses whitespace-only text with the shared wording", async () => {
+    const res = await postJson(url("/api/tools/say"), { text: "   " });
+
+    expect(res).toEqual({ status: 400, body: { error: `text: ${SAY_EMPTY_MESSAGE}` } });
   });
 
   it.each([{}, { text: "" }, { text: "   " }, { text: 3 }])("rejects missing or empty text: %j", async (body) => {

@@ -23,8 +23,14 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
 import { registerApiRoutes } from "../../src/http/api.js";
-import { Router } from "../../src/http/router.js";
-import { SAY_RESULT_TEXT, type SayOutcome } from "../../src/mcp/tool-schemas.js";
+import { Router, sendJson } from "../../src/http/router.js";
+import {
+  SAY_EMPTY_MESSAGE,
+  SAY_MAX_CHARS,
+  SAY_RESULT_TEXT,
+  sayTooLongMessage,
+  type SayOutcome,
+} from "../../src/mcp/tool-schemas.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 
@@ -154,12 +160,80 @@ describe("vox say", () => {
   });
 
   it("reports a rejected call on stderr with exit status 1", async () => {
-    const res = await run(["say", "a".repeat(401)]);
+    await server.close();
+    server = await listen(
+      new Router().on("POST", "/api/tools/say", (_req, res) => {
+        sendJson(res, 400, { error: "text: refused" });
+      }),
+    );
+
+    const res = await run(["say", "Hi."], { env: { VOX_PORT: new URL(server.baseUrl).port } });
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toMatch(/^voice bridge rejected the call \(400\): .*text/);
-    expect(events).toEqual([]);
+    expect(res.stderr).toBe('voice bridge rejected the call (400): {"error":"text: refused"}\n');
+  });
+
+  /**
+   * MCP/CLI parity: `vox say` refuses text the shared schema refuses, before posting, with the
+   * schema's wording. Lengths are the spec's: trimmed text in Unicode code points, as JSON
+   * Schema's maxLength and zod's `.max()` count, so an emoji and a precomposed accented letter are
+   * one each and a combining accent is a code point of its own.
+   *
+   * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
+   */
+  describe("the text length limit, counted as the shared schema counts it", () => {
+    /** The length the schema's `.trim().max()` compares against the limit. */
+    const schemaLength = (text: string): number => Array.from(text.trim()).length;
+
+    it.each([
+      ["ASCII", "a".repeat(SAY_MAX_CHARS)],
+      ["accented letters (two UTF-8 bytes, one code point each)", "é".repeat(SAY_MAX_CHARS)],
+      ["emoji (four UTF-8 bytes, two UTF-16 code units, one code point each)", "😀".repeat(SAY_MAX_CHARS)],
+      ["symbols (three UTF-8 bytes, one code point each)", "✓".repeat(SAY_MAX_CHARS)],
+      ["text padded with whitespace the schema trims", `  ${"a".repeat(SAY_MAX_CHARS)}\t\n`],
+    ])("speaks text exactly at the limit: %s", async (_label, text) => {
+      expect(schemaLength(text)).toBe(SAY_MAX_CHARS);
+
+      const res = await run(["say", text]);
+
+      expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
+      expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: text.trim() }]);
+    });
+
+    // Bug: `vox say` left the limit to the bridge, so over-long text exited 0 with the
+    // bridge-down text when no bridge was running, while the MCP tool rejected it.
+    it.each([
+      ["ASCII", "a".repeat(SAY_MAX_CHARS + 1)],
+      ["accented letters", "é".repeat(SAY_MAX_CHARS + 1)],
+      ["emoji", "😀".repeat(SAY_MAX_CHARS + 1)],
+      ["a combining accent, which is a code point of its own", `${"e".repeat(SAY_MAX_CHARS)}\u0301`],
+      ["mixed text", `Café ✓ 😀 ${"x".repeat(SAY_MAX_CHARS)}`],
+    ])("refuses text over the limit with exit status 2, and sends nothing: %s", async (_label, text) => {
+      expect(schemaLength(text)).toBeGreaterThan(SAY_MAX_CHARS);
+
+      const res = await run(["say", text]);
+
+      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(schemaLength(text))}\n` });
+      expect(events).toEqual([]);
+    });
+
+    it("refuses over-long text from stdin the same way", async () => {
+      const text = "b".repeat(SAY_MAX_CHARS + 5);
+
+      const res = await run(["say"], { input: `${text}\n` });
+
+      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 5)}\n` });
+    });
+
+    it("refuses over-long text even when no bridge is running", async () => {
+      await server.close();
+
+      const res = await run(["say", "a".repeat(SAY_MAX_CHARS + 1)]);
+
+      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 1)}\n` });
+      server = await listen(new Router()); // afterEach closes something
+    });
   });
 
   it("carries on with exit status 0 when no bridge is running", async () => {
@@ -182,16 +256,25 @@ describe("vox say", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("vox say <text...>");
-    expect(res.stdout).toContain("400 characters");
+    expect(res.stdout).toContain(`${String(SAY_MAX_CHARS)} characters`);
     expect(events).toEqual([]);
   });
 
-  it("is a usage error for an unknown option, and sends nothing", async () => {
+  it("help says the no-argument form reads stdin until end of file", async () => {
+    const res = await run(["say", "--help"]);
+
+    expect(res.stdout).toMatch(/reads? the text from stdin until end of file/);
+  });
+
+  // Bug (N3): the unknown-option error printed every command's usage, not the say usage.
+  it("is a usage error for an unknown option, showing the say usage, and sends nothing", async () => {
     const res = await run(["say", "--loud", "Hi."]);
 
     expect(res.code).toBe(2);
     expect(res.stdout).toBe("");
     expect(res.stderr).toContain("say: unknown option --loud");
+    expect(res.stderr).toContain("vox say -- <text...>");
+    expect(res.stderr).not.toContain("vox start [options]");
     expect(events).toEqual([]);
   });
 
@@ -213,7 +296,7 @@ describe("vox say", () => {
     const res = await run(["say"]);
 
     expect(res.code).toBe(2);
-    expect(res.stderr).toContain("say needs the text to speak");
+    expect(res.stderr).toContain(`vox: ${SAY_EMPTY_MESSAGE}\n`);
     expect(res.stderr).toContain("vox say -- <text...>");
     expect(res.stderr).not.toContain("vox start [options]");
   });
@@ -241,6 +324,14 @@ describe("vox usage", () => {
     expect(res.code).toBe(0);
     for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox mcp"]) {
       expect(res.stdout).toContain(usage);
+    }
+  });
+
+  it("points to every subcommand's own help, probe included", async () => {
+    const res = await run(["--help"]);
+
+    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox mcp --help"]) {
+      expect(res.stdout).toContain(help);
     }
   });
 
@@ -299,6 +390,24 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
 
     expect(res.stdout).toMatch(/--port <n>\s+HTTP port \(default 7331\)/);
     expect(res.stdout).toContain("the plugin's hooks report only to 7331");
+  });
+
+  // Bug (W2-8): `vox probe --help` printed the start help, and nothing said probe types a real
+  // message into the session it finds.
+  it.each([["--help"], ["-h"]])("vox probe %s prints probe's own help: what it posts, where, and its exit codes", async (flag) => {
+    const res = await run(["probe", flag], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toContain("vox probe [session options] <text>");
+    expect(res.stdout).toContain("inbox socket");
+    expect(res.stdout).toMatch(/arrives as a real message typed into the session/);
+    expect(res.stdout).toMatch(/needs that session to be running/);
+    expect(res.stdout).toContain("--session <name|id|pid>");
+    expect(res.stdout).toContain("posted; no reply bytes");
+    expect(res.stdout).toMatch(/Exit status: 0 when the message was written to the socket; 1 when/);
+    expect(res.stdout).not.toContain("vox start [options]");
+    expect(res.stdout).not.toContain("--port <n>");
   });
 
   it("vox --version prints the package.json version", async () => {
