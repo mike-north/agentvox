@@ -191,6 +191,9 @@ export class AgentVoxServer {
       onEvent: (event) => {
         this.#onClaudeEvent(event);
       },
+      log: (level, message) => {
+        this.#log(level, `hooks: ${message}`);
+      },
     });
     registerRequestRoutes(this.#router, {
       isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
