@@ -5,7 +5,7 @@
  * engine untouched. The AbovePrompt band says what the call and any remote link are doing, and
  * offers Disconnect only when there is a call (or a connecting one) to end.
  *
- * Envelope shape: `renderDelegationEnvelope` in packages/server/src/core/contracts.ts: the
+ * Envelope shape: `renderDelegationEnvelope` in packages/server/src/claude/envelope.ts: the
  * request is from the call's user by name, or from "the user" when the call carries no name,
  * which the line shows as "You".
  */

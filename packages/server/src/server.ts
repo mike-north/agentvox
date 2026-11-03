@@ -31,15 +31,6 @@ import { sendEscape } from "./claude/interrupt.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { boundSessionFromEnv } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
-import type {
-  BoundSession,
-  ClaudeEvent,
-  ServerStatus,
-  SpokenRequest,
-  UiEvent,
-  VoiceCallRequest,
-  VoiceCommand,
-} from "./core/contracts.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
@@ -50,7 +41,9 @@ import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js
 import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
-import type { SayOutcome } from "./mcp/tool-schemas.js";
+import type { SayOutcome, ServerStatus, SpokenRequest, UiEvent, VoiceCallRequest, VoiceCommand } from "@agtvox/contracts";
+import type { BoundSession } from "./claude/bound-session.js";
+import type { ClaudeEvent } from "./claude/events.js";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;

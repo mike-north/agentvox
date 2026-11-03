@@ -10,11 +10,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ServerStatus } from "../../src/core/contracts.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
 import { UiStream } from "../../src/http/ui-stream.js";
 import { getWithHost, listen, type RunningServer } from "./helpers.js";
+import type { ServerStatus } from "@agtvox/contracts";
 
 const STATUS: ServerStatus = {
   boundSession: null,

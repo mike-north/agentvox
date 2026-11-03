@@ -18,10 +18,10 @@ import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
-import type { ServerStatus, SpokenRequest } from "../src/core/contracts.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson } from "./http/helpers.js";
+import type { ServerStatus, SpokenRequest } from "@agtvox/contracts";
 
 const SESSION_ID = "sess-delivery";
 

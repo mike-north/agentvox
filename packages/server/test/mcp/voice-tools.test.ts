@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { SAY_EMPTY_MESSAGE, SAY_MAX_CHARS, SAY_RESULT_TEXT, sayTooLongMessage } from "../../src/mcp/tool-schemas.js";
+import { SAY_EMPTY_MESSAGE, SAY_MAX_CHARS, SAY_RESULT_TEXT, sayTooLongMessage } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));

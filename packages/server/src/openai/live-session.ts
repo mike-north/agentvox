@@ -31,7 +31,7 @@ import type {
   ConnectServerEvent,
 } from "openai/resources/live/sideband/sideband";
 import { SidebandWS } from "openai/resources/live/sideband/ws";
-import type { VoiceCommand } from "../core/contracts.js";
+import type { VoiceCommand } from "@agtvox/contracts";
 
 /** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
 export const CLOSE_TIMEOUT_MS = 15_000;

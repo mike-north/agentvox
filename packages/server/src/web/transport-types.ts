@@ -1,10 +1,10 @@
+import type { ServerStatus } from "@agtvox/contracts";
 /**
  * The shape every page transport shares, kept in a leaf module so `transport.ts` (which picks a
  * transport) and `mailbox-transport.ts` (one kind of transport) need not import each other.
  * `transport.ts` re-exports everything here; page code imports from there.
  */
 
-import type { ServerStatus } from "../core/contracts.js";
 
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the

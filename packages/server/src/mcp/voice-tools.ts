@@ -24,7 +24,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "./tool-schemas.js";
+import { SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "@agtvox/contracts";
 
 /**
  * Text returned (without `isError`) when nothing is listening on `port`; Claude should just

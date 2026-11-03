@@ -12,8 +12,8 @@
  * @see https://html.spec.whatwg.org/multipage/server-sent-events.html
  */
 import type { ServerResponse } from "node:http";
-import type { UiEvent } from "../core/contracts.js";
 import type { Router } from "./router.js";
+import type { UiEvent } from "@agtvox/contracts";
 
 /** Path of the event stream the companion page subscribes to. */
 export const UI_EVENTS_PATH = "/api/events";

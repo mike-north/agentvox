@@ -8,7 +8,6 @@
  * @see ../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md
  */
 import { describe, expect, it } from "vitest";
-import type { ServerStatus } from "../../src/core/contracts.js";
 import {
   type CallFacts,
   type NodeId,
@@ -18,6 +17,7 @@ import {
   linkBetween,
   whoIsSpeaking,
 } from "../../src/web/call-view.js";
+import type { ServerStatus } from "@agtvox/contracts";
 
 const HEALTHY_STATUS: ServerStatus = {
   boundSession: { label: "agentvox", cwd: "/repo", sessionId: "s-1" },

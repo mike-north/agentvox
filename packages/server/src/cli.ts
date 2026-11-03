@@ -27,9 +27,9 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
-import type { BoundSession } from "./core/contracts.js";
-import { MAX_USER_NAME_CHARS, parseUserName } from "./core/user-name.js";
 import { companionPageUrl } from "./page-url.js";
+import type { BoundSession } from "./claude/bound-session.js";
+import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */

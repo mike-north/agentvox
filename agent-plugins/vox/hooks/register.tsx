@@ -174,7 +174,7 @@ function describe(s: VoiceStatus, isArmed: boolean): CallLine {
 }
 
 /**
- * The envelope the bridge posts for a spoken request (see packages/server core/contracts.ts).
+ * The envelope the bridge posts for a spoken request (see packages/server claude/envelope.ts).
  *
  * It is matched at the start of any line, not only of the row: the bridge's message may reach
  * the working session relayed by another session, which wraps it in a preamble ("Another

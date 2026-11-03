@@ -7,7 +7,7 @@
  * no name (see `core/user-name.ts`).
  */
 import { describe, expect, it } from "vitest";
-import { delegationIdOfPrompt, renderDelegationEnvelope } from "../../src/core/contracts.js";
+import { delegationIdOfPrompt, renderDelegationEnvelope } from "../../src/claude/envelope.js";
 import { queuedStopMessage } from "../../src/core/delegation-router.js";
 
 const REPLY_LINE =

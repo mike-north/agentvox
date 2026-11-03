@@ -7,8 +7,8 @@
  * Claude Code process and uses it. Detection never throws: "cannot interrupt" is a normal
  * outcome, reported as `{ kind: "none" }`.
  */
-import type { InterruptCapability } from "../core/contracts.js";
 import { execRunCommand, type RunCommand } from "./run-command.js";
+import type { InterruptCapability } from "./bound-session.js";
 
 /** Options shared by detection and use; both accept a fake command runner for tests. */
 export interface InterruptOptions {

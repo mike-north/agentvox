@@ -12,6 +12,10 @@
 //   `claude plugin validate` checks the module against the engine's real API instead.
 // - JavaScript (build/validation scripts, this file): ESLint's recommended rules with Node globals.
 //
+// `@agtvox/contracts` (packages/contracts/src) also runs in the browser page, so Node's globals are off
+// limits there: its tsconfig declares Node's types only because zod's declarations need them, and the
+// globals need no import for scripts/boundary.test.ts to catch.
+//
 // Comment directives are held to the same bar everywhere: a disable must name its rules, say why, and be
 // needed; type-checker suppressions are only `@ts-expect-error` with a reason.
 import eslintComments from "@eslint-community/eslint-plugin-eslint-comments/configs";
@@ -19,6 +23,9 @@ import js from "@eslint/js";
 import eslintConfigPrettier from "eslint-config-prettier/flat";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+
+/** Node globals that `@agtvox/contracts` source must not use: it runs in the browser page too. */
+const NODE_ONLY_GLOBALS = ["Buffer", "process", "require", "module", "__dirname", "__filename", "global", "setImmediate"];
 
 export default tseslint.config(
   {
@@ -75,6 +82,18 @@ export default tseslint.config(
       // Every disable says why (`-- reason`), whatever its kind. The plugin's `no-unused-disable` is not
       // enabled: it is deprecated in favour of `reportUnusedDisableDirectives`, set above.
       "@eslint-community/eslint-comments/require-description": ["error", { ignore: [] }],
+    },
+  },
+  {
+    files: ["packages/contracts/src/**/*.ts"],
+    rules: {
+      "no-restricted-globals": [
+        "error",
+        ...NODE_ONLY_GLOBALS.map((name) => ({
+          name,
+          message: "@agtvox/contracts runs in the browser too; keep Node globals out of it.",
+        })),
+      ],
     },
   },
   {

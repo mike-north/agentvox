@@ -18,7 +18,7 @@ import {
   SessionResolutionError,
 } from "../../src/claude/sessions.js";
 import type { RunCommand } from "../../src/claude/run-command.js";
-import type { InterruptCapability } from "../../src/core/contracts.js";
+import type { InterruptCapability } from "../../src/claude/bound-session.js";
 
 const FIXTURE = [
   {

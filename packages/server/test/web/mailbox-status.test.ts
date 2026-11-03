@@ -8,11 +8,11 @@
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServerStatus } from "../../src/core/contracts.js";
 import { seal } from "../../src/mailbox/crypto.js";
 import { answerAad, statusAad, type MailboxLink } from "../../src/mailbox/link.js";
 import { STATUS_POLL_MS, STATUS_STALE_MS, watchBridgeStatus } from "../../src/web/mailbox-status.js";
 import type { BridgeReading } from "../../src/web/transport-types.js";
+import type { ServerStatus } from "@agtvox/contracts";
 
 const LINK: MailboxLink = {
   v: 2,

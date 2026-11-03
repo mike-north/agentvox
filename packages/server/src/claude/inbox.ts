@@ -8,7 +8,7 @@
  * @see https://code.claude.com/docs/en/cross-session-messaging (section "The session's inbox socket")
  */
 import { connect } from "node:net";
-import type { BoundSession } from "../core/contracts.js";
+import type { BoundSession } from "./bound-session.js";
 
 /** Default budget for connecting to the socket before the post is abandoned. */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;

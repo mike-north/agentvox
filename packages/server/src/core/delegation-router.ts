@@ -41,21 +41,15 @@ import type {
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
-import type {
-  ClaudeEvent,
-  PermissionDecision,
-  ServerStatus,
-  SpokenRequest,
-  UiEvent,
-  VoiceCommand,
-} from "./contracts.js";
-import { renderDelegationEnvelope } from "./contracts.js";
 import { buildRecap } from "./recap.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import { permissionInstructions } from "../openai/prompt.js";
 import { addressee, type Addressee } from "./user-name.js";
+import type { PermissionDecision, ServerStatus, SpokenRequest, UiEvent, VoiceCommand } from "@agtvox/contracts";
+import type { ClaudeEvent } from "../claude/events.js";
+import { renderDelegationEnvelope } from "../claude/envelope.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {

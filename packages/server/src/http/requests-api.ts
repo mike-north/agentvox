@@ -18,9 +18,10 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import type { ClaudeEvent, SpokenRequest } from "../core/contracts.js";
 import { parseBody, registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
+import type { ClaudeEvent } from "../claude/events.js";
+import type { SpokenRequest } from "@agtvox/contracts";
 
 export const REQUEST_CLAIM_PATH = "/api/requests/claim";
 export const REQUEST_DELIVERED_PATH = "/api/requests/delivered";

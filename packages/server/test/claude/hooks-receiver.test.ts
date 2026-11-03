@@ -13,8 +13,8 @@ import {
   registerHookRoutes,
   summarizeToolUse,
 } from "../../src/claude/hooks-receiver.js";
-import type { ClaudeEvent } from "../../src/core/contracts.js";
 import { Router } from "../../src/http/router.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const BOUND = "sess-bound-1";
 const OTHER = "sess-other-2";

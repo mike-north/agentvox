@@ -23,7 +23,6 @@
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own.
  */
-import type { MailboxStatus, ServerStatus, UiEvent } from "../core/contracts.js";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
@@ -43,8 +42,8 @@ import {
   type Transport,
 } from "./transport.js";
 import { MuteSync } from "./mute-sync.js";
-import { parseUiEvent } from "./ui-events.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
+import { parseUiEvent, type MailboxStatus, type ServerStatus, type UiEvent } from "@agtvox/contracts";
 
 // ---------- Elements ----------
 

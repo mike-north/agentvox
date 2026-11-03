@@ -22,8 +22,10 @@
 import { randomInt } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { basename, dirname } from "node:path";
-import { delegationIdOfPrompt, type ClaudeEvent, type PermissionDecision } from "../core/contracts.js";
 import { sendJson, type Handler, type RouteOptions, type Router } from "../http/router.js";
+import { delegationIdOfPrompt } from "./envelope.js";
+import type { ClaudeEvent } from "./events.js";
+import type { PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
 export const DEFAULT_PERMISSION_HOLD_MS = 60_000;

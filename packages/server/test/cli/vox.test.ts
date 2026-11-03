@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
@@ -30,9 +29,11 @@ import {
   SAY_RESULT_TEXT,
   sayTooLongMessage,
   type SayOutcome,
-} from "../../src/mcp/tool-schemas.js";
+  type ServerStatus,
+} from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));

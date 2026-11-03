@@ -1,0 +1,7 @@
+// Emits `src/` to `dist/` with declarations: the package's one entry point, `dist/index.js`.
+// `types: ["node"]` only for zod's declarations; see tsconfig.json.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "noEmit": false, "types": ["node"] },
+  "include": ["src/**/*.ts"]
+}
