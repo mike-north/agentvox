@@ -251,6 +251,7 @@ export class AgentVoxServer {
     this.#hooksSeen = false;
     // Requests held for the previous session's plugin must not reach the new one.
     this.#handoff.clear();
+    this.#delegation.onSessionBound();
     this.#watchPresence(session);
     this.#log(
       "info",
@@ -270,6 +271,7 @@ export class AgentVoxServer {
       if (this.#bound?.socketPath !== session.socketPath) return;
       this.#sessionReachable = reachable;
       this.#log(reachable ? "info" : "warn", `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`);
+      if (!reachable) this.#delegation.onSessionUnreachable();
       this.#publishStatus();
     }, this.#opts.presence ?? {});
   }

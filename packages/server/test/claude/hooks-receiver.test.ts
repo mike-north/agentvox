@@ -71,8 +71,9 @@ beforeEach(async () => {
 
 afterEach(stop);
 
+/** The newest permission_request event (a later permission_withdrawn may follow it). */
 function lastPermission(): Extract<ClaudeEvent, { kind: "permission_request" }> {
-  const e = events.at(-1);
+  const e = events.findLast((candidate) => candidate.kind === "permission_request");
   if (e?.kind !== "permission_request") throw new Error("expected a permission_request event");
   return e;
 }
@@ -292,6 +293,42 @@ describe("PermissionRequest", () => {
     }).not.toThrow();
   });
 
+  // B6: when Claude Code stops waiting (the user answered the terminal dialog first, the hook
+  // timed out, or the session ended) it closes the held request; the router must hear of it so it
+  // stops offering the spoken approval for a prompt that no longer exists.
+  it("B6: reports permission_withdrawn when the client goes away before an answer", async () => {
+    await restart(5000);
+    const controller = new AbortController();
+    const request = fetch(`${baseUrl}/hooks/permission-request`, {
+      method: "POST",
+      body: JSON.stringify(permissionPayload),
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await expect.poll(() => events.length).toBe(1);
+    const { requestId } = lastPermission();
+    controller.abort();
+    await request;
+    await expect.poll(() => events.length).toBe(2);
+    expect(events[1]).toEqual({ kind: "permission_withdrawn", sessionId: BOUND, requestId });
+  });
+
+  it("B6: reports no withdrawal for a request that was answered", async () => {
+    await restart(5000);
+    const pending = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => events.length).toBe(1);
+    lastPermission().resolve({ behavior: "allow" });
+    expect((await pending).json).toEqual(allowBody);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events.map((e) => e.kind)).toEqual(["permission_request"]);
+  });
+
+  it("B6: reports no withdrawal when the hold expires and falls through", async () => {
+    const res = await post("/hooks/permission-request", permissionPayload);
+    expect(res).toEqual({ status: 200, json: {} });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events.map((e) => e.kind)).toEqual(["permission_request"]);
+  });
+
   it("passes through when the event consumer throws", async () => {
     await restart(5000, true);
     const res = await post("/hooks/permission-request", permissionPayload);
@@ -331,9 +368,10 @@ describe("unbound and malformed input", () => {
     expect(events).toEqual([]);
   });
 
-  it.each(routes)("%s with invalid JSON is rejected with 400", async (path) => {
+  // B10: a 400 here is a hook failure Claude Code shows the user; the contract is to acknowledge.
+  it.each(routes)("B10: %s with invalid JSON is acknowledged with {} and ignored", async (path) => {
     const res = await post(path, "{not json");
-    expect(res.status).toBe(400);
+    expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([]);
   });
 });
