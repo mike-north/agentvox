@@ -234,6 +234,18 @@ describe("POST /api/surface/commands", () => {
     expect(state().muted).toBe(true);
   });
 
+  it("the voice model hears an unmute only once the bridge records it", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await send(P1, "call.setMuted", { muted: true });
+    const unmutes = (): number => sidebands[0]?.sent.filter((e) => e.type === "session.input_audio.unmute").length ?? 0;
+    // The page has unmuted its mic, but its sync has not reached the bridge: the model stays muted.
+    expect(mutesSent(sidebands[0])).toBe(1);
+    expect(unmutes()).toBe(0);
+    await send(P1, "call.setMuted", { muted: false });
+    expect(unmutes()).toBe(1);
+    expect(state().muted).toBe(false);
+  });
+
   it("takes a mute from another surface while the call is live", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const mute = await send(BAND, "call.setMuted", { muted: true });

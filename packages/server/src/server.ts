@@ -115,10 +115,10 @@ interface CallSetup {
 }
 
 /**
- * What `call.setMuted` does when no call is up (architecture review C3): returning lets it be
- * acknowledged with nothing changed, since there is no mic to record a mute for and a media
- * surface should never see its mute refused. This rule is provisional; refusing instead would be
- * `throw new CommandRefusal("not-allowed-now", "No call is up to mute.")` here.
+ * What `call.setMuted` does when no call is up (architecture review C3): it is acknowledged with
+ * nothing changed. There is no mic to record a mute for, and a media surface never sees its own
+ * mute refused. Refusing it instead would be one line here:
+ * `throw new CommandRefusal("not-allowed-now", "No call is up to mute.")`.
  */
 function muteWithNoCall(): void {
   // Acknowledged, nothing to record.
@@ -418,6 +418,11 @@ export class AgentVoxServer {
     this.#publishStatus();
   }
 
+  /**
+   * The voice model's input follows the bridge's record of the mute: it is muted or unmuted at
+   * GPT-Live when the bridge records the change, not before. A device that unmutes acts on its
+   * mic at once, but the model hears the user only once that unmute has synced to the bridge.
+   */
   #mirrorMute(live: LiveVoiceSession, muted: boolean): void {
     try {
       if (muted) live.mute();
