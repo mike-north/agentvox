@@ -1,0 +1,478 @@
+/**
+ * Tests for the Claude Code adapter: the one owner of Claude-specific delivery (the plugin's claim
+ * leg and the inbox socket), hook-to-domain event translation, held permission callbacks and the
+ * spoken-request envelope. Unit tests with injected seams for the inbox, interrupt and presence;
+ * the assembled bridge is exercised in `test/server-delivery.test.ts`.
+ *
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 25)
+ * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
+ * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
+ * @see https://code.claude.com/docs/en/hooks (Notification types `idle_prompt`, `permission_prompt`)
+ */
+import { describe, expect, it } from "vitest";
+import { agentEventSchema, type AgentEvent, type PermissionDecision } from "@agtvox/contracts";
+import { ClaudeCodeAdapter, type ClaudeCodeAdapterDeps } from "../../src/claude/adapter.js";
+import type { BoundSession, InterruptCapability } from "../../src/claude/bound-session.js";
+import type { ClaudeEvent } from "../../src/claude/events.js";
+import type { PostResult } from "../../src/claude/inbox.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
+
+const T0 = 1_700_000_000_000;
+const BOUND = "sess-bound";
+const OTHER = "sess-other";
+
+const SESSION: BoundSession = {
+  sessionId: BOUND,
+  socketPath: "/tmp/cc-socks/4242.sock",
+  token: null,
+  label: "agentvox",
+  cwd: "/work/agentvox",
+  interrupt: { kind: "tmux", paneId: "%3" },
+};
+
+interface Harness {
+  readonly adapter: ClaudeCodeAdapter;
+  /** Every domain event the adapter emitted, in order. */
+  readonly events: AgentEvent[];
+  /** Texts written to the inbox socket. */
+  readonly inbox: string[];
+  /** Capabilities an interrupt was sent through. */
+  readonly interrupts: InterruptCapability[];
+  readonly logged: EmitInput<EventKind>[];
+  /** Reports a presence change, as the presence watch does. */
+  presence: (reachable: boolean) => void;
+  /** Whether the presence watch was stopped. */
+  presenceStopped: boolean;
+  clock: number;
+  userName: string | null;
+  activeRequest: string | null;
+  inboxFails: boolean;
+}
+
+function harness(session: BoundSession = SESSION, overrides: Partial<ClaudeCodeAdapterDeps> = {}): Harness {
+  const h = {
+    events: [] as AgentEvent[],
+    inbox: [] as string[],
+    interrupts: [] as InterruptCapability[],
+    logged: [] as EmitInput<EventKind>[],
+    presence: (_reachable: boolean): void => undefined,
+    presenceStopped: false,
+    clock: T0,
+    userName: null as string | null,
+    activeRequest: null as string | null,
+    inboxFails: false,
+  };
+  const result: PostResult = { reply: "", replyBytes: 0, connectMs: 1, totalMs: 2 };
+  const adapter = new ClaudeCodeAdapter({
+    session,
+    postToInbox: (_session, text) => {
+      if (h.inboxFails) return Promise.reject(new Error("connect ENOENT /tmp/cc-socks/4242.sock"));
+      h.inbox.push(text);
+      return Promise.resolve(result);
+    },
+    sendInterrupt: (capability) => {
+      h.interrupts.push(capability);
+      return Promise.resolve(capability.kind !== "none");
+    },
+    watchPresence: (_socketPath, onChange) => {
+      h.presence = onChange;
+      return () => {
+        h.presenceStopped = true;
+      };
+    },
+    now: () => h.clock,
+    emit: (event) => {
+      h.logged.push(event);
+    },
+    userName: () => h.userName,
+    requestInScope: () => h.activeRequest,
+    ...overrides,
+  });
+  adapter.events.subscribe((event) => {
+    // Every event is pure data: it passes the strict contract schema (no callback, no session id).
+    expect(agentEventSchema.safeParse(event).success).toBe(true);
+    h.events.push(event);
+  });
+  return Object.assign(h, { adapter });
+}
+
+/** The plugin's first poll, which attaches it. */
+function attach(h: Harness): void {
+  expect(h.adapter.claim(BOUND)).toBeNull();
+}
+
+function permissionRequest(requestId: string, decisions: PermissionDecision[], sessionId = BOUND): ClaudeEvent {
+  return {
+    kind: "permission_request",
+    sessionId,
+    requestId,
+    toolName: "Bash",
+    description: "run `pnpm test`",
+    resolve: (decision) => {
+      decisions.push(decision);
+    },
+  };
+}
+
+describe("ClaudeCodeAdapter", () => {
+  describe("delivery: plugin offer or inbox, never both", () => {
+    it("offers a request to an attached plugin and posts nothing to the inbox", async () => {
+      const h = harness();
+      h.userName = "Ada";
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "Run the tests" });
+      expect(h.inbox).toEqual([]);
+      // The envelope's wording is the plugin's contract (claude/envelope.ts).
+      expect(h.adapter.claim(BOUND)).toEqual({
+        id: "d_1",
+        text: [
+          "[agentvox · request d_1] Spoken request from Ada:",
+          '"Run the tests"',
+          "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+        ].join("\n"),
+      });
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.logged.map((e) => e.kind)).toContain("request.offered");
+    });
+
+    it("posts a request to the inbox when no plugin is polling, leaving nothing to claim", async () => {
+      const h = harness();
+      await h.adapter.post({ id: "d_1", text: "check the build" });
+      expect(h.inbox).toEqual([
+        '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.',
+      ]);
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.logged.map((e) => e.kind)).toEqual(["inbox.post.done", "request.posted", "request.plugin-attached"]);
+    });
+
+    it("posts to the inbox once the plugin has stopped polling", async () => {
+      const h = harness();
+      attach(h);
+      h.clock += 4_001; // past the attach window (claude/request-handoff.DEFAULT_ATTACH_WINDOW_MS)
+      await h.adapter.post({ id: "d_1", text: "check the build" });
+      expect(h.inbox).toHaveLength(1);
+    });
+
+    it("rejects a request when the inbox refuses it", async () => {
+      const h = harness();
+      h.inboxFails = true;
+      await expect(h.adapter.post({ id: "d_1", text: "x" })).rejects.toThrow(/ENOENT/);
+    });
+
+    it("hands out claims oldest first", async () => {
+      const h = harness();
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "first" });
+      await h.adapter.post({ id: "d_2", text: "second" });
+      expect(h.adapter.claim(BOUND)?.id).toBe("d_1");
+      expect(h.adapter.claim(BOUND)?.id).toBe("d_2");
+      expect(h.adapter.claim(BOUND)).toBeNull();
+    });
+
+    it("hands a claim from another session nothing, and keeps the request for the bound one", async () => {
+      const h = harness();
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "first" });
+      expect(h.adapter.claim(OTHER)).toBeNull();
+      expect(h.adapter.claim(BOUND)?.id).toBe("d_1");
+    });
+
+    it("hands nothing to any claim while the bound session's id is unknown", () => {
+      const h = harness({ ...SESSION, sessionId: null });
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.adapter.describe().session.id).toBeNull();
+    });
+  });
+
+  describe("withdraw", () => {
+    it("takes back an unclaimed offer so a late claim cannot run it", async () => {
+      const h = harness();
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "run the tests" });
+      h.clock += 10_000;
+      expect(h.adapter.withdraw("d_1")).toBe(true);
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.logged.find((e) => e.kind === "request.withdrawn")).toMatchObject({
+        ids: { request: "d_1" },
+        data: { unclaimedMs: 10_000 },
+      });
+    });
+
+    it("reports false for a request already claimed, never held, or posted to the inbox", async () => {
+      const h = harness();
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "run the tests" });
+      h.adapter.claim(BOUND);
+      expect(h.adapter.withdraw("d_1")).toBe(false);
+      expect(h.adapter.withdraw("d_unknown")).toBe(false);
+      h.clock += 10_000;
+      await h.adapter.post({ id: "d_2", text: "inbox" });
+      expect(h.adapter.withdraw("d_2")).toBe(false);
+      expect(h.logged.filter((e) => e.kind === "request.withdrawn")).toEqual([]);
+    });
+  });
+
+  describe("postMessage", () => {
+    it("posts the text as a plain inbox message, with no request envelope", async () => {
+      const h = harness();
+      attach(h); // even with the plugin attached, a plain message is not a spoken request
+      await h.adapter.postMessage("[agentvox] Ada asked you to stop.");
+      expect(h.inbox).toEqual(["[agentvox] Ada asked you to stop."]);
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.logged.find((e) => e.kind === "inbox.post.done")?.data).toMatchObject({ what: "message" });
+    });
+  });
+
+  describe("hook events become domain events", () => {
+    it("ignores events from a session other than the bound one", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: OTHER, lastAssistantMessage: "x", stopHookActive: false });
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: OTHER, requestId: "d_1" });
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions, OTHER));
+      expect(h.events).toEqual([]);
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
+    });
+
+    it("translates turns, tools and prompts", () => {
+      const h = harness();
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: "d_1" });
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited src/a.ts" });
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "All green.", stopHookActive: true });
+      expect(h.events).toEqual([
+        { kind: "turn.started", requestId: "d_1" },
+        { kind: "turn.started", requestId: null },
+        { kind: "tool.used", toolName: "Edit", summary: "edited src/a.ts" },
+        { kind: "turn.finished", finalText: "All green." },
+      ]);
+    });
+
+    it("translates notifications into semantic events, keeping the type only in the log", () => {
+      const h = harness();
+      h.activeRequest = "d_1";
+      h.adapter.acceptHookEvent({ kind: "notification", sessionId: BOUND, notificationType: "idle_prompt", message: "Claude is waiting for your input" });
+      h.adapter.acceptHookEvent({ kind: "notification", sessionId: BOUND, notificationType: "permission_prompt", message: "Claude needs your permission" });
+      h.adapter.acceptHookEvent({ kind: "notification", sessionId: BOUND, notificationType: "auth_success", message: "Signed in" });
+      expect(h.events).toEqual([
+        { kind: "agent.idle", reason: "Claude is waiting for your input" },
+        { kind: "agent.notice", category: "permission", message: "Claude needs your permission" },
+        { kind: "agent.notice", category: "other", message: "Signed in" },
+      ]);
+      expect(h.logged.filter((e) => e.kind === "agent.notification").map((e) => [e.data, e.ids])).toEqual([
+        [{ type: "idle_prompt" }, { request: "d_1" }],
+        [{ type: "permission_prompt" }, { request: "d_1" }],
+        [{ type: "auth_success" }, { request: "d_1" }],
+      ]);
+    });
+
+    it("reports the plugin's delivered and dropped requests for the bound session only", () => {
+      const h = harness();
+      expect(h.adapter.delivered({ sessionId: BOUND, requestId: "d_1" })).toBe(true);
+      expect(h.adapter.dropped({ sessionId: BOUND, requestId: "d_2", reason: "a Stop stands" })).toBe(true);
+      expect(h.adapter.delivered({ sessionId: OTHER, requestId: "d_3" })).toBe(false);
+      expect(h.adapter.dropped({ sessionId: OTHER, requestId: "d_4", reason: "x" })).toBe(false);
+      expect(h.events).toEqual([
+        { kind: "request.taken-up", requestId: "d_1" },
+        { kind: "request.dropped", requestId: "d_2", reason: "a Stop stands" },
+      ]);
+    });
+
+    it("keeps calling later listeners when one throws", () => {
+      const h = harness();
+      h.adapter.events.subscribe(() => {
+        throw new Error("listener bug");
+      });
+      const late: AgentEvent[] = [];
+      h.adapter.events.subscribe((event) => late.push(event));
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
+      expect(late).toEqual([{ kind: "turn.started", requestId: null }]);
+    });
+
+    it("stops calling a listener once it unsubscribes", () => {
+      const h = harness();
+      const seen: AgentEvent[] = [];
+      const stop = h.adapter.events.subscribe((event) => seen.push(event));
+      stop();
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
+      expect(seen).toEqual([]);
+    });
+  });
+
+  describe("permissions", () => {
+    it("emits a data-only request and resolves the held hook exactly once", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      expect(h.events).toEqual([{ kind: "permission.requested", id: "abcde", toolName: "Bash", description: "run `pnpm test`" }]);
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(true);
+      expect(h.adapter.answerPermission("abcde", { behavior: "deny", message: "no" })).toBe(false);
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+    });
+
+    it("answers false for a permission it never held", () => {
+      const h = harness();
+      expect(h.adapter.answerPermission("zzzzz", { behavior: "allow" })).toBe(false);
+    });
+
+    it("lets a listener answer the hold while the request is being emitted", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.events.subscribe((event) => {
+        if (event.kind === "permission.requested") h.adapter.answerPermission(event.id, { behavior: "passthrough" });
+      });
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+    });
+
+    it("forgets a withdrawn hold and reports it", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      expect(h.events.at(-1)).toEqual({ kind: "permission.withdrawn", id: "abcde" });
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
+      expect(decisions).toEqual([]);
+    });
+
+    it("says nothing about the withdrawal of a hold it no longer holds", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      h.adapter.answerPermission("abcde", { behavior: "allow" });
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "never" });
+      expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
+    });
+  });
+
+  describe("say", () => {
+    it("speaks a say from the bound session, or one naming no session", () => {
+      const h = harness();
+      h.activeRequest = "d_1";
+      expect(h.adapter.acceptSay({ kind: "say", sessionId: BOUND, text: "Found three files." })).toBe("sent");
+      expect(h.adapter.acceptSay({ kind: "say", sessionId: null, text: "Done." })).toBe("sent");
+      expect(h.events).toEqual([
+        { kind: "say", text: "Found three files." },
+        { kind: "say", text: "Done." },
+      ]);
+      expect(h.logged.filter((e) => e.kind === "tool.say.received").map((e) => [e.ids, e.data])).toEqual([
+        [{ request: "d_1", session: BOUND }, { chars: 18, outcome: "sent" }],
+        [{ request: "d_1" }, { chars: 5, outcome: "sent" }],
+      ]);
+    });
+
+    it("does not speak a say from another session", () => {
+      const h = harness();
+      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "not mine" })).toBe("not-bound-session");
+      expect(h.events).toEqual([]);
+      expect(h.logged.find((e) => e.kind === "tool.say.received")).toMatchObject({
+        ids: { session: OTHER },
+        data: { chars: 8, outcome: "not-bound-session" },
+      });
+    });
+
+    it("speaks any say while the bound session's id is unknown, without adopting an id", () => {
+      const h = harness({ ...SESSION, sessionId: null });
+      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "hello" })).toBe("sent");
+      expect(h.adapter.describe().session.id).toBeNull();
+    });
+  });
+
+  describe("interrupt", () => {
+    it("sends the interrupt through the session's capability", async () => {
+      const h = harness();
+      expect(await h.adapter.interrupt()).toBe(true);
+      expect(h.interrupts).toEqual([{ kind: "tmux", paneId: "%3" }]);
+    });
+
+    it("reports false when the session cannot be interrupted", async () => {
+      const h = harness({ ...SESSION, interrupt: { kind: "none" } });
+      expect(await h.adapter.interrupt()).toBe(false);
+    });
+  });
+
+  describe("description", () => {
+    it("starts reachable, with no activity, and says what the agent can do", () => {
+      const h = harness();
+      expect(h.adapter.describe()).toEqual({
+        platform: "claude-code",
+        session: { id: BOUND, label: "agentvox", cwd: "/work/agentvox", reachable: true, activitySeen: false },
+        capabilities: { interrupt: true, permissionsByVoice: true },
+      });
+      expect(harness({ ...SESSION, interrupt: { kind: "none" } }).adapter.describe().capabilities.interrupt).toBe(false);
+    });
+
+    it("announces reachability changes", () => {
+      const h = harness();
+      h.presence(false);
+      expect(h.adapter.describe().session.reachable).toBe(false);
+      expect(h.events).toEqual([{ kind: "agent.changed", description: h.adapter.describe() }]);
+      h.presence(true);
+      expect(h.events.at(-1)).toMatchObject({ kind: "agent.changed", description: { session: { reachable: true } } });
+      expect(h.logged.filter((e) => e.kind === "session.reachability").map((e) => e.data)).toEqual([
+        { label: "agentvox", reachable: false },
+        { label: "agentvox", reachable: true },
+      ]);
+    });
+
+    it("announces the bound session's first hook once", () => {
+      const h = harness();
+      expect(h.adapter.isBoundSession(OTHER, null)).toBe(false);
+      expect(h.events).toEqual([]);
+      expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+      expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+      expect(h.events).toEqual([{ kind: "agent.changed", description: expect.objectContaining({ session: expect.objectContaining({ activitySeen: true }) as unknown }) as unknown }]);
+      expect(h.logged.filter((e) => e.kind === "session.first-hook")).toHaveLength(1);
+    });
+
+    it("adopts the first session reporting from exactly the bound directory", () => {
+      const h = harness({ ...SESSION, sessionId: null });
+      expect(h.adapter.isBoundSession("sess-nested", "/work/agentvox/.claude/worktrees/x")).toBe(false);
+      expect(h.adapter.isBoundSession("sess-nocwd", null)).toBe(false);
+      expect(h.adapter.isBoundSession("sess-new", "/work/agentvox/")).toBe(true);
+      expect(h.adapter.session.sessionId).toBe("sess-new");
+      expect(h.adapter.describe().session).toMatchObject({ id: "sess-new", activitySeen: true });
+      expect(h.events).toEqual([{ kind: "agent.changed", description: h.adapter.describe() }]);
+      // Once adopted, only that session is the bound one.
+      expect(h.adapter.isBoundSession("sess-other", "/work/agentvox")).toBe(false);
+      expect(h.logged.filter((e) => e.kind === "session.adopted")).toHaveLength(1);
+    });
+
+    it("adopts the first session to report in when the bound directory is unknown too", () => {
+      const h = harness({ ...SESSION, sessionId: null, cwd: null });
+      expect(h.adapter.isBoundSession("sess-any", "/anywhere")).toBe(true);
+      expect(h.adapter.describe().session.id).toBe("sess-any");
+    });
+  });
+
+  describe("close", () => {
+    it("releases a held permission to the terminal, stops presence and emits nothing more", async () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
+      const before = h.events.length;
+      h.adapter.close();
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.presenceStopped).toBe(true);
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "x", stopHookActive: false });
+      h.presence(false);
+      expect(h.events).toHaveLength(before);
+      expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      await expect(h.adapter.post({ id: "d_1", text: "x" })).rejects.toThrow(/closed/);
+      await expect(h.adapter.postMessage("x")).rejects.toThrow(/closed/);
+      expect(await h.adapter.interrupt()).toBe(false);
+      expect(h.inbox).toEqual([]);
+    });
+
+    it("drops requests still waiting to be claimed", async () => {
+      const h = harness();
+      attach(h);
+      await h.adapter.post({ id: "d_1", text: "x" });
+      h.adapter.close();
+      expect(h.adapter.claim(BOUND)).toBeNull();
+      expect(h.adapter.withdraw("d_1")).toBe(false);
+    });
+  });
+});

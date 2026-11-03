@@ -11,10 +11,12 @@
  *  - Handles surface commands (`bridge/commands.ts` dispatches them): what each command does to
  *    the call, the mute and the conversation is decided here, in one handler per command.
  *  - Delegates every cross-party decision to the router; this module only wires events.
- *  - Binds one Claude session at a time; a later `bind` replaces the earlier one.
- *  - Chooses one delivery path per spoken request: the bound session's own plugin pulls it (see
- *    `claude/request-handoff.ts`) when that plugin is polling; otherwise it is posted to the
- *    session's inbox socket. Never both, so a request cannot run twice.
+ *  - Binds one Claude session at a time, through one {@link ClaudeCodeAdapter} (`claude/adapter.ts`):
+ *    a later `bind` closes the earlier adapter (releasing anything it held) and creates the next.
+ *    The adapter owns everything Claude-specific: the one delivery path per spoken request (the
+ *    session's own plugin's claim, else its inbox socket, never both), the request envelope, hook
+ *    translation, held permissions and the session's description. The hook, request and `say`
+ *    routes hand their input to the current adapter; the router hears its events.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
  *  - Speaks for the bound session only: a `say` or hook from any other session is acknowledged
  *    and ignored (the plugin's hooks and the `say` tool are active in every session where they are
@@ -27,13 +29,11 @@ import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
 import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
+import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
-import { postToSession } from "./claude/inbox.js";
-import { RequestHandoff } from "./claude/request-handoff.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
-import { sendEscape } from "./claude/interrupt.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { boundSessionFromEnv, resolveSession, SessionResolutionError } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
@@ -53,20 +53,19 @@ import type { EmitInput, EventKind, EventSink } from "./observability/events.js"
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
+  AgentEvent,
   BridgeState,
   CorrelationIds,
   CallMedia,
   CallPhase,
   SayOutcome,
   ServerStatus,
-  SpokenRequest,
   SurfaceEventBody,
   SurfaceIdentity,
   VoiceCallRequest,
   VoiceCommand,
 } from "@agtvox/contracts";
 import type { BoundSession } from "./claude/bound-session.js";
-import type { ClaudeEvent } from "./claude/events.js";
 
 export interface AgentVoxServerOptions {
   readonly config: ServerConfig;
@@ -113,9 +112,6 @@ const MAILBOX_OWNER_PREFIX = "mailbox:";
  * does not leave the microphone open.
  */
 const PAGE_GONE_GRACE_MS = 5000;
-
-/** The agent platform the bridge's bound session runs on, as the bridge state names it. */
-const AGENT_PLATFORM = "claude-code";
 
 /**
  * A call set-up that a hang-up cancelled: the session it opened (if any) was closed at once, and
@@ -177,19 +173,13 @@ export class AgentVoxServer {
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
   #http: HttpServer | null = null;
-  #bound: BoundSession | null = null;
+  /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
+  #adapter: ClaudeCodeAdapter | null = null;
+  /** Stops the router hearing {@link #adapter}'s events. */
+  #unsubscribeAdapter: (() => void) | null = null;
   /** Whether the terminal asked for the microphone to be muted; reset per call. */
   #muted = false;
   #live: LiveVoiceSession | null = null;
-  #hooksSeen = false;
-  /** Spoken requests held for the bound session's plugin to claim. */
-  readonly #handoff = new RequestHandoff();
-  /** When each request still held for the plugin was offered, so the log can say how long a claim took. */
-  readonly #offeredAt = new Map<string, number>();
-  /** Whether the bound session is still running; see `claude/session-presence.ts`. */
-  #sessionReachable = false;
-  /** Stops watching the bound session's presence; set while a session is bound. */
-  #stopPresence: (() => void) | null = null;
   /**
    * Settles once every call set-up started so far has finished (succeeded or failed). Each new
    * set-up waits on it, so set-ups never overlap.
@@ -208,62 +198,11 @@ export class AgentVoxServer {
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
     this.#delegation = new DelegationRouter({
-      deliverRequest: async (request) => {
-        const bound = this.#bound;
-        if (bound === null) throw new Error("no Claude Code session is bound");
-        if (bound.sessionId !== null && this.#handoff.isAttached(bound.sessionId)) {
-          this.#handoff.offer(request);
-          this.#offeredAt.set(request.id, Date.now());
-          const waiting = this.#handoff.pendingCount;
-          this.#emit({
-            level: "info",
-            src: "bridge",
-            kind: "request.offered",
-            msg: `offered to the session's plugin (${String(waiting)} waiting to be claimed)`,
-            ids: { request: request.id },
-            data: { waiting },
-          });
-          return;
-        }
-        await this.#postToInbox(bound, request.text, { request: request.id });
-        this.#emit({
-          level: "info",
-          src: "bridge",
-          kind: "request.posted",
-          msg: "posted to the inbox socket (no plugin polling)",
-          ids: { request: request.id },
-          data: {},
-        });
-      },
-      withdrawRequest: (requestId) => {
-        const offeredAt = this.#offeredAt.get(requestId);
-        this.#offeredAt.delete(requestId);
-        if (this.#handoff.withdraw(requestId)) {
-          const unclaimedMs = offeredAt === undefined ? null : Date.now() - offeredAt;
-          this.#emit({
-            level: "info",
-            src: "bridge",
-            kind: "request.withdrawn",
-            msg: `withdrawn before any claim${unclaimedMs === null ? "" : ` after ${String(unclaimedMs)} ms unclaimed`}`,
-            ids: { request: requestId },
-            data: { unclaimedMs },
-          });
-        }
-      },
-      postToClaude: async (text) => {
-        const bound = this.#bound;
-        if (bound === null) throw new Error("no Claude Code session is bound");
-        await this.#postToInbox(bound, text, null);
-      },
+      agent: () => this.#adapter,
       sendVoice: (command: VoiceCommand) => {
         if (this.#live === null) return false;
         this.#live.send(command);
         return true;
-      },
-      interruptClaude: async () => {
-        const bound = this.#bound;
-        if (bound === null) return false;
-        return sendEscape(bound.interrupt);
       },
       hangUp: () => this.#endVoiceForAgent(),
       ui: (event) => {
@@ -329,9 +268,9 @@ export class AgentVoxServer {
 
     this.#surfaces.register(this.#router);
     registerHookRoutes(this.#router, {
-      isBoundSession: (sessionId, cwd) => this.#isBoundSession(sessionId, cwd),
+      isBoundSession: (sessionId, cwd) => this.#adapter?.isBoundSession(sessionId, cwd) ?? false,
       onEvent: (event) => {
-        this.#onClaudeEvent(event);
+        this.#adapter?.acceptHookEvent(event);
       },
       emit: this.#emit,
       onHookReceived: (hook, sessionId, bound) => {
@@ -339,11 +278,9 @@ export class AgentVoxServer {
       },
     });
     registerRequestRoutes(this.#router, {
-      isBoundSession: (sessionId) => this.#isBoundSessionStrict(sessionId),
-      claimRequest: (sessionId) => (this.#isBoundSessionStrict(sessionId) ? this.#claimRequest(sessionId) : null),
-      onEvent: (event) => {
-        this.#onClaudeEvent(event);
-      },
+      claim: ({ sessionId }) => this.#adapter?.claim(sessionId) ?? null,
+      delivered: (report) => this.#adapter?.delivered(report) ?? false,
+      dropped: (report) => this.#adapter?.dropped(report) ?? false,
     });
     registerApiRoutes(this.#router, {
       getStatus: () => this.status(),
@@ -372,13 +309,13 @@ export class AgentVoxServer {
 
   /** Current merged status snapshot. */
   status(): ServerStatus {
-    const bound = this.#bound;
+    const session = this.#adapter?.describe().session ?? null;
     return {
-      boundSession: bound ? { label: bound.label, cwd: bound.cwd, sessionId: bound.sessionId } : null,
-      sessionReachable: bound !== null && this.#sessionReachable,
+      boundSession: session ? { label: session.label, cwd: session.cwd, sessionId: session.id } : null,
+      sessionReachable: session?.reachable ?? false,
       voiceConnected: this.#live !== null,
       voiceMuted: this.#live !== null && this.#muted,
-      hooksSeen: this.#hooksSeen,
+      hooksSeen: session?.activitySeen ?? false,
       mailbox: this.#mailbox?.status() ?? null,
       ...this.#delegation.status(),
     };
@@ -405,13 +342,23 @@ export class AgentVoxServer {
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
   bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
-    this.#bound = session;
-    this.#hooksSeen = false;
-    // Requests held for the previous session's plugin must not reach the new one.
-    this.#handoff.clear();
-    this.#offeredAt.clear();
+    // The previous adapter goes first: requests held for its plugin must not reach the new
+    // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
+    // name a session the new adapter ignores.
+    this.#unsubscribeAdapter?.();
+    this.#adapter?.close();
+    const adapter = new ClaudeCodeAdapter({
+      session,
+      watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
+      emit: this.#emit,
+      userName: () => this.#delegation.callUserName(),
+      requestInScope: () => this.#delegation.status().activeDelegationId,
+    });
+    this.#adapter = adapter;
+    this.#unsubscribeAdapter = adapter.events.subscribe((event) => {
+      this.#onAgentEvent(event);
+    });
     this.#delegation.onSessionBound();
-    this.#watchPresence(session);
     this.#emit({
       level: "info",
       src: "bridge",
@@ -430,30 +377,9 @@ export class AgentVoxServer {
     this.#publishStatus();
   }
 
-  /**
-   * Keeps {@link ServerStatus.sessionReachable} current for `session` until another bind or
-   * {@link close}. A fresh bind starts reachable: binding has just found the session.
-   */
-  #watchPresence(session: BoundSession): void {
-    this.#stopPresence?.();
-    this.#sessionReachable = true;
-    this.#stopPresence = watchSessionPresence(session.socketPath, (reachable) => {
-      if (this.#bound?.socketPath !== session.socketPath) return;
-      this.#sessionReachable = reachable;
-      this.#emit({
-        level: reachable ? "info" : "warn",
-        src: "bridge",
-        kind: "session.reachability",
-        msg: `session ${session.label} is ${reachable ? "reachable again" : "no longer reachable"}`,
-        data: { label: session.label, reachable },
-      });
-      if (!reachable) this.#delegation.onSessionUnreachable();
-      this.#publishStatus();
-    }, this.#opts.presence ?? {});
-  }
-
+  /** The bound session as its adapter knows it now (its id adopted from a hook, if need be). */
   get boundSession(): BoundSession | null {
-    return this.#bound;
+    return this.#adapter?.session ?? null;
   }
 
   /**
@@ -686,7 +612,7 @@ export class AgentVoxServer {
       await this.#live.close();
       this.#live = null;
     }
-    const bound = this.#bound;
+    const bound = this.boundSession;
     const createStartedAt = Date.now();
     const live = await LiveVoiceSession.create({
       apiKey,
@@ -828,8 +754,9 @@ export class AgentVoxServer {
   }
 
   async close(): Promise<void> {
-    this.#stopPresence?.();
-    this.#stopPresence = null;
+    this.#unsubscribeAdapter?.();
+    this.#unsubscribeAdapter = null;
+    this.#adapter?.close();
     this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#surfaces.close();
@@ -844,148 +771,26 @@ export class AgentVoxServer {
   }
 
   /**
-   * Hooks fire in every Claude Code session where the plugin is enabled. We only act on the
-   * bound one. When the bound session's id is unknown (the `/voice` launch path when the
-   * `claude agents` lookup failed) we adopt the first session that reports in from the bound
-   * session's working directory: exactly that directory, not one inside it, since other sessions
-   * commonly run in worktrees nested in the repository. Hooks from elsewhere are ignored until
-   * then. When the bound directory is unknown too, the first session to report in is adopted.
-   */
-  #isBoundSession(sessionId: string, cwd: string | null): boolean {
-    const bound = this.#bound;
-    if (bound === null) return false;
-    if (bound.sessionId === null) {
-      if (bound.cwd !== null && (cwd === null || resolve(cwd) !== resolve(bound.cwd))) return false;
-      this.#bound = { ...bound, sessionId };
-      this.#emit({
-        level: "info",
-        src: "bridge",
-        kind: "session.adopted",
-        msg: `adopted session id ${sessionId} from first hook`,
-        ids: { session: sessionId },
-        data: {},
-      });
-      this.#hooksSeen = true;
-      this.#publishStatus();
-      return true;
-    }
-    const matches = bound.sessionId === sessionId;
-    if (matches && !this.#hooksSeen) {
-      this.#hooksSeen = true;
-      this.#emit({
-        level: "info",
-        src: "bridge",
-        kind: "session.first-hook",
-        msg: `first hook from the bound session ${sessionId}`,
-        ids: { session: sessionId },
-        data: {},
-      });
-      this.#publishStatus();
-    }
-    return matches;
-  }
-
-  /**
-   * Hands the bound session's plugin its next request, logging the plugin attaching (its first
-   * poll after a gap) and each claim with how long the request waited. Polls that find nothing
-   * are not logged: the plugin polls every second.
-   */
-  #claimRequest(sessionId: string): SpokenRequest | null {
-    const wasAttached = this.#handoff.isAttached(sessionId);
-    const request = this.#handoff.claim(sessionId);
-    if (!wasAttached) {
-      this.#emit({
-        level: "info",
-        src: "bridge",
-        kind: "request.plugin-attached",
-        msg: `the plugin in session ${sessionId} is polling for spoken requests`,
-        ids: { session: sessionId },
-        data: {},
-      });
-    }
-    if (request !== null) {
-      const offeredAt = this.#offeredAt.get(request.id);
-      this.#offeredAt.delete(request.id);
-      const waitedMs = offeredAt === undefined ? null : Date.now() - offeredAt;
-      this.#emit({
-        level: "info",
-        src: "bridge",
-        kind: "request.claimed",
-        msg: `claimed by the session's plugin${waitedMs === null ? "" : ` ${String(waitedMs)} ms after it was offered`}`,
-        ids: { request: request.id, session: sessionId },
-        data: { waitedMs },
-      });
-    }
-    return request;
-  }
-
-  /**
-   * Posts `text` to the bound session's inbox socket and records what the socket took. Accepted
-   * means the socket took the bytes, not that the session acted on them; `ids` names the spoken
-   * request the text carries, or is null for a plain message.
-   */
-  async #postToInbox(bound: BoundSession, text: string, ids: { readonly request: string } | null): Promise<void> {
-    const { connectMs, totalMs, replyBytes } = await postToSession(bound, text);
-    const bytes = Buffer.byteLength(text);
-    this.#emit({
-      level: "info",
-      src: "inbox",
-      kind: "inbox.post.done",
-      msg: `${bound.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms, connected in ${String(connectMs)} ms (${String(replyBytes)} reply bytes)`,
-      ...(ids === null ? {} : { ids }),
-      data: { what: ids === null ? "message" : "request", bytes, connectMs, totalMs, replyBytes },
-    });
-  }
-
-  /**
-   * True only when `sessionId` is the bound session's known id. Unlike {@link #isBoundSession}
-   * this never adopts an id: a plugin claiming requests must prove it is the bound session.
-   */
-  #isBoundSessionStrict(sessionId: string): boolean {
-    return this.#bound?.sessionId === sessionId;
-  }
-
-  /**
-   * Speaks a `say` call when it comes from the bound session. A call naming any other session (or
-   * naming one while nothing is bound) is not spoken. A call naming no session (`vox say` run
-   * where Claude Code set no session id) is spoken, as is any call while the bound id is still
-   * unknown: there is nothing to compare against, and a `say` carries no working directory to
-   * adopt an id by, so it never adopts one.
+   * A `say` call from Claude's tool. The bound session's adapter decides whether it speaks for
+   * that session. While nothing is bound, only a call naming no session (`vox say` run where
+   * Claude Code set no session id) is spoken: there is no session to tell it apart from.
    */
   #say(call: SayCall): SayOutcome {
-    const bound = this.#bound;
-    const boundId = bound === null ? undefined : bound.sessionId;
-    const speaksForBound = call.sessionId === null || boundId === null || boundId === call.sessionId;
-    if (!speaksForBound) {
-      this.#emit({
-        level: "info",
-        src: "tool",
-        kind: "tool.say.received",
-        msg: `say from session ${call.sessionId} ignored: not the bound session`,
-        ids: { session: call.sessionId },
-        data: { chars: call.text.length, outcome: "not-bound-session" },
-      });
-      return "not-bound-session";
-    }
-    const request = this.#delegation.status().activeDelegationId;
-    this.#emit({
-      level: "info",
-      src: "tool",
-      kind: "tool.say.received",
-      msg: `say received (${String(call.text.length)} chars)`,
-      ids: {
-        ...(request === null ? {} : { request }),
-        ...(call.sessionId === null ? {} : { session: call.sessionId }),
-      },
-      data: { chars: call.text.length, outcome: "sent" },
-    });
-    this.#onClaudeEvent(call);
-    return "sent";
+    const adapter = this.#adapter;
+    if (adapter !== null) return adapter.acceptSay(call);
+    const outcome: SayOutcome = call.sessionId === null ? "sent" : "not-bound-session";
+    this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.status().activeDelegationId : null));
+    if (outcome === "sent") this.#onAgentEvent({ kind: "say", text: call.text });
+    return outcome;
   }
 
-  #onClaudeEvent(event: ClaudeEvent): void {
+  /**
+   * Hands an event from the bound session's adapter to the router, and republishes state when the
+   * adapter's description changed. A router failure is recorded, never thrown back at the adapter.
+   */
+  #onAgentEvent(event: AgentEvent): void {
     try {
-      this.#delegation.onClaudeEvent(event);
+      this.#delegation.onAgentEvent(event);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       this.#emit({
@@ -996,6 +801,7 @@ export class AgentVoxServer {
         data: { event: event.kind, error },
       });
     }
+    if (event.kind === "agent.changed") this.#publishStatus();
   }
 
   #publishStatus(): void {
@@ -1009,13 +815,13 @@ export class AgentVoxServer {
   }
 
   #deriveState(): BridgeState {
-    const bound = this.#bound;
+    const agent = this.#adapter?.describe() ?? null;
     const status = this.#delegation.status();
     return deriveBridgeState({
-      agent: AGENT_PLATFORM,
-      bound: bound === null ? null : { label: bound.label, cwd: bound.cwd, sessionId: bound.sessionId },
-      sessionReachable: bound !== null && this.#sessionReachable,
-      activitySeen: this.#hooksSeen,
+      agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
+      bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id },
+      sessionReachable: agent?.session.reachable ?? false,
+      activitySeen: agent?.session.activitySeen ?? false,
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
       muted: this.#muted,
@@ -1138,7 +944,7 @@ export class AgentVoxServer {
 
   /** The ids every event gets: the bound session's (when known) and the live call's. */
   #scopeIds(): CorrelationIds {
-    const session = this.#bound?.sessionId ?? null;
+    const session = this.#adapter?.session.sessionId ?? null;
     const call = this.#live?.sessionId ?? null;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }

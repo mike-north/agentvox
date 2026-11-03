@@ -290,3 +290,87 @@ describe("spoken-request delivery through the assembled bridge", () => {
     await eventually(delegationEnded);
   });
 });
+
+describe("re-binding replaces the bound session's adapter", () => {
+  const NEW_SESSION = "sess-rebound";
+  let newInbox: Server;
+  let newInboxLines: string[];
+  let newSocketPath: string;
+
+  beforeEach(async () => {
+    newInboxLines = [];
+    newSocketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
+    newInbox = await listenInbox(newSocketPath, newInboxLines);
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => {
+      newInbox.close(() => {
+        resolve();
+      });
+    });
+  });
+
+  function rebind(sessionId: string | null = NEW_SESSION, cwd: string | null = null): void {
+    server.bindSession({ sessionId, socketPath: newSocketPath, token: null, label: "rebound", cwd, interrupt: { kind: "none" } });
+  }
+
+  it("releases the old session's held permission to its terminal, and ignores its later hooks, claims and reports", async () => {
+    // Held for a spoken verdict: a call is up, so the hook response stays open.
+    const held = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: SESSION_ID,
+      tool_name: "Bash",
+      tool_input: { command: "pnpm test" },
+    });
+    await eventually(async () => ((await state()).pendingPermission === null ? undefined : true));
+
+    rebind();
+
+    // No decision: Claude Code's own terminal dialog decides (hooks-receiver.permissionResponseBody).
+    expect(await held).toEqual({ status: 200, body: {} });
+    expect((await state()).pendingPermission).toBeNull();
+    expect(await postJson(`${baseUrl}/api/requests/claim`, { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
+    expect((await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
+    expect(await postJson(`${baseUrl}/hooks/stop`, { session_id: SESSION_ID, last_assistant_message: "old" })).toEqual({ status: 200, body: {} });
+    expect((await state()).boundSession).toEqual({ label: "rebound", cwd: null, sessionId: NEW_SESSION });
+    expect((await state()).hooksSeen).toBe(false);
+  });
+
+  it("never hands a request offered to the old session's plugin to the new session", async () => {
+    expect(await claim()).toBeNull(); // the old plugin attaches
+    speakAndDelegate("d_old", "run the tests");
+    await eventually(async () => ((await state()).activeDelegationId === "d_old" ? true : undefined));
+
+    rebind();
+
+    const newClaim = async (): Promise<unknown> =>
+      (await postJson(`${baseUrl}/api/requests/claim`, { sessionId: NEW_SESSION })).body;
+    expect(await newClaim()).toEqual({ request: null });
+    expect(await newClaim()).toEqual({ request: null });
+    expect(await claim()).toBeNull();
+    expect((await state()).activeDelegationId).toBeNull();
+    expect(inboxLines).toEqual([]);
+    expect(newInboxLines).toEqual([]);
+  });
+
+  it("delivers a later request by exactly one path of the new session", async () => {
+    rebind();
+    speakAndDelegate("d_new", "check the build");
+    const line = await eventually(() => newInboxLines[0]);
+    expect(line).toContain("[agentvox · request d_new]");
+    expect(inboxLines).toEqual([]);
+    expect(await postJson(`${baseUrl}/api/requests/claim`, { sessionId: NEW_SESSION })).toEqual({ status: 200, body: { request: null } });
+  });
+
+  it("publishes the new session's adopted id and first activity in the bridge state", async () => {
+    rebind(null, "/work/rebound");
+    const before = server.stateStore.rev;
+    expect(server.stateStore.state.session).toMatchObject({ id: null, activitySeen: false, reachable: true });
+
+    await postJson(`${baseUrl}/hooks/stop`, { session_id: "sess-adopted", cwd: "/work/rebound", last_assistant_message: "" });
+
+    expect(server.stateStore.state.session).toMatchObject({ id: "sess-adopted", label: "rebound", activitySeen: true });
+    expect(server.stateStore.rev).toBeGreaterThan(before);
+    expect((await state()).boundSession?.sessionId).toBe("sess-adopted");
+  });
+});

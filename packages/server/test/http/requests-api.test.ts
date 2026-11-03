@@ -1,7 +1,10 @@
 /**
  * Tests for the `/api/requests/*` routes the bound session's plugin uses to pull spoken requests
  * and report their fate, exercised over real HTTP against a {@link Router} with fake deps
- * (design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md).
+ * (design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md). The bodies are the agent
+ * leg's claim wire data (`agent-envelopes.ts` in `@agtvox/contracts`).
+ *
+ * @see ../../../contracts/src/agent-envelopes.ts
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -12,15 +15,15 @@ import {
 } from "../../src/http/requests-api.js";
 import { Router } from "../../src/http/router.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
-import type { ClaudeEvent } from "../../src/claude/events.js";
-import type { SpokenRequest } from "@agtvox/contracts";
+import type { RequestDelivered, RequestDropped, SpokenRequest } from "@agtvox/contracts";
 
 const BOUND = "sess-bound";
 const OTHER = "sess-other";
 
 interface Harness {
   readonly server: RunningServer;
-  readonly events: ClaudeEvent[];
+  /** The plugin's reports that reached the bound session's adapter, in order. */
+  readonly events: (RequestDelivered | RequestDropped)[];
   /** Session ids that polled for a request, in order. */
   readonly claims: string[];
   /** What the next claim from the bound session is answered with. */
@@ -30,20 +33,28 @@ interface Harness {
 let h: Harness;
 
 beforeEach(async () => {
-  const events: ClaudeEvent[] = [];
+  const events: (RequestDelivered | RequestDropped)[] = [];
   const claims: string[] = [];
   const router = new Router();
   const state = { next: null as SpokenRequest | null };
   registerRequestRoutes(router, {
-    isBoundSession: (id) => id === BOUND,
-    claimRequest: (id) => {
-      claims.push(id);
-      if (id !== BOUND) return null;
+    claim: ({ sessionId }) => {
+      claims.push(sessionId);
+      if (sessionId !== BOUND) return null;
       const request = state.next;
       state.next = null;
       return request;
     },
-    onEvent: (e) => events.push(e),
+    delivered: (report) => {
+      if (report.sessionId !== BOUND) return false;
+      events.push(report);
+      return true;
+    },
+    dropped: (report) => {
+      if (report.sessionId !== BOUND) return false;
+      events.push(report);
+      return true;
+    },
   });
   h = {
     server: await listen(router),
@@ -96,10 +107,20 @@ describe(`POST ${REQUEST_CLAIM_PATH}`, () => {
 });
 
 describe(`POST ${REQUEST_DELIVERED_PATH}`, () => {
-  it("emits request_received for the bound session", async () => {
+  it("reports the delivery for the bound session", async () => {
     const res = await postJson(`${h.server.baseUrl}${REQUEST_DELIVERED_PATH}`, { sessionId: BOUND, requestId: "d_1" });
     expect(res).toEqual({ status: 200, body: { ok: true } });
-    expect(h.events).toEqual([{ kind: "request_received", sessionId: BOUND, requestId: "d_1" }]);
+    expect(h.events).toEqual([{ sessionId: BOUND, requestId: "d_1" }]);
+  });
+
+  it("tolerates fields it does not know and surrounding whitespace, passing on only the report", async () => {
+    const res = await postJson(`${h.server.baseUrl}${REQUEST_DELIVERED_PATH}`, {
+      sessionId: ` ${BOUND} `,
+      requestId: "d_1",
+      plugin: "vox 0.9",
+    });
+    expect(res).toEqual({ status: 200, body: { ok: true } });
+    expect(h.events).toEqual([{ sessionId: BOUND, requestId: "d_1" }]);
   });
 
   it("refuses a report from a session the bridge is not bound to", async () => {
@@ -116,19 +137,19 @@ describe(`POST ${REQUEST_DELIVERED_PATH}`, () => {
 });
 
 describe(`POST ${REQUEST_DROPPED_PATH}`, () => {
-  it("emits request_dropped with the reason", async () => {
+  it("reports the drop with the reason", async () => {
     const res = await postJson(`${h.server.baseUrl}${REQUEST_DROPPED_PATH}`, {
       sessionId: BOUND,
       requestId: "d_1",
       reason: "a Stop stands",
     });
     expect(res).toEqual({ status: 200, body: { ok: true } });
-    expect(h.events).toEqual([{ kind: "request_dropped", sessionId: BOUND, requestId: "d_1", reason: "a Stop stands" }]);
+    expect(h.events).toEqual([{ sessionId: BOUND, requestId: "d_1", reason: "a Stop stands" }]);
   });
 
   it("accepts a drop without a reason", async () => {
     await postJson(`${h.server.baseUrl}${REQUEST_DROPPED_PATH}`, { sessionId: BOUND, requestId: "d_1" });
-    expect(h.events).toEqual([{ kind: "request_dropped", sessionId: BOUND, requestId: "d_1", reason: "" }]);
+    expect(h.events).toEqual([{ sessionId: BOUND, requestId: "d_1", reason: "" }]);
   });
 
   it("refuses a drop from a session the bridge is not bound to", async () => {
@@ -144,5 +165,15 @@ describe(`POST ${REQUEST_DROPPED_PATH}`, () => {
       reason: "x".repeat(501),
     });
     expect(res.status).toBe(400);
+    expect(h.events).toEqual([]);
+  });
+
+  it("accepts a reason of exactly 500 characters, the shared limit", async () => {
+    const res = await postJson(`${h.server.baseUrl}${REQUEST_DROPPED_PATH}`, {
+      sessionId: BOUND,
+      requestId: "d_1",
+      reason: "x".repeat(500),
+    });
+    expect(res.status).toBe(200);
   });
 });

@@ -1,8 +1,9 @@
 /**
  * HTTP endpoints that Claude Code `http` hooks POST to (Stop, PostToolUse, PermissionRequest,
- * Notification, UserPromptSubmit), converted into {@link ClaudeEvent}s for the delegation router.
- * UserPromptSubmit tells the router a turn is under way and, for a prompt that carries a spoken
- * request's envelope tag, that the request entered the session.
+ * Notification, UserPromptSubmit), converted into {@link ClaudeEvent}s for the Claude Code adapter
+ * (`adapter.ts`), which translates them for the delegation router. UserPromptSubmit says a turn is
+ * under way and, for a prompt that carries a spoken request's envelope tag, that the request
+ * entered the session.
  *
  * Hooks fire in *every* Claude Code session where the plugin is enabled (with a user-scope install,
  * every session of that user), so each
@@ -20,7 +21,8 @@
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
  * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
  * (the user answered the terminal dialog first, the hook timed out, or the session ended), that is
- * reported as `permission_withdrawn` so the router stops waiting for a verdict nobody needs.
+ * reported as `permission_withdrawn`, so the adapter forgets the hold and the router stops waiting
+ * for a verdict nobody needs.
  *
  * @see https://code.claude.com/docs/en/hooks
  */

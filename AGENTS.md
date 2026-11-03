@@ -24,7 +24,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                            |
 | `src/cli.ts`                           | `vox start` / `vox probe` / `vox link`: argument parsing, `.env` loading, binding a session; `link-command.ts` mints a phone link as a `launcher` surface.         |
 | `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                   |
-| `src/claude/`                          | Claude Code side: inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt (Escape via tmux or agterm).                           |
+| `src/claude/`                          | Claude Code side: `adapter.ts` (the bridge's `AgentAdapter`), inbox posting, the request envelope, the http-hook receiver, session discovery, interrupt.           |
 | `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                               |
 | `src/core/`                            | Transport-agnostic logic: the delegation router (all cross-party state), turns, triggers, the user's name in texts.                                                |
 | `src/http/`                            | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                          |

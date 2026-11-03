@@ -43,7 +43,19 @@ beforeEach(async () => {
     events.push(event);
   };
   registerHookRoutes(router, { isBoundSession: (id) => id === BOUND, onEvent, permissionHoldMs: 50 });
-  registerRequestRoutes(router, { isBoundSession: (id) => id === BOUND, claimRequest: () => null, onEvent });
+  registerRequestRoutes(router, {
+    claim: () => null,
+    delivered: (report) => {
+      if (report.sessionId !== BOUND) return false;
+      onEvent({ kind: "request_received", ...report });
+      return true;
+    },
+    dropped: (report) => {
+      if (report.sessionId !== BOUND) return false;
+      onEvent({ kind: "request_dropped", ...report });
+      return true;
+    },
+  });
   registerApiRoutes(router, {
     getStatus: () => STATUS,
     say: (call) => {
