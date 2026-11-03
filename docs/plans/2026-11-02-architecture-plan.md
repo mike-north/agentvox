@@ -2809,6 +2809,13 @@ is the same), and answers. An offer with no claim, or a wrong one, is ignored: i
 the attempt counter and is never answered, so nothing a refused holder triggers can overwrite the
 claimant's answer.
 
+**The attempt check is new code in 5b.** Step 5 enforces "one attempt per link" by no longer
+reading a link once it has answered (`ATTEMPTS_PER_LINK = 1` in `mailbox/link.ts`). It has no
+explicit check that an offer's `attempt` is greater than the last one accepted, because no later
+offer is ever read. 5b keeps polling a claimed link, so it must add that check in `mailbox.ts`
+(track the last accepted attempt per link, and ignore any offer at or below it) and test that a
+replayed or equal attempt is never answered, before it raises `ATTEMPTS_PER_LINK`.
+
 **Lifetime.** A link has two phases.
 
 - **Unclaimed:** as today, 15 minutes (`MAILBOX_URL_TTL_MS`) to be claimed, or until the laptop
