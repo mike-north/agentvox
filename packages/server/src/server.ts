@@ -42,6 +42,7 @@ import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { BindRequest, SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
+import { SurfacePolling } from "./http/surface-polling.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
@@ -352,8 +353,14 @@ export class AgentVoxServer {
       focusPage: () => this.focusPage(),
       setMuted: (muted) => this.setMuted(muted),
     });
+    const polling = new SurfacePolling({
+      store: this.#stateStore,
+      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+    });
+    polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      polling,
     });
     this.#router.serveStatic(opts.publicDir);
   }

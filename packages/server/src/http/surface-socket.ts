@@ -17,8 +17,7 @@
  *  - a heartbeat frame every `heartbeatMs` lets the surface judge the link's health, and a
  *    WebSocket ping with it lets the bridge drop a connection that missed two pongs.
  *
- * Field visibility keys on the surface's role: `remoteLink` is left out of the state for
- * `remote-media`. Resync needs nothing special: every `state` is complete, and a surface sends
+ * Field visibility keys on the surface's role (`surface-visibility.ts`). Resync needs nothing special: every `state` is complete, and a surface sends
  * `hello` again only on reconnect or a new `run`.
  *
  * Upgrades reach this module only through the router's Host and Origin guards.
@@ -43,6 +42,7 @@ import type { CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
 import type { Router } from "./router.js";
+import { visibleState } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
@@ -280,13 +280,6 @@ export class SurfaceSocket {
   #closeConnection(conn: Connection, code: number, reason: string): void {
     conn.ws.close(code, reason);
   }
-}
-
-/** The state as a surface with `role` may see it: `remote-media` never sees the remote link. */
-function visibleState(state: BridgeState, role: SurfaceRole): BridgeState {
-  if (role !== "remote-media") return state;
-  const { remoteLink: _remoteLink, ...rest } = state;
-  return rest;
 }
 
 /** A text frame's payload as a string, however `ws` delivered it. */
