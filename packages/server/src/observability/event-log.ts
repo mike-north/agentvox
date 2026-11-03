@@ -1,0 +1,283 @@
+/**
+ * The bridge's structured event log: an append-only JSONL file per UTC day,
+ * `bridge-YYYY-MM-DD.jsonl` in the events directory (`~/.agentvox/events` unless
+ * `VOX_EVENTS_DIR` says otherwise), one event per line, so that what happened to a spoken request
+ * can be reconstructed after the fact by matching correlation ids.
+ *
+ * Responsibilities: stamping each event (format version, ISO instant, sequence number, run id);
+ * redacting it once, before any sink sees it; handing it to the in-process sinks (the terminal's
+ * human line); and appending it to the day's file, rotating to `bridge-YYYY-MM-DD-N.jsonl` once a
+ * file reaches its size cap and pruning days older than the retention window at start-up.
+ *
+ * Invariant: the log never blocks or breaks its callers. `emit` is synchronous and never throws;
+ * file writes are queued in memory and drained in the background; a write that fails is counted
+ * in `writeErrors`, never thrown; a sink that throws is skipped. The bridge must keep serving a
+ * call even when the log cannot be written.
+ *
+ * What events exist, and what each carries, is `events.ts`'s concern; what counts as a secret is
+ * `redact.ts`'s.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
+ * @see https://jsonlines.org/
+ */
+import { randomBytes } from "node:crypto";
+import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { CorrelationIds } from "@agtvox/contracts";
+import type { EmitInput, EventKind, EventSink, LoggedEvent } from "./events.js";
+import { redact } from "./redact.js";
+
+/** Where the event files live unless `VOX_EVENTS_DIR` names another directory. */
+export const DEFAULT_EVENTS_DIR = join(homedir(), ".agentvox", "events");
+
+/** A file is rotated once it reaches this size; a line is never split across files. */
+export const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/** Files dated more than this many days before start-up are deleted. */
+export const DEFAULT_KEEP_DAYS = 14;
+
+/** `bridge-<UTC date>.jsonl`, or `bridge-<UTC date>-<N>.jsonl` for the Nth rotation that day. */
+const EVENT_FILE = /^bridge-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$/;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The order the human line names ids in: the narrowest first (the request or permission a line is
+ * about), the widest (the bound session) last. `run` is left out, since one terminal shows one run.
+ */
+const HUMAN_ID_ORDER = ["request", "permission", "command", "call", "surface", "mailbox", "session"] as const;
+
+/** The ids a logged line carries as top-level keys, in the order they are written. */
+const LOGGED_ID_NAMES = ["session", "call", "surface", "request", "permission", "mailbox", "command"] as const;
+
+/** A fresh id for one bridge process: `r_` and 6 hex characters. */
+export function newRunId(): string {
+  return `r_${randomBytes(3).toString("hex")}`;
+}
+
+/** The events directory for an environment: `VOX_EVENTS_DIR` when set and non-empty. */
+export function eventsDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {
+  const dir = env["VOX_EVENTS_DIR"];
+  return dir === undefined || dir === "" ? DEFAULT_EVENTS_DIR : dir;
+}
+
+/**
+ * The terminal's rendering of an event: the instant, the level padded to five, the source, the
+ * kind, the ids in scope as `name=value`, then the message.
+ */
+export function humanLine(e: LoggedEvent): string {
+  const ids = HUMAN_ID_ORDER.flatMap((name) => {
+    const value = e[name];
+    return value === undefined ? [] : [`${name}=${value}`];
+  });
+  const parts = [e.ts, e.level.padEnd(5), e.src, e.kind, ...ids];
+  if (e.msg !== "") parts.push(e.msg);
+  return parts.join(" ");
+}
+
+/** Options for {@link EventLog}. */
+export interface EventLogOptions {
+  /** The events directory; created on the first write if missing. */
+  readonly dir: string;
+  /** This bridge process's run id ({@link newRunId}). */
+  readonly run: string;
+  /** The clock; its UTC date picks the file. */
+  readonly now?: () => Date;
+  readonly maxFileBytes?: number;
+  readonly keepDays?: number;
+  /** In-process consumers (the terminal), handed each event after redaction, in emit order. */
+  readonly sinks?: readonly ((e: LoggedEvent) => void)[];
+}
+
+/** The file the next line goes to, and how many bytes it holds so far. */
+interface CurrentFile {
+  readonly date: string;
+  readonly index: number;
+  bytes: number;
+}
+
+/** Lines waiting to be appended to one file. */
+interface PendingWrite {
+  readonly path: string;
+  text: string;
+  count: number;
+}
+
+/** The bridge's event log. See the module comment for its contract. */
+export class EventLog {
+  readonly #dir: string;
+  readonly #run: string;
+  readonly #now: () => Date;
+  readonly #maxFileBytes: number;
+  readonly #sinks: readonly ((e: LoggedEvent) => void)[];
+  #seq = 0;
+  #writeErrors = 0;
+  #closed = false;
+  #current: CurrentFile | null = null;
+  #dirReady = false;
+  readonly #queue: PendingWrite[] = [];
+  #draining = false;
+  #drained: Promise<void> = Promise.resolve();
+
+  constructor(opts: EventLogOptions) {
+    this.#dir = opts.dir;
+    this.#run = opts.run;
+    this.#now = opts.now ?? (() => new Date());
+    this.#maxFileBytes = opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    this.#sinks = opts.sinks ?? [];
+    this.#prune(opts.keepDays ?? DEFAULT_KEEP_DAYS);
+  }
+
+  /** How many events failed to reach the file (they still reached the sinks). */
+  get writeErrors(): number {
+    return this.#writeErrors;
+  }
+
+  /**
+   * Records one event: stamps and redacts it, hands it to every sink, and queues it for the file.
+   * Synchronous, never throws; after {@link close} it does nothing.
+   */
+  readonly emit: EventSink = <K extends EventKind>(input: EmitInput<K>): void => {
+    if (this.#closed) return;
+    this.#seq += 1;
+    const event = redact(this.#stamp(input)) as LoggedEvent;
+    for (const sink of this.#sinks) {
+      try {
+        sink(event);
+      } catch {
+        // A broken sink must not stop the others, the file or the caller.
+      }
+    }
+    let line: string;
+    try {
+      line = `${JSON.stringify(event)}\n`;
+    } catch {
+      this.#writeErrors += 1;
+      return;
+    }
+    this.#enqueue(this.#pathFor(event.ts.slice(0, 10), Buffer.byteLength(line, "utf8")), line);
+  };
+
+  /** Resolves once every event emitted so far has been written or counted as lost. */
+  async flush(): Promise<void> {
+    while (this.#draining) await this.#drained;
+  }
+
+  /** Stops accepting events and waits for the queued ones to be written. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.flush();
+  }
+
+  #stamp<K extends EventKind>(input: EmitInput<K>): Record<string, unknown> {
+    const out: Record<string, unknown> = {
+      v: 1,
+      ts: this.#now().toISOString(),
+      seq: this.#seq,
+      run: this.#run,
+      level: input.level,
+      src: input.src,
+      kind: input.kind,
+      msg: input.msg,
+    };
+    const ids: CorrelationIds = input.ids ?? {};
+    for (const name of LOGGED_ID_NAMES) {
+      const value = ids[name];
+      if (value !== undefined) out[name] = value;
+    }
+    out["data"] = input.data;
+    if (input.durMs !== undefined) out["durMs"] = input.durMs;
+    return out;
+  }
+
+  /** Picks the file for a line of `bytes` bytes on UTC `date`, rotating a full file. */
+  #pathFor(date: string, bytes: number): string {
+    let current = this.#current;
+    if (current?.date !== date) current = this.#newestFileOf(date);
+    if (current.bytes >= this.#maxFileBytes) current = { date, index: current.index + 1, bytes: 0 };
+    current.bytes += bytes;
+    this.#current = current;
+    return join(this.#dir, fileName(current.date, current.index));
+  }
+
+  /** The newest existing file for `date` and its size, so a restarted bridge appends to it. */
+  #newestFileOf(date: string): CurrentFile {
+    let index = 0;
+    try {
+      for (const name of readdirSync(this.#dir)) {
+        const match = EVENT_FILE.exec(name);
+        if (match?.[1] !== date) continue;
+        index = Math.max(index, Number(match[2] ?? "0"));
+      }
+    } catch {
+      return { date, index: 0, bytes: 0 };
+    }
+    let bytes = 0;
+    try {
+      bytes = statSync(join(this.#dir, fileName(date, index))).size;
+    } catch {
+      // No file for this date yet.
+    }
+    return { date, index, bytes };
+  }
+
+  /** Deletes event files dated more than `keepDays` before the clock's UTC date. */
+  #prune(keepDays: number): void {
+    const now = this.#now();
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const date = EVENT_FILE.exec(name)?.[1];
+      if (date === undefined) continue;
+      const day = Date.parse(`${date}T00:00:00.000Z`);
+      if (Number.isNaN(day) || (today - day) / DAY_MS <= keepDays) continue;
+      try {
+        unlinkSync(join(this.#dir, name));
+      } catch {
+        // A file that cannot be deleted is left for the next start-up.
+      }
+    }
+  }
+
+  #enqueue(path: string, line: string): void {
+    const last = this.#queue.at(-1);
+    if (last?.path === path) {
+      last.text += line;
+      last.count += 1;
+    } else {
+      this.#queue.push({ path, text: line, count: 1 });
+    }
+    if (this.#draining) return;
+    this.#draining = true;
+    this.#drained = this.#drain();
+  }
+
+  async #drain(): Promise<void> {
+    try {
+      for (let batch = this.#queue.shift(); batch !== undefined; batch = this.#queue.shift()) {
+        try {
+          if (!this.#dirReady) {
+            await mkdir(this.#dir, { recursive: true });
+            this.#dirReady = true;
+          }
+          await appendFile(batch.path, batch.text, "utf8");
+        } catch {
+          this.#writeErrors += batch.count;
+        }
+      }
+    } finally {
+      this.#draining = false;
+    }
+  }
+}
+
+function fileName(date: string, index: number): string {
+  return index === 0 ? `bridge-${date}.jsonl` : `bridge-${date}-${String(index)}.jsonl`;
+}

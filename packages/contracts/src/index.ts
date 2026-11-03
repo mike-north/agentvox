@@ -92,3 +92,4 @@ export {
   type SurfaceRole,
 } from "./surface-envelopes.js";
 export { SOCKET_CLOSE, bridgeFrameSchema, type BridgeFrame, type HeartbeatFrame } from "./websocket-frames.js";
+export { CORRELATION_ID_NAMES, correlationIdsSchema, type CorrelationIds } from "./correlation.js";
