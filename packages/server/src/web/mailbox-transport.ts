@@ -11,8 +11,8 @@
  * and role is rejected rather than trusted. A link carries one attempt on the page too: once its
  * offer has been uploaded, the exchange refuses to upload another. The failures a person can act on
  * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
- * call the transport also watches the bridge's sealed status (`mailbox-status.ts`) and writes the
- * phone's own controls back (`mailbox-control.ts`). The `user` in the offer is the call's user
+ * call the transport's call connection (`mailbox-connection.ts`) follows the bridge's sealed state
+ * and states the phone's own mute and hang-up back. The `user` in the offer is the call's user
  * name sealed into the page copy when the link was minted (see `CALLER_META_NAME`), so the phone's
  * call addresses the same person as the laptop page that minted it.
  */
@@ -29,9 +29,8 @@ import {
   type MailboxAnswer,
   type MailboxLink,
 } from "../mailbox/link.js";
-import { controlReporter, type MuteReporter } from "./mailbox-control.js";
-import { watchBridgeStatus } from "./mailbox-status.js";
-import { newClientId, type SdpExchange, type Transport } from "./transport-types.js";
+import { MailboxConnection } from "./mailbox-connection.js";
+import { newClientId, type BridgeFollower, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** Interval between GETs of the answer object. */
 export const ANSWER_POLL_MS = 1000;
@@ -269,24 +268,38 @@ export function mailboxTransport(
     );
     return (await inner)(sdp, cid, signal);
   };
-  // Unreadable routes already fail the exchange, which says so; the watch then has nothing to read.
-  const watchBridge: Transport["watchBridge"] = (onReading, signal) => {
-    link().then(
-      (opened) => {
-        watchBridgeStatus(opened, onReading, signal, fetchFn);
-      },
-      () => undefined,
-    );
+  const callBridge = (follower: BridgeFollower): BridgeLink => callConnection(link(), follower, fetchFn);
+  return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
+}
+
+/**
+ * A {@link MailboxConnection} over routes still being opened. Unreadable routes already fail the
+ * exchange, which says so; the connection then reads nothing, and a command settles `failed`.
+ */
+function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, fetchFn?: typeof fetch): BridgeLink {
+  let stopped = false;
+  const connection = routes.then(
+    (opened) => new MailboxConnection({ link: opened, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
+    () => null,
+  );
+  return {
+    start: () => {
+      void connection.then((c) => {
+        if (!stopped) c?.start();
+      });
+    },
+    stop: () => {
+      stopped = true;
+      void connection.then((c) => {
+        c?.stop();
+      });
+    },
+    send: async (name, args) => {
+      const c = await connection;
+      if (c === null) return { ok: false, reason: "failed", message: new LinkUnreadableError().message };
+      return c.send(name, args);
+    },
   };
-  let reporter: Promise<MuteReporter | null> | null = null;
-  const reportMute: Transport["reportMute"] = (muted) => {
-    reporter ??= link().then(
-      (opened) => controlReporter(opened, fetchFn),
-      () => null,
-    );
-    void reporter.then((report) => report?.(muted));
-  };
-  return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, watchBridge, reportMute };
 }
 
 /** The user name sealed in the page copy, or null when there is none or it does not open. */
@@ -319,7 +332,6 @@ export function spentLinkTransport(clientId: string = newClientId()): Transport 
     userName: null,
     exchange: () => Promise.reject(new LinkSpentError()),
     bridge: null,
-    watchBridge: null,
-    reportMute: null,
+    callBridge: null,
   };
 }

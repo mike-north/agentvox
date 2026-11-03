@@ -13,21 +13,19 @@
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
  * can mint remote links. Opened on a phone from a remote link (`body.mailbox`) it has no bridge
  * to reach: it strips the link from the address bar, starts the call at once through the
- * mailbox, and during the call reads the bridge and session state from the sealed status the
- * bridge writes there (unknown outside a call). The link is one-shot: once an attempt has gone
+ * mailbox, and during the call follows the bridge's state and sends its call's commands through
+ * the transport's call connection over the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
  *
  * Mute lives on the page, which holds the microphone and is authoritative for it. On the laptop,
  * {@link MuteControl} acts on the mic at once in both directions, syncs the press to the bridge in
  * the background until it is recorded (the button shows a syncing cue meanwhile), never reverts
  * it, and applies a mute set from another surface that arrives in the bridge's state. The phone
- * still reports its presses through {@link Transport.reportMute}, with {@link MuteSync} keeping a
- * fresh press from being undone by a status that left the bridge before the press reached it.
+ * does the same over its call connection, where the sync lasts about one mailbox poll.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own. The
- * bridge's side of those facts is the domain {@link BridgeState}: on the laptop straight from the
- * bridge, on the phone read from the mailbox's status through {@link bridgeStateFromStatus}.
+ * bridge's side of those facts is the domain {@link BridgeState}, on the laptop and the phone alike.
  *
  * The page's session decisions (start the call or defer to another tab that holds it, hand over
  * on a reload, close once the other tab's call ends, end the call when the bridge restarted, hang
@@ -47,9 +45,7 @@ import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./tra
 import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MuteControl } from "./mute-control.js";
-import { MuteSync } from "./mute-sync.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
-import { bridgeStateFromStatus } from "./legacy-status.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
 import type { BridgeState, CommandEnvelope, SurfaceEventBody } from "@agtvox/contracts";
 
@@ -508,9 +504,8 @@ for (const [id, el] of nodeButtons) {
 // ---------- Mute ----------
 
 /**
- * The laptop page's mute for the call it holds (see `mute-control.ts`): one per call, made when
- * the call goes live, since each call's mic starts unmuted. Null outside a live call and on a
- * remote link's page.
+ * The page's mute for the call it holds (see `mute-control.ts`): one per call, made when the call
+ * goes live, since each call's mic starts unmuted. Null outside a live call.
  */
 let muteControl: MuteControl | null = null;
 
@@ -533,19 +528,6 @@ function newMuteControl(link: BridgeLink): MuteControl {
 function followMuteControl(): void {
   const syncing = muteControl?.view().syncing ?? false;
   if (syncing !== facts.muteSyncing) update({ muteSyncing: syncing });
-}
-
-/** Keeps the phone's microphone mute and the bridge's record of it in step; see `mute-sync.ts`. */
-const muteSync = new MuteSync();
-
-/**
- * Applies a mute change the bridge reports for the phone's call (pressed at the terminal). Only
- * a page with a live call follows it: the bridge carries one call, so its mute is that call's.
- */
-function followBridgeMuteOnPhone(state: BridgeState | null): void {
-  if (state === null || facts.voice !== "live" || state.call.phase !== "live") return;
-  const next = muteSync.remote(state.muted, facts.muted, Date.now());
-  if (next !== null) voice.setMuted(next);
 }
 
 // ---------- The bridge (local page) ----------
@@ -817,43 +799,49 @@ function spentError(): string {
   return /fresh (one|link)/.test(error) ? error : `${error} ${spent}`;
 }
 
-/** Stops the phone's watch of the bridge's status; set while one runs. */
-let bridgeWatch: AbortController | null = null;
+/** The phone's connection to the bridge for the call it holds; set while one runs. */
+let callLink: BridgeLink | null = null;
 
 /**
- * Keeps the phone's watch of the bridge running exactly while a call is being set up or is up.
- * Outside a call nothing writes the status, so the nodes go back to unknown.
+ * Keeps the phone's call connection running exactly while a call is being set up or is up.
+ * Outside a call the bridge writes nothing for this phone, so the nodes go back to unknown.
  */
-function followBridge(state: VoiceState): void {
-  const watch = transport.watchBridge;
-  if (watch === null) return;
+function followCallBridge(state: VoiceState): void {
+  const connect = transport.callBridge;
+  if (connect === null) return;
   if (state === "idle") {
-    bridgeWatch?.abort();
-    bridgeWatch = null;
+    callLink?.stop();
+    callLink = null;
     if (facts.bridge !== null) update({ bridge: null });
     return;
   }
-  if (bridgeWatch !== null) return;
-  const controller = new AbortController();
-  bridgeWatch = controller;
-  watch((reading) => {
-    if (controller.signal.aborted) return;
-    // The phone reads the status of the call it holds itself.
-    const state = reading.status === null ? null : bridgeStateFromStatus(reading.status, "phone");
-    update({ bridge: { stream: reading.stream, state } });
-    if (reading.stream === "open") followBridgeMuteOnPhone(state);
-  }, controller.signal);
+  if (callLink !== null) return;
+  const link = connect({
+    onState: (bridgeState, rev) => {
+      if (callLink !== link) return;
+      update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
+      if (facts.voice === "live" && muteControl !== null) {
+        muteControl.onConfirmedState(bridgeState.muted, rev);
+        followMuteControl();
+      }
+    },
+    onLink: (linkState) => {
+      if (callLink !== link) return;
+      update({ bridge: { state: facts.bridge?.state ?? null, stream: linkState === "connecting" ? "waiting" : linkState } });
+    },
+  });
+  callLink = link;
+  link.start();
 }
 
 function onVoiceState(state: VoiceState): void {
   decide({ type: "local-call", phase: localCallPhase(state) });
-  followBridge(state);
+  followCallBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };
   if (state === "connecting") {
     patch.error = null;
-    muteSync.reset();
   }
   if (state !== "live" && muteControl !== null) {
     // The call ended or is going: stop syncing its mute; the next call gets a fresh control.
@@ -861,7 +849,8 @@ function onVoiceState(state: VoiceState): void {
     muteControl = null;
     patch.muteSyncing = false;
   }
-  if (state === "live" && bridge !== null) muteControl ??= newMuteControl(bridge);
+  const commands = bridge ?? callLink;
+  if (state === "live" && commands !== null) muteControl ??= newMuteControl(commands);
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
     patch.linkSpent = true;
@@ -929,20 +918,16 @@ startButton.addEventListener("click", () => {
   void voice.start();
 });
 endButton.addEventListener("click", () => {
+  // The phone also states its hang-up in its desired state, so the bridge ends the call as the
+  // phone's own act; the write is queued before the call connection stops, and still goes out.
+  if (callLink !== null) void callLink.send("call.hangUp", {});
   voice.end();
 });
 muteButton.addEventListener("click", () => {
   if (facts.voice !== "live") return;
-  if (muteControl !== null) {
-    muteControl.press();
-    followMuteControl();
-    return;
-  }
-  // The phone: mute here at once and report it through the mailbox.
-  const muted = !facts.muted;
-  voice.setMuted(muted);
-  muteSync.local(muted, Date.now());
-  transport.reportMute?.(muted);
+  if (muteControl === null) return;
+  muteControl.press();
+  followMuteControl();
 });
 // The audio context starts suspended until a gesture; any tap on the page counts.
 document.addEventListener("pointerdown", () => {

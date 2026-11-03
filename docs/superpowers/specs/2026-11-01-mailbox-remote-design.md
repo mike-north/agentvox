@@ -86,7 +86,7 @@ browser, S3, OpenAI.
      `STATUS_URL_TTL_MS` (12 hours, likewise cut to the credential's life), since the phone uses
      them for the whole call;
    - seals the phone's URLs, JSON `{ "offer": <PUT url>, "answer": <GET url>, "status": <GET url>,
-"control": <PUT url> }` (`status` and `control` optional, for pages minted before them),
+"control": <PUT url> }` (all four required),
      under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
      `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
      `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
@@ -137,25 +137,39 @@ browser, S3, OpenAI.
    Failure wording on the phone: a 403 on the PUT means the link has expired ("this link has
    expired; ask the laptop for a fresh one"); no answer within 60 seconds means the laptop is not
    polling (restarted, asleep, or past the TTL) and the page says so and stops.
-   **Status.** While the phone holds the call, the bridge rewrites `calls/<id>/status` with
-   `{ seq, status }` sealed under AAD `"<id>/status"` whenever its status changes and at least
-   every `STATUS_HEARTBEAT_MS` (5 seconds). `status` is the bridge's `ServerStatus` with its
-   `mailbox` field dropped. The phone polls it every 3 seconds and feeds it to the pipeline's
-   bridge and session nodes as the event stream does on the laptop. It judges freshness by `seq`
-   advancing on its own clock, so the two clocks need not agree: no status yet reads as
-   connecting, and no advance for 15 seconds reads as the bridge lost (the session then unknown).
-   A page minted without a status URL shows both nodes as unknown, as before.
-   **Controls and mute.** The page holding the microphone is where mute happens: audio never
-   leaves a muted page. The bridge records the call's mute state and also mutes at the model as a
-   backstop; every page follows the bridge's status. A mute pressed in the terminal therefore
-   reaches the laptop page at once (event stream) and the phone within a status poll. A page that
-   mutes itself reports it: the laptop page POSTs `/api/voice/mute`, and the phone PUTs
-   `{ seq, muted }` sealed under AAD `"<id>/control"` to `calls/<id>/control`, which the bridge
-   reads every `CONTROL_POLL_MS` (2 seconds) while the phone holds the call, acting only on a
-   higher `seq` and logging an unusable object once. After its own change a page ignores a
-   disagreeing bridge status for `MUTE_SETTLE_MS` (10 seconds) or until the bridge agrees, so a
-   status written before the report arrived cannot undo the press.
-6. **End.** The call ends when the phone sends `session.close`, the peer connection drops, or the
+   **The call-time objects.** While the phone holds the call the mailbox is its surface
+   transport, a `stored` one, carrying the shared state and answers through two objects
+   overwritten in place, both sealed under the link key. No command is ever read from the bucket.
+   - The bridge rewrites `calls/<id>/status` with `{ run, rev, state, acks }` sealed under AAD
+     `"<id>/status"` whenever its state changes and at least every `STATUS_HEARTBEAT_MS`
+     (5 seconds), and once more after the call ends. `state` is the shared bridge state as the
+     `remote-media` role may see it (no `remoteLink`). Each seal draws a fresh nonce, so even a
+     heartbeat changes the bytes. The phone polls it every 3 seconds and follows it as the laptop
+     page follows its socket: the first state, then a newer `rev`; a new `run` means the bridge
+     restarted. It judges freshness by the object changing on its own clock, so the two clocks
+     need not agree: no object yet reads as connecting, and no change for 15 seconds reads as the
+     bridge lost.
+   - The phone PUTs its desired state `{ seq, muted, call }` sealed under AAD `"<id>/control"` to
+     `calls/<id>/control`, rewritten whole with a rising `seq` on every change. It is a statement
+     of facts (its mic's mute, and `call: "ended"` once its user hung up), never a command. The
+     bridge reads it every `CONTROL_POLL_MS` (2 seconds); for a newer `seq` it compares it with
+     the last object it applied and dispatches the difference, `call.setMuted` and then
+     `call.hangUp`, as the phone's own surface `{ host: "phone", role: "remote-media", id:
+<mailbox id> }`, so a mute and a hang-up written between two polls are both applied. A
+     command the bridge rejects stays unapplied, so stating it again retries it. An object that
+     does not open as a desired state, a command envelope included, is ignored and logged once.
+   - `acks` answers the newest applied object: `{ seq, rev, outcomes }`, where the state at `rev`
+     reflects everything the phone stated up to `seq`, and `outcomes` holds by command name the
+     shared ack or rejection of each command it gave rise to (none when it changed nothing). The
+     phone settles each command it stated from the first ack covering its `seq`.
+
+   **Mute.** The page holding the microphone is where mute happens: audio never leaves a muted
+   page. The phone, like the laptop page, acts on a press at once and syncs it in the background
+   until an ack shows the bridge recorded it; its syncing cue lasts about one poll. A mute set
+   elsewhere (the terminal's band) reaches the phone in the bridge's state.
+
+6. **End.** The call ends when the phone states `call: "ended"` (its End button, which also
+   sends `session.close`), the peer connection drops, or the
    laptop's Disconnect runs. The mailbox objects expire by lifecycle rule (one day) and are not
    touched again.
 

@@ -15,16 +15,11 @@ import type { BridgeState } from "@agtvox/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { openDesiredState, sealMailboxState, type DesiredState, type MailboxState } from "../../src/mailbox/call-objects.js";
 import { seal } from "../../src/mailbox/crypto.js";
-import { statusAad } from "../../src/mailbox/link.js";
+import { statusAad, type MailboxLink } from "../../src/mailbox/link.js";
 import type { LinkState } from "../../src/web/bridge-connection.js";
-import {
-  MailboxConnection,
-  STATUS_POLL_MS,
-  STATUS_STALE_MS,
-  type MailboxCallLink,
-} from "../../src/web/mailbox-connection.js";
+import { MailboxConnection, STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
 
-const LINK: MailboxCallLink = {
+const LINK: MailboxLink = {
   v: 3,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(4),

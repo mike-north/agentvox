@@ -5,8 +5,9 @@
  * bridge (`/api/surface`, see {@link BridgeConnection}) that carries the bridge's state, its
  * events and the page's commands; the SDP exchange is the `call.start` command, whose ack carries
  * the answer. Opened on a phone from a disposable remote link, the page has no bridge to reach at
- * all: the link's fragment (`#m=…`) carries a mailbox, the SDP exchange goes through it, and its
- * view of the bridge is the sealed status the bridge writes there. {@link Transport} makes that
+ * all: the link's fragment (`#m=…`) carries a mailbox, the SDP exchange goes through it, and
+ * during its call it follows the bridge and sends its commands through the sealed call-time
+ * objects there (`mailbox-connection.ts`). {@link Transport} makes that
  * difference explicit with nullable members, so every caller has to decide what it does without
  * a bridge.
  *
@@ -22,7 +23,7 @@ import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
 import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
-export { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+export { newClientId, type BridgeFollower, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
@@ -81,8 +82,7 @@ export function localTransport(clientId: string, userName: string | null, bridge
     userName,
     exchange: bridgeExchange(bridge, userName),
     bridge,
-    watchBridge: null,
-    reportMute: null,
+    callBridge: null,
   };
 }
 

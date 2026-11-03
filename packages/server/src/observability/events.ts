@@ -194,7 +194,7 @@ export interface EventCatalogue {
   /** No voice session was up to take an append. */
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** The terminal, the call's page or the voice agent hung up. */
-  "call.ended": { readonly by: "terminal" | "page" | "agent" };
+  "call.ended": { readonly by: "terminal" | "page" | "phone" | "agent" };
   /** A hang-up from a page that no longer holds the call was ignored. */
   "call.hang-up-ignored": NoData;
   /** A new call is replacing the one still up (`ids.call` is the one being closed). */

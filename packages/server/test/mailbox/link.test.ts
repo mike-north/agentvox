@@ -133,19 +133,18 @@ describe("sealRoutes/openRoutes", () => {
     });
   });
 
-  it("opens routes sealed without a status URL, as a page minted before status existed carries", async () => {
-    const sealed = await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl });
-    expect(await openRoutes(TICKET, sealed)).toEqual({ ...TICKET, ...ROUTES, statusGetUrl: null, controlPutUrl: null });
-    const resealed = await sealRoutes(TICKET, { ...ROUTES, statusGetUrl: null, controlPutUrl: null });
-    const json = await open(KEY, "abcdefghijklmnopqrstuv/routes", fromBase64Url(resealed));
-    expect(JSON.parse(json)).toEqual({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl });
+  it("refuses routes without the call-time URLs: every version-3 page copy carries them", async () => {
+    await expect(openRoutes(TICKET, await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl }))).rejects.toThrow();
+    await expect(
+      openRoutes(TICKET, await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, status: ROUTES.statusGetUrl })),
+    ).rejects.toThrow();
   });
 
   it("rejects a non-https control URL", async () => {
     await expect(
       openRoutes(
         TICKET,
-        await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, control: "http://bucket.example/c" }),
+        await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, status: ROUTES.statusGetUrl, control: "http://bucket.example/c" }),
       ),
     ).rejects.toThrow();
   });
@@ -154,7 +153,7 @@ describe("sealRoutes/openRoutes", () => {
     await expect(
       openRoutes(
         TICKET,
-        await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, status: "http://bucket.example/s" }),
+        await sealedJson({ offer: ROUTES.offerPutUrl, answer: ROUTES.answerGetUrl, status: "http://bucket.example/s", control: ROUTES.controlPutUrl }),
       ),
     ).rejects.toThrow();
   });
