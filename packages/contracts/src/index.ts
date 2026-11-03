@@ -50,3 +50,4 @@ export {
   voiceCallRequestSchema,
   type VoiceCallRequest,
 } from "./call.js";
+export { CORRELATION_ID_NAMES, correlationIdsSchema, type CorrelationIds } from "./correlation.js";

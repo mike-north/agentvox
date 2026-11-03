@@ -1,0 +1,104 @@
+/**
+ * Tests for the event log's redaction pass: every secret shape the observability design names is
+ * stripped before an event reaches any sink, and ordinary values (the user's name, ids, counts)
+ * pass through untouched. Every fixture is obviously fake.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, "Redaction")
+ * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 4; review focus 2)
+ * @see https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-query-string-auth.html
+ * @see https://www.rfc-editor.org/rfc/rfc8866 (SDP: a session description starts with `v=0`)
+ */
+import { describe, expect, it } from "vitest";
+import { redact } from "../../src/observability/redact.js";
+
+describe("redact", () => {
+  it("replaces an OpenAI key in a string", () => {
+    expect(redact("key sk-test-not-real-0123456789abcdef")).toBe("key [redacted:openai-key]");
+    expect(redact("sk-proj-test_not_real_0123456789abcdef in the middle")).toBe("[redacted:openai-key] in the middle");
+  });
+
+  it("replaces the signing parameters of a presigned URL", () => {
+    expect(redact("https://b.example/x?X-Amz-Signature=abc123&X-Amz-Credential=AKIATESTNOTREAL0000")).toBe(
+      "https://b.example/x?X-Amz-Signature=[redacted]&X-Amz-Credential=[redacted]",
+    );
+    expect(redact("https://b.example/x?X-Amz-Security-Token=fake-session-token&X-Amz-Expires=60")).toBe(
+      "https://b.example/x?X-Amz-Security-Token=[redacted]&X-Amz-Expires=60",
+    );
+  });
+
+  it("replaces a bare AWS access key id", () => {
+    expect(redact("id AKIAFAKEFAKEFAKEFAKE here")).toBe("id [redacted:aws-key] here");
+  });
+
+  it("replaces a mailbox link fragment, which carries the link's key", () => {
+    expect(redact("https://b.example/p#m=c2VjcmV0")).toBe("https://b.example/p#m=[redacted]");
+    expect(redact("open https://b.example/p#m=1.aWQ.a2V5 now")).toBe("open https://b.example/p#m=[redacted] now");
+  });
+
+  it("replaces the messaging token in an environment assignment", () => {
+    expect(redact("CLAUDE_CODE_MESSAGING_TOKEN=fake-token-123 claude")).toBe("CLAUDE_CODE_MESSAGING_TOKEN=[redacted] claude");
+  });
+
+  it("replaces an SDP body with its byte length", () => {
+    expect(redact({ sdpOffer: "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\n" })).toEqual({ sdpOffer: "[sdp 29 bytes]" });
+    // A session description is recognised by its shape, whatever field carries it.
+    expect(redact({ body: "v=0\r\ns=-\r\n" })).toEqual({ body: "[sdp 10 bytes]" });
+  });
+
+  it("replaces whole values under secret-bearing field names, keeping the user's name", () => {
+    expect(redact({ token: "anything", link: "https://x#m=k", user: "Ada" })).toEqual({
+      token: "[redacted]",
+      link: "[redacted]",
+      user: "Ada",
+    });
+    expect(redact({ messagingToken: "t", apiKey: "k", key: new Uint8Array([1, 2]), secret: { nested: 1 } })).toEqual({
+      messagingToken: "[redacted]",
+      apiKey: "[redacted]",
+      key: "[redacted]",
+      secret: "[redacted]",
+    });
+  });
+
+  it("matches a secret field name by its last word only", () => {
+    expect(redact({ monkey: "m", tokens: "t", api_key: "k", remoteLink: "l" })).toEqual({
+      monkey: "m",
+      tokens: "t",
+      api_key: "[redacted]",
+      remoteLink: "[redacted]",
+    });
+  });
+
+  it("keeps numbers and booleans under a secret field name, which carry no secret", () => {
+    expect(redact({ hasLink: true, tokenCount: 3, link: false })).toEqual({ hasLink: true, tokenCount: 3, link: false });
+  });
+
+  it("redacts inside nested objects and arrays", () => {
+    expect(redact({ a: [{ b: "sk-test-not-real-0123456789abcdef" }], c: { link: "x" } })).toEqual({
+      a: [{ b: "[redacted:openai-key]" }],
+      c: { link: "[redacted]" },
+    });
+  });
+
+  it("passes ordinary values through unchanged", () => {
+    expect(redact({ chars: 212, ok: true, none: null, id: "item_1", call: "live_1" })).toEqual({
+      chars: 212,
+      ok: true,
+      none: null,
+      id: "item_1",
+      call: "live_1",
+    });
+    expect(redact("posted 212 chars to db7b5d8f")).toBe("posted 212 chars to db7b5d8f");
+  });
+
+  it("does not modify its input", () => {
+    const input = { token: "t", nested: { text: "sk-test-not-real-0123456789abcdef" } };
+    redact(input);
+    expect(input).toEqual({ token: "t", nested: { text: "sk-test-not-real-0123456789abcdef" } });
+  });
+
+  it("survives a value that refers to itself", () => {
+    const loop: Record<string, unknown> = { name: "loop" };
+    loop["self"] = loop;
+    expect(redact(loop)).toEqual({ name: "loop", self: "[circular]" });
+  });
+});
