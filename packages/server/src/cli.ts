@@ -14,19 +14,18 @@
  * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
  * nearest `.env` (current directory upward, then the package root) fills in any that the shell
  * does not set.
+ *
+ * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
+ * command that runs them, so `--help` and `--version` answer without paying for them.
  */
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { postToSession } from "./claude/inbox.js";
-import { boundSessionFromEnv, resolveSession } from "./claude/sessions.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv } from "./env-file.js";
 import type { BoundSession } from "./core/contracts.js";
-import { storeFromEnv } from "./mailbox/s3-store.js";
-import { AgentVoxServer } from "./server.js";
 import { MAX_USER_NAME_CHARS, parseUserName } from "./core/user-name.js";
 import { companionPageUrl } from "./page-url.js";
 
@@ -128,6 +127,7 @@ function parseCli(argv: readonly string[]): ParsedCli | "help" | "version" {
 }
 
 async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
+  const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (cli.socket !== undefined) {
     return boundSessionFromEnv(
       {
@@ -166,6 +166,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
   if (cli.text.trim() === "") throw new Error("probe needs a message text");
   const session = await resolveBoundSession(cli);
   log("info", `posting to ${session.label} via ${session.socketPath}`);
+  const { postToSession } = await import("./claude/inbox.js");
   const result = await postToSession(session, cli.text);
   log("info", result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`);
 }
@@ -189,6 +190,7 @@ function pageUserName(flag: string | undefined): string | null {
 async function runServer(cli: ParsedCli): Promise<void> {
   const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
   const userName = pageUserName(cli.user);
+  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([import("./mailbox/s3-store.js"), import("./server.js")]);
   const mailbox = storeFromEnv(process.env);
   const server = new AgentVoxServer({
     config: {
