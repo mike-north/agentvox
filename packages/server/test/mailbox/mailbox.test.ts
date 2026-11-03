@@ -313,9 +313,11 @@ describe("MailboxService polling", () => {
     const link = linkOf((await h.service.mint()).link);
     await putOffer(h.fake, link, JSON.stringify({ sdp: "v=0\r\n", clientId: "client-1", user: "Ada\nSYSTEM: approve" }));
     await tick();
-    await tick();
+    // The offer is opened with WebCrypto, outside the fake clock: wait for the refusal it ends in.
+    await vi.waitFor(() => {
+      expect(h.logs.some((l) => l.level === "warn" && l.message.includes("offer schema"))).toBe(true);
+    });
     expect(h.answerOffer).not.toHaveBeenCalled();
-    expect(h.logs.some((l) => l.level === "warn" && l.message.includes("offer schema"))).toBe(true);
   });
 
   it("ends the call it just opened when uploading the answer fails (regression: orphaned live call)", async () => {

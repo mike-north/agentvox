@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClaudeEvent, PermissionDecision, SpokenRequest, UiEvent, VoiceCommand } from "../../src/core/contracts.js";
 import { renderDelegationEnvelope } from "../../src/core/contracts.js";
 import {
+  DEFAULT_BUSY_SILENCE_MS,
   DEFAULT_DELIVERY_CONFIRM_MS,
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
@@ -46,6 +47,13 @@ interface Harness {
   /** How many times the router asked the bridge to end the call. */
   hangUps: number;
   nowMs: number;
+  /** Whether a voice session is up to accept appends; when false, `sendVoice` refuses them. */
+  voiceUp: boolean;
+  /**
+   * Runs while a hand-over is still in flight, before `deliverRequest` resolves: stands in for the
+   * session reporting in while the inbox post waits out its reply window.
+   */
+  duringHandOver: ((request: SpokenRequest) => void) | null;
 }
 
 function harness(): Harness {
@@ -62,6 +70,8 @@ function harness(): Harness {
     hangUpShouldFail: false,
     hangUps: 0,
     nowMs: 1_000_000,
+    voiceUp: true,
+    duringHandOver: null,
     router: undefined as unknown as DelegationRouter,
   };
   h.router = new DelegationRouter({
@@ -69,6 +79,7 @@ function harness(): Harness {
       if (h.postShouldFail) return Promise.reject(new Error("socket refused"));
       h.posted.push(request.text);
       h.delivered.push(request);
+      h.duringHandOver?.(request);
       return Promise.resolve();
     },
     withdrawRequest: (id) => {
@@ -80,6 +91,7 @@ function harness(): Harness {
       return Promise.resolve();
     },
     sendVoice: (command) => {
+      if (!h.voiceUp) return false;
       h.voice.push(command);
       return true;
     },
@@ -247,7 +259,7 @@ describe("DelegationRouter", () => {
     expect(h.voice[0]).toMatchObject({ kind: "commentary", delegationId: "d_1" });
     expect(h.voice[0]?.content).toContain("socket refused");
     expect(h.router.status().activeDelegationId).toBeNull();
-    expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS)).toHaveLength(0);
+    expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(0);
   });
 
   /**
@@ -305,11 +317,11 @@ describe("DelegationRouter", () => {
       expect(confirmTimer(h)).toBeDefined();
     });
 
-    it("counts Claude speaking as proof the request arrived", async () => {
+    it("does not count Claude speaking as proof the request arrived (B1)", async () => {
       const h = harness();
       await delegate(h);
       h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "On it." });
-      expect(confirmTimer(h)).toBeUndefined();
+      expect(confirmTimer(h)).toBeDefined();
       expect(h.router.status().activeDelegationId).toBe("d_1");
     });
 
@@ -445,6 +457,7 @@ describe("DelegationRouter", () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("list the files", 100, 600));
     await h.router.onDelegation(delegation("d_1", 700));
+    h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
     h.voice.length = 0;
     h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Three files, all TypeScript." });
     h.router.onClaudeEvent({ kind: "stop", sessionId: "s1", lastAssistantMessage: "```json\n{...}\n```", stopHookActive: false });
@@ -559,6 +572,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("list the files", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
       h.router.onClaudeEvent(toolUsed("read src/a.ts"));
       h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Three files." });
       h.router.onClaudeEvent(stop("Here they are"));
@@ -596,16 +610,135 @@ describe("DelegationRouter", () => {
       expect(h.posted).toEqual([]);
     });
 
-    it("records a permission request's arrival, codeword and expiry", async () => {
+    it("records a `say` spoken before the request entered as an earlier turn's", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Done with the earlier task." });
+      expect(logged(h, "info", 'delegation d_1: say from an earlier turn, before the request entered: "Done with the earlier task."')).toBe(true);
+    });
+
+    it("records a permission request's arrival and expiry", async () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
       const decisions: PermissionDecision[] = [];
       h.router.onClaudeEvent(permissionEvent("abcde", decisions));
-      expect(logged(h, "info", "permission abcde (delegation d_1): Claude wants to run `pnpm test`; asking by voice with codeword maple")).toBe(true);
+      expect(
+        logged(h, "info", "permission abcde (delegation d_1): Claude wants to run `pnpm test`; asking by voice for up to 20000 ms"),
+      ).toBe(true);
+      expect(logged(h, "info", "voice <- instructions (delegation d_1)")).toBe(true);
       const hold = h.timers.find((t) => t.ms === 20_000);
       hold?.fn();
       expect(logged(h, "info", "permission abcde: no voice verdict within 20000 ms; the terminal prompt takes over")).toBe(true);
+    });
+
+    // The approval codeword is a one-time secret between the bridge and the voice model: whoever
+    // reads the log must not learn it while the request is held. The permission id names the
+    // request instead.
+    it("never writes the permission's codeword into the log, at any step of its life", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const decisions: PermissionDecision[] = [];
+
+      // Arrival, a wrong phrase, and approval by voice.
+      h.router.onClaudeEvent(permissionEvent("p_ok", decisions));
+      h.router.onOutputTranscript(outputDelta("Approving falcon. ", 100, 500));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 600, 900));
+      await flushMicrotasks();
+      // Expiry of the hold.
+      h.router.onClaudeEvent(permissionEvent("p_hold", decisions));
+      h.timers.find((t) => t.ms === 20_000 && !t.cancelled)?.fn();
+      // Withdrawn by Claude Code.
+      h.router.onClaudeEvent(permissionEvent("p_gone", decisions));
+      h.router.onClaudeEvent({ kind: "permission_withdrawn", sessionId: "s1", requestId: "p_gone" });
+      // Released on a re-bind while the voice is down, so the instructions are dropped and logged.
+      h.router.onClaudeEvent(permissionEvent("p_bind", decisions));
+      h.voiceUp = false;
+      h.router.onSessionBound();
+      expect(logged(h, "warn", "voice offline; dropped instructions (delegation d_1)")).toBe(true);
+      h.voiceUp = true;
+      // Released when the session goes away, and when the call ends.
+      h.router.onClaudeEvent(permissionEvent("p_gone2", decisions));
+      h.router.onSessionUnreachable();
+      h.router.onClaudeEvent(permissionEvent("p_end", decisions));
+      h.router.onVoiceEnded();
+
+      const permissionLines = h.logs.filter((l) => l.message.includes("permission"));
+      for (const id of ["p_ok", "p_hold", "p_gone", "p_bind", "p_gone2", "p_end"]) {
+        expect(permissionLines.some((l) => l.message.startsWith(`permission ${id}`))).toBe(true);
+      }
+      expect(h.logs.filter((l) => /maple/i.test(l.message))).toEqual([]);
+    });
+
+    it("records a held permission released to the terminal, and why", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("p_1", decisions));
+      h.router.onClaudeEvent({ kind: "permission_withdrawn", sessionId: "s1", requestId: "p_1" });
+      expect(logged(h, "info", "permission p_1: Claude Code stopped waiting for a voice answer")).toBe(true);
+
+      h.router.onClaudeEvent(permissionEvent("p_2", decisions));
+      h.router.onSessionBound();
+      expect(logged(h, "info", "permission p_2 (delegation d_1): released to the terminal because the bridge was re-bound")).toBe(true);
+      h.router.onClaudeEvent(permissionEvent("p_3", decisions));
+      h.router.onSessionUnreachable();
+      expect(
+        logged(h, "info", "permission p_3 (no delegation): released to the terminal because the session is no longer reachable"),
+      ).toBe(true);
+      h.router.onClaudeEvent(permissionEvent("p_4", decisions));
+      h.router.onVoiceEnded();
+      expect(logged(h, "info", "permission p_4 (no delegation): released to the terminal because the call ended")).toBe(true);
+    });
+
+    it("records a request withdrawn by a re-bind, and one lost with its session", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.nowMs += 400;
+      h.router.onSessionBound();
+      expect(logged(h, "warn", "delegation d_1: not confirmed 400 ms after handover when the bridge was re-bound; withdrawing it")).toBe(true);
+      expect(logged(h, "info", "delegation d_1: no longer followed after a re-bind")).toBe(true);
+
+      h.router.onInputTranscript(inputDelta("run the tests", 2000, 2500));
+      await h.router.onDelegation(delegation("d_2", 2600));
+      h.router.onSessionUnreachable();
+      expect(logged(h, "warn", "delegation d_2: its session is no longer running; withdrawing it")).toBe(true);
+
+      h.router.onInputTranscript(inputDelta("and the docs", 4000, 4500));
+      await h.router.onDelegation(delegation("d_3", 4600));
+      h.router.onClaudeEvent({ kind: "request_received", sessionId: "s1", requestId: "d_3" });
+      h.router.onSessionUnreachable();
+      expect(logged(h, "warn", "delegation d_3: the session went away before its turn ended")).toBe(true);
+    });
+
+    it("records a request left unfollowed when the call ends before it entered", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.nowMs += 250;
+      h.router.onVoiceEnded();
+      expect(
+        logged(h, "info", "delegation d_1: the call ended 250 ms after handover, before the session confirmed it; left to run unfollowed"),
+      ).toBe(true);
+    });
+
+    it("records the busy-silence backstop lapsing before the withdrawal", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("ran a long build"));
+      h.router.onInputTranscript(inputDelta("list the files", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.nowMs += DEFAULT_BUSY_SILENCE_MS;
+      h.timers.find((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)?.fn();
+      expect(
+        logged(h, "warn", `delegation d_1: session silent for ${String(DEFAULT_BUSY_SILENCE_MS)} ms while counted busy; treating it as idle`),
+      ).toBe(true);
+      expect(
+        logged(h, "warn", `delegation d_1: not confirmed ${String(DEFAULT_BUSY_SILENCE_MS)} ms after handover and the session is idle; withdrawing it`),
+      ).toBe(true);
     });
   });
 
@@ -982,6 +1115,327 @@ describe("DelegationRouter", () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(hangUps).toBe(1);
       });
+    });
+  });
+
+  /**
+   * Regressions from the 2026-11-02 correctness review of the router's delivery window, busy
+   * state, permission holds and withdrawals. Each test is named for the finding it pins. The rule
+   * they defend is the module's own: a spoken request is never silently lost, and nothing the
+   * router holds (a delivery window, a busy flag, a permission) outlives the session, turn or call
+   * it belongs to.
+   *
+   * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
+   * @see https://code.claude.com/docs/en/hooks (Stop does not run on a user interrupt; Notification idle_prompt)
+   */
+  describe("bug review regressions", () => {
+    function confirmTimer(h: Harness): Harness["timers"][number] | undefined {
+      return h.timers.find((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled);
+    }
+
+    /** Fires the armed confirmation window, if any; true when one was armed. */
+    function lapseWindow(h: Harness): boolean {
+      const timer = confirmTimer(h);
+      timer?.fn();
+      return timer !== undefined;
+    }
+
+    function stopHook(lastAssistantMessage = "Done."): ClaudeEvent {
+      return { kind: "stop", sessionId: "s1", lastAssistantMessage, stopHookActive: false };
+    }
+
+    function undelivered(h: Harness): VoiceCommand[] {
+      return h.voice.filter((v) => v.kind === "commentary" && v.content.includes('did not reach Claude'));
+    }
+
+    async function say(h: Harness, words: string, id: string, at: number): Promise<void> {
+      h.router.onInputTranscript(inputDelta(words, at, at + 500));
+      await h.router.onDelegation(delegation(id, at + 600));
+    }
+
+    it("B1: a say from the previous turn does not confirm a request handed over mid-turn", async () => {
+      const h = harness();
+      await say(h, "run the tests", "d-first", 100);
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d-first" });
+      h.router.onClaudeEvent({ kind: "tool_used", sessionId: "s1", toolName: "Bash", summary: "ran `pnpm test`" });
+      await say(h, "also lint it", "d-second", 5_000); // inbox path, dropped by the host
+      h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Tests pass." });
+      h.router.onClaudeEvent(stopHook("Tests pass."));
+      expect(lapseWindow(h)).toBe(true); // the idle window after the first request's turn
+      expect(h.withdrawn).toEqual(["d-second"]);
+      expect(undelivered(h)).toHaveLength(1);
+      expect(undelivered(h)[0]?.delegationId).toBe("d-second");
+      // The spoken reply belonged to the first request's turn, not to the request still waiting.
+      const spoken = h.voice.find((v) => v.content === "Tests pass.");
+      expect(spoken).toMatchObject({ kind: "commentary" });
+      expect(spoken?.delegationId).not.toBe("d-second");
+    });
+
+    it("B1: a request whose turn ends without a say still gets the no-summary note after an earlier turn's say", async () => {
+      const h = harness();
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: null });
+      await say(h, "list the files", "d_1", 100);
+      h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Earlier answer." });
+      h.router.onClaudeEvent(stopHook("Earlier work done."));
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+      h.router.onClaudeEvent(stopHook("a.ts and b.ts"));
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(h.voice.at(-1)).toMatchObject({ kind: "thinking", delegationId: "d_1" });
+      expect(h.voice.at(-1)?.content).toContain('"a.ts and b.ts"');
+    });
+
+    it("B1: an idle hand-over whose turn says something and stops ends cleanly, with nothing reported lost", async () => {
+      const h = harness();
+      await say(h, "list the files", "d_1", 100);
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+      h.router.onClaudeEvent({ kind: "say", sessionId: "s1", text: "Two files." });
+      h.router.onClaudeEvent(stopHook());
+      expect(lapseWindow(h)).toBe(false);
+      expect(undelivered(h)).toEqual([]);
+      expect(h.withdrawn).toEqual([]);
+      expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_1", content: "Two files." });
+      expect(h.router.status().activeDelegationId).toBeNull();
+    });
+
+    it("B3: an interrupted turn does not keep renewing the delivery window", async () => {
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onClaudeEvent(toolUsed("edited a.ts")); // mid-turn
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 100, 500)); // Escape; no Stop hook follows
+      await flushMicrotasks();
+      await say(h, "run the tests", "d_2", 1_000);
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual(["d_2"]);
+      expect(undelivered(h)).toHaveLength(1);
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(confirmTimer(h)).toBeUndefined();
+    });
+
+    it("B3: an idle_prompt notification shows the turn is over, so the window stops renewing", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      await say(h, "run the tests", "d_1", 100);
+      // The user pressed Escape in the terminal: no Stop, but Claude Code reports it waits for input.
+      h.router.onClaudeEvent({ kind: "notification", sessionId: "s1", notificationType: "idle_prompt", message: "Claude is waiting for your input" });
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual(["d_1"]);
+      expect(confirmTimer(h)).toBeUndefined();
+    });
+
+    it("B3: a busy session that reports nothing for the silence cap stops renewing the window", async () => {
+      expect(DEFAULT_BUSY_SILENCE_MS).toBe(600_000);
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      await say(h, "run the tests", "d_1", 100);
+      // A long tool call: no hooks, but well inside the cap. The window keeps renewing.
+      h.nowMs += DEFAULT_BUSY_SILENCE_MS - 1;
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual([]);
+      expect(confirmTimer(h)).toBeDefined();
+      // Silence reaches the cap (a Stop that never came): the request is reported lost.
+      h.nowMs += 1;
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual(["d_1"]);
+      expect(undelivered(h)).toHaveLength(1);
+      expect(confirmTimer(h)).toBeUndefined();
+    });
+
+    it("B3: any hook from the busy session restarts the silence cap", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      await say(h, "run the tests", "d_1", 100);
+      h.nowMs += DEFAULT_BUSY_SILENCE_MS - 1;
+      h.router.onClaudeEvent(toolUsed("edited b.ts"));
+      h.nowMs += DEFAULT_BUSY_SILENCE_MS - 1;
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual([]);
+      expect(confirmTimer(h)).toBeDefined();
+    });
+
+    it("B3: binding another session clears busy state and pending delivery", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onSessionBound();
+      expect(h.withdrawn).toEqual(["d_1"]);
+      expect(confirmTimer(h)).toBeUndefined();
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
+      expect(h.voice.at(-1)?.content).toMatch(/another Claude Code session|re-attached/);
+      // The new session starts idle: an unconfirmed request is reported lost after one window.
+      await say(h, "check the build", "d_2", 2_000);
+      expect(lapseWindow(h)).toBe(true);
+      expect(h.withdrawn).toEqual(["d_1", "d_2"]);
+    });
+
+    it("B3: binding another session ends a delegation whose request already entered the old one", async () => {
+      const h = harness();
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+      h.router.onSessionBound();
+      expect(h.withdrawn).toEqual([]);
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
+    });
+
+    it("B3/B6: binding another session releases a pending permission to the terminal", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      const hold = h.timers.find((t) => t.ms === 20_000);
+      h.router.onSessionBound();
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.router.status().pendingPermission).toBeNull();
+      expect(hold?.cancelled).toBe(true);
+      expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
+      expect(h.voice.at(-1)?.content).toMatch(/Do not say the approval or denial phrase/);
+    });
+
+    it("B3: a session that becomes unreachable fails the pending delivery immediately", async () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onSessionUnreachable();
+      expect(h.withdrawn).toEqual(["d_1"]);
+      expect(confirmTimer(h)).toBeUndefined();
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(undelivered(h)).toHaveLength(1);
+      expect(undelivered(h)[0]?.delegationId).toBe("d_1");
+    });
+
+    it("B3: a session that becomes unreachable mid-request ends the delegation instead of waiting for a Stop", async () => {
+      const h = harness();
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+      h.router.onSessionUnreachable();
+      expect(h.withdrawn).toEqual([]);
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
+      expect(h.voice.at(-1)?.content).toMatch(/no longer running/);
+    });
+
+    it("B3: an unreachable session with nothing in flight says nothing", () => {
+      const h = harness();
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      h.router.onSessionUnreachable();
+      expect(h.voice).toEqual([]);
+      expect(h.withdrawn).toEqual([]);
+    });
+
+    it("B4: a confirmation arriving before the hand-over resolves still counts", async () => {
+      const h = harness();
+      h.duringHandOver = (request) => {
+        h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: request.id });
+      };
+      await say(h, "run the tests", "d_1", 100);
+      expect(confirmTimer(h)).toBeUndefined();
+      h.router.onClaudeEvent(stopHook("All green."));
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(h.voice.at(-1)?.content).toContain("All green.");
+      expect(undelivered(h)).toEqual([]);
+    });
+
+    it("B4: a failed hand-over leaves no confirmation window armed", async () => {
+      const h = harness();
+      h.postShouldFail = true;
+      await say(h, "run the tests", "d_1", 100);
+      expect(confirmTimer(h)).toBeUndefined();
+      expect(h.withdrawn).toEqual([]);
+    });
+
+    it("B6: a permission request with no voice session falls through to the terminal at once", () => {
+      const h = harness();
+      h.voiceUp = false;
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.router.status().pendingPermission).toBeNull();
+      expect(h.timers.filter((t) => t.ms === 20_000 && !t.cancelled)).toHaveLength(0);
+      // The next request is still offered by voice once a call is up.
+      h.voiceUp = true;
+      const next: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("fghij", next));
+      expect(next).toEqual([]);
+      expect(h.router.status().pendingPermission?.requestId).toBe("fghij");
+    });
+
+    it("B6: ending the call releases a pending permission to the terminal", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      const hold = h.timers.find((t) => t.ms === 20_000);
+      h.router.onVoiceEnded();
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.router.status().pendingPermission).toBeNull();
+      expect(hold?.cancelled).toBe(true);
+    });
+
+    it("B6: Claude Code withdrawing the permission request clears it and tells the voice model", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("abcde", decisions));
+      const hold = h.timers.find((t) => t.ms === 20_000);
+      h.router.onClaudeEvent({ kind: "permission_withdrawn", sessionId: "s1", requestId: "abcde" });
+      expect(h.router.status().pendingPermission).toBeNull();
+      expect(hold?.cancelled).toBe(true);
+      expect(decisions).toEqual([]); // nothing left to answer
+      expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
+      expect(h.voice.at(-1)?.content).toMatch(/Do not say the approval or denial phrase/);
+      // The approval phrase now does nothing, and a new request is offered by voice again.
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 100, 500));
+      expect(decisions).toEqual([]);
+      const next: PermissionDecision[] = [];
+      h.router.onClaudeEvent(permissionEvent("fghij", next));
+      expect(next).toEqual([]);
+      expect(h.router.status().pendingPermission?.requestId).toBe("fghij");
+    });
+
+    it("B6: a withdrawal for some other permission request leaves the pending one alone", () => {
+      const h = harness();
+      h.router.onClaudeEvent(permissionEvent("abcde", []));
+      h.router.onClaudeEvent({ kind: "permission_withdrawn", sessionId: "s1", requestId: "zzzzz" });
+      expect(h.router.status().pendingPermission?.requestId).toBe("abcde");
+    });
+
+    it("B8: an empty delegation leaves nothing active", async () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, null);
+      await h.router.onDelegation(delegation("d-empty", 700));
+      expect(h.delivered).toEqual([]);
+      expect(h.router.status().activeDelegationId).toBeNull();
+      expect(confirmTimer(h)).toBeUndefined();
+      // Unrelated terminal work is not narrated as if it were a voice request.
+      h.voice.length = 0;
+      h.router.onClaudeEvent(toolUsed("edited a.ts"));
+      expect(h.voice).toEqual([]);
+    });
+
+    it("B8: an empty re-delegation leaves the running delegation in place", async () => {
+      const h = harness();
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onClaudeEvent({ kind: "prompt_submitted", sessionId: "s1", requestId: "d_1" });
+      h.router.endConversation(); // no earlier turn left to re-send
+      await h.router.onDelegation(delegation("d-empty", 2_000));
+      expect(h.delivered.map((r) => r.id)).toEqual(["d_1"]);
+      expect(h.router.status().activeDelegationId).toBe("d_1");
+    });
+
+    it("B9: stopping Claude withdraws an unclaimed request", async () => {
+      const h = harness();
+      h.interruptResult = true;
+      await say(h, "refactor everything", "d_1", 100);
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2_000, 2_500));
+      await flushMicrotasks();
+      expect(h.withdrawn).toEqual(["d_1"]);
+      expect(confirmTimer(h)).toBeUndefined();
+    });
+
+    it("B9: ending the call leaves an unclaimed request to run, since hanging up leaves Claude working", async () => {
+      const h = harness();
+      await say(h, "run the tests", "d_1", 100);
+      h.router.onVoiceEnded();
+      expect(h.withdrawn).toEqual([]);
+      expect(confirmTimer(h)).toBeUndefined();
     });
   });
 });

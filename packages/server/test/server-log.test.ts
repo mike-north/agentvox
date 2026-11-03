@@ -4,7 +4,7 @@
  * hook from the bound session, and the voice session's creation. Real routes on loopback, a real
  * Unix socket standing in for the Claude Code inbox, and a scripted sideband in place of OpenAI.
  *
- * @see ../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, the silent hops)
+ * @see ../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, the silent hops)
  * @see https://code.claude.com/docs/en/cross-session-messaging
  */
 import { mkdtemp, rm } from "node:fs/promises";
@@ -179,6 +179,19 @@ describe("the bridge logs the hops that were silent", () => {
     await postJson(`${baseUrl}/hooks/stop`, { session_id: BOUND_SESSION, last_assistant_message: "y" });
     expect(logs.filter((l) => l.message === `first hook from the bound session ${BOUND_SESSION}`)).toHaveLength(1);
     expect(logged("info", "router: Claude finished a turn with no delegation open")).toBe(true);
+  });
+
+  it("records a request the bridge refused for its cross-site Origin, and a say from another session", async () => {
+    const refused = await fetch(`${baseUrl}/api/tools/say`, {
+      method: "POST",
+      headers: { "content-type": "text/plain", origin: "https://evil.example" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    expect(refused.status).toBe(403);
+    expect(logs).toContainEqual({ level: "warn", message: 'http: refused POST /api/tools/say: cross-site Origin "https://evil.example"' });
+
+    await postJson(`${baseUrl}/api/tools/say`, { text: "not mine", sessionId: "sess-other" });
+    expect(logs).toContainEqual({ level: "info", message: "say from session sess-other ignored: not the bound session" });
   });
 
   it("records a page's event stream opening and closing", async () => {

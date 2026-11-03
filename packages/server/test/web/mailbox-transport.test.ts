@@ -85,22 +85,37 @@ async function sealedAnswer(plaintext: unknown): Promise<Response> {
   return new Response(body.slice(), { status: 200 });
 }
 
-/** Lets real async work (WebCrypto, fetch fakes) finish between fake-clock steps. */
-async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i++) {
+/** How long, in real time, {@link requested} waits for a request before failing the test. */
+const REQUEST_WAIT_MS = 2000;
+
+/**
+ * Waits in real time, without moving the fake clock, until `calls` holds `count` requests.
+ *
+ * The exchange seals its offer with WebCrypto, which runs outside the fake clock and may take any
+ * time on a loaded machine, so no fixed number of event-loop turns guarantees the PUT has gone out.
+ * `vi.waitFor` is not used: under fake timers it advances the clock on every check, which would
+ * shift the one-second polls and the one-minute deadline these tests measure exactly.
+ */
+async function requested(calls: readonly Call[], count: number): Promise<void> {
+  const giveUp = performance.now() + REQUEST_WAIT_MS;
+  while (calls.length < count) {
+    if (performance.now() > giveUp) {
+      throw new Error(`expected ${String(count)} requests within ${String(REQUEST_WAIT_MS)} ms, saw ${String(calls.length)}`);
+    }
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
 }
 
-/** Advances the fake clock one poll interval at a time, settling real async work around each step. */
-async function advance(ms: number): Promise<void> {
-  for (let elapsed = 0; elapsed < ms; elapsed += ANSWER_POLL_MS) {
-    await settle();
-    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
-  }
-  await settle();
+/**
+ * Waits until the exchange has PUT its offer and sent its first answer GET. From then on its
+ * one-minute deadline is armed at the current fake time and each later step (a GET, the sleep
+ * before the next) waits only on fake timers and already-resolved fakes, so the clock can be
+ * advanced and the polls counted exactly.
+ */
+async function polling(calls: readonly Call[]): Promise<void> {
+  await requested(calls, 2);
 }
 
 beforeEach(() => {
@@ -133,9 +148,7 @@ describe("error wording", () => {
 describe("mailboxExchange", () => {
   it("PUTs the offer sealed for the offer role, as octet-stream, to the offer URL", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    await advance(0);
-    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
 
     const put = calls[0];
     expect(put?.url).toBe(LINK.offerPutUrl);
@@ -150,9 +163,7 @@ describe("mailboxExchange", () => {
 
   it("names the call's user in the sealed offer when the link's page carries a name", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
-    const result = mailboxExchange(LINK, "Ada", fetchFn)("offer-sdp", "phone-1", live());
-    await advance(0);
-    await result;
+    await mailboxExchange(LINK, "Ada", fetchFn)("offer-sdp", "phone-1", live());
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     expect(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed))).toEqual({
       sdp: "offer-sdp",
@@ -179,12 +190,12 @@ describe("mailboxExchange", () => {
     let settled = false;
     void result.then(() => (settled = true), () => (settled = true));
 
-    await advance(0);
+    await polling(calls);
     expect(calls.map((c) => c.init?.method ?? "GET")).toEqual(["PUT", "GET"]);
-    await advance(ANSWER_POLL_MS);
+    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
     expect(calls).toHaveLength(3);
     expect(settled).toBe(false);
-    await advance(ANSWER_POLL_MS);
+    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
 
     await expect(result).resolves.toEqual({ sdp: "answer" });
     const gets = calls.slice(1);
@@ -197,10 +208,7 @@ describe("mailboxExchange", () => {
 
   it("reports a busy laptop when the sealed answer is the busy refusal", async () => {
     const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ error: "busy" })]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    const assertion = expect(result).rejects.toBeInstanceOf(LaptopBusyError);
-    await advance(0);
-    await assertion;
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LaptopBusyError);
   });
 
   // Regression: a tampered answer surfaced WebCrypto's "operation-specific reason" and a
@@ -208,41 +216,37 @@ describe("mailboxExchange", () => {
   it("rejects an answer sealed for the wrong role instead of trusting it, in plain words", async () => {
     const body = await seal(LINK.key, offerAad(LINK.id), JSON.stringify({ sdp: "forged" }));
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    const assertion = expect(result).rejects.toThrow("The laptop's answer could not be read; ask for a fresh link.");
-    await advance(0);
-    await assertion;
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toThrow(
+      "The laptop's answer could not be read; ask for a fresh link.",
+    );
   });
 
   it("rejects an answer that opens but is not an answer, in plain words", async () => {
     const { fetchFn } = scriptedFetch(200, [() => sealedAnswer({ hello: "world" })]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    const assertion = expect(result).rejects.toSatisfy(
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toSatisfy(
       (err: unknown) => err instanceof AnswerUnreadableError && err.message === "The laptop's answer could not be read; ask for a fresh link.",
     );
-    await advance(0);
-    await assertion;
   });
 
   it("rejects an answer body that is not JSON once opened, in plain words", async () => {
     const body = await seal(LINK.key, answerAad(LINK.id), "not json");
     const { fetchFn } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice(), { status: 200 }))]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    const assertion = expect(result).rejects.toBeInstanceOf(AnswerUnreadableError);
-    await advance(0);
-    await assertion;
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(
+      AnswerUnreadableError,
+    );
   });
 
   it("gives up with no answer after a minute, not before", async () => {
-    const { fetchFn } = scriptedFetch(200, [notYet]);
+    const { fetchFn, calls } = scriptedFetch(200, [notYet]);
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     let settled = false;
     const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
     void result.then(() => (settled = true), () => (settled = true));
 
-    await advance(ANSWER_WAIT_MS - ANSWER_POLL_MS);
+    await polling(calls);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS - ANSWER_POLL_MS);
     expect(settled).toBe(false);
-    await advance(ANSWER_POLL_MS);
+    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
     await assertion;
   });
 });
@@ -255,24 +259,24 @@ describe("mailboxExchange cancellation", () => {
     const ctl = new AbortController();
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
-    await advance(2 * ANSWER_POLL_MS);
+    await polling(calls);
+    await vi.advanceTimersByTimeAsync(2 * ANSWER_POLL_MS);
     const pollsBeforeAbort = calls.length;
     expect(pollsBeforeAbort).toBe(4); // the PUT and three GETs
 
     ctl.abort();
-    await settle();
     await assertion;
-    await advance(10 * ANSWER_POLL_MS);
+    await vi.advanceTimersByTimeAsync(10 * ANSWER_POLL_MS);
     expect(calls).toHaveLength(pollsBeforeAbort);
   });
 
   it("is distinguishable from a real failure: the rejection is the signal's reason", async () => {
-    const { fetchFn } = scriptedFetch(200, [notYet]);
+    const { fetchFn, calls } = scriptedFetch(200, [notYet]);
     const ctl = new AbortController();
     const reason = new Error("superseded");
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toBe(reason);
-    await advance(0);
+    await polling(calls);
     ctl.abort(reason);
     await assertion;
   });
@@ -282,7 +286,7 @@ describe("mailboxExchange cancellation", () => {
     const ctl = new AbortController();
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", ctl.signal);
     const assertion = expect(result).rejects.toMatchObject({ name: "AbortError" });
-    await advance(0);
+    await polling(calls);
     expect(calls[1]?.init?.signal?.aborted).toBe(false);
     ctl.abort();
     await assertion;
@@ -299,18 +303,21 @@ describe("mailboxExchange cancellation", () => {
     expect(calls).toHaveLength(0);
 
     const running = new AbortController();
-    void mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", running.signal).catch(() => undefined);
-    await advance(0);
+    const stopped = expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", running.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await requested(calls, 1);
     expect(calls[0]?.init?.signal).toBe(running.signal);
     running.abort();
-    await settle();
+    await stopped;
   });
 
   it("cuts off a stalled GET at the one-minute deadline with NoAnswerError", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [stalled]);
     const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
     const assertion = expect(result).rejects.toBeInstanceOf(NoAnswerError);
-    await advance(ANSWER_WAIT_MS);
+    await polling(calls);
+    await vi.advanceTimersByTimeAsync(ANSWER_WAIT_MS);
     await assertion;
     expect(calls).toHaveLength(2); // the PUT and the one GET that never came back
   });
@@ -325,23 +332,21 @@ describe("mailboxExchange one-shot link", () => {
     const first = new AbortController();
     const firstResult = exchange("offer-sdp", "phone-1", first.signal);
     const firstAssertion = expect(firstResult).rejects.toMatchObject({ name: "AbortError" });
-    await advance(0);
+    await polling(calls);
     first.abort();
     await firstAssertion;
     const callsAfterFirst = calls.length;
     expect(calls[0]?.init?.method).toBe("PUT");
 
     await expect(exchange("offer-sdp-2", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
-    await advance(2 * ANSWER_POLL_MS);
+    await vi.advanceTimersByTimeAsync(2 * ANSWER_POLL_MS);
     expect(calls).toHaveLength(callsAfterFirst);
   });
 
   it("stays spent after a completed call too", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [() => sealedAnswer({ sdp: "answer" })]);
     const exchange = mailboxExchange(LINK, null, fetchFn);
-    const result = exchange("offer-sdp", "phone-1", live());
-    await advance(0);
-    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
     await expect(exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
     expect(calls).toHaveLength(2);
   });
@@ -353,9 +358,7 @@ describe("mailboxExchange one-shot link", () => {
     aborted.abort();
     await expect(exchange("offer-sdp", "phone-1", aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(calls).toHaveLength(0);
-    const result = exchange("offer-sdp", "phone-1", live());
-    await advance(0);
-    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
   });
 });
 
@@ -492,7 +495,10 @@ describe("mailboxTransport", () => {
     const { fetchFn, calls } = scriptedFetch(200, []);
     const t = mailboxTransport(TICKET, NO_SEALS, "phone-1", fetchFn);
     t.reportMute?.(true);
-    await settle();
+    // Without routes the report fails before any WebCrypto runs, so one event-loop turn drains it.
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
     expect(calls).toEqual([]);
   });
 

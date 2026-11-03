@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
+import type { SayOutcome } from "../../src/mcp/tool-schemas.js";
 import {
   MAILBOX_LINK_PATH,
   registerApiRoutes,
@@ -55,6 +56,8 @@ interface Harness {
     createVoiceSession?: ApiDeps["createVoiceSession"];
     bind?: ApiDeps["bind"];
     mintMailboxLink?: (userName: string | null) => Promise<MintedLink>;
+    /** What the server reports it did with a `say` call; `sent` when unset. */
+    sayOutcome?: SayOutcome;
   };
 }
 
@@ -84,7 +87,10 @@ beforeEach(async () => {
         : Promise.resolve({ sdpAnswer: "answer-sdp", sessionId: "live_123" });
     },
     getStatus: () => STATUS,
-    onEvent: (e) => events.push(e),
+    say: (e) => {
+      events.push(e);
+      return overrides.sayOutcome ?? "sent";
+    },
     bind: (req) => {
       binds.push(req);
       return overrides.bind ? overrides.bind(req) : Promise.resolve(STATUS);
@@ -357,7 +363,7 @@ describe("POST /api/mailbox/link", () => {
     registerApiRoutes(router, {
       createVoiceSession: () => Promise.reject(new Error("unused")),
       getStatus: () => STATUS,
-      onEvent: () => undefined,
+      say: () => "sent",
       bind: () => Promise.resolve(STATUS),
       endConversation: () => undefined,
       endVoice: () => Promise.resolve(false),
@@ -422,8 +428,16 @@ describe("POST /api/tools/say", () => {
   it("emits a say event carrying the session id", async () => {
     const res = await postJson(url("/api/tools/say"), { text: "All done.", sessionId: "s-1" });
 
-    expect(res).toEqual({ status: 200, body: { ok: true } });
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
     expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text: "All done." }]);
+  });
+
+  it("B2: answers a call the server did not speak with that outcome, as a success", async () => {
+    h.overrides.sayOutcome = "not-bound-session";
+
+    const res = await postJson(url("/api/tools/say"), { text: "All done.", sessionId: "s-other" });
+
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "not-bound-session" } });
   });
 
   it("uses a null session id when none is given", async () => {
@@ -465,7 +479,7 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
     const text = 'Done: 2 + 2 = 4 & "quoted" 100% ✓';
     const res = await postForm("/api/tools/say", { text, sessionId: "s-1" });
 
-    expect(res).toEqual({ status: 200, body: { ok: true } });
+    expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
     expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text }]);
   });
 

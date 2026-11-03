@@ -195,6 +195,13 @@ default because `block` would turn a timeout into a deny. The `Notification(perm
 event fires about 6 s after the prompt opens and only if the hook has not already answered;
 the router uses it as a fallback announcement, not the primary one.
 
+The hold is only kept while someone can answer it by voice. A request that arrives with no voice
+session, or one still pending when the call ends or the bridge is re-bound, is answered with no
+decision at once, so the terminal dialog alone decides. When Claude Code closes the held request
+first (the terminal dialog was answered, the hook timed out, or the session ended), the hook
+receiver reports `permission_withdrawn` and the router tells the voice model to stop offering the
+phrases.
+
 ### Whiteboard and the voice model
 
 `present({title, summary, markdown?, mermaid?})` requires a `summary` (≤ 2 sentences). The
@@ -214,7 +221,19 @@ runs inject-only.
 
 The server binds one Claude session. Running `/voice` in a second session while the server is up
 re-binds the server to that session (POST `/api/bind`) rather than starting a second server;
-hook events from any other session are ignored.
+hook events from any other session are ignored. So are `say` calls: one naming another session (or
+naming a session while none is bound) is not spoken, and the tool answers Claude with a non-error
+"not spoken" result, the same from the MCP tool and from `vox say`. A `say` that names no session
+is spoken.
+
+When the bind could not learn the session's id (`claude agents` failed), the server adopts the id
+of the first hook whose `cwd` is exactly the bound session's working directory; hooks from other
+directories, including worktrees nested inside it, are ignored until then. Only when the bound
+directory is unknown too is the first hook's session adopted. A `say` never adopts an id.
+
+The server likewise carries one voice call at a time. A call started while another is still being
+set up waits for that set-up and then replaces it, as a later start would, so no GPT-Live session
+is left running without an owner.
 
 ### Spikes (throwaway, first)
 
