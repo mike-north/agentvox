@@ -2191,8 +2191,9 @@ and laptop-page display. My calls for step 4:
 - Agent event kinds use domain names (`turn.started`, `turn.finished`, `tool.used`,
   `permission.requested`, `permission.withdrawn`, `agent.idle`, `agent.notice`, `agent.changed`,
   `say`, `request.taken-up`, `request.dropped`). Claude hook names stay inside `claude/`.
-- A `say` is terminal for the request it is attributed to: the first one marks that request
-  `answered`; a later Stop answers the other still-open requests assigned to the turn.
+- A `say` is never terminal: Claude may speak mid-turn (a question, a progress note) and keep
+  working. Only the turn's end (Stop) answers the requests assigned to that turn (Mike, 2026-11-03:
+  answer at Stop, not at the first `say`).
 - The page gets a secondary delivery line rather than replacing its audio-health status: it shows
   the oldest in-flight request and a count of later ones, and retains an `undelivered` warning
   until a later request enters flight or ends. Task 29 pins the exact wording.
@@ -2480,8 +2481,8 @@ requests are handed over immediately, tracked by id and independently answered o
   may share that turn. `turn.finished` answers every still-open record assigned to it, then closes
   it.
 - A `say`, tool event or permission belongs to the current turn's most recently taken-up open
-  request. A `say` with one marks that request answered before sending its text to the voice; one
-  with no request is sent unattributed. A request still `delivered` behind the turn is never the
+  request. A `say` with one carries that request's id to the voice but leaves it `taken-up`; only
+  `turn.finished` answers it. A `say` with no request is sent unattributed. A request still `delivered` behind the turn is never the
   attribution target. Permission state keeps that request id so a later verdict/withdrawal does
   not drift to another request.
 - Each confirmation window renews independently while a turn is busy. Plugin drop, post failure,
@@ -2506,13 +2507,15 @@ requests are handed over immediately, tracked by id and independently answered o
 
 - A and B spoken before either confirms both appear in `requestsInFlight()` in order and both are
   posted; neither emits `request.overlapped`;
-- A taken up, `say` and Stop answers A while B remains delivered; B then taken up and `say`
-  answers B. Events and voice commands attribute each text to the right id and terminal history
-  is A then B;
+- A taken up, then a `say` leaves A `taken-up` (the voice hears the text, attributed to A) and
+  Stop answers A while B remains delivered; B then taken up, `say` and Stop answers B. Events and
+  voice commands attribute each text to the right id and terminal history is A then B;
+- a mid-turn `say` (Claude asks a question) followed by more tool events and a second `say` keeps
+  A `taken-up` throughout; only Stop answers it, and it ends once;
 - with A running and B waiting, A's tool and permission events name A, and answering its
   permission cannot resolve B's future hold;
-- if A and B are taken up in one turn, a `say` answers the most recently taken-up open request and
-  Stop answers the other; each ends once;
+- if A and B are taken up in one turn, a `say` is attributed to the most recently taken-up open
+  request and answers neither; Stop answers both; each ends once;
 - if B is never taken up, A answers and B alone becomes undelivered after its own idle window;
   the voice is told about B alone and `lastEndedRequest()` is B undelivered;
 - post failure, plugin drop and offer withdrawal affect the named id only; a late claim/report

@@ -281,7 +281,8 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
 - `taken-up`: the agent started working on it, evidenced by a signal that carries the request id
   (a turn-start hook whose prompt contains the envelope, a mod's claim, Codex `turn/started` for
   the turn the adapter started).
-- `answered`: the agent spoke (`say`) or finished the turn.
+- `answered`: the agent finished the turn. A `say` alone does not answer a request, since Claude
+  may speak mid-turn and keep working (Mike, 2026-11-03).
 - `undelivered`: not taken up within 10 s of the session being idle (the window renews while the
   session is busy, so a request queued behind a running turn is not reported lost), or refused or
   lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
