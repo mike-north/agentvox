@@ -53,7 +53,7 @@ describe("RemoteLinkControl", () => {
     h.mints[0]?.resolve({ ok: true, result: LINK });
     await first;
     h.control.observePending(LINK.id);
-    await h.control.ensureLink();
+    void h.control.ensureLink();
     expect(h.mints).toHaveLength(1);
   });
 
@@ -75,10 +75,10 @@ describe("RemoteLinkControl", () => {
     expect(h.mints).toHaveLength(2);
   });
 
-  it("sends nothing when minting is refused (canMint false)", async () => {
+  it("sends nothing when minting is refused (canMint false)", () => {
     const h = harness(false);
-    await h.control.ensureLink();
-    await h.control.replaceLink();
+    void h.control.ensureLink();
+    void h.control.replaceLink();
     expect(h.mints).toHaveLength(0);
     expect(h.control.minting).toBe(false);
   });
@@ -108,7 +108,9 @@ describe("RemoteLinkControl", () => {
     const h = harness();
     const open = h.control.ensureLink();
     h.mints[0]?.resolve({ ok: false, message: "A phone already holds the call." });
-    await open;
+    // Not awaiting `open`: were a retry sent, it would never settle here.
+    await new Promise((r) => setTimeout(r, 0));
+    void open;
     expect(h.failures).toEqual(["A phone already holds the call."]);
     expect(h.control.link).toBeNull();
     expect(h.mints).toHaveLength(1);

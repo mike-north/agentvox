@@ -11,11 +11,12 @@
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
  * The page runs in one of two modes. Served by the local bridge it shows the bridge's state and
- * can mint remote links: opening the remote-link card mints one at once when none of this page's own
- * is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened on a phone from a remote link (`body.mailbox`) it has no bridge
- * to reach: it strips the link from the address bar, starts the call at once through the
- * mailbox, and during the call follows the bridge's state and sends its call's commands through
- * the transport's call connection over the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
+ * can mint remote links: opening the remote-link card mints one at once when none of this page's
+ * own is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened
+ * on a phone from a remote link (`body.mailbox`) it has no bridge to reach: it strips the link
+ * from the address bar, starts the call at once through the mailbox, and during the call follows
+ * the bridge's state and sends its call's commands through the transport's call connection over
+ * the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
  *
  * Mute lives on the page, which holds the microphone and is authoritative for it. On the laptop,
