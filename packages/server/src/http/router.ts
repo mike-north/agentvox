@@ -3,23 +3,37 @@
  * companion page, hook endpoints, the MCP tool proxy and `/api/*`. It exists so each component
  * registers routes without owning the listener. Deliberately tiny: exact-path matching, JSON
  * helpers, and a static-file handler. No middleware chain; the request-wide policies are applied
- * at the single entry point so no route can omit them:
+ * at the entry points so no route can omit them:
  *
  *  - the loopback {@link isAllowedHost} check (DNS rebinding),
  *  - the {@link isLocalOrigin} check, which refuses any request a browser page on another site
  *    sends (cross-site request forgery), whatever its method or body type,
+ *  - both of those again on every WebSocket upgrade, before any {@link UpgradeHandler} runs.
+ *    Browsers send no CORS preflight for a WebSocket handshake, so a page on any site can open
+ *    one to the loopback bridge; the `Origin` it carries is the only thing that tells it apart
+ *    from the companion page's. A refused upgrade gets a raw 403 and its socket is closed.
  *  - the {@link MAX_BODY_BYTES} cap on request bodies, so no caller can make the bridge buffer
  *    an unbounded upload. The router receives every body itself, bounded, before the route's
  *    handler runs; a body over the cap is discarded as it arrives and answered by the route's
  *    {@link RouteOptions.onOversizedBody} policy (413 unless the route says otherwise), so no
- *    handler ever sees an oversized body or has to decide what to say about one.
+ *    handler ever sees an oversized body or has to decide what to say about one. The cap does not
+ *    apply to upgrades: a WebSocket carries frames, which its own server bounds.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 
 export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RequestContext) => Promise<void> | void;
+
+/**
+ * Takes over a connection whose upgrade the router accepted: its `Host` is a loopback name, its
+ * `Origin` is absent or loopback, and its path is the one the handler was registered for. The
+ * handler owns `socket` from then on, including answering the handshake (`head` is the first
+ * bytes already read past the request head).
+ */
+export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
 export interface RequestContext {
   readonly url: URL;
@@ -142,6 +156,7 @@ interface Route {
 
 export class Router {
   readonly #routes = new Map<string, Route>();
+  readonly #upgrades = new Map<string, UpgradeHandler>();
   readonly #maxBodyBytes: number;
   readonly #log: (level: "warn", message: string) => void;
   #staticDir: string | null = null;
@@ -157,6 +172,15 @@ export class Router {
     return this;
   }
 
+  /**
+   * Register the handler for upgrades (WebSocket handshakes) to an exact path, query string
+   * ignored. Upgrades to any other path are answered 404.
+   */
+  onUpgrade(path: string, handler: UpgradeHandler): this {
+    this.#upgrades.set(path, handler);
+    return this;
+  }
+
   /** Serve files from `dir` for any GET not matched by a route; `/` maps to `index.html`. */
   serveStatic(dir: string): this {
     this.#staticDir = dir;
@@ -167,22 +191,64 @@ export class Router {
   createServer(): ReturnType<typeof createServer> {
     // Node would answer a Host-less request with its own bare 400; the Host guard in #dispatch
     // refuses it instead, so every rejected Host gets the same 403 body.
-    return createServer({ requireHostHeader: false }, (req, res) => {
+    const server = createServer({ requireHostHeader: false }, (req, res) => {
       void this.#dispatch(req, res);
     });
+    // Listening for upgrades at all is what makes every upgrade request, whatever its path,
+    // arrive here rather than at #dispatch, so the guards below cover them too.
+    server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      this.#upgrade(req, socket, head);
+    });
+    return server;
+  }
+
+  /**
+   * Applies the `Host` and `Origin` guards that every request and upgrade passes, logging a
+   * refusal once. Returns what to tell the refused client, or null when the request may proceed.
+   */
+  #refusal(req: IncomingMessage, method: string, pathname: string): { error: string } | null {
+    if (!isAllowedHost(req.headers.host)) {
+      this.#log("warn", `refused ${method} ${pathname}: Host ${quoteHeader(req.headers.host)} is not a loopback name`);
+      return { error: "host not allowed" };
+    }
+    if (!isLocalOrigin(req.headers.origin)) {
+      this.#log("warn", `refused ${method} ${pathname}: cross-site Origin ${quoteHeader(req.headers.origin)}`);
+      return { error: "cross-origin requests are not allowed" };
+    }
+    return null;
+  }
+
+  #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // The socket is ours until a handler takes it; a client that resets it must not crash the process.
+    socket.on("error", () => {
+      socket.destroy();
+    });
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const method = (req.method ?? "GET").toUpperCase();
+    const refusal = this.#refusal(req, method, url.pathname);
+    if (refusal !== null) {
+      refuseUpgrade(socket, 403, "Forbidden", refusal);
+      return;
+    }
+    const handler = this.#upgrades.get(url.pathname);
+    if (handler === undefined) {
+      refuseUpgrade(socket, 404, "Not Found", { error: "not found" });
+      return;
+    }
+    try {
+      handler(req, socket, head);
+    } catch {
+      // The handler may already have written part of a handshake, so nothing safe is left to say.
+      socket.destroy();
+    }
   }
 
   async #dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://localhost");
     const method = (req.method ?? "GET").toUpperCase();
-    if (!isAllowedHost(req.headers.host)) {
-      this.#log("warn", `refused ${method} ${url.pathname}: Host ${quoteHeader(req.headers.host)} is not a loopback name`);
-      sendJson(res, 403, { error: "host not allowed" });
-      return;
-    }
-    if (!isLocalOrigin(req.headers.origin)) {
-      this.#log("warn", `refused ${method} ${url.pathname}: cross-site Origin ${quoteHeader(req.headers.origin)}`);
-      sendJson(res, 403, { error: "cross-origin requests are not allowed" });
+    const refusal = this.#refusal(req, method, url.pathname);
+    if (refusal !== null) {
+      sendJson(res, 403, refusal);
       return;
     }
     const route = this.#routes.get(`${method} ${url.pathname}`);
@@ -251,6 +317,25 @@ export class Router {
       sendText(res, 404, "not found");
     }
   }
+}
+
+/**
+ * Answers an upgrade the router will not hand to a handler with a plain HTTP/1.1 response, since
+ * no `ServerResponse` exists for an upgrade, then closes the connection once it is written.
+ */
+function refuseUpgrade(socket: Duplex, status: number, reason: string, body: { error: string }): void {
+  const payload = JSON.stringify(body);
+  socket.once("finish", () => {
+    socket.destroy();
+  });
+  socket.end(
+    `HTTP/1.1 ${String(status)} ${reason}\r\n` +
+      "Connection: close\r\n" +
+      "Content-Type: application/json; charset=utf-8\r\n" +
+      `Content-Length: ${String(Buffer.byteLength(payload))}\r\n` +
+      "\r\n" +
+      payload,
+  );
 }
 
 /**
