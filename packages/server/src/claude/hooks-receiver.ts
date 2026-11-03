@@ -4,7 +4,8 @@
  * UserPromptSubmit tells the router a turn is under way and, for a prompt that carries a spoken
  * request's envelope tag, that the request entered the session.
  *
- * Once the plugin is installed, hooks fire for *every* Claude Code session on the machine, so each
+ * Hooks fire in *every* Claude Code session where the plugin is enabled (with a user-scope install,
+ * every session of that user), so each
  * endpoint first checks that the payload's `session_id` belongs to the bound session and silently
  * acknowledges everything else. Payloads are validated defensively: a malformed or unexpected
  * payload must never produce an error response that Claude Code would surface to the user. That

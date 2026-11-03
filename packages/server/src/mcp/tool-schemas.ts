@@ -21,7 +21,8 @@ export const sayInputSchema = z.object(sayShape);
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * (which speaks it when a call is up). `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
- * session's voice, and the tool is installed machine-wide.
+ * session's voice, and the tool is available in every session where the MCP server is
+ * registered.
  */
 export const SAY_OUTCOMES = ["sent", "not-bound-session"] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];

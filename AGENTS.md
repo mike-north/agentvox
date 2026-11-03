@@ -87,7 +87,10 @@ These hold across the codebase; a change that breaks one needs a design discussi
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
   permission rule). Neither is forced; the docs and any setup flow describe both paths.
-- **Hooks are machine-wide.** Once installed they fire for every session; endpoints ignore payloads
-  whose `session_id` is not the bound session.
+- **Hooks run in every session where the plugin is enabled.** The `vox` plugin's hooks and band
+  (and the `say` tool, wherever the MCP server is registered) are active in every session where
+  they are enabled: with a user-scope install that is every session of that user, with a
+  project-scope install only that project's sessions. Endpoints ignore payloads whose `session_id`
+  is not the bound session.
 - **The project stays on 0.x.** Breaking changes are `minor` changesets, never `major`.
 - **No hardcoded versions.** Versions are read from `package.json` (`src/package-version.ts`).

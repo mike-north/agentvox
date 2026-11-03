@@ -13,8 +13,9 @@
  *    `claude/request-handoff.ts`) when that plugin is polling; otherwise it is posted to the
  *    session's inbox socket. Never both, so a request cannot run twice.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
- *  - Speaks for the bound session only: a `say` or hook from any other session on the machine
- *    is acknowledged and ignored (the plugin and the `say` tool are installed machine-wide).
+ *  - Speaks for the bound session only: a `say` or hook from any other session is acknowledged
+ *    and ignored (the plugin's hooks and the `say` tool are active in every session where they are
+ *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
  */
@@ -526,7 +527,7 @@ export class AgentVoxServer {
   }
 
   /**
-   * Hooks fire for every Claude Code session once the plugin is installed. We only act on the
+   * Hooks fire in every Claude Code session where the plugin is enabled. We only act on the
    * bound one. When the bound session's id is unknown (the `/voice` launch path when the
    * `claude agents` lookup failed) we adopt the first session that reports in from the bound
    * session's working directory: exactly that directory, not one inside it, since other sessions
