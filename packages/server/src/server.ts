@@ -35,7 +35,7 @@ import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
-import { boundSessionFromEnv } from "./claude/sessions.js";
+import { boundSessionFromEnv, resolveSession, SessionResolutionError } from "./claude/sessions.js";
 import type { ServerConfig } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
@@ -60,6 +60,7 @@ import type {
   ServerStatus,
   SpokenRequest,
   SurfaceEventBody,
+  SurfaceIdentity,
   VoiceCallRequest,
   VoiceCommand,
 } from "@agtvox/contracts";
@@ -90,6 +91,13 @@ export interface AgentVoxServerOptions {
    * on; the S3 bucket that config names when omitted (tests replace it).
    */
   readonly mailboxStore?: MailboxStore;
+  /**
+   * How a surface's `session.bind` names a session: resolves its id to the live session the
+   * bridge would bind, or throws {@link SessionResolutionError} when there is none. The real
+   * `claude agents` lookup (exact id before the bridge's working directory) when omitted; tests
+   * replace it.
+   */
+  readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
 }
 
 /**
@@ -385,8 +393,11 @@ export class AgentVoxServer {
     return this.status();
   }
 
-  /** Binds an already-resolved session (CLI `--session` path). */
-  bindSession(session: BoundSession): void {
+  /**
+   * Binds an already-resolved session (CLI `--session` path). `context.surfaceId` is given when a
+   * surface commanded the bind: the event then names that surface and omits the socket path.
+   */
+  bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
     this.#bound = session;
     this.#hooksSeen = false;
     // Requests held for the previous session's plugin must not reach the new one.
@@ -398,8 +409,16 @@ export class AgentVoxServer {
       level: "info",
       src: "bridge",
       kind: "session.bound",
-      msg: `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
-      data: { label: session.label, socketPath: session.socketPath, interrupt: session.interrupt.kind },
+      ...(context === undefined
+        ? {
+            msg: `bound to ${session.label} (${session.socketPath}, interrupt=${session.interrupt.kind})`,
+            data: { label: session.label, socketPath: session.socketPath, interrupt: session.interrupt.kind },
+          }
+        : {
+            msg: `bound to ${session.label} (interrupt=${session.interrupt.kind})`,
+            ids: { surface: context.surfaceId },
+            data: { label: session.label, interrupt: session.interrupt.kind },
+          }),
     });
     this.#publishStatus();
   }
@@ -1080,7 +1099,29 @@ export class AgentVoxServer {
         }
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
+      "session.bind": async (surface, { sessionId }) => {
+        this.#authorizeSessionBind(surface);
+        let session: BoundSession;
+        try {
+          session = await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
+        } catch (err) {
+          if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
+          throw err;
+        }
+        this.bindSession(session, { surfaceId: surface.id });
+        return undefined;
+      },
     };
+  }
+
+  /**
+   * The one place the bridge decides whether `surface` may choose the bound session, after the
+   * allow list's role check has passed. It accepts every such surface: the bridge cannot tell a
+   * person's "bind here" press from a local process claiming the role (see `allow-list.ts`).
+   * A stricter rule refuses by throwing a {@link CommandRefusal}, here and nowhere else.
+   */
+  #authorizeSessionBind(_surface: SurfaceIdentity): void {
+    // Accepts every surface the allow list let through.
   }
 
   /** Sends a surface event to every connected surface. */
@@ -1094,6 +1135,11 @@ export class AgentVoxServer {
     const call = this.#live?.sessionId ?? null;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
+}
+
+/** Resolves a surface's `session.bind` id with the real `claude agents` lookup; the exact id wins before cwd. */
+function defaultResolveBoundSession(sessionId: string): Promise<BoundSession> {
+  return resolveSession(sessionId, { cwd: process.cwd() });
 }
 
 /** Human label for a session when only its working directory is known. */

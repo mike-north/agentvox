@@ -16,6 +16,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
+import { SessionResolutionError } from "../../src/claude/sessions.js";
+import type { BoundSession } from "../../src/claude/bound-session.js";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -69,6 +71,25 @@ let createCount: number;
 /** When true, new sidebands throw on a mute. */
 let failMute: boolean;
 let nextCommandId: number;
+/** Every event the bridge emitted, in order. */
+let events: EmitInput<EventKind>[];
+/** What the injected session resolver does for an id; defaults to "no such session". */
+let resolveBound: (sessionId: string) => Promise<BoundSession>;
+
+/** A fake messaging token that must never appear in an event. */
+const FAKE_TOKEN = "tok-test-not-real";
+const FAKE_SOCKET = "/tmp/cc-socks/9999.sock";
+
+function boundSessionFor(sessionId: string): BoundSession {
+  return {
+    sessionId,
+    socketPath: FAKE_SOCKET,
+    token: FAKE_TOKEN,
+    label: "new-proj",
+    cwd: "/x/new-proj",
+    interrupt: { kind: "none" },
+  };
+}
 
 beforeEach(async () => {
   sidebands = [];
@@ -76,6 +97,8 @@ beforeEach(async () => {
   createCount = 0;
   failMute = false;
   nextCommandId = 0;
+  events = [];
+  resolveBound = (sessionId) => Promise.reject(new SessionResolutionError(`No session ${sessionId}.`));
   const deps: LiveSessionDeps = {
     createSession: async () => {
       createCount += 1;
@@ -99,6 +122,10 @@ beforeEach(async () => {
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     liveSessionDeps: deps,
+    emit: (event) => {
+      events.push(event);
+    },
+    resolveBoundSession: (sessionId) => resolveBound(sessionId),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -403,5 +430,58 @@ describe("the bridge state the server publishes", () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
     expect(state().call).toEqual({ phase: "idle", media: null });
+  });
+});
+
+describe("POST /api/surface/commands: session.bind (a surface binds the bridge to a session)", () => {
+  it("binds the resolved session, acks at the revision that shows it, and records one session.bound with the surface id", async () => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id));
+    const res = await send(BAND, "session.bind", { sessionId: "s-new" }, "bind-1");
+    expect(res).toEqual({ status: 200, body: { type: "ack", commandId: "bind-1", rev: server.stateStore.rev } });
+    expect(state().session?.id).toBe("s-new");
+    const bound = events.filter((e) => e.kind === "session.bound");
+    expect(bound).toHaveLength(1);
+    expect(bound[0]?.ids?.surface).toBe(BAND.id);
+  });
+
+  it("refuses a session that is gone as not-allowed-now and keeps the old binding", async () => {
+    server.bindSession(boundSessionFor("s-old"));
+    const before = server.stateStore.rev;
+    const res = await send(BAND, "session.bind", { sessionId: "s-gone" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "No session s-gone." });
+    expect(state().session?.id).toBe("s-old");
+    expect(server.stateStore.rev).toBe(before);
+  });
+
+  it("answers failed, not not-allowed-now, for an unexpected resolution error", async () => {
+    resolveBound = () => Promise.reject(new Error("claude agents crashed"));
+    const res = await send(BAND, "session.bind", { sessionId: "s-new" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "failed" });
+  });
+
+  it("refuses the phone as not-allowed without resolving anything", async () => {
+    let resolved = false;
+    resolveBound = (id) => {
+      resolved = true;
+      return Promise.resolve(boundSessionFor(id));
+    };
+    const res = await send(PHONE, "session.bind", { sessionId: "s-new" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(resolved).toBe(false);
+  });
+
+  it("lets a launcher bind, as /vox:voice does", async () => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id));
+    const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
+    expect(res.body).toMatchObject({ type: "ack" });
+    expect(state().session?.id).toBe("s-new");
+  });
+
+  it("puts neither the messaging token nor the socket path in any event, nor in the ack", async () => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id));
+    const res = await send(BAND, "session.bind", { sessionId: "s-new" });
+    const everything = JSON.stringify([events, res.body, state()]);
+    expect(everything).not.toContain(FAKE_TOKEN);
+    expect(everything).not.toContain(FAKE_SOCKET);
   });
 });

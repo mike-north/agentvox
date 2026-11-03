@@ -92,8 +92,12 @@ export interface EventCatalogue {
   "page.socket.closed": { readonly holdsCall: boolean };
 
   // ------------------------------------------------------------ the bound session
-  /** The bridge was bound to a session: its label, inbox socket and interrupt path. */
-  "session.bound": { readonly label: string; readonly socketPath: string; readonly interrupt: string };
+  /**
+   * The bridge was bound to a session: its label and interrupt path, and its inbox socket when
+   * the bind came from the CLI or `/voice`. A bind a surface commanded (`ids.surface` names it)
+   * carries no socket path: that path is resolved on the bridge and stays off the wire.
+   */
+  "session.bound": { readonly label: string; readonly socketPath?: string; readonly interrupt: string };
   /** The bound session's id was unknown and was adopted from its first hook. */
   "session.adopted": NoData;
   /** The first hook from the bound session arrived. */

@@ -121,7 +121,7 @@ describe("surfaceEnvelopeSchema", () => {
 });
 
 describe("commandArgsSchemas and commandResultSchemas", () => {
-  it("cover exactly the six commands", () => {
+  it("cover exactly the seven commands", () => {
     const names: CommandName[] = [
       "call.start",
       "call.setMuted",
@@ -129,6 +129,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
       "conversation.end",
       "remoteLink.mint",
       "page.focus",
+      "session.bind",
     ];
     expect(Object.keys(commandArgsSchemas).sort()).toEqual([...names].sort());
     expect(Object.keys(commandResultSchemas).sort()).toEqual([...names].sort());
@@ -172,6 +173,27 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   it("accepts remoteLink.mint with or without a user", () => {
     expect(commandArgsSchemas["remoteLink.mint"].parse({})).toEqual({});
     expect(commandArgsSchemas["remoteLink.mint"].parse({ user: "Ada" })).toEqual({ user: "Ada" });
+  });
+
+  it("accepts session.bind with a trimmed session id of 1 to 128 characters", () => {
+    expect(commandArgsSchemas["session.bind"].parse({ sessionId: "s-1" })).toEqual({ sessionId: "s-1" });
+    expect(commandArgsSchemas["session.bind"].parse({ sessionId: "  s-1\n" })).toEqual({ sessionId: "s-1" });
+    expect(commandArgsSchemas["session.bind"].parse({ sessionId: "x".repeat(128) })).toEqual({ sessionId: "x".repeat(128) });
+  });
+
+  it("rejects session.bind with an empty, blank or over-long id, a missing id or an extra field", () => {
+    expect(commandArgsSchemas["session.bind"].safeParse({ sessionId: "" }).success).toBe(false);
+    expect(commandArgsSchemas["session.bind"].safeParse({ sessionId: "   " }).success).toBe(false);
+    expect(commandArgsSchemas["session.bind"].safeParse({ sessionId: "x".repeat(129) }).success).toBe(false);
+    expect(commandArgsSchemas["session.bind"].safeParse({}).success).toBe(false);
+    expect(commandArgsSchemas["session.bind"].safeParse({ sessionId: "s-1", socketPath: "/tmp/x.sock" }).success).toBe(false);
+  });
+
+  it("gives session.bind no result", () => {
+    expectTypeOf<CommandArgs<"session.bind">>().toEqualTypeOf<{ sessionId: string }>();
+    expectTypeOf<CommandResult<"session.bind">>().toEqualTypeOf<undefined>();
+    expect(commandResultSchemas["session.bind"].safeParse(undefined).success).toBe(true);
+    expect(commandResultSchemas["session.bind"].safeParse({}).success).toBe(false);
   });
 
   it("accepts each result shape", () => {
