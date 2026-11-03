@@ -1,8 +1,9 @@
 /**
- * The `say` tool's contract, defined once and shared by the stdio MCP server (which advertises
- * the input to Claude), the HTTP API (which re-validates it on arrival and answers with an
- * outcome) and the `vox say` UAT, so the surfaces can never disagree about what a valid call
- * looks like or what Claude is told about it.
+ * The `say` tool's contract, defined once. The stdio MCP server imports it from here to advertise
+ * the input to Claude, and `/api/tools/say` imports it to re-validate each call on arrival and
+ * answer with an outcome; `bin/vox` repeats its limit and wording, pinned here by the `vox` UAT.
+ * So the surfaces can never disagree about what a valid call looks like or what Claude is told
+ * about it.
  */
 import { z } from "zod";
 

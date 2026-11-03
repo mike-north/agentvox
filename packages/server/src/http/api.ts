@@ -21,7 +21,7 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import type { ClaudeEvent, ServerStatus, VoiceCallRequest } from "../core/contracts.js";
 import { userNameSchema } from "../core/user-name.js";
-import { sayShape, type SayOutcome } from "../mcp/tool-schemas.js";
+import { sayShape, type SayOutcome } from "@agtvox/contracts";
 import { MailboxBusyError, type MintedLink } from "../mailbox/mailbox.js";
 import { readPackageVersion } from "../package-version.js";
 import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";

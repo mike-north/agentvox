@@ -1,0 +1,54 @@
+/**
+ * Tests for the `say` tool's contract: the input both the MCP tool and `vox say` accept, and the
+ * bridge's answer to an accepted call.
+ *
+ * @see https://modelcontextprotocol.io/specification/2025-06-18/server/tools#tool (inputSchema)
+ * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1 (maxLength)
+ */
+import { describe, expect, it } from "vitest";
+import {
+  SAY_EMPTY_MESSAGE,
+  SAY_MAX_CHARS,
+  SAY_OUTCOMES,
+  SAY_RESULT_TEXT,
+  sayInputSchema,
+  sayResultSchema,
+  sayTooLongMessage,
+} from "../src/index.js";
+
+describe("say input", () => {
+  it("accepts one short sentence and trims it", () => {
+    expect(sayInputSchema.parse({ text: "  Tests pass.  " })).toEqual({ text: "Tests pass." });
+  });
+
+  it("rejects blank text with the shared empty-text reason", () => {
+    const result = sayInputSchema.safeParse({ text: "   " });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe(SAY_EMPTY_MESSAGE);
+  });
+
+  it("rejects text longer than 400 characters", () => {
+    expect(SAY_MAX_CHARS).toBe(400);
+    expect(sayInputSchema.safeParse({ text: "a".repeat(401) }).success).toBe(false);
+    expect(sayInputSchema.safeParse({ text: "a".repeat(400) }).success).toBe(true);
+  });
+
+  it("counts the limit in code points, so 400 emoji fit and the refusal names the code-point length", () => {
+    expect(sayInputSchema.safeParse({ text: "🙂".repeat(400) }).success).toBe(true);
+    const result = sayInputSchema.safeParse({ text: "🙂".repeat(401) });
+    expect(result.error?.issues[0]?.message).toBe("say text is 401 characters; the limit is 400");
+    expect(sayTooLongMessage(401)).toBe("say text is 401 characters; the limit is 400");
+  });
+});
+
+describe("say result", () => {
+  it("accepts each say outcome and nothing else", () => {
+    expect(sayResultSchema.parse({ ok: true, outcome: "not-bound-session" }).outcome).toBe("not-bound-session");
+    expect(sayResultSchema.safeParse({ ok: true, outcome: "spoken" }).success).toBe(false);
+  });
+
+  it("gives every outcome its one-line result", () => {
+    expect(Object.keys(SAY_RESULT_TEXT).sort()).toEqual([...SAY_OUTCOMES].sort());
+    expect(SAY_RESULT_TEXT.sent).toBe("Sent to the voice agent.");
+  });
+});

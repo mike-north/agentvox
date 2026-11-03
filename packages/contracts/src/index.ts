@@ -1,0 +1,32 @@
+/**
+ * `@agtvox/contracts`: the types and zod schemas that every Agent Vox boundary shares, so the two
+ * sides of a boundary (the MCP tool and `vox say`, the bridge and its surfaces, the bridge and
+ * its agent and voice adapters) validate against one definition and cannot drift apart.
+ *
+ * Only data belongs here: types whose values could cross a wire, each with the schema that
+ * accepts them. Live objects, callbacks and one adapter's internals stay in the package that owns
+ * them.
+ *
+ * It is bundled into the published `agentvox` package today. Publishing the surface-facing
+ * packages is expected once surfaces other than Claude Code mods are in scope, so this package
+ * stays publish-ready: this one entry point (no deep imports), no runtime dependency but zod, and
+ * nothing that assumes it ships inside `agentvox`.
+ *
+ * The workspace's dependency rule, which `scripts/boundary.test.ts` checks: `contracts` imports
+ * only zod; the bridge imports only `contracts`; the agent adapters and the conversation engine
+ * import `contracts` and the bridge's port types (type-only); the one composition root, the
+ * published `agentvox` package, is the only package that imports everything and wires it
+ * together. While the bridge, adapters and engine still live inside `agentvox`, the rule binds
+ * `contracts` and the root's use of it.
+ */
+export {
+  SAY_EMPTY_MESSAGE,
+  SAY_MAX_CHARS,
+  SAY_OUTCOMES,
+  SAY_RESULT_TEXT,
+  sayInputSchema,
+  sayResultSchema,
+  sayShape,
+  sayTooLongMessage,
+  type SayOutcome,
+} from "./tools.js";

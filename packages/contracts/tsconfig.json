@@ -1,0 +1,12 @@
+// Typechecks the contracts source and tests.
+//
+// `types: ["node"]` is there only because zod's declarations name the global `URL`, which neither
+// the ES lib nor an empty `types` declares, and a library must not hide that with skipLibCheck.
+// It is not licence to use Node: contracts runs in the browser page too, so eslint's
+// no-restricted-globals (eslint.config.js) and scripts/boundary.test.ts keep Node's globals and
+// modules out of `src/`.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true, "types": ["node"] },
+  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+}

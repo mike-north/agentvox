@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeEvent, ServerStatus } from "../../src/core/contracts.js";
-import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome } from "../../src/mcp/tool-schemas.js";
+import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome } from "@agtvox/contracts";
 import {
   MAILBOX_LINK_PATH,
   registerApiRoutes,

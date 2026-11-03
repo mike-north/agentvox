@@ -16,7 +16,8 @@ flag, an environment variable, a type in `core/contracts.ts`, or a message envel
    session filtering, timeouts) must stay correct for everything already in that category.
 4. **Name by meaning, not implementation.** `voiceMuted`, not `flag2`; `vox say`, not `vox post`.
 5. **Contracts are shared.** The MCP tool and `vox say` validate against the same schema
-   (`mcp/tool-schemas.ts`); the page and bridge share `core/contracts.ts`. Change both sides together.
+   (`tools.ts` in `@agtvox/contracts`); the page and bridge share `core/contracts.ts`. Change both
+   sides together.
 6. **If you must propose a shortcut, name its cost** and default to the clean design.
 
 ## Verify

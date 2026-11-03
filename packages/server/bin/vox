@@ -12,9 +12,9 @@
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
 #
-# `say` checks its text against the shared `say` schema (src/mcp/tool-schemas.ts) before posting,
-# so a bridge being down never hides text the MCP tool would refuse: not empty, and at most
-# SAY_MAX_CHARS Unicode code points once trimmed.
+# `say` checks its text against the shared `say` schema (`tools.ts` in @agtvox/contracts) before
+# posting, so a bridge being down never hides text the MCP tool would refuse: not empty, and at
+# most SAY_MAX_CHARS Unicode code points once trimmed.
 #
 # Exit status of `say`: 0 when the call was delivered, and also when no bridge is running or the
 # bridge is bound to another session (so Claude simply carries on in the terminal, as the MCP tool
@@ -33,12 +33,12 @@ SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 # Same text as the MCP tool's BRIDGE_NOT_RUNNING_MESSAGE (mcp/voice-tools.ts): MCP and CLI parity.
 NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voice"
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
-# SAY_RESULT_TEXT in src/mcp/tool-schemas.ts (the UAT pins them together).
+# SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
 NOT_BOUND="Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal."
 TIMEOUT_SECONDS=5
 # The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
-# sayTooLongMessage in src/mcp/tool-schemas.ts (the UAT pins them together).
+# sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SAY_MAX_CHARS=400
 SAY_EMPTY="say needs the text to speak"
 

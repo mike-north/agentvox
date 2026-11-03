@@ -30,7 +30,7 @@ import {
   SAY_RESULT_TEXT,
   sayTooLongMessage,
   type SayOutcome,
-} from "../../src/mcp/tool-schemas.js";
+} from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 

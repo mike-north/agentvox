@@ -1,0 +1,50 @@
+// Builds the server's two Node entry points into `dist/`: `dist/cli.js` (the bridge CLI that
+// `vox start`, `vox probe` and `vox --version` run) and `dist/mcp/voice-tools.js` (the stdio MCP
+// server `vox mcp` runs).
+//
+// The workspace's internal packages (`@agtvox/*`, private and never published) are bundled in, so
+// the published `agentvox` runs with only the dependencies its package.json declares. Those
+// declared dependencies, and their subpaths, stay external: they are installed next to the
+// package as usual.
+//
+// Code splitting keeps every dynamic `import()` in `cli.ts` (the bridge, the session code, the
+// inbox, the S3 store, and the AWS and OpenAI SDKs behind them) in a chunk of its own under
+// `dist/chunks/`, so `--help` and `--version` load none of them. Without it esbuild would inline
+// them into `cli.js`.
+//
+// Source maps carry no `sourcesContent`, as tsc's maps never did: the package ships no `src/`,
+// and the maps' only job is line numbers in stack traces.
+//
+// Usage: node scripts/build-server.mjs   (typechecking stays in `pnpm check`)
+import { chmodSync, readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const outdir = join(root, "dist");
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const external = Object.keys(pkg.dependencies ?? {}).flatMap((name) => [name, `${name}/*`]);
+const entries = { cli: "src/cli.ts", "mcp/voice-tools": "src/mcp/voice-tools.ts" };
+
+// A clean dist, so no output of an earlier build is packed.
+rmSync(outdir, { recursive: true, force: true });
+
+await build({
+  absWorkingDir: root,
+  entryPoints: Object.values(entries),
+  platform: "node",
+  format: "esm",
+  target: "node24",
+  bundle: true,
+  splitting: true,
+  sourcemap: true,
+  sourcesContent: false,
+  outdir,
+  outbase: "src",
+  chunkNames: "chunks/[name]-[hash]",
+  external,
+  logLevel: "warning",
+});
+
+for (const name of Object.keys(entries)) chmodSync(join(outdir, `${name}.js`), 0o755);

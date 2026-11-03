@@ -68,6 +68,12 @@ importers:
 
   agent-plugins/vox: {}
 
+  packages/contracts:
+    dependencies:
+      zod:
+        specifier: ^4.5.0
+        version: 4.6.7
+
   packages/server:
     dependencies:
       '@aws-sdk/client-s3':
@@ -92,6 +98,9 @@ importers:
         specifier: ^4.5.0
         version: 4.6.7
     devDependencies:
+      '@agtvox/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2

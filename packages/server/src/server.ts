@@ -50,7 +50,7 @@ import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js
 import { MailboxService, type LiveCall } from "./mailbox/mailbox.js";
 import { createS3Store } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
-import type { SayOutcome } from "./mcp/tool-schemas.js";
+import type { SayOutcome } from "@agtvox/contracts";
 
 export type LogLevel = "info" | "warn" | "error";
 export type Logger = (level: LogLevel, message: string) => void;
