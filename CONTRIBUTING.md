@@ -48,9 +48,11 @@ rebuilds only the page bundle.
 
 ### Running from a checkout
 
-In the Claude Code session you want to drive, run `/vox:voice`. It starts the bridge in the
-background (`vox start`, logging to `~/.agentvox/server.log`) or re-binds a running bridge to that
-session, and opens the companion page at http://127.0.0.1:7331.
+In the Claude Code session you want to drive, press Call on the bar above the prompt (or run
+`/vox:voice`, the same action). It starts the bridge in the background if none is running
+(`vox start`, logging to `~/.agentvox/server.log`), places the call from that session, and opens
+or raises the companion page at http://127.0.0.1:7331, which starts the call. With a call up in
+another session it asks first.
 
 What to do after a change depends on what you changed:
 
@@ -58,7 +60,7 @@ What to do after a change depends on what you changed:
   package) and reload the page. The bridge reads static files from disk on every request, so it
   does not need a restart. Reloading ends the current call.
 - **Bridge code** (anything else under the server's `src/`): run `pnpm build`, then restart the
-  bridge and run `/vox:voice` again. Restarting drops any call in progress, so check first
+  bridge and press Call (or run `/vox:voice`) again. Restarting drops any call in progress, so check first
   (`vox doctor`, or `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`,
   shows `"phase":"live"` during a call).
 - **`bin/vox`**: no build step; the next invocation uses the new script.

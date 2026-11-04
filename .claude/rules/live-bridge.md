@@ -3,13 +3,15 @@
 ## When to apply
 
 Before stopping, killing or restarting the bridge, freeing port 7331, starting a second bridge,
-running `/vox:voice`, or anything else that would rebind or replace the running bridge.
+pressing Call or running `/vox:voice`, or anything else that would rebind or replace the running
+bridge.
 
 ## Why
 
 The bridge on port 7331 may be carrying someone's live call, possibly the very conversation that
-asked you to work. Killing it hangs up mid-sentence; re-binding it moves the call to another
-session. Either is disruptive and cannot be undone.
+asked you to work. Killing it hangs up mid-sentence; calling from another session hangs the call
+up there (the bridge asks first, but a yes to that question ends the call). Either is disruptive
+and cannot be undone.
 
 ## Rules
 
@@ -21,8 +23,8 @@ session. Either is disruptive and cannot be undone.
    call.
 2. **Never stop, kill or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
-3. **Do not re-bind** (`/vox:voice`, or a `session.bind` surface command) from a session other than the one the user
-   is talking to unless they asked for it.
+3. **Do not call or re-bind from another session** (Call, `/vox:voice`, a `call.place` or
+   `session.bind` surface command) unless the user asked for it.
 4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for
    `vox say`) runs a second bridge without disturbing the first. The plugin's hooks still report
    to 7331, so the second bridge sees no hook events.

@@ -19,6 +19,7 @@ import {
   bridgeEnvelopeSchema,
   bridgeStateSchema,
   commandArgsSchemas,
+  commandResultSchemas,
   commandEnvelopeSchema,
   surfaceIdentitySchema,
   type BridgeState as CanonicalBridgeState,
@@ -34,11 +35,14 @@ import {
   REJECTED_SHAPE,
   REJECT_REASONS,
   SURFACE_ROLES,
-  bindSessionCommand,
+  answeredCommand,
   focusPageCommand,
   hangUpCommand,
   matches,
+  parseAnswer,
+  parsePlaceCallResult,
   parseSnapshot,
+  placeCallCommand,
   postedCommand,
   setMutedCommand,
   type BridgeState,
@@ -116,7 +120,7 @@ function envelopeVariant(type: string): z.ZodType {
 
 /** A full bridge state that the canonical schema accepts, written by hand. */
 const FULL_STATE = {
-  call: { phase: "live", media: "phone" },
+  call: { phase: "live", media: "phone", placement: null },
   muted: true,
   session: {
     agent: "claude-code",
@@ -132,7 +136,7 @@ const FULL_STATE = {
   },
   permission: { id: "p-1", toolName: "Bash", description: "run the tests" },
   remoteLink: { id: "l-1", expiresAt: "2026-11-03T12:00:00.000Z" },
-  features: { remoteLinks: true },
+  features: { remoteLinks: true, voice: { missing: [] } },
 } satisfies CanonicalBridgeState & BridgeState;
 
 describe("the band's surface mirror", () => {
@@ -160,15 +164,19 @@ describe("the band's surface mirror", () => {
       FULL_STATE,
       withoutLink,
       { ...FULL_STATE, session: null, permission: null, remoteLink: null },
-      { ...FULL_STATE, call: { phase: "idle", media: null }, muted: false },
+      { ...FULL_STATE, call: { phase: "idle", media: null, placement: null }, muted: false },
       { ...FULL_STATE, extra: true },
-      { ...FULL_STATE, call: { phase: "ringing", media: null } },
+      { ...FULL_STATE, call: { phase: "ringing", media: null, placement: null } },
       { ...FULL_STATE, features: {} },
       {
         ...FULL_STATE,
         agent: { requests: [{ id: "r-1", delivery: "superseded" }], lastEnded: null },
       },
       { ...FULL_STATE, session: { ...FULL_STATE.session, token: "fake-token" } },
+      { ...FULL_STATE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "lapsed" } } },
+      { ...FULL_STATE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "started" } } },
+      { ...FULL_STATE, features: { remoteLinks: true, voice: { missing: ["OPENAI_API_KEY"] } } },
+      { ...FULL_STATE, features: { remoteLinks: true, voice: { missing: ["sk-not-a-real-key"] } } },
     ];
     for (const sample of samples) {
       expect(matches(BRIDGE_STATE_SHAPE, sample), JSON.stringify(sample)).toBe(
@@ -180,15 +188,40 @@ describe("the band's surface mirror", () => {
   it("names only canonical commands, each allowed shape of which the canonical schemas accept", () => {
     for (const name of BAND_COMMAND_NAMES) expect(COMMAND_NAMES).toContain(name);
     const built = [
+      placeCallCommand("c-0", "s-1"),
       setMutedCommand("c-1", true),
       hangUpCommand("c-2"),
       focusPageCommand("c-3"),
-      bindSessionCommand("c-4", "s-1"),
     ];
     expect(built.map((command) => command.name)).toEqual([...BAND_COMMAND_NAMES]);
-    for (const command of built) {
+    for (const command of [...built, placeCallCommand("c-4", "s-1", "call-3")]) {
       expect(commandEnvelopeSchema.safeParse(command).success).toBe(true);
       expect(commandArgsSchemas[command.name].safeParse(command.args).success).toBe(true);
+    }
+  });
+
+  it("never names session.bind: placing a call is how the band's session is bound", () => {
+    expect(BAND_COMMAND_NAMES).not.toContain("session.bind");
+  });
+
+  it("reads call.place's answers exactly as the canonical result schema accepts them", () => {
+    const samples: unknown[] = [
+      { outcome: "placing", call: "call-1" },
+      { outcome: "here" },
+      { outcome: "busy", call: "call-1", starting: false, media: "laptop", session: { label: "agentvox" } },
+      { outcome: "busy", call: "call-1", starting: false, media: "phone", session: { label: "agentvox" } },
+      { outcome: "busy", call: "call-1", starting: true, media: null, session: { label: "agentvox" } },
+      { outcome: "busy", call: "call-1", starting: false, session: { label: "agentvox" } },
+      { outcome: "busy", call: "call-1", starting: false, media: "tablet", session: { label: "agentvox" } },
+      { outcome: "placing" },
+      { outcome: "busy", call: "call-1", session: { label: "agentvox" } },
+      { outcome: "here", call: "call-1" },
+      { outcome: "moved" },
+      undefined,
+    ];
+    for (const sample of samples) {
+      const canonical = commandResultSchemas["call.place"].safeParse(sample);
+      expect(parsePlaceCallResult(sample), JSON.stringify(sample)).toEqual(canonical.success ? sample : null);
     }
   });
 
@@ -199,6 +232,30 @@ describe("the band's surface mirror", () => {
     );
     expect(surfaceIdentitySchema.safeParse(body.surface).success).toBe(true);
     expect(body.answer).toBe("poll");
+  });
+
+  it("asks for an answer on the request by leaving the answer mode out", () => {
+    const body = answeredCommand({ host: "claude-code", role: "control", id: "band-1" }, placeCallCommand("c-1", "s-1"));
+    expect(surfaceIdentitySchema.safeParse(body.surface).success).toBe(true);
+    expect(commandEnvelopeSchema.safeParse(body.command).success).toBe(true);
+    expect("answer" in body).toBe(false);
+  });
+
+  it("reads a direct answer exactly as the canonical envelope schema accepts an ack or a rejection", () => {
+    const samples: unknown[] = [
+      { type: "ack", commandId: "c-1", rev: 3, result: { outcome: "here" } },
+      { type: "ack", commandId: "c-1", rev: 3 },
+      { type: "rejected", commandId: "c-1", reason: "unavailable", message: "Can't call." },
+      { type: "rejected", commandId: "c-1", reason: "made-up", message: "x" },
+      { type: "ack", commandId: "c-1" },
+      { type: "event", commandId: "c-1" },
+    ];
+    for (const sample of samples) {
+      const parsed = bridgeEnvelopeSchema.safeParse(sample);
+      const canonical = parsed.success && (parsed.data.type === "ack" || parsed.data.type === "rejected");
+      expect(parseAnswer(JSON.stringify(sample)), JSON.stringify(sample)).toEqual(canonical ? sample : null);
+    }
+    expect(parseAnswer("{not json")).toBeNull();
   });
 
   it("reads a snapshot carrying canonical state and answers", () => {

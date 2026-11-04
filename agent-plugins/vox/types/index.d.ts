@@ -1,23 +1,31 @@
 /**
  * What the band draws: the bridge's state as the band's last poll of the surface snapshot read it,
- * seen from this session, plus which of the band's own commands still wait for the bridge. Every
- * value but the two pending cues is the bridge's confirmed state; a press never changes one.
+ * seen from this session, plus what this band's own presses are waiting for. Every value but the
+ * press fields (`mutePending`, `calling`, `question`, `callError`, `helpOpen`) is the bridge's
+ * confirmed state; a press never changes one.
  */
 export interface VoiceStatus {
-  /** Whether the last poll got a well-formed snapshot; false draws no band. */
+  /** Whether the last poll got a well-formed snapshot: false while no bridge answers. */
   reachable: boolean;
+  /**
+   * The `.env` settings the bridge lacks for a call, by name (never a value); empty when it can
+   * call, and empty while no bridge answers, since nothing has been checked then.
+   */
+  voiceMissing: string[];
   /** Label of the agent session the bridge is bound to, if any. */
   boundLabel: string | null;
   /** Whether the bound session is this one (the bridge's session id equals this session's id now). */
   boundHere: boolean;
-  /** Whether a voice call is up: the bridge's call phase is `live` or `ending`. */
-  voiceConnected: boolean;
+  /**
+   * Where the bridge's call is: `none`; `placing`, placed from the bound session and waiting for
+   * a page to start it; `lapsed`, placed but no page started it in time; `connecting`, being set
+   * up; `live`, up (or being hung up).
+   */
+  call: "none" | "placing" | "lapsed" | "connecting" | "live";
   /** Whether the bridge has the call's microphone muted. */
   muted: boolean;
   /** Whether a mute press of this band waits for its ack and the state that reflects it. */
   mutePending: boolean;
-  /** Whether a spoken request is in flight (the bridge's `agent.requests` is not empty). */
-  working: boolean;
   /** Tool awaiting a permission answer, if any. */
   pendingTool: string | null;
   /**
@@ -26,25 +34,32 @@ export interface VoiceStatus {
    * over pending), else "none".
    */
   remoteLink: "none" | "pending" | "joined";
-  /** Whether this band's Bind here press waits for the bridge's answer. */
-  bindPending: boolean;
+  /**
+   * What is wrong, or not yet known, about the link between the call and Claude, in the user's
+   * words, for a call on this session; null when the bridge's checks found nothing.
+   */
+  health: { text: string; known: boolean } | null;
+  /**
+   * A Call press (or `/vox:voice`) under way: `starting` Agent Vox because none answered, or
+   * `asking` the bridge to place the call; null when none.
+   */
+  calling: "starting" | "asking" | null;
+  /**
+   * The question a press put to the person: a call is up (or `starting`) in session `label`, on the
+   * phone when `phone`, and Call here would hang it up. `call` is the bridge's id for that call,
+   * sent back with a yes.
+   */
+  question: { label: string; call: string; starting: boolean; phone: boolean } | null;
+  /** Why the last Call press could not call, in words the person can act on; null when none. */
+  callError: string | null;
+  /** Whether the person opened the band's help, which says in words what everything on it means. */
+  helpOpen: boolean;
 }
 
 declare module "claude-code" {
   interface PluginState {
     vox: {
       status: VoiceStatus | null;
-      /**
-       * Wall-clock ms until which the band shows even before a call is up: set when the voice
-       * command runs so the bar appears while the page opens and connects; cleared once the
-       * call is live, on Disconnect, or when it expires.
-       */
-      armedUntil: number | null;
-      /**
-       * Which frame of the band's thinking wheel to draw (an index into its glyphs). It advances
-       * on a timer only while a spoken request is being worked on, so the band redraws to turn it.
-       */
-      wheelFrame: number;
     };
   }
 }

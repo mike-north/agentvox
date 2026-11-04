@@ -54,15 +54,18 @@ A few things that make this work as a conversation rather than a command line wi
 - **See what is happening.** The companion page draws your voice as bars, Claude's work as a
   turning wheel, and the model's speech as rings. It can also show a live transcript, and status
   indicators for the microphone, the voice connection, the bridge and the session.
-- **A status bar in the terminal.** While a call is up, Claude Code shows a one-line bar above the
-  prompt with the call's state, an **Open page** button, **Mute**, and **Disconnect**.
+- **One Call button in the terminal.** Claude Code shows a one-line bar above the prompt in every
+  session with the plugin. **Call** starts Agent Vox if it is not running, opens the companion page
+  and starts the call from that session. While the call is up the bar shows its state, a button to
+  bring the page forward, **Mute** and **Hang up**; other sessions show which session the call is
+  in, and calling from one of them first asks whether to hang up the other.
 - **Join from your phone (optional).** The bridge can mint a one-call link, shown as a QR code,
   so you can talk to your laptop's session from your phone. See [Phone link](#phone-link-optional).
 
 ## Install
 
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
-`/vox:voice` command, the hooks and the status bar).
+`/vox:voice` command, the hooks and the status bar with its Call button).
 
 > The `agentvox` package is public on npm. The plugin's marketplace is the
 > `mike-north/agentvox` GitHub repository, which is not public yet, so the two `claude plugin`
@@ -156,7 +159,7 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 The bridge itself starts from a Claude Code session (see [Quick start](#quick-start)). It binds to
 that session, so it does not start without one; until a session runs, the checks above are all
 there is to run. The start-up log says what is still missing, for example `OPENAI_API_KEY is not
-set: hooks and the page work, but voice cannot start`. `/vox:voice` writes it to
+set: hooks and the page work, but voice cannot start`. A bridge started by Call writes it to
 `~/.agentvox/server.log`; a bridge started by hand with `vox start` prints it in its terminal.
 Every bridge also records the same events, one JSON object per line with the ids of the call and
 request they concern, in `~/.agentvox/events/` (set `VOX_EVENTS_DIR` to move it), kept for 14 days.
@@ -168,18 +171,21 @@ spoken and what the voice model said. Set `VOX_LOG_TRANSCRIPT=off` to keep only 
 First finish [Install](#install), including
 [choosing the MCP tool or the CLI](#choose-how-claude-speaks-mcp-tool-or-cli) and allowing its
 permission rule; without the rule, Claude asks for approval before every spoken reply. Then, in
-the Claude Code session you want to talk to, run:
+the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run:
 
 ```text
 /vox:voice
 ```
 
-This starts the bridge in the background (its log is `~/.agentvox/server.log`), or re-binds a
-running bridge to this session, and opens the companion page at <http://127.0.0.1:7331>. The page
-starts the call when it loads. Allow microphone access, wait for the greeting, and talk.
+Both do the same thing, and `/vox:voice` spends no model turn. If Agent Vox is not running it
+starts in the background (its log is `~/.agentvox/server.log`); then the call is placed from this
+session and the companion page at <http://127.0.0.1:7331> opens, or comes to the front if it is
+already open, and starts the call. Allow microphone access, wait for the greeting, and talk.
 
-Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang up. Calling
-`/vox:voice` again from another session moves the voice to that session.
+Use **End** on the page, or **Hang up** on the bar, to hang up. A call is never moved without
+asking: pressing Call in another session while a call is up asks, in one line on that session's
+bar, whether to hang up the call where it is and call from there. Hanging up ends only the call;
+Claude's work in the first session carries on.
 
 ## How it works
 
@@ -221,15 +227,15 @@ Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang
 
 ## Requirements
 
-- **Claude Code** 2.1.224 or later, with messaging enabled. `/vox:voice` reports an error if the
-  session cannot receive spoken requests.
+- **Claude Code** 2.1.224 or later, with messaging enabled. Call says on the bar why it cannot
+  call, for example when Agent Vox cannot find the session.
 - **Node.js 24** or later, for the `vox` command.
 - **An OpenAI API key and project with GPT-Live access.**
 - **A browser** that can use your microphone. Chrome, Arc, Brave, Edge and Chromium are tried
   first when Agent Vox looks for an existing tab on macOS; any browser can open the page.
 - **macOS** is the tested platform. A few features depend on it or on the terminal you use:
   - Raising the already-open companion tab instead of opening another is macOS-only (it uses
-    AppleScript). Elsewhere `/vox:voice` opens a new tab.
+    AppleScript). Elsewhere Call opens a new tab.
   - Stopping Claude mid-turn sends it an Escape keystroke, which needs the session to run inside
     **tmux** or **agterm**. In any other terminal a stop request is still queued for Claude, and
     takes effect at its next tool boundary.
@@ -240,15 +246,15 @@ Agent Vox reads settings from the environment. The bridge also loads the nearest
 searching the current directory and up to six parent directories, then the installed package. A
 variable already set in your shell wins over the file.
 
-| Setting              | Purpose                                                                                                                             |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                |
-| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                            |
-| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                               |
-| `VOX_PORT`           | Port of the bridge (default `7331`), for `/vox:voice`, `vox say`, `vox link` and the `say` tool. See [Another port](#another-port). |
-| `VOX_BIN`            | Path to the `vox` command, for when `/vox:voice` cannot find it on your `PATH`.                                                     |
-| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                     |
-| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                                |
+| Setting              | Purpose                                                                                                                            |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                               |
+| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                           |
+| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                              |
+| `VOX_PORT`           | Port of the bridge (default `7331`), for `vox start`, `vox say`, `vox link` and the `say` tool. See [Another port](#another-port). |
+| `VOX_BIN`            | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                            |
+| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                    |
+| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                               |
 
 `vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
 `--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the
@@ -256,7 +262,7 @@ bridge by hand, and `--no-open` to skip opening the browser.
 
 `vox start` binds the bridge to a running interactive Claude Code session: the one in the current
 directory (or a parent directory), or the one `--session` names. With no session running it
-stops and says so; start Claude Code and run `/vox:voice` there instead.
+stops and says so; start Claude Code and press Call (or run `/vox:voice`) there instead.
 
 ### Another port
 
@@ -264,8 +270,8 @@ The bridge, `vox say` and the `say` tool all follow `VOX_PORT`. The MCP server g
 environment Claude Code gives it, so register it with the port:
 `claude mcp add -s user vox -e VOX_PORT=7444 -- vox mcp` (the server name goes before `-e`).
 
-`/vox:voice`, and on the CLI path the `vox say` commands Claude runs, read `VOX_PORT` from Claude
-Code's own environment, so Claude Code itself needs the port. Either start Claude Code from a
+On the CLI path the `vox say` commands Claude runs read `VOX_PORT` from Claude Code's own
+environment, so Claude Code itself needs the port. Either start Claude Code from a
 shell that has it (`VOX_PORT=7444 claude`, or `export VOX_PORT=7444` first), or set it in the
 `env` block of `~/.claude/settings.json` (or a project's `.claude/settings.json`), which Claude
 Code applies to every session and the commands it runs:
@@ -279,8 +285,9 @@ Code applies to every session and the commands it runs:
 ```
 
 Merge it into an existing file as with the permission rule. A value in `env` replaces one
-exported in the shell. The bridge-down hint, "start it with /vox:voice", is right on another port
-only when Claude Code has the port this way.
+exported in the shell. The bridge-down hint, "start it with /vox:voice", applies to port `7331`
+only: Call and `/vox:voice` always start and call the bridge on `7331`, so a bridge on another
+port is started by hand with `vox start --port`.
 
 Keep the port out of the command itself. `Bash(vox say:*)` matches `vox say "…"` but not
 `VOX_PORT=7444 vox say "…"`: Claude Code's allow rules look past a leading variable assignment
@@ -289,16 +296,17 @@ approval every time (see
 [Configure permissions](https://code.claude.com/docs/en/permissions)). With the port in Claude
 Code's environment, the command stays `vox say "…"` and the rule matches.
 
-The plugin's hooks always report to port `7331`. A bridge on any other port works for speaking,
-but it receives no hook events, so the status bar, Claude's progress and spoken permission
-answers only work with a bridge on `7331`.
+The plugin's hooks and its status bar always use port `7331`. A bridge on any other port works for
+speaking, but it receives no hook events, so the status bar, the Call button, Claude's progress
+and spoken permission answers only work with a bridge on `7331`.
 
 ### Your name
 
 The voice model calls you by the name in the companion page's address: open
 `http://127.0.0.1:7331/?user=Ada` and it speaks with Ada, and Claude sees requests "from Ada".
 Without a name it says "the user". `vox start --user Ada` (or `VOX_USER_NAME=Ada`) adds `?user=Ada`
-to the page it opens, and so does `/vox:voice` when `VOX_USER_NAME` is set. A phone link minted
+to the page it opens, and so do Call and `/vox:voice` when `VOX_USER_NAME` is set in Claude
+Code's environment. A phone link minted
 from a named page addresses the same person. A name is at most 40 characters.
 
 ## Phone link (optional)

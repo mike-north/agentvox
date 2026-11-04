@@ -15,7 +15,7 @@ through Agent Vox, possibly while you work on Agent Vox itself.
 2. **Only voiced turns get spoken replies.** Do not call `say` for messages without the tag, or to
    narrate progress.
 3. **Warn before you cut the line.** If the work needs the bridge restarted or the page reloaded,
-   `say` so and wait for a yes first (see `live-bridge.md`); afterwards the user runs `/vox:voice`
+   `say` so and wait for a yes first (see `live-bridge.md`); afterwards the user presses Call (or runs `/vox:voice`)
    again or reloads the page.
 4. **A failed `say` is not a bug to chase mid-task.** If the bridge is down, carry on in the
    terminal. Debug `say` only when that is the task.

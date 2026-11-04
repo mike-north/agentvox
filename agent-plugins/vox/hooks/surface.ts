@@ -10,8 +10,10 @@
  *    so a malformed answer is never partly trusted;
  *  - the polling transport's framing (`PollingSnapshot`, `PollingAnswer`, the poll's query), which
  *    the bridge defines in `packages/server/src/http/surface-polling.ts`;
- *  - the commands a `control` surface sends (`call.setMuted`, `call.hangUp`, `page.focus`,
- *    `session.bind`), as builders of the `command` envelope posted with `answer: "poll"`.
+ *  - the commands the band sends (`call.place`, `call.setMuted`, `call.hangUp`, `page.focus`), as
+ *    builders of the `command` envelope (posted with `answer: "poll"`, or for `call.place` answered
+ *    on the request itself), and strict readers of a direct answer and of `call.place`'s result. The band never
+ *    sends `session.bind`: placing a call is how a session comes to be bound.
  *
  * It holds no behavior of the band itself: when to poll, what is pending, what to draw.
  *
@@ -25,8 +27,10 @@
  * @see ../../../packages/server/src/http/surface-polling.ts
  */
 
-/** Where the local bridge listens; matches packages/server's default port. */
-export const BRIDGE_ORIGIN = "http://127.0.0.1:7331";
+/** The port the local bridge listens on: packages/server's default, the only one the band uses. */
+export const BRIDGE_PORT = 7331;
+/** Where the local bridge listens. */
+export const BRIDGE_ORIGIN = `http://127.0.0.1:${String(BRIDGE_PORT)}`;
 /** The polling read: state for the caller's role, and the caller's queued command answers. */
 export const SURFACE_SNAPSHOT_URL = `${BRIDGE_ORIGIN}/api/surface/snapshot`;
 /** Where a surface posts one `command` envelope. */
@@ -50,6 +54,14 @@ export type CallPhase = (typeof CALL_PHASES)[number];
 /** Which device holds the call's microphone. */
 export const CALL_MEDIA = ["laptop", "phone"] as const;
 export type CallMedia = (typeof CALL_MEDIA)[number];
+
+/** Whether a placed call still waits for a page to start it, or no page did in time. */
+export const PLACEMENT_STATUSES = ["waiting", "lapsed"] as const;
+export type PlacementStatus = (typeof PLACEMENT_STATUSES)[number];
+
+/** The `.env` settings a call needs; the bridge names the ones it lacks. */
+export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
+export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
 /** How far a spoken request's delivery has got. */
 export const DELIVERY_STATES = [
@@ -78,7 +90,12 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 
 /** The full state of a bridge, as the bridge sends it to a `control` surface. */
 export interface BridgeState {
-  readonly call: { readonly phase: CallPhase; readonly media: CallMedia | null };
+  readonly call: {
+    readonly phase: CallPhase;
+    readonly media: CallMedia | null;
+    /** A call placed from the bound session that no page has started; null when none. */
+    readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
+  };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
   /** The bound agent session; null when the bridge is unbound. */
@@ -104,7 +121,11 @@ export interface BridgeState {
   } | null;
   /** The remote link waiting for a phone, by id and expiry only; absent for roles that may not see it. */
   readonly remoteLink?: { readonly id: string; readonly expiresAt: string } | null;
-  readonly features: { readonly remoteLinks: boolean };
+  readonly features: {
+    readonly remoteLinks: boolean;
+    /** The `.env` settings a call needs that the bridge lacks; empty when it can call. */
+    readonly voice: { readonly missing: readonly VoiceSetting[] };
+  };
 }
 
 /** A command was applied, and the state at `rev` reflects it. */
@@ -151,16 +172,17 @@ export interface PollCursor {
 }
 
 /** The commands the band sends; each is in the bridge's allow list for `control`. */
-export const BAND_COMMAND_NAMES = [
-  "call.setMuted",
-  "call.hangUp",
-  "page.focus",
-  "session.bind",
-] as const;
+export const BAND_COMMAND_NAMES = ["call.place", "call.setMuted", "call.hangUp", "page.focus"] as const;
 export type BandCommandName = (typeof BAND_COMMAND_NAMES)[number];
 
 /** A `command` envelope from the band. `id` is unique per surface; a repeated id is the same command. */
 export type BandCommand =
+  | {
+      readonly type: "command";
+      readonly id: string;
+      readonly name: "call.place";
+      readonly args: { readonly sessionId: string; readonly replacing?: string };
+    }
   | {
       readonly type: "command";
       readonly id: string;
@@ -179,12 +201,7 @@ export type BandCommand =
       readonly name: "page.focus";
       readonly args: Record<string, never>;
     }
-  | {
-      readonly type: "command";
-      readonly id: string;
-      readonly name: "session.bind";
-      readonly args: { readonly sessionId: string };
-    };
+  ;
 
 /** Ask the bridge to set the call's mute. */
 export function setMutedCommand(id: string, muted: boolean): BandCommand {
@@ -201,10 +218,32 @@ export function focusPageCommand(id: string): BandCommand {
   return { type: "command", id, name: "page.focus", args: {} };
 }
 
-/** Ask the bridge to bind to the agent session with this id. */
-export function bindSessionCommand(id: string, sessionId: string): BandCommand {
-  return { type: "command", id, name: "session.bind", args: { sessionId } };
+/**
+ * Place a call from the session `sessionId`: the press of Call, or `/vox:voice`. `replacing` is the
+ * person's yes to hanging up the call a `busy` answer named.
+ */
+export function placeCallCommand(id: string, sessionId: string, replacing?: string): BandCommand {
+  return {
+    type: "command",
+    id,
+    name: "call.place",
+    args: replacing === undefined ? { sessionId } : { sessionId, replacing },
+  };
 }
+
+/** What the bridge decided for a `call.place`; see `call.place` in the contracts package. */
+export type PlaceCallResult =
+  | { readonly outcome: "placing"; readonly call: string }
+  | { readonly outcome: "here" }
+  | {
+      readonly outcome: "busy";
+      readonly call: string;
+      /** True while the other session's call is still being placed or set up, not yet up. */
+      readonly starting: boolean;
+      /** Which device holds that call's microphone; null while it waits for a page. */
+      readonly media: CallMedia | null;
+      readonly session: { readonly label: string };
+    };
 
 /** The body of `POST` {@link SURFACE_COMMANDS_URL} for a polling caller. */
 export interface PostedCommand {
@@ -217,6 +256,33 @@ export interface PostedCommand {
 /** The body that sends `command` from `surface`, its answer to come with a later poll. */
 export function postedCommand(surface: SurfaceIdentity, command: BandCommand): PostedCommand {
   return { surface, command, answer: "poll" };
+}
+
+/**
+ * The body of `POST` {@link SURFACE_COMMANDS_URL} for a command whose answer the caller waits for
+ * on the same request: no `answer` field, so the bridge answers with the `ack` or `rejected`
+ * envelope itself. The band uses it for `call.place`, whose answer decides what the press does
+ * next (raise the page, or ask the person a question) and so cannot wait for a later poll.
+ */
+export interface AnsweredCommand {
+  readonly surface: SurfaceIdentity;
+  readonly command: BandCommand;
+}
+
+/** The body that sends `command` from `surface` and takes its answer on the response. */
+export function answeredCommand(surface: SurfaceIdentity, command: BandCommand): AnsweredCommand {
+  return { surface, command };
+}
+
+/** The `ack` or `rejected` envelope in a direct answer's body, or null when it is neither exactly. */
+export function parseAnswer(text: string): AckEnvelope | RejectedEnvelope | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return isAnswerEnvelope(value) ? value : null;
 }
 
 /** The poll URL for `surface`, naming what it holds (nothing on its first poll). */
@@ -261,7 +327,13 @@ export type Shape =
 /** The shape of {@link BridgeState}. */
 export const BRIDGE_STATE_SHAPE: Shape = {
   object: {
-    call: { object: { phase: { enum: CALL_PHASES }, media: { nullable: { enum: CALL_MEDIA } } } },
+    call: {
+      object: {
+        phase: { enum: CALL_PHASES },
+        media: { nullable: { enum: CALL_MEDIA } },
+        placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
+      },
+    },
     muted: "boolean",
     session: {
       nullable: {
@@ -284,7 +356,9 @@ export const BRIDGE_STATE_SHAPE: Shape = {
     permission: {
       nullable: { object: { id: "string", toolName: "string", description: "string" } },
     },
-    features: { object: { remoteLinks: "boolean" } },
+    features: {
+      object: { remoteLinks: "boolean", voice: { object: { missing: { array: { enum: VOICE_SETTINGS } } } } },
+    },
   },
   optional: {
     remoteLink: { nullable: { object: { id: "string", expiresAt: "string" } } },
@@ -371,6 +445,27 @@ export function parseSnapshot(text: string): PollingSnapshot | null {
   }
   // Every field was checked against SNAPSHOT_SHAPE (and each answer's envelope above).
   return value as unknown as PollingSnapshot;
+}
+
+/** The shapes of {@link PlaceCallResult}, one per outcome. */
+export const PLACE_CALL_RESULT_SHAPES: readonly Shape[] = [
+  { object: { outcome: { enum: ["placing"] }, call: "string" } },
+  { object: { outcome: { enum: ["here"] } } },
+  {
+    object: {
+      outcome: { enum: ["busy"] },
+      call: "string",
+      starting: "boolean",
+      media: { nullable: { enum: ["laptop", "phone"] } },
+      session: { object: { label: "string" } },
+    },
+  },
+];
+
+/** A `call.place` ack's result, or null when it is not one of the three answers exactly. */
+export function parsePlaceCallResult(result: unknown): PlaceCallResult | null {
+  // Checked against one of PLACE_CALL_RESULT_SHAPES, each of which is one PlaceCallResult variant.
+  return PLACE_CALL_RESULT_SHAPES.some((shape) => matches(shape, result)) ? (result as PlaceCallResult) : null;
 }
 
 /** Whether a `page.focus` ack's result says a tab took focus; false for any other result. */

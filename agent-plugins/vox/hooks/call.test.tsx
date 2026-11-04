@@ -1,0 +1,286 @@
+/**
+ * The one Call action: the band's Call (and Call here, and the question's Yes) and `/vox:voice`
+ * run the same path. Expected behavior, from the one-call-action brief:
+ *
+ * | Situation               | Result                                         |
+ * | ----------------------- | ---------------------------------------------- |
+ * | No bridge               | Start it, bind, open the page, start the call  |
+ * | Bridge up, no call      | Bind, open or raise the page, start the call   |
+ * | Call on this session    | Raise the page                                 |
+ * | Call on another session | Ask whether to hang up there and call here     |
+ *
+ * The bridge decides atomically through `call.place` (answered on the request); the band only
+ * carries out the answer. Binding happens only on a press or `/vox:voice`: no tick, poll, state
+ * change or session change sends `call.place`, and nothing sends `session.bind`. `/vox:voice` is
+ * answered by the hooks module itself, so it spends no model turn.
+ *
+ * @see ../../../packages/contracts/src/surface-commands.ts (`call.place`)
+ * @see ../scripts/start-bridge.sh
+ */
+import { expect, mock, test } from "claude-code/testing";
+
+import type { VoiceStatus } from "../types";
+import { idleState, liveState, standIn, type Engine, type Posted } from "./testing/fake-bridge";
+
+const SURFACES = ["terminal", "desktop"] as const;
+const HERE = "sess-here";
+const ELSEWHERE = "sess-elsewhere";
+const PAGE = "http://127.0.0.1:7331/";
+
+const BAND = {
+  plugin: "vox",
+  component: "AbovePrompt",
+  requestId: "above-prompt",
+  props: {
+    hasSurvey: false,
+    isWorking: false,
+    maxRows: 10,
+    bodyColumns: 120,
+    scroll: { offset: 0, bodyRows: 10 },
+    view: {},
+  },
+} as const;
+
+function status(engine: Engine): VoiceStatus | null {
+  return engine.stored("status") as VoiceStatus | null;
+}
+
+function places(engine: Engine): Posted[] {
+  return engine.bridge.commands().filter((posted) => posted.command.name === "call.place");
+}
+
+/** Answers `call.place` with `result`, and `page.focus` as finding a tab when `focused`. */
+function answers(engine: Engine, result: unknown, focused = false): void {
+  engine.bridge.respond = (posted) => ({
+    type: "ack",
+    commandId: posted.command.id,
+    rev: engine.bridge.rev,
+    result: posted.command.name === "call.place" ? result : { focused },
+  });
+}
+
+/** Runs `/vox:voice` as the person types it; resolves the line it printed. */
+async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string | undefined> {
+  const { text } = await $.command.run({ command: "vox:voice", args: "", origin: "user", presentation: "full" } as never);
+  return text;
+}
+
+for (const surface of SURFACES) {
+  const start = { cwd: "/repo", surface, isInteractive: true } as const;
+
+  test(`only a press or /vox:voice sends call.place, and nothing sends session.bind (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, "sess-first", idleState(null));
+    await $.session.start(start);
+    // Ticks, state changes and session changes: none of them places a call or binds.
+    for (let second = 0; second < 6; second += 1) await clock.advance(1000);
+    engine.bridge.change({ call: { phase: "connecting", media: "laptop", placement: null } });
+    engine.sessionId = HERE;
+    for (let second = 0; second < 6; second += 1) await clock.advance(1000);
+    engine.bridge.change({ call: { phase: "idle", media: null, placement: null } });
+    for (let second = 0; second < 6; second += 1) await clock.advance(1000);
+    expect(engine.bridge.commands()).toEqual([]);
+
+    const ui = await $.ui.mount({ ...BAND, surface });
+    await ui.press({ key: "call" });
+    await ui.unmount();
+    await voxVoice($);
+
+    const placed = places(engine);
+    expect(placed.length).toBe(2);
+    for (const posted of placed) {
+      expect(posted.command).toEqual({ type: "command", id: posted.command.id, name: "call.place", args: { sessionId: HERE } });
+      // Answered on the request: what the press does next depends on the answer.
+      expect(posted.answer).toBeUndefined();
+    }
+    expect(engine.bridge.commands().map((c) => c.command.name)).not.toContain("session.bind");
+  });
+
+  test(`with Agent Vox up and no call, Call places the call and opens the page when no tab holds it (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(null));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "placing", call: "call-1" });
+    const text = await voxVoice($);
+    expect(text).toBe("Calling from this session: the page starts the call.");
+    expect(engine.bridge.commands().map((c) => c.command.name)).toEqual(["call.place", "page.focus"]);
+    // The page opens without autostart: the placement is what starts its call.
+    expect(engine.processes).toEqual([["open", PAGE]]);
+    expect(status(engine)?.calling).toBeNull();
+    expect(status(engine)?.callError).toBeNull();
+  });
+
+  test(`with a page already open, Call raises its tab and opens nothing (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "placing", call: "call-1" }, true);
+    await voxVoice($);
+    expect(engine.processes).toEqual([]);
+  });
+
+  test(`a call already on this session just raises the page (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "here" }, true);
+    expect(await voxVoice($)).toBe("The call is already on this session; the page is in front.");
+    expect(engine.bridge.commands().map((c) => c.command.name)).toEqual(["call.place", "page.focus"]);
+    expect(engine.processes).toEqual([]);
+  });
+
+  test(`a call on another session is asked about, never moved, and Yes hangs it up by its id (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(ELSEWHERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "busy", call: "call-7", starting: false, media: "laptop", session: { label: "other-repo" } });
+
+    const ui = await $.ui.mount({ ...BAND, surface });
+    await ui.press({ key: "call" });
+    await ui.unmount();
+    // Nothing else was sent: the bridge changed nothing, and the band opened no page.
+    expect(engine.bridge.commands().map((c) => c.command.name)).toEqual(["call.place"]);
+    expect(engine.processes).toEqual([]);
+    expect(status(engine)?.question).toEqual({ label: "other-repo", call: "call-7", starting: false, phone: false });
+
+    answers(engine, { outcome: "placing", call: "call-8" });
+    const asked = await $.ui.mount({ ...BAND, surface });
+    await asked.press({ key: "yes" });
+    await asked.unmount();
+    const yes = places(engine).at(-1);
+    expect(yes?.command.args).toEqual({ sessionId: HERE, replacing: "call-7" });
+    expect(status(engine)?.question).toBeNull();
+  });
+
+  // Brief: when the other call is on the phone, the question says so.
+  test(`the question says when the call it would hang up is on the phone (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(ELSEWHERE, { call: { phase: "live", media: "phone", placement: null } }));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "busy", call: "call-7", starting: false, media: "phone", session: { label: "other-repo" } });
+    const phone = await voxVoice($);
+    expect(phone).toBe("Hang up the phone call in other-repo and call from here? Answer on the band above the prompt.");
+    expect(status(engine)?.question).toEqual({ label: "other-repo", call: "call-7", starting: false, phone: true });
+
+    answers(engine, { outcome: "busy", call: "call-7", starting: false, media: "laptop", session: { label: "other-repo" } });
+    const laptop = await voxVoice($);
+    expect(laptop).toBe("Hang up the call in other-repo and call from here? Answer on the band above the prompt.");
+    expect(laptop).not.toBe(phone);
+  });
+
+  test(`No leaves the other call alone and sends nothing (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(ELSEWHERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "busy", call: "call-7", starting: true, media: null, session: { label: "other-repo" } });
+    const text = await voxVoice($);
+    expect(text).toBe("A call is starting in other-repo. Hang it up and call from here? Answer on the band above the prompt.");
+    const ui = await $.ui.mount({ ...BAND, surface });
+    await ui.press({ key: "no" });
+    await ui.unmount();
+    expect(status(engine)?.question).toBeNull();
+    expect(engine.bridge.commands().length).toBe(1);
+  });
+
+  test(`a question about a call that has since ended goes away (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(ELSEWHERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "busy", call: "call-7", starting: false, media: "laptop", session: { label: "other-repo" } });
+    await voxVoice($);
+    expect(status(engine)?.question).not.toBeNull();
+    engine.bridge.change({ call: idleState(ELSEWHERE).call });
+    await clock.advance(5000);
+    expect(status(engine)?.question).toBeNull();
+  });
+
+  test(`with no Agent Vox running, Call starts it bound to this session, then places the call (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = (argv) => {
+      if (argv[0] === "bash") engine.bridge.down = false;
+      return { exitCode: 0 };
+    };
+    await $.session.start(start);
+    await clock.settle();
+    const text = await voxVoice($);
+
+    const [started, opened] = engine.processes;
+    expect(started?.[0]).toBe("bash");
+    expect(started?.[1]).toMatch(/\/scripts\/start-bridge\.sh$/);
+    expect(started?.slice(2)).toEqual([HERE, "/repo"]);
+    // The band's own port, whatever VOX_PORT the session's environment holds.
+    expect(engine.processEnvs[0]).toEqual({ VOX_PORT: "7331" });
+    expect(places(engine).length).toBe(1);
+    expect(opened).toEqual(["open", PAGE]);
+    expect(text).toBe("Calling from this session: the page starts the call.");
+  });
+
+  test(`when Agent Vox does not start, the band says why in the script's words and places nothing (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = () => ({
+      exitCode: 1,
+      stderr: "vox: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.\n",
+    });
+    await $.session.start(start);
+    await clock.settle();
+    const text = await voxVoice($);
+    const reason = "Can't call: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.";
+    expect(text).toBe(reason);
+    expect(status(engine)?.callError).toBe(reason);
+    expect(places(engine)).toEqual([]);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    // A warning glyph at rest; the reason on hover and in the help.
+    expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(` ${reason}`);
+    expect(await ui.find({ key: "call" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  test(`a refused call.place shows the bridge's actionable reason on the band (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    const message = "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then restart Agent Vox.";
+    engine.bridge.respond = (posted) => ({ type: "rejected", commandId: posted.command.id, reason: "unavailable", message });
+    expect(await voxVoice($)).toBe(message);
+    expect(status(engine)?.callError).toBe(message);
+    expect(engine.processes).toEqual([]);
+  });
+
+  test(`an answer the band cannot read is never acted on (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "moved" });
+    const text = await voxVoice($);
+    expect(text).toMatch(/^Can't call: /);
+    expect(engine.bridge.commands().map((c) => c.command.name)).toEqual(["call.place"]);
+    expect(engine.processes).toEqual([]);
+  });
+
+  test(`a press clears the last press's error (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    engine.bridge.respond = (posted) => ({ type: "rejected", commandId: posted.command.id, reason: "not-allowed-now", message: "No session sess-here." });
+    await voxVoice($);
+    expect(status(engine)?.callError).toBe("Can't call: No session sess-here.");
+    answers(engine, { outcome: "placing", call: "call-1" });
+    await voxVoice($);
+    expect(status(engine)?.callError).toBeNull();
+  });
+}
