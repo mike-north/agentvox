@@ -41,6 +41,30 @@ export interface SpokenRequest {
 /** Runtime schema of a {@link SpokenRequest}. */
 export const spokenRequestSchema = z.object({ id: z.string(), text: z.string() });
 
+/** Who spoke a line of the conversation behind a spoken request: the user, or the voice model. */
+export type ExchangeSpeaker = "user" | "voice";
+
+/** One speaker's consecutive words in the conversation behind a spoken request. */
+export interface ExchangeLine {
+  readonly speaker: ExchangeSpeaker;
+  /** What was said, on one line: transcript text with its whitespace collapsed. */
+  readonly text: string;
+}
+
+/**
+ * A spoken request as the bridge hands it to the bound agent's adapter, before any envelope: the
+ * delegation id and the conversation it was spoken in, since the previous request, oldest first.
+ * The user's lines are the request; the voice model's lines (its follow-up questions, kept short)
+ * are context so the user's answers make sense, never the user's words and never consent to
+ * anything. There is always at least one user line, and the last line is the user's. The adapter
+ * decides how the exchange is worded for its agent (for Claude Code, the envelope in
+ * `claude/envelope.ts`, which becomes a {@link SpokenRequest}'s text).
+ */
+export interface DelegatedRequest {
+  readonly id: string;
+  readonly exchange: readonly ExchangeLine[];
+}
+
 /**
  * The states a spoken request moves through on its way to an answer: `queued` (waiting for the
  * session), `delivered` (handed to it), `taken-up` (the session started on it), `answered` (the

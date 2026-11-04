@@ -53,6 +53,7 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { buildRecap } from "./recap.js";
+import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
@@ -155,6 +156,11 @@ const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
+/**
+ * How many of Claude's recent `say` texts are remembered, so the voice model re-speaking one is
+ * kept out of the next spoken request's voice lines.
+ */
+const REMEMBERED_SAYS = 8;
 
 /** Why a request or the stop message cannot reach the agent: no session is bound. */
 const NO_SESSION_BOUND = "no Claude Code session is bound";
@@ -234,6 +240,11 @@ export class DelegationRouter {
    * the voice session that delegated them is gone. Cleared as each one ends.
    */
   readonly #outlivedCall = new Set<string>();
+  /**
+   * The newest `say` texts handed to the voice model, oldest first (at most
+   * {@link REMEMBERED_SAYS}): what the voice may re-speak, which a spoken request leaves out.
+   */
+  readonly #spokenSays: string[] = [];
   #pending: PendingPermission | null = null;
   #lastCodeword: string | null = null;
   #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
@@ -346,16 +357,25 @@ export class DelegationRouter {
    * A new client delegation: queue the spoken request and hand it to the agent at once, whatever
    * else is in flight. Its confirmation window opens before the hand-over is awaited, since the
    * session may take the request up while the hand-over is still settling (the inbox post waits
-   * out a reply window).
+   * out a reply window). The request carries the conversation since the previous one (the user's
+   * words and, as context, the voice model's follow-ups; see `core/exchange.ts`).
    */
   async onDelegation(event: DelegationCreatedEvent): Promise<void> {
     if (event.delegation.target !== "client") return;
-    const text = this.#assembler.requestTextSince(
-      this.#assembler.lastDelegationAtMs,
-      this.#assembler.absoluteMs(event.offset_ms),
+    const exchange = composeExchange(
+      this.#assembler.exchangeSince(
+        this.#assembler.lastDelegationAtMs,
+        this.#assembler.absoluteMs(event.offset_ms),
+      ),
+      this.#spokenSays,
     );
     this.#assembler.markDelegation(event.offset_ms);
     const id = event.delegation.id;
+    const text = exchange
+      .filter((line) => line.speaker === "user")
+      .map((line) => line.text)
+      .join(" ");
+    const voiceLines = exchange.filter((line) => line.speaker === "voice");
     if (text.trim() === "") {
       // Nothing is handed over, so nothing is queued: the requests in flight are unaffected.
       this.#emit({
@@ -382,14 +402,20 @@ export class DelegationRouter {
     try {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, text });
+      await agent.post({ id, exchange });
       const handoverMs = this.#now() - startedAt;
+      // Quotes the user's words only, and only while the transcript is logged; the voice lines
+      // are counted, never quoted (they are already in the log as `voice.said`).
       this.#emit({
         level: "info",
         kind: "request.handed-over",
         msg: `handed over in ${String(handoverMs)} ms (${String(text.length)} chars)${this.#quote(text, 80)}; waiting for the session to confirm it`,
         ids: { request: id },
-        data: { chars: text.length },
+        data: {
+          chars: text.length,
+          voiceLines: voiceLines.length,
+          voiceChars: voiceLines.reduce((sum, line) => sum + line.text.length, 0),
+        },
         durMs: handoverMs,
       });
       // False when the session already took it up during the hand-over, or it has ended.
@@ -549,6 +575,7 @@ export class DelegationRouter {
    */
   endConversation(): void {
     this.#assembler.clear();
+    this.#spokenSays.length = 0;
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -903,7 +930,10 @@ export class DelegationRouter {
       ids: target !== null ? { request: target.id } : waiting !== undefined ? { request: waiting.id } : {},
       data: { chars: text.length, earlierTurn },
     });
-    this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text });
+    if (this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text })) {
+      this.#spokenSays.push(text);
+      if (this.#spokenSays.length > REMEMBERED_SAYS) this.#spokenSays.shift();
+    }
     this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });
   }
 

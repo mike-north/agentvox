@@ -40,7 +40,10 @@ export {
   spokenRequestSchema,
   type AgentDescription,
   type AgentEvent,
+  type DelegatedRequest,
   type DeliveryState,
+  type ExchangeLine,
+  type ExchangeSpeaker,
   type PermissionDecision,
   type SpokenRequest,
 } from "./agent.js";
