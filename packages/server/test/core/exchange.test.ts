@@ -1,9 +1,9 @@
 /**
  * Tests for choosing which of the voice model's words travel with a spoken request. Expected lines
  * are written by hand from the module's stated rules: the user's words are kept whole; voice
- * filler, re-spoken `say` text and the lead-in after the user's last words are dropped; each voice
- * run keeps its last {@link VOICE_RUN_MAX_CHARS} characters at a sentence boundary, and all voice
- * text together at most {@link VOICE_MAX_CHARS}, newest first.
+ * filler, re-spoken `say` text that adds nothing to the `say`, and the lead-in after the user's
+ * last words are dropped; each voice run keeps its last {@link VOICE_RUN_MAX_CHARS} characters at
+ * a sentence boundary, and all voice text together at most {@link VOICE_MAX_CHARS}, newest first.
  *
  * @see ../../src/core/exchange.ts
  */
@@ -73,6 +73,57 @@ describe("isSayEcho", () => {
   it("finds nothing to echo when no say was spoken", () => {
     expect(isSayEcho("Claude says the helper is renamed and the parser tests are passing.", [])).toBe(false);
   });
+
+  // An echo is safe to drop only because the agent already knows what it said. A sentence that
+  // shares most of a say's words but adds or changes something is not that: dropping it leaves the
+  // user's "yes" answering a line the agent never saw.
+  describe("bug: a restated say that carries new meaning was dropped as an echo", () => {
+    it("keeps a negated proposal", () => {
+      expect(isSayEcho("Let's not delete the old migration files yet.", ["I'll delete the old migration files."])).toBe(false);
+      expect(isSayEcho("Claude won't delete the old migration files.", ["I'll delete the old migration files."])).toBe(false);
+    });
+
+    it("keeps a restatement that drops the say's negation", () => {
+      expect(isSayEcho("Claude changed the public API.", ["I didn't change the public API."])).toBe(false);
+    });
+
+    it("keeps a new number", () => {
+      expect(isSayEcho("Let's raise the timeout to 60 seconds.", ["I can raise the timeout to 30 seconds."])).toBe(false);
+    });
+
+    it("keeps a swapped name", () => {
+      const says = ["I'll put the retry logic in the client module."];
+      expect(isSayEcho("Let's put the retry logic in the server module.", says)).toBe(false);
+    });
+
+    it("keeps an added qualifier", () => {
+      const says = ["I can push the branch and open the pull request."];
+      expect(isSayEcho("Claude will push the branch and open a draft pull request.", says)).toBe(false);
+    });
+
+    it("keeps a rewording that adds even one word, since a harmless word cannot be told from a meaningful one", () => {
+      expect(isSayEcho("Claude finished renaming the helper and the parser tests pass.", SAYS)).toBe(false);
+    });
+  });
+
+  describe("still drops a true echo", () => {
+    it("drops a change of tense or reporting words", () => {
+      const says = ["I renamed the helper and fixed the parser tests."];
+      expect(isSayEcho("Claude is renaming the helper and fixing the parser tests.", says)).toBe(true);
+    });
+
+    it("drops a restatement with the same number", () => {
+      expect(isSayEcho("The build passes with all 42 tests.", ["The build passes, all 42 tests."])).toBe(true);
+    });
+
+    it("drops a restatement that keeps the say's negation", () => {
+      expect(isSayEcho("Claude says it didn't change the public API.", ["I didn't change the public API."])).toBe(true);
+    });
+
+    it("drops a restatement that leaves out some of the say", () => {
+      expect(isSayEcho("The parser tests pass now.", SAYS)).toBe(true);
+    });
+  });
 });
 
 describe("composeExchange", () => {
@@ -125,6 +176,22 @@ describe("composeExchange", () => {
     expect(first?.text.startsWith("…word ")).toBe(true);
     expect(first?.text.endsWith("word end?")).toBe(true);
     expect(first?.text.length).toBeLessThanOrEqual(VOICE_RUN_MAX_CHARS);
+  });
+
+  it("bug: keeps a negated proposal the user answers, rather than dropping it as an echo of the say", () => {
+    const says = ["I'll delete the old migration files."];
+    expect(
+      composeExchange([voice("Claude will delete the old migration files. Let's not delete them yet."), user("Yeah, agreed.")], says),
+    ).toEqual([
+      { speaker: "voice", text: "Let's not delete them yet." },
+      { speaker: "user", text: "Yeah, agreed." },
+    ]);
+    expect(
+      composeExchange([voice("Let's not delete the old migration files yet."), user("Yeah, agreed.")], says),
+    ).toEqual([
+      { speaker: "voice", text: "Let's not delete the old migration files yet." },
+      { speaker: "user", text: "Yeah, agreed." },
+    ]);
   });
 
   it("caps all voice text, dropping the oldest runs once a run does not fit", () => {

@@ -9,9 +9,9 @@
  * turns, so voice text is kept short.
  *
  * Responsible for: dropping the voice model's backchannel filler, its re-speaking of what the agent
- * said with `say`, and its lead-in to the hand-over (anything after the user's last words);
- * bounding the voice text, keeping the words nearest the user's; merging what remains into one
- * line per speaker turn. Not responsible for wording the request for an agent (the adapter's
+ * said with `say` when that adds nothing to it, and its lead-in to the hand-over (anything after
+ * the user's last words); bounding the voice text, keeping the words nearest the user's; merging
+ * what remains into one line per speaker turn. Not responsible for wording the request for an agent (the adapter's
  * envelope) or for consent: nothing here, and nothing downstream of it, parses this text to approve,
  * stop or hang up.
  *
@@ -29,13 +29,6 @@ export const VOICE_RUN_MAX_CHARS = 200;
 
 /** Most characters of voice text one request carries in all, filled from the newest run back. */
 export const VOICE_MAX_CHARS = 480;
-
-/**
- * Least share of a sentence's content words that must appear in one `say` text for the sentence
- * to count as the voice model re-speaking it. Containment rather than overlap of the two sets, so
- * a short paraphrase of a long `say` still counts.
- */
-export const ECHO_CONTAINMENT = 0.6;
 
 /** Fewest content words a sentence needs before it can be judged an echo; shorter ones never are. */
 export const ECHO_MIN_CONTENT_WORDS = 3;
@@ -115,20 +108,44 @@ function contentStems(text: string): Set<string> {
 }
 
 /**
+ * Words that negate what they qualify. Function words, so they are not content words, but a
+ * restatement that adds or drops one says the opposite of the `say`. "t" is the tail of every
+ * "n't" contraction ("don't", "won't", "can't") once apostrophes split words.
+ */
+const NEGATION_WORDS = new Set(["not", "no", "never", "nothing", "none", "nobody", "nor", "neither", "cannot", "without", "t"]);
+
+/** True when the text holds a negation word anywhere. */
+function isNegated(text: string): boolean {
+  return text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .some((w) => NEGATION_WORDS.has(w));
+}
+
+/**
  * True when `sentence` is the voice model re-speaking one of `spokenSays` (the agent's `say` texts
- * it was handed): at least {@link ECHO_MIN_CONTENT_WORDS} content words, at least
- * {@link ECHO_CONTAINMENT} of them found in a single `say`. A question is never an echo: a
- * question the agent asked through the voice is the context the user's answer needs.
+ * it was handed), adding nothing to it: at least {@link ECHO_MIN_CONTENT_WORDS} content words,
+ * every one of them found in a single `say`, and negated exactly when that `say` is. Reporting
+ * words ("Claude says"), function words and word endings ("passed", "passing") are not compared.
+ * A question is never an echo: a question the agent asked through the voice is the context the
+ * user's answer needs.
+ *
+ * Dropping an echo loses nothing only because the agent already knows what it said. A sentence
+ * that adds even one content word may carry something the agent never said (a new proposal, a
+ * different number or name), and nothing here can tell a harmless added word from a meaningful
+ * one, so it is kept: a kept echo costs a few words of context, a dropped line leaves the user's
+ * answer to it unexplained.
  */
 export function isSayEcho(sentence: string, spokenSays: readonly string[]): boolean {
   if (sentence.trimEnd().endsWith("?")) return false;
   const words = contentStems(sentence);
   if (words.size < ECHO_MIN_CONTENT_WORDS) return false;
+  const negated = isNegated(sentence);
   return spokenSays.some((say) => {
+    if (isNegated(say) !== negated) return false;
     const said = contentStems(say);
-    let shared = 0;
-    for (const w of words) if (said.has(w)) shared += 1;
-    return shared / words.size >= ECHO_CONTAINMENT;
+    for (const w of words) if (!said.has(w)) return false;
+    return true;
   });
 }
 
