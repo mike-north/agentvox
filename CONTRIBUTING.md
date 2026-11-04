@@ -107,5 +107,11 @@ changed for them, not how it was done. [RELEASING.md](RELEASING.md) covers the r
   `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm check` and `pnpm test`).
 - Commit under your own name and email; the project imposes no authorship convention.
 - Keep commits focused, with messages that say what changed and why.
+- Fill in every section of the pull request template, including "User-facing ramifications and
+  trade-offs": what users can now do and can no longer do, the trade-offs made, and anything that
+  gets worse or riskier (or "Internal only: no user-facing change", with why). It is never empty and
+  never only gains. When you meet a choice that affects what users can do, what is restricted, or
+  how security trades against usability, raise it with the maintainer before settling it. See
+  `.claude/rules/product-ramifications.md`.
 - Never commit `.env` or any other secret. `.claude/settings.local.json` and `.claude/worktrees/`
   are local state and stay untracked.

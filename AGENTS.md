@@ -68,6 +68,8 @@ the ones that match your task before starting:
 - `interface-semantics.md`: routes, tools and contracts are modeled by meaning.
 - `live-bridge.md`: a running bridge may be carrying someone's call.
 - `spoken-replies.md`: answering when the session itself is voiced.
+- `product-ramifications.md`: every PR states its user-facing ramifications and trade-offs, and product
+  decisions go to the person directing the work.
 
 Task skills live in [`.claude/skills/`](.claude/skills): running the bridge locally, previewing
 the companion page, adding a changeset, and releasing.
