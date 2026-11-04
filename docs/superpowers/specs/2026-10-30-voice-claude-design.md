@@ -112,18 +112,25 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
      `<|SpawnThinking|>` rules: delegate anything needing code, files, tools or facts about the
      project; also delegate when the conversation settles a decision, preference, requirement or
      direction (even when the voice model merely agrees), so the terminal hears what was agreed;
-     never say "I'll do that", "agreed" or "noted" without delegating that turn; delegate when
-     unsure; answering from the conversation is for questions only; never guess results; brief
-     acknowledgment then quiet; stop on interruption.
+     never say "I'll do that" or "agreed" without delegating that turn; delegate when unsure;
+     answering from the conversation is for questions only; never guess results; stop on
+     interruption. Handing over is not done: the acknowledgment is about passing the request on
+     ("On it."), never an outcome ("done", "noted", "locked in", "added"), and decisions are not
+     recorded until Claude says so; progress notes are steps; only Claude's report states an
+     outcome, in Claude's tense and certainty. GPT-Live has no delegation-finished event, so the
+     bridge's appends are all the model knows of the work's state.
    - `core/turns.ts`: groups `input_transcript.delta` fragments into user turns using
      `start_ms/end_ms` gaps (no turn-complete event exists); on `session.delegation.created`,
      the request text = user turn(s) since the last delegation, with a short tail of assistant
      transcript for context.
    - `core/delegation-router.ts`: the brain. On delegation: build the prompt envelope (below)
      and `postToSession`. Tracks active delegation id ↔ Claude turn. Maps hook events:
-     `PostToolUse` → throttled `thinking.append` ("Claude edited src/foo.ts", ≤1 per ~5 s);
-     `Stop` → if no `say` was called this turn, `thinking.append("Claude finished; it did not
-ask to speak. Offer to summarize if asked.")`; `say` tool → `commentary.append`;
+     hand-over → `thinking.append` saying the work is not finished and asking for an
+     acknowledgment of the hand-over only if none was given (GPT-Live's automatic one usually
+     has); `PostToolUse` → throttled `thinking.append` ("Still working: Claude edited
+     src/foo.ts. A step, not the result.", ≤1 per ~5 s); `Stop` → `thinking.append` that the
+     turn ended: what Claude said is its result, or, if no `say` was called, how its written
+     answer begins, to be described only as far as that shows; `say` tool → `commentary.append`;
      `PermissionRequest` → `commentary.append("Claude wants to run X — okay?")` and a pending
      decision slot. A user turn that the voice model classifies as a yes/no while a permission
      is pending resolves it (the voice model is instructed to delegate approvals too, with a

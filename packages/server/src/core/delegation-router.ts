@@ -184,13 +184,29 @@ export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
  */
 export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 
+/**
+ * What every hand-over note adds: the work is not finished, and how to acknowledge it. The note
+ * usually arrives after GPT-Live's automatic acknowledgement has played (the hand-over waits out
+ * the inbox's reply window, longer than the acknowledgement delay), so it asks for an
+ * acknowledgement only if none was given, and one about passing the request on, never an outcome.
+ */
+const NOT_DONE_YET =
+  "It is not finished. If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added. Claude's result will arrive as commentary.";
+
 /** What the voice model is told once a request is handed over and nothing is ahead of it. */
-const HANDED_OVER_ACK =
-  "The request was handed to Claude Code, which is now working in the terminal. Acknowledge briefly and wait; results will arrive as commentary.";
+const HANDED_OVER_ACK = `The request was handed to Claude Code, which is now working on it in the terminal. ${NOT_DONE_YET}`;
 
 /** What the voice model is told once a request is handed over behind work already in flight. */
-const QUEUED_ACK =
-  "The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. Acknowledge briefly and wait; results will arrive as commentary.";
+const QUEUED_ACK = `The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. ${NOT_DONE_YET}`;
+
+/**
+ * What the voice model is told when the turn that took a request up ends after Claude spoke: what
+ * Claude said is the outcome, and nothing else is coming. Silent context, so nothing is repeated
+ * aloud; it lets the model answer "is it done?" truthfully, since a `say` alone may have been a
+ * mid-turn question or progress report.
+ */
+const TURN_ENDED_AFTER_SAY =
+  "Claude finished its turn on this request. What it said is its result; if it asked a question or reported a problem, that is still open.";
 
 /** The ledger transitions recorded as their own event; `undelivered` is recorded with its reason instead. */
 const TRANSITION_EVENTS = {
@@ -719,7 +735,8 @@ export class DelegationRouter {
    * Ends the open turn and answers every request it took up; returns how many. `finalText` is the
    * turn's last assistant message when a Stop ended it, or null when the turn is known to be over
    * some other way (an idle notice, an interrupt, a long silence); only a Stop tells the voice
-   * model a turn finished without a spoken summary.
+   * model the turn finished: that what Claude said is its result, or, when it said nothing, how
+   * its written answer begins.
    */
   #closeTurn(finalText: string | null): number {
     const turn = this.#openTurn;
@@ -738,13 +755,17 @@ export class DelegationRouter {
       });
       this.#ledger.answer(record.id);
     }
-    if (finalText !== null && !said && last !== null) {
-      const excerpt = truncate(finalText.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
-      this.#voiceAbout(
-        last.id,
-        "thinking",
-        `Claude finished the delegated work without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} it is done and offer to summarize if asked.`,
-      );
+    if (finalText !== null && last !== null) {
+      if (said) {
+        this.#voiceAbout(last.id, "thinking", TURN_ENDED_AFTER_SAY);
+      } else {
+        const excerpt = truncate(finalText.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
+        this.#voiceAbout(
+          last.id,
+          "thinking",
+          `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.`,
+        );
+      }
     }
     for (const record of records) this.#outlivedCall.delete(record.id);
     return records.length;
@@ -907,7 +928,8 @@ export class DelegationRouter {
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
-    this.#voiceAbout(target.id, "thinking", `Claude ${summary}.`);
+    // Past tense ("edited the principles file") reads like an outcome; say it is only a step.
+    this.#voiceAbout(target.id, "thinking", `Still working: Claude ${summary}. A step, not the result.`);
   }
 
   /**

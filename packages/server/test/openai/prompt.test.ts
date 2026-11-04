@@ -150,8 +150,14 @@ describe("buildInstructions", () => {
       expect(whenList).toMatch(/even when you (simply )?agree/);
     });
 
-    it("never agrees, accepts or notes something without delegating in that turn", () => {
-      expect(text).toContain('Never say "I\'ll do that", "agreed" or "noted" without generating');
+    it("never agrees or accepts something without delegating in that turn", () => {
+      expect(text).toContain('Never say "I\'ll do that" or "agreed" without generating');
+    });
+
+    // "Noted" claims the terminal recorded something; it moved to the outcome words a hand-over
+    // never says (see "handing over is not done" below).
+    it("no longer offers \"noted\" as something to say when delegating", () => {
+      expect(text).not.toContain('"agreed" or "noted"');
     });
 
     it("delegates when unsure whether something belongs in the terminal", () => {
@@ -185,6 +191,59 @@ describe("buildInstructions", () => {
 
     it("still never reads long output aloud", () => {
       expect(text).toContain("Never read code, JSON, diffs, file lists, stack traces, or other long output aloud.");
+    });
+  });
+
+  // Regression: on real calls the voice model said "Done" and "Locked in" before Claude's result
+  // arrived, and once "Added as principle twelve". These are structural checks that the rules are
+  // present, written by hand from the task and the delegation guide ("Do not guess the result
+  // while waiting"; report an action complete only once the backend confirms it). They cannot
+  // show the model follows them; only a real call can.
+  describe("handing over is not done", () => {
+    const section = text.slice(text.indexOf("# Handing over is not done"), text.indexOf("# Stop rule"));
+
+    it("has its own section, separating passing a request on from its outcome", () => {
+      expect(text).toContain("# Handing over is not done");
+      expect(section).toMatch(/passes the request to the terminal\. It does not do the work and does not record a decision/);
+      expect(section).toMatch(/Until Claude's result arrives the request is in progress/);
+    });
+
+    it("keeps the acknowledgement about the hand-over, with examples that claim no outcome", () => {
+      expect(section).toMatch(/Acknowledge the hand-over, not an outcome/);
+      expect(section).toContain('"On it."');
+      expect(section).toContain('"I\'ll pass that on."');
+    });
+
+    it("names the outcome words heard on real calls as off limits before the result", () => {
+      for (const word of ['"done"', '"noted"', '"locked in"', '"added"', '"saved"', '"fixed"']) {
+        expect(section).toContain(word);
+      }
+      expect(section).toMatch(/not what the change turned out to be/);
+    });
+
+    it("covers decisions as well as tasks", () => {
+      expect(section).toMatch(/This holds for decisions too/);
+      expect(section).toMatch(/not recorded until Claude says so/);
+    });
+
+    it("treats progress notes as steps and answers \"how is it going\" with the step", () => {
+      expect(section).toMatch(/is a step, not the result/);
+      expect(section).toMatch(/still in progress and what step it is on/);
+    });
+
+    it("lets only Claude's report state an outcome, in Claude's tense and certainty", () => {
+      expect(section).toMatch(/The result is what Claude reported/);
+      expect(section).toMatch(/keeping its tense and certainty/);
+      expect(section).toMatch(/proposes something, or asks a question, do not turn that into something done/);
+    });
+
+    it("forbids improvising an answer to what was handed over", () => {
+      expect(text).toMatch(/never answer what you handed over with your own take/);
+      expect(section).toMatch(/never fill the gap with what probably happened/);
+    });
+
+    it("stays conversational while waiting rather than silent", () => {
+      expect(section).toMatch(/you can still chat about anything else/);
     });
   });
 
