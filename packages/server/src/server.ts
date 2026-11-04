@@ -37,6 +37,8 @@ import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
+import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
+import { redact } from "./observability/redact.js";
 import type { ServerConfig } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
@@ -679,7 +681,8 @@ export class AgentVoxServer {
               }
             : { source: "client", code: null, message: error.error.message, clientEventId: null },
       });
-      this.#broadcast({ kind: "log", level: "error", message: `voice: ${message}` });
+      // Surfaces get the same redaction the event log applies, so no key shape reaches a page.
+      this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
     });
     const ended = (why: string) => {
       if (this.#live !== live) return;
@@ -865,7 +868,17 @@ export class AgentVoxServer {
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);
           if (err instanceof CallSetupCancelledError) throw new CommandRefusal("not-allowed-now", err.message);
-          throw err;
+          // OpenAI's error text never travels on: our own words, and the status alone in the log.
+          const status = startFailureStatus(err);
+          this.#emit({
+            level: "error",
+            src: "voice",
+            kind: "voice.start-failed",
+            msg: `the call could not start at OpenAI${status === null ? "" : ` (HTTP ${String(status)})`}`,
+            ids: { surface: surface.id },
+            data: { status },
+          });
+          throw new CommandRefusal("failed", startFailureReason(err));
         }
       },
       // The device holding the mic has already acted on its own mute, so while a call is up the

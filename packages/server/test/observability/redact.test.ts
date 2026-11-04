@@ -17,6 +17,20 @@ describe("redact", () => {
     expect(redact("sk-proj-test_not_real_0123456789abcdef in the middle")).toBe("[redacted:openai-key] in the middle");
   });
 
+  // Regression: OpenAI's 401 text echoes a masked key, whose visible head and tail are still part
+  // of the key, and the plain key rule did not match it.
+  it("replaces a masked OpenAI key as OpenAI's error text echoes one", () => {
+    expect(redact("Incorrect API key provided: sk-...abcd. You can find")).toBe("Incorrect API key provided: [redacted:openai-key] You can find");
+    expect(redact("key sk-proj-********************abcd here")).toBe("key [redacted:openai-key] here");
+    expect(redact("key sk-fake-**********-key.")).toBe("key [redacted:openai-key]");
+    expect(redact("sk-…abcd")).toBe("[redacted:openai-key]");
+  });
+
+  it("leaves prose that merely starts with sk- alone", () => {
+    expect(redact("ask-me later")).toBe("ask-me later");
+    expect(redact("sk-learn")).toBe("sk-learn");
+  });
+
   it("replaces the signing parameters of a presigned URL", () => {
     expect(redact("https://b.example/x?X-Amz-Signature=abc123&X-Amz-Credential=AKIATESTNOTREAL0000")).toBe(
       "https://b.example/x?X-Amz-Signature=[redacted]&X-Amz-Credential=[redacted]",
