@@ -35,7 +35,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "./config.js";
-import { loadDotEnv } from "./env-file.js";
+import { loadDotEnv, rereadVoiceSettings, voiceSettingsFrom } from "./env-file.js";
 import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
@@ -276,6 +276,9 @@ function pageUserName(flag: string | undefined): string | null {
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
+  // What the shell set, before `.env` fills in the rest: a later re-read keeps these and takes
+  // everything else from the file as it is then.
+  const shellVoiceSettings = { OPENAI_API_KEY: process.env["OPENAI_API_KEY"], OPENAI_PROJECT_ID: process.env["OPENAI_PROJECT_ID"] };
   const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
   const userName = pageUserName(cli.user);
   const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([import("./mailbox/s3-store.js"), import("./server.js")]);
@@ -288,14 +291,14 @@ async function runServer(cli: ParsedCli): Promise<void> {
       port: cli.port,
       voice: cli.voice,
       openBrowser: cli.open,
-      openaiApiKey: process.env["OPENAI_API_KEY"] ?? null,
-      openaiProjectId: process.env["OPENAI_PROJECT_ID"] ?? null,
+      ...voiceSettingsFrom(process.env),
       mailbox,
       logTranscript: transcriptLoggingFromEnv(process.env),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     emit: events.emit,
     run,
+    rereadVoiceSettings: () => rereadVoiceSettings(cli.cwd, PACKAGE_ROOT, shellVoiceSettings),
   });
   // Installed before anything is awaited, so a stop that arrives during start-up still records
   // the bridge stopping and flushes the log.

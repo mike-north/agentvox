@@ -1,7 +1,8 @@
 /**
  * Tests for the bridge's `.env` loading: the file is read even when the OpenAI pair is already in
  * the shell (so the mailbox variables documented beside it still arrive), and it never overrides
- * a variable the shell set.
+ * a variable the shell set. Reading the voice settings again follows the same rule against the
+ * file as it is now.
  *
  * @see https://nodejs.org/api/process.html#processloadenvfilepath
  */
@@ -9,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { dotEnvCandidates, loadDotEnv } from "../src/env-file.js";
+import { dotEnvCandidates, loadDotEnv, rereadVoiceSettings } from "../src/env-file.js";
 
 const VARS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID", "VOX_MAILBOX_BUCKET", "AWS_REGION"] as const;
 
@@ -88,5 +89,33 @@ describe("dotEnvCandidates", () => {
       "/repo/packages/server/.env",
       "/repo/.env",
     ]);
+  });
+});
+
+describe("rereadVoiceSettings", () => {
+  it("reads the file as it is now, so a key added after start-up is found", () => {
+    const { cwd, packageRoot } = project("OPENAI_PROJECT_ID=proj-file\n");
+    expect(rereadVoiceSettings(cwd, packageRoot, {})).toEqual({ openaiApiKey: null, openaiProjectId: "proj-file" });
+    writeFileSync(join(cwd, ".env"), "OPENAI_PROJECT_ID=proj-file\nOPENAI_API_KEY=sk-file\n");
+    expect(rereadVoiceSettings(cwd, packageRoot, {})).toEqual({ openaiApiKey: "sk-file", openaiProjectId: "proj-file" });
+  });
+
+  it("keeps what the shell set over the file, as loading does", () => {
+    const { cwd, packageRoot } = project("OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\n");
+    expect(rereadVoiceSettings(cwd, packageRoot, { OPENAI_API_KEY: "sk-shell" })).toEqual({
+      openaiApiKey: "sk-shell",
+      openaiProjectId: "proj-file",
+    });
+  });
+
+  it("finds nothing when no .env exists, and leaves process.env alone", () => {
+    const cwd = join(root, "empty");
+    const packageRoot = join(root, "pkg", "a", "b");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(packageRoot, { recursive: true });
+    expect(rereadVoiceSettings(cwd, packageRoot, {})).toEqual({ openaiApiKey: null, openaiProjectId: null });
+    const { cwd: withFile } = project("OPENAI_API_KEY=sk-file\n");
+    rereadVoiceSettings(withFile, packageRoot, {});
+    expect(process.env["OPENAI_API_KEY"]).toBeUndefined();
   });
 });

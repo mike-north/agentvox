@@ -21,6 +21,7 @@ import type { BoundSession } from "../../src/claude/bound-session.js";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -703,8 +704,9 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(res.body).toMatchObject({ type: "rejected", reason: "unavailable" });
     const { message } = res.body as { message: string };
     expect(message).toContain("OPENAI_PROJECT_ID");
-    // Actionable: the bridge reads .env only when it starts, so the person is told to restart it.
-    expect(message).toContain("restart Agent Vox");
+    // Actionable: the bridge reads .env again on the next Call, so that is all the person needs.
+    expect(message).toMatch(/Add it, then press Call again\.$/);
+    expect(message).not.toContain("restart");
     expect(message).not.toContain("test-key-not-real");
     expect(state().session).toBeNull();
   });
@@ -743,5 +745,101 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
       expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
     }
     expect(state().session).toBeNull();
+  });
+});
+
+// Regression: a bridge started without its OpenAI settings told the person to restart Agent Vox,
+// which nothing on the band or the page can do. Call reads .env again when a setting is missing.
+describe("call.place with a voice setting missing reads .env again (restart dead end)", () => {
+  /** The project's `.env`, which the test edits while the bridge runs. */
+  let envFile: string;
+
+  beforeEach(async () => {
+    await server.close();
+    const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
+    // An empty package root, so no real `.env` above the test's is ever read.
+    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
+    envFile = join(cwd, ".env");
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\n");
+    const deps: LiveSessionDeps = {
+      createSession: () => {
+        createCount += 1;
+        return Promise.resolve({ session: { id: `live_${String(createCount)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
+      connect: () => {
+        const sideband = new FakeSideband(false);
+        sidebands.push(sideband);
+        return sideband;
+      },
+    };
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      liveSessionDeps: deps,
+      emit: (event) => {
+        events.push(event);
+      },
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  });
+
+  it("refuses while the key is missing, then places the call once it is in .env, without a restart", async () => {
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] });
+
+    // Pressed with only the project in .env: the re-read finds it, and the key is still missing.
+    const refused = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect(refused.body).toMatchObject({
+      type: "rejected",
+      reason: "unavailable",
+      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+    });
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY"] });
+    expect(state().session).toBeNull();
+
+    // The person adds the key and presses Call again.
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    const placed = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(placed).toEqual({ outcome: "placing", call: expect.any(String) as string });
+    expect(state().features.voice).toEqual({ missing: [] });
+    expect(state().session?.id).toBe("s-a");
+
+    // The page starts the placed call with the settings just read.
+    const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(started.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+    expect(createCount).toBe(1);
+
+    // Each re-read is recorded by the names still missing, never a value.
+    expect(events.filter((e) => e.kind === "voice.settings-reread").map((e) => e.data)).toEqual([
+      { missing: ["OPENAI_API_KEY"] },
+      { missing: [] },
+    ]);
+    const logged = JSON.stringify(events);
+    expect(logged).not.toContain("sk-test-not-real");
+    expect(logged).not.toContain("proj-test-not-real");
+    expect(JSON.stringify(state())).not.toContain("sk-test-not-real");
+  });
+
+  it("a page's call.start with the key missing reads .env again too, and says to press Call again", async () => {
+    const refused = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(refused.body).toMatchObject({
+      type: "rejected",
+      reason: "unavailable",
+      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+    });
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(started.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+  });
+
+  it("does not read .env again while every setting is present", async () => {
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    // The settings are present now; a later edit to .env is not read by the next call.
+    writeFileSync(envFile, "");
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(createCount).toBe(1);
+    expect(events.filter((e) => e.kind === "voice.settings-reread")).toHaveLength(1);
   });
 });

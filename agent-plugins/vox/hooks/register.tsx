@@ -704,7 +704,8 @@ function bandView(s: VoiceStatus): BandView {
   }
   if (s.callError !== null) return view([warning(s.callError)], ["call"]);
   const noCallHere = !s.boundHere || s.call === "none" || s.call === "lapsed";
-  if (s.voiceMissing.length > 0 && noCallHere) return view([warning(missingLine(s.voiceMissing))]);
+  // Call stays: the bridge reads .env again when it is pressed, so adding the setting is enough.
+  if (s.voiceMissing.length > 0 && noCallHere) return view([warning(missingLine(s.voiceMissing))], ["call"]);
   if (!s.boundHere || s.call === "none") {
     if (s.boundHere && s.remoteLink === "pending") {
       return view([{ key: "remote", face: `${REMOTE}${BUSY}`, tone: "yellow", words: "A remote link is ready, waiting for the phone" }], ["call"]);
@@ -733,10 +734,13 @@ function bandView(s: VoiceStatus): BandView {
   return view(marks, ["page", "mute", "hang-up"]);
 }
 
-/** `missing` .env settings, as the line that says the band can't call and what to do. */
+/**
+ * `missing` .env settings, as the line that says the band can't call and what to do. Pressing Call
+ * again is enough once they are added: the bridge reads .env again when a call finds one missing.
+ */
 function missingLine(missing: readonly string[]): string {
   const many = missing.length > 1;
-  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then restart Agent Vox.`;
+  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then press Call again.`;
 }
 
 /**

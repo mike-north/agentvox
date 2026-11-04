@@ -37,6 +37,13 @@ export interface ServerConfig {
   readonly logTranscript: boolean;
 }
 
+/**
+ * The two settings a call needs from `.env` (or the shell). The bridge starts with them as
+ * configured and may read them again when a call finds one missing; see
+ * `AgentVoxServerOptions.rereadVoiceSettings`.
+ */
+export type VoiceSettings = Pick<ServerConfig, "openaiApiKey" | "openaiProjectId">;
+
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
   port: DEFAULT_PORT,
   liveModel: "gpt-live-1",

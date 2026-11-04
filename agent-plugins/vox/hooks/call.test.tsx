@@ -252,11 +252,29 @@ for (const surface of SURFACES) {
     const engine = standIn(on, HERE, idleState(HERE));
     await $.session.start(start);
     await clock.settle();
-    const message = "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then restart Agent Vox.";
+    const message = "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.";
     engine.bridge.respond = (posted) => ({ type: "rejected", commandId: posted.command.id, reason: "unavailable", message });
     expect(await voxVoice($)).toBe(message);
     expect(status(engine)?.callError).toBe(message);
     expect(engine.processes).toEqual([]);
+  });
+
+  // Regression: a missing .env setting left the band with no Call and told the person to restart
+  // Agent Vox, which nothing on the band can do. The bridge reads .env again on call.place.
+  test(`with a .env setting missing, Call is still offered and a press asks the bridge to place the call (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, { ...idleState(HERE), features: { remoteLinks: true, voice: { missing: ["OPENAI_API_KEY"] } } });
+    await $.session.start(start);
+    await clock.settle();
+    answers(engine, { outcome: "placing", call: "call-1" }, true);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(
+      " Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+    );
+    await ui.press({ key: "call" });
+    await ui.unmount();
+    expect(places(engine).map((posted) => posted.command.args)).toEqual([{ sessionId: HERE }]);
+    expect(status(engine)?.callError).toBeNull();
   });
 
   test(`an answer the band cannot read is never acted on (${surface})`, async ($, on) => {

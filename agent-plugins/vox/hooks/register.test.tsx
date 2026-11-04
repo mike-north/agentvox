@@ -365,6 +365,13 @@ const SITUATIONS: readonly (readonly [string, VoiceStatus])[] = [
   ["remote link waiting", bridge({ remoteLink: "pending" })],
 ];
 
+/**
+ * Situations that are one state on the band, so they share a look: Can't call, with the reason in
+ * words and Call to try again. A missing .env setting is such a reason, since pressing Call again
+ * reads .env again.
+ */
+const ONE_STATE = new Map<string, string>([["missing a key", "a press that could not call"]]);
+
 /** The question a `busy` answer left. */
 const QUESTION = bridge({
   call: "live",
@@ -411,9 +418,14 @@ for (const surface of SURFACES) {
     }
     const seen = new Map<string, string>();
     for (const [situation, at] of looks) {
-      expect(seen.get(at), `${situation} looks like ${seen.get(at) ?? ""}: ${at}`).toBeUndefined();
+      const state = ONE_STATE.get(situation) ?? situation;
+      const other = seen.get(at);
+      if (other !== undefined && (ONE_STATE.get(other) ?? other) === state) continue;
+      expect(other, `${situation} looks like ${other ?? ""}: ${at}`).toBeUndefined();
       seen.set(at, situation);
     }
+    // The situations that are one state do look alike.
+    expect(looks.get("missing a key")).toBe(looks.get("a press that could not call"));
   });
 
   test(`each state's words are revealed on hover and listed by the help (${surface})`, async ($, on) => {
@@ -469,14 +481,15 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
-  test(`a missing .env setting is a warning whose words name it and what to do, with no Call (${surface})`, async ($, on) => {
+  test(`a missing .env setting is a warning whose words name it and what to do, with Call kept (${surface})`, async ($, on) => {
     seed(on, bridge({ voiceMissing: ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
     expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(
-      " Can't call: OPENAI_API_KEY and OPENAI_PROJECT_ID aren't set in .env. Add them, then restart Agent Vox.",
+      " Can't call: OPENAI_API_KEY and OPENAI_PROJECT_ID aren't set in .env. Add them, then press Call again.",
     );
-    expect(await ui.find({ key: "call" })).toBeUndefined();
+    // Pressing Call again is what the words ask for, so Call stays on the band.
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
     await ui.unmount();
   });
 

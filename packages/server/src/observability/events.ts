@@ -181,6 +181,11 @@ export interface EventCatalogue {
   "conversation.resumed": NoData;
 
   // ------------------------------------------------------------ the call and the voice model
+  /**
+   * A call found a voice setting missing, so the bridge read its settings again; what is still
+   * missing after the read, by name (empty when the call can now go ahead), never a value.
+   */
+  "voice.settings-reread": { readonly missing: readonly ("OPENAI_API_KEY" | "OPENAI_PROJECT_ID")[] };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**

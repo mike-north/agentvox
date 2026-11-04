@@ -42,7 +42,7 @@ import { watchSessionPresence, type WatchPresenceOptions } from "./claude/sessio
 import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
 import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
-import type { ServerConfig } from "./config.js";
+import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
@@ -115,6 +115,13 @@ export interface AgentVoxServerOptions {
    * {@link PLACEMENT_WAIT_MS} when omitted (tests shorten it).
    */
   readonly placementWaitMs?: () => number;
+  /**
+   * Reads the voice settings again, as they are now: the `.env` the bridge loads, under the
+   * shell's values. Called only when a call finds a setting missing, so adding it to `.env` and
+   * pressing Call again is enough; nothing re-reads a setting that is present. The settings stay
+   * as `config` gave them when omitted.
+   */
+  readonly rereadVoiceSettings?: () => VoiceSettings;
 }
 
 /**
@@ -178,6 +185,16 @@ function hangUpSource(role: SurfaceRole): Exclude<HangUpSource, "agent"> {
   if (role === "media") return "page";
   if (role === "remote-media") return "phone";
   return "terminal";
+}
+
+/**
+ * Why a call can't go ahead while voice settings are missing, naming them (never their values).
+ * The bridge reads `.env` again on the next Call, so pressing it again is all that's needed once
+ * they are added.
+ */
+function cantCallMessage(missing: readonly VoiceSetting[]): string {
+  const many = missing.length > 1;
+  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then press Call again.`;
 }
 
 function muteWithNoCall(): void {
@@ -253,6 +270,12 @@ export class AgentVoxServer {
    * are one step: two sessions pressing Call at once cannot both win.
    */
   #sessionChoices: Promise<unknown> = Promise.resolve();
+  /**
+   * The OpenAI key and project a call uses: `config`'s at first, replaced when a call that found
+   * one missing reads them again. A call needs both, so while one is missing no call is up and
+   * replacing them changes nothing a live call holds.
+   */
+  #voiceSettings: VoiceSettings;
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
   readonly #dispatcher: CommandDispatcher;
@@ -261,6 +284,7 @@ export class AgentVoxServer {
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
+    this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
       agent: () => this.#adapter,
       sendVoice: (command: VoiceCommand) => {
@@ -644,10 +668,9 @@ export class AgentVoxServer {
   async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     if (setup.cancelled) throw new CallSetupCancelledError();
-    const apiKey = this.#opts.config.openaiApiKey;
-    if (apiKey === null || apiKey === "") {
-      throw new VoiceUnavailableError("OPENAI_API_KEY is not set; add it to .env and restart");
-    }
+    const missing = this.#voiceMissingAfterReread();
+    const apiKey = this.#voiceSettings.openaiApiKey;
+    if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     if (this.#live !== null) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#live.close();
@@ -657,7 +680,7 @@ export class AgentVoxServer {
     const createStartedAt = Date.now();
     const live = await LiveVoiceSession.create({
       apiKey,
-      projectId: this.#opts.config.openaiProjectId,
+      projectId: this.#voiceSettings.openaiProjectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions: buildInstructions({
@@ -878,11 +901,33 @@ export class AgentVoxServer {
 
   /** The `.env` settings a call needs that this bridge lacks, by name; presence only. */
   #voiceMissing(): VoiceSetting[] {
-    const { openaiApiKey, openaiProjectId } = this.#opts.config;
+    const { openaiApiKey, openaiProjectId } = this.#voiceSettings;
     const missing: VoiceSetting[] = [];
     if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
     if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
     return missing;
+  }
+
+  /**
+   * What a call still lacks once the settings have been read again: re-read only when something
+   * is missing, so a person who added it to `.env` can press Call again without restarting
+   * anything. Publishes the state when the read changed what is missing; records names only.
+   */
+  #voiceMissingAfterReread(): VoiceSetting[] {
+    const before = this.#voiceMissing();
+    const reread = this.#opts.rereadVoiceSettings;
+    if (before.length === 0 || reread === undefined) return before;
+    this.#voiceSettings = reread();
+    const after = this.#voiceMissing();
+    this.#emit({
+      level: after.length === 0 ? "info" : "warn",
+      src: "bridge",
+      kind: "voice.settings-reread",
+      msg: after.length === 0 ? "voice settings found on reading .env again" : `still missing after reading .env again: ${after.join(", ")}`,
+      data: { missing: after },
+    });
+    if (after.join() !== before.join()) this.#publishState();
+    return after;
   }
 
   #mintCallId(): string {
@@ -966,14 +1011,8 @@ export class AgentVoxServer {
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
-    const missing = this.#voiceMissing();
-    if (missing.length > 0) {
-      const many = missing.length > 1;
-      throw new CommandRefusal(
-        "unavailable",
-        `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then restart Agent Vox.`,
-      );
-    }
+    const missing = this.#voiceMissingAfterReread();
+    if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
     const up = this.#callUpOrPlaced();
