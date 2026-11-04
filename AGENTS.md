@@ -78,6 +78,9 @@ the companion page, adding a changeset, and releasing.
 
 These hold across the codebase; a change that breaks one needs a design discussion first.
 
+The product principles in [docs/product-principles.md](docs/product-principles.md) are the outcomes
+these invariants serve. Weigh a change against them; only the maintainer changes them.
+
 - **Loopback only.** The bridge listens on `127.0.0.1` and rejects requests whose `Host` is not a
   loopback name. Remote access goes only through the sealed S3 mailbox.
 - **Secrets stay on the laptop.** The OpenAI key, project id and AWS credentials never reach the

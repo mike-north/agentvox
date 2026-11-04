@@ -20,12 +20,14 @@ restricted, how security trades against usability, what something costs, or what
    defaults), pause that decision and put it, with the options and their user-facing effects, to
    the person directing the work. Carry on with whatever does not depend on it. Do not settle it on
    the engineering side.
-5. **The person directing the work reviews the section** before merge and may send the PR back for
+5. **Weigh the section against the product principles** in `docs/product-principles.md`. Where a
+   change bears on one, say so in the section. Only the maintainer adds or changes a principle.
+6. **The person directing the work reviews the section** before merge and may send the PR back for
    it.
-6. **No CI enforces this.** A check could confirm a heading exists but not that the content is
-   honest, so the review in rule 5 is the control.
+7. **No CI enforces this.** A check could confirm a heading exists but not that the content is
+   honest, so the review in rule 6 is the control.
 
 ## Verify
 
 The PR body has the section; it names at least one cost or restriction, or states "Internal only";
-and no product decision in the diff was settled without the person directing the work.
+it is weighed against `docs/product-principles.md`; and no product decision in the diff was settled without the person directing the work.
