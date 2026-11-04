@@ -11,7 +11,7 @@ Agent Vox puts a full-duplex voice conversation in front of a Claude Code sessio
 type into. You speak; a realtime voice model ([OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation),
 `gpt-live-1`) holds the conversation and hands anything that needs real work to your Claude Code
 session. Claude does the work in your terminal, as it always does, and tells you the result out
-loud in a sentence or two. The diffs, JSON and file lists stay on screen where they belong.
+loud, briefly. The diffs, JSON and file lists stay on screen where they belong.
 
 ## What it feels like
 
@@ -44,8 +44,9 @@ A few things that make this work as a conversation rather than a command line wi
   explain something, so it does not sit in silence until you finish.
 - **The terminal stays the source of truth.** Claude Code is the same visible session you were
   already using. You can type into it at any time, and everything it did is in its scrollback.
-- **Short answers by voice, detail on screen.** Claude replies aloud with `vox say`, limited to 400
-  characters. Code, diffs and lists stay in the terminal, and the spoken reply points you there.
+- **Short answers by voice, detail on screen.** Claude replies aloud with `vox say`, limited to 900
+  characters (up to six sentences, though shorter is better). Code, diffs and lists stay in the
+  terminal, and a choice or question is explained aloud rather than left to the screen.
 - **Permissions by voice.** When Claude asks to run a tool, the voice model describes the action
   and asks you. Your spoken yes or no resolves the prompt in the terminal (see [Privacy and safety](#privacy-and-safety)).
 - **Stop and hang up.** Ask it to stop and the work in the terminal is interrupted. Ask it to hang
@@ -94,7 +95,7 @@ restricted key must allow the `Live (/v1/live)` endpoint.
 
 ### Choose how Claude speaks: MCP tool or CLI
 
-Claude answers aloud in one of two ways. Both take the same text, with the same 400-character
+Claude answers aloud in one of two ways. Both take the same text, with the same 900-character
 limit, and give the same results. Pick one; you can switch later.
 
 | Path         | Claude speaks with              | Set it up with                           | Permission rule to allow |
@@ -212,7 +213,7 @@ Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang
   finishes a tool, or asks for permission. The bridge turns these into context for the voice model
   and into the indicators on the page.
 - **Claude answers aloud with `vox say`** (or the `say` tool), which asks the bridge to have the
-  voice model speak one or two short sentences. Nothing else Claude writes is ever spoken.
+  voice model speak up to six sentences, though shorter is better. Nothing else Claude writes is ever spoken.
 - **The bridge never gets in the way.** If it is not running, the hooks and `vox say` fail fast
   and Claude Code carries on as normal.
 

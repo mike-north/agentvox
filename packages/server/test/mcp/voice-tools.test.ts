@@ -109,7 +109,13 @@ describe("vox MCP server", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
     const say = tools.find((t) => t.name === "say");
+    expect(say?.description).toContain("up to six sentences");
+    expect(say?.description).toContain("Shorter is better");
+    expect(say?.description).toContain("judicious");
+    expect(say?.description).not.toContain("one or two short sentences");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
+    const schema = JSON.stringify(say?.inputSchema);
+    expect(schema).toContain('"maxLength":900');
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
   });
 

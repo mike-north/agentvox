@@ -28,17 +28,18 @@ describe("say input", () => {
     expect(result.error?.issues[0]?.message).toBe(SAY_EMPTY_MESSAGE);
   });
 
-  it("rejects text longer than 400 characters", () => {
-    expect(SAY_MAX_CHARS).toBe(400);
-    expect(sayInputSchema.safeParse({ text: "a".repeat(401) }).success).toBe(false);
-    expect(sayInputSchema.safeParse({ text: "a".repeat(400) }).success).toBe(true);
+  // Six sentences at about 25 words each is roughly 900 characters.
+  it("rejects text longer than 900 characters", () => {
+    expect(SAY_MAX_CHARS).toBe(900);
+    expect(sayInputSchema.safeParse({ text: "a".repeat(901) }).success).toBe(false);
+    expect(sayInputSchema.safeParse({ text: "a".repeat(900) }).success).toBe(true);
   });
 
-  it("counts the limit in code points, so 400 emoji fit and the refusal names the code-point length", () => {
-    expect(sayInputSchema.safeParse({ text: "🙂".repeat(400) }).success).toBe(true);
-    const result = sayInputSchema.safeParse({ text: "🙂".repeat(401) });
-    expect(result.error?.issues[0]?.message).toBe("say text is 401 characters; the limit is 400");
-    expect(sayTooLongMessage(401)).toBe("say text is 401 characters; the limit is 400");
+  it("counts the limit in code points, so 900 emoji fit and the refusal names the code-point length", () => {
+    expect(sayInputSchema.safeParse({ text: "🙂".repeat(900) }).success).toBe(true);
+    const result = sayInputSchema.safeParse({ text: "🙂".repeat(901) });
+    expect(result.error?.issues[0]?.message).toBe("say text is 901 characters; the limit is 900");
+    expect(sayTooLongMessage(901)).toBe("say text is 901 characters; the limit is 900");
   });
 });
 

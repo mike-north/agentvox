@@ -22,7 +22,7 @@ const SURFACES = ["terminal", "desktop"] as const;
 const ENVELOPE = [
   "[agentvox · request d-42] Spoken request from Ada:",
   '"Open the pull request and summarise the review."',
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: up to six sentences, but shorter is better, so be judicious and go longer only when the extra sentences earn their place. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
 ].join("\n");
 
 /** The envelope of a call that carried no user name. */
@@ -38,7 +38,7 @@ const EXCHANGE_ENVELOPE = [
   'Ada: "Yes, the parser one."',
   'Voice agent: "And what should the summary cover?"',
   'Ada: "Just the review comments."',
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: up to six sentences, but shorter is better, so be judicious and go longer only when the extra sentences earn their place. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
 ].join("\n");
 
 const RELAYED = [
@@ -100,6 +100,25 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
+  // Bridge and plugin ship separately: an older bridge closes the envelope with the two-sentence
+  // reply line, a newer one with the six-sentence line. The band reads only the user's words.
+  test(`an older bridge's two-sentence reply line draws the same spoken line (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const oldLine =
+      "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.";
+    const ui = await $.ui.mount({
+      ...ROW,
+      surface,
+      props: props(ENVELOPE.replace(ENVELOPE.split("\n")[2] ?? "", oldLine)),
+    });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Ada said: ");
+    expect((await ui.find({ type: "Text", text: /summarise/ }))?.text).toBe(
+      "Open the pull request and summarise the review.",
+    );
+    expect(await ui.find({ type: "Text", text: /sentences|engine/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
   test(`a user name containing a colon is kept whole (${surface})`, async ($, on) => {
     engineDraws(on);
     const text = ENVELOPE.replace("Spoken request from Ada:", "Spoken request from Dr: Ada:");
@@ -131,16 +150,18 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /parser one\./ }))?.text).toBe(
       "Yes, the parser one. Just the review comments.",
     );
-    expect(await ui.find({ type: "Text", text: /Voice agent|Which pull|summary cover|engine/ })).toBeUndefined();
+    expect(
+      await ui.find({ type: "Text", text: /Voice agent|Which pull|summary cover|engine/ }),
+    ).toBeUndefined();
     await ui.unmount();
   });
 
   test(`an exchange from a call with no user name, relayed, says "You said" (${surface})`, async ($, on) => {
     engineDraws(on);
-    const unnamed = EXCHANGE_ENVELOPE.replace("Spoken request from Ada:", "Spoken request from the user:").replaceAll(
-      'Ada: "',
-      'The user: "',
-    );
+    const unnamed = EXCHANGE_ENVELOPE.replace(
+      "Spoken request from Ada:",
+      "Spoken request from the user:",
+    ).replaceAll('Ada: "', 'The user: "');
     const relayed = `Another Claude session sent a message:\n\n${unnamed}\n\nThis came from another Claude session.`;
     const ui = await $.ui.mount({ ...ROW, surface, props: props(relayed) });
     expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 You said: ");
@@ -152,10 +173,10 @@ for (const surface of SURFACES) {
 
   test(`a user named like the voice agent has their lines labelled "The user" (${surface})`, async ($, on) => {
     engineDraws(on);
-    const text = EXCHANGE_ENVELOPE.replace("Spoken request from Ada:", "Spoken request from Voice Agent:").replaceAll(
-      'Ada: "',
-      'The user: "',
-    );
+    const text = EXCHANGE_ENVELOPE.replace(
+      "Spoken request from Ada:",
+      "Spoken request from Voice Agent:",
+    ).replaceAll('Ada: "', 'The user: "');
     const ui = await $.ui.mount({ ...ROW, surface, props: props(text) });
     expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Voice Agent said: ");
     expect((await ui.find({ type: "Text", text: /parser one\./ }))?.text).toBe(

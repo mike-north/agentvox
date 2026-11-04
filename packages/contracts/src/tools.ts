@@ -8,14 +8,15 @@
 import { z } from "zod";
 
 /**
- * Longest text Claude may ask the voice agent to speak in one `say` call, counted after trimming
- * in Unicode code points: the unit JSON Schema's `maxLength` (which the MCP tool advertises) and
+ * Longest text Claude may ask the voice agent to speak in one `say` call: room for six sentences
+ * of about 25 words each. The sentence count is guidance to Claude, not enforced; only this cap
+ * is. Counted after trimming in Unicode code points: the unit JSON Schema's `maxLength` (which the MCP tool advertises) and
  * zod's `.max()` (from zod 4.5) count, so an emoji is one character even though it is two UTF-16
  * code units. `bin/vox` counts the same way.
  *
  * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
  */
-export const SAY_MAX_CHARS = 400;
+export const SAY_MAX_CHARS = 900;
 
 /** Why a `say` call with no text (or only whitespace) is refused, on every surface. */
 export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
@@ -35,7 +36,7 @@ function codePointLength(text: string): number {
   return points;
 }
 
-/** Fields of a `say` call. Spoken text only: one or two short sentences. */
+/** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
 export const sayShape = {
   text: z
     .string()

@@ -259,6 +259,22 @@ describe("vox say", () => {
    * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
    */
   describe("the text length limit, counted as the shared schema counts it", () => {
+    // The cap fits six sentences (about 25 words each); `bin/vox` repeats it, so pin both here.
+    it("is 900 characters on the shared schema and in the script's help", async () => {
+      expect(SAY_MAX_CHARS).toBe(900);
+      const help = await run(["say", "--help"]);
+      expect(help.stdout).toContain("at most 900 characters");
+    });
+
+    it("speaks 900 characters and refuses 901, by literal count", async () => {
+      expect(await run(["say", "a".repeat(900)])).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
+      expect(await run(["say", "a".repeat(901)])).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "vox: say text is 901 characters; the limit is 900\n",
+      });
+    });
+
     /** The length the schema's `.trim().max()` compares against the limit. */
     const schemaLength = (text: string): number => Array.from(text.trim()).length;
 

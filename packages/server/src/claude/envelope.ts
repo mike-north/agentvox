@@ -17,9 +17,15 @@ import { addressee } from "../core/user-name.js";
 /** How the envelope labels the voice model's lines, telling them apart from the user's. */
 export const VOICE_LINE_LABEL = "Voice agent";
 
-/** The instruction that closes every envelope. */
+/**
+ * The instruction that closes every envelope. It states the guidance for `say`: up to six
+ * sentences, shorter is better, a choice put to the user is explained aloud, and detail stays in
+ * the terminal. Only the character cap (`SAY_MAX_CHARS`) is enforced; no sentence is counted. The
+ * plugin's band reads the user's words from the lines above it and never matches this line, so its
+ * wording can change without a plugin release.
+ */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: up to six sentences, but shorter is better, so be judicious and go longer only when the extra sentences earn their place. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.";
 
 /**
  * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a

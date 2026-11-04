@@ -178,7 +178,7 @@ describe("UserPromptSubmit", () => {
   const ENVELOPE = [
     "[agentvox · request d_42] Spoken request from Ada:",
     '"Run the tests."',
-    "Reply for voice with the `say` tool (≤2 sentences).",
+    "Reply for voice with the `say` tool (up to six sentences).",
   ].join("\n");
 
   it("emits prompt_submitted with the envelope's delegation id and acknowledges with {}", async () => {

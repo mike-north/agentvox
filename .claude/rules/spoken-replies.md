@@ -8,8 +8,10 @@ through Agent Vox, possibly while you work on Agent Vox itself.
 ## Rules
 
 1. **Follow the plugin's `voice-etiquette` skill.** End the turn with `say` (or `vox say` when the
-   tool is missing): one or two speakable sentences, no code, paths or lists. Detail stays in the
-   terminal.
+   tool is missing): up to six speakable sentences, no code, paths or lists. Shorter is better: most
+   replies stay at one or two, and longer ones earn their place. When the reply puts a choice or
+   question to the user, explain it aloud, with the options and why they matter, rather than
+   pointing at the terminal. Code, paths, lists and long output stay in the terminal.
 2. **Only voiced turns get spoken replies.** Do not call `say` for messages without the tag, or to
    narrate progress.
 3. **Warn before you cut the line.** If the work needs the bridge restarted or the page reloaded,
