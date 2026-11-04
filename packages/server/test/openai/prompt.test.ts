@@ -211,7 +211,7 @@ describe("buildInstructions", () => {
     it("keeps the acknowledgement about the hand-over, with examples that claim no outcome", () => {
       expect(section).toMatch(/Acknowledge the hand-over, not an outcome/);
       expect(section).toContain('"On it."');
-      expect(section).toContain('"I\'ll pass that on."');
+      expect(section).toContain('"Let me write that down."');
     });
 
     it("names the outcome words heard on real calls as off limits before the result", () => {
