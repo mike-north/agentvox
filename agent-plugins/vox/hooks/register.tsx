@@ -467,6 +467,44 @@ const DELEGATION_RE =
 const UNNAMED_SPEAKER = "the user";
 
 /**
+ * A spoken request that carries the voice agent's follow-up questions: after the same first line,
+ * the exchange in order, one labelled, quoted line per speaker turn (`Voice agent: "…"`,
+ * `Ada: "…"`), up to the line that is not one.
+ */
+const EXCHANGE_RE =
+  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^\n]+?):\s*\n(?<lines>(?:[^\n]+?: "[^\n]*"(?:\n|$))+)/m;
+
+/** The envelope's label on the voice agent's own lines. */
+const VOICE_LINE_LABEL = "Voice agent";
+
+/**
+ * The label the envelope puts on the user's lines: their name, or "The user" when the call carries
+ * none or the name reads as the voice agent's label.
+ */
+function userLineLabel(who: string): string {
+  return who === UNNAMED_SPEAKER || who.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? "The user" : who;
+}
+
+/**
+ * What the user said in a spoken request: the quoted line, or the user's labelled lines of an
+ * exchange joined, never the voice agent's. Null when the text carries neither form.
+ */
+function spokenRequest(text: string): { who: string; said: string } | null {
+  const plain = DELEGATION_RE.exec(text)?.groups;
+  if (plain !== undefined) return { who: plain["who"] ?? UNNAMED_SPEAKER, said: plain["said"] ?? "" };
+  const exchange = EXCHANGE_RE.exec(text)?.groups;
+  if (exchange === undefined) return null;
+  const who = exchange["who"] ?? UNNAMED_SPEAKER;
+  const lead = `${userLineLabel(who)}: "`;
+  const said = (exchange["lines"] ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith(lead) && line.endsWith('"'))
+    .map((line) => line.slice(lead.length, -1))
+    .join(" ");
+  return { who, said };
+}
+
+/**
  * Who the spoken line says spoke: the call's user by name, or "You" when the call carried no
  * name, since the person reading the terminal is the person on the call.
  */
@@ -496,11 +534,11 @@ export const register: Register = (on) => {
   // its full text in the expanded view.
   on("ui.render", { component: "UserMessage" }, ($, e, next) => {
     if (e.props.isExpanded && e.props.from === undefined) return next(e);
-    const spoken = DELEGATION_RE.exec(e.props.text);
+    const spoken = spokenRequest(e.props.text);
     const { Box, Text } = $.ui.resolve(e);
-    if (spoken?.groups !== undefined) {
-      const said = spoken.groups["said"] ?? "";
-      const who = speakerLabel(spoken.groups["who"]);
+    if (spoken !== null) {
+      const said = spoken.said;
+      const who = speakerLabel(spoken.who);
       return (
         <Box>
           <Text color="magenta">🎙 {who} said: </Text>

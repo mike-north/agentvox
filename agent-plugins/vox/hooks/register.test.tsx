@@ -7,7 +7,9 @@
  *
  * Envelope shape: `renderDelegationEnvelope` in packages/server/src/claude/envelope.ts: the
  * request is from the call's user by name, or from "the user" when the call carries no name,
- * which the line shows as "You".
+ * which the line shows as "You". A request that carries the voice agent's follow-up questions
+ * lists the exchange a labelled line per speaker (`Voice agent: "…"`, `Ada: "…"`); the line still
+ * shows only what the user said.
  */
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
@@ -28,6 +30,16 @@ const UNNAMED_ENVELOPE = ENVELOPE.replace(
   "Spoken request from Ada:",
   "Spoken request from the user:",
 );
+
+/** An envelope carrying the voice agent's follow-up questions before the user's answers. */
+const EXCHANGE_ENVELOPE = [
+  "[agentvox · request d-42] Spoken request from Ada:",
+  'Voice agent: "Which pull request, the parser one?"',
+  'Ada: "Yes, the parser one."',
+  'Voice agent: "And what should the summary cover?"',
+  'Ada: "Just the review comments."',
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+].join("\n");
 
 const RELAYED = [
   "Another Claude session sent a message:",
@@ -109,6 +121,46 @@ for (const surface of SURFACES) {
         text: /Another Claude|delegation|d-42|not typed|Treat it|engine/,
       }),
     ).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`an envelope with the voice agent's lines draws only the user's words (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(EXCHANGE_ENVELOPE) });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Ada said: ");
+    expect((await ui.find({ type: "Text", text: /parser one\./ }))?.text).toBe(
+      "Yes, the parser one. Just the review comments.",
+    );
+    expect(await ui.find({ type: "Text", text: /Voice agent|Which pull|summary cover|engine/ })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`an exchange from a call with no user name, relayed, says "You said" (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const unnamed = EXCHANGE_ENVELOPE.replace("Spoken request from Ada:", "Spoken request from the user:").replaceAll(
+      'Ada: "',
+      'The user: "',
+    );
+    const relayed = `Another Claude session sent a message:\n\n${unnamed}\n\nThis came from another Claude session.`;
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(relayed) });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 You said: ");
+    expect((await ui.find({ type: "Text", text: /parser one\./ }))?.text).toBe(
+      "Yes, the parser one. Just the review comments.",
+    );
+    await ui.unmount();
+  });
+
+  test(`a user named like the voice agent has their lines labelled "The user" (${surface})`, async ($, on) => {
+    engineDraws(on);
+    const text = EXCHANGE_ENVELOPE.replace("Spoken request from Ada:", "Spoken request from Voice Agent:").replaceAll(
+      'Ada: "',
+      'The user: "',
+    );
+    const ui = await $.ui.mount({ ...ROW, surface, props: props(text) });
+    expect((await ui.find({ type: "Text", text: /said/ }))?.text).toBe("🎙 Voice Agent said: ");
+    expect((await ui.find({ type: "Text", text: /parser one\./ }))?.text).toBe(
+      "Yes, the parser one. Just the review comments.",
+    );
     await ui.unmount();
   });
 
