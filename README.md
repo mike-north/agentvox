@@ -96,7 +96,9 @@ restricted key must allow the `Live (/v1/live)` endpoint.
 ### Choose how Claude speaks: MCP tool or CLI
 
 Claude answers aloud in one of two ways. Both take the same text, with the same 900-character
-limit, and give the same results. Pick one; you can switch later.
+limit, and give the same results. Pick one; you can switch later. The voice model also takes only
+about 500 tokens of text at once, so a reply made of digits, punctuation, non-English text or
+emoji can be refused well under 900 characters; Claude is told to shorten it.
 
 | Path         | Claude speaks with              | Set it up with                           | Permission rule to allow |
 | ------------ | ------------------------------- | ---------------------------------------- | ------------------------ |

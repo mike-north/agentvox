@@ -14,7 +14,10 @@
 #
 # `say` checks its text against the shared `say` schema (`tools.ts` in @agtvox/contracts) before
 # posting, so a bridge being down never hides text the MCP tool would refuse: not empty, and at
-# most SAY_MAX_CHARS Unicode code points once trimmed.
+# most SAY_MAX_CHARS Unicode code points once trimmed. The schema's other rule, that the text fits
+# the voice model's one-append token limit, needs a token estimate that bash does not carry, so
+# the bridge makes that check (the same schema, run on the route) and `say` prints its refusal as
+# its own usage error; with no bridge running that check does not run, and nothing is spoken.
 #
 # Exit status of `say`: 0 when the call was delivered, and also when no bridge is running or the
 # bridge is bound to another session (so Claude simply carries on in the terminal, as the MCP tool
@@ -41,6 +44,9 @@ TIMEOUT_SECONDS=5
 # sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SAY_MAX_CHARS=900
 SAY_EMPTY="say needs the text to speak"
+# How the bridge's 400 answer begins when the text would exceed the voice model's append limit:
+# the start of sayTooManyTokensMessage in @agtvox/contracts `say-tokens.ts` (the UAT pins it).
+TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to take in one reply'
 
 usage() {
   cat <<'USAGE'
@@ -76,9 +82,14 @@ The text is at most 900 characters once trimmed, counted in Unicode code points 
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
 without an approval prompt each time, allow the permission rule Bash(vox say:*).
 
+The voice model also takes only about 500 tokens of text at once, and digits, punctuation and
+non-Latin scripts or emoji count for more than ordinary words; the bridge refuses text that would
+not fit, so shorten it, or keep the detail in the terminal.
+
 Exit status: 0 when the bridge took the text, and also when no bridge is running (Claude carries
-on in the terminal); 1 when the bridge rejected the text or did not answer; 2 for a usage error,
-including empty or over-long text, which is checked before anything is sent.
+on in the terminal); 1 when the bridge rejected the text for another reason or did not answer; 2
+for a usage error, including empty or over-long text, which is checked before anything is sent,
+and text too long for the voice model, which the bridge refuses.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE
@@ -172,6 +183,14 @@ post() {
   esac
   local status=${out##*$'\n'} body=${out%$'\n'*}
   if [ "${status}" != "200" ]; then
+    # The voice model's append limit: pass the bridge's reason on as a usage error, as for length.
+    case ${body} in
+      "${TOKEN_REFUSAL_HEAD}"*'"}')
+        local reason=${body#'{"error":"text: '}
+        echo "vox: ${reason%'"}'}" >&2
+        exit 2
+        ;;
+    esac
     echo "voice bridge rejected the call (${status}): ${body}" >&2
     exit 1
   fi

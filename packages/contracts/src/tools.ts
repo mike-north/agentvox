@@ -1,11 +1,13 @@
 /**
  * The `say` tool's contract, defined once. The stdio MCP server imports it from here to advertise
  * the input to Claude, and `/api/tools/say` imports it to re-validate each call on arrival and
- * answer with an outcome; `bin/vox` repeats its limit and wording, pinned here by the `vox` UAT.
+ * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
+ * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
  * about it. The agent's other capability, `doctor`, takes no input; its schema lives here too.
  */
 import { z } from "zod";
+import { estimateSayTokens, sayTooManyTokensMessage, SAY_TOKEN_BUDGET } from "./say-tokens.js";
 
 /**
  * Longest text Claude may ask the voice agent to speak in one `say` call: room for six sentences
@@ -44,6 +46,10 @@ export const sayShape = {
     .min(1, { error: SAY_EMPTY_MESSAGE })
     .max(SAY_MAX_CHARS, {
       error: (issue) => sayTooLongMessage(typeof issue.input === "string" ? codePointLength(issue.input) : SAY_MAX_CHARS + 1),
+    })
+    // Text already refused as empty or over the cap gets only that reason, not a second one.
+    .refine((text) => text === "" || codePointLength(text) > SAY_MAX_CHARS || estimateSayTokens(text) <= SAY_TOKEN_BUDGET, {
+      error: (issue) => sayTooManyTokensMessage(typeof issue.input === "string" ? estimateSayTokens(issue.input) : SAY_TOKEN_BUDGET + 1),
     }),
 };
 
