@@ -579,7 +579,7 @@ describe("DelegationRouter", () => {
     });
   });
 
-  it("speaks `say` as commentary and suppresses the stop-without-summary note", async () => {
+  it("speaks `say` as commentary, then quietly marks it the result instead of the stop-without-summary note", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("list the files", 100, 600));
     await h.router.onDelegation(delegation("d_1", 700));
@@ -587,7 +587,11 @@ describe("DelegationRouter", () => {
     h.voice.length = 0;
     h.router.onAgentEvent({ kind: "say", text: "Three files, all TypeScript." });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "```json\n{...}\n```" });
-    expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_1", content: "Three files, all TypeScript." }]);
+    expect(h.voice[0]).toEqual({ kind: "commentary", delegationId: "d_1", content: "Three files, all TypeScript." });
+    expect(h.voice[1]).toMatchObject({ kind: "thinking", delegationId: "d_1" });
+    expect(h.voice[1]?.content).toMatch(/What it said is its result/);
+    expect(h.voice[1]?.content).not.toContain("json");
+    expect(h.voice).toHaveLength(2);
     expect(inFlightIds(h)).toEqual([]);
   });
 
@@ -601,6 +605,85 @@ describe("DelegationRouter", () => {
     expect(h.voice).toHaveLength(1);
     expect(h.voice[0]?.kind).toBe("thinking");
     expect(h.voice[0]?.content).toContain('"Here is the list: - a.ts - b.ts"');
+  });
+
+  // Regression: on real calls the voice model said "Done" and "Locked in" before Claude's result
+  // arrived, and once "Added as principle twelve". GPT-Live has no event marking delegated work
+  // finished, so these appends are all the model knows: every one sent before the turn ends must
+  // say the work is still under way, and only the turn's end may mark what Claude said as the
+  // result. Expected wording follows the delegation guide's states (still working, completed).
+  describe("handing over is not done", () => {
+    /** A router with request `d_1` handed over and taken up into a running turn. */
+    async function working(): Promise<Harness> {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("add that as a principle", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      return h;
+    }
+
+    it("tells the voice model a handed-over request is not finished and asks only for an acknowledgement of the hand-over", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("add that as a principle", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/It is not finished\./);
+      // GPT-Live's automatic acknowledgement has usually played by now: do not ask for a second.
+      expect(note).toMatch(/If you have not acknowledged it yet/);
+      expect(note).toMatch(/do not say it is done, noted or added/);
+      expect(note).not.toMatch(/Acknowledge briefly and wait/);
+    });
+
+    it("says the same of a request queued behind work in flight", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onInputTranscript(inputDelta("and run the tests", 900, 1400));
+      await h.router.onDelegation(delegation("d_2", 1500));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/queued behind/);
+      expect(note).toMatch(/It is not finished\./);
+      expect(note).toMatch(/do not say it is done, noted or added/);
+    });
+
+    it("reports a finished tool as a step still under way, never as the outcome", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed("edited docs/product-principles.md"));
+      expect(h.voice).toEqual([
+        {
+          kind: "thinking",
+          delegationId: "d_1",
+          content: "Still working: Claude edited docs/product-principles.md. A step, not the result.",
+        },
+      ]);
+    });
+
+    it("does not mark a mid-turn say as the result while the turn is still running", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "say", text: "Should it go before or after the cost principle?" });
+      expect(h.voice).toEqual([
+        { kind: "commentary", delegationId: "d_1", content: "Should it go before or after the cost principle?" },
+      ]);
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Waiting for your answer." });
+      expect(h.voice.at(-1)).toEqual({
+        kind: "thinking",
+        delegationId: "d_1",
+        content:
+          "Claude finished its turn on this request. What it said is its result; if it asked a question or reported a problem, that is still open.",
+      });
+    });
+
+    it("never tells the voice model a silent turn is done, only to report what its excerpt shows", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "I could not find the principles file." });
+      expect(h.voice).toHaveLength(1);
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toContain('It begins: "I could not find the principles file."');
+      expect(note).toMatch(/describe the outcome only as far as that excerpt shows it/);
+      expect(note).not.toMatch(/it is done/);
+    });
   });
 
   it("ignores Claude turns that were not delegated by voice", () => {
@@ -907,7 +990,10 @@ describe("DelegationRouter", () => {
     h.router.onAgentEvent(toolUsed("edited b.ts"));
     h.nowMs += 5_000;
     h.router.onAgentEvent(toolUsed("ran `pnpm test`"));
-    expect(h.voice.map((v) => v.content)).toEqual(["Claude edited a.ts.", "Claude ran `pnpm test`."]);
+    expect(h.voice.map((v) => v.content)).toEqual([
+      "Still working: Claude edited a.ts. A step, not the result.",
+      "Still working: Claude ran `pnpm test`. A step, not the result.",
+    ]);
   });
 
   describe("addressing the call's user", () => {
@@ -964,7 +1050,7 @@ describe("DelegationRouter", () => {
       const h = await onCall(null);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent({ kind: "turn.finished", finalText: "done" });
-      expect(h.voice.at(-1)?.content).toContain("Tell the user it is done");
+      expect(h.voice.at(-1)?.content).toContain("Tell the user Claude has finished and the answer is in the terminal");
     });
 
     it("queues a stop message naming the call's user", async () => {
@@ -1345,7 +1431,8 @@ describe("DelegationRouter", () => {
       expect(lapseWindow(h)).toBe(false);
       expect(undelivered(h)).toEqual([]);
       expect(h.withdrawn).toEqual([]);
-      expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_1", content: "Two files." });
+      expect(h.voice.at(-2)).toEqual({ kind: "commentary", delegationId: "d_1", content: "Two files." });
+      expect(h.voice.at(-1)).toMatchObject({ kind: "thinking", delegationId: "d_1" });
       expect(inFlightIds(h)).toEqual([]);
     });
 
@@ -1919,8 +2006,11 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     h.router.onAgentEvent(stop());
     expect(h.router.requestsInFlight()).toEqual([]);
     expect(h.events.filter((e) => e.kind === "request.answered").map((e) => e.ids?.request)).toEqual(["d_a", "d_b"]);
-    // A say was heard this turn, so no "finished without a spoken summary" note follows.
-    expect(h.voice).toHaveLength(1);
+    // A say was heard this turn, so the turn-ended note marks it the result, keyed to the request
+    // it was said for, instead of a "finished without a spoken summary" excerpt.
+    expect(h.voice).toHaveLength(2);
+    expect(h.voice[1]).toMatchObject({ kind: "thinking", delegationId: "d_b" });
+    expect(h.voice[1]?.content).not.toMatch(/without a spoken summary/);
   });
 
   it("reports B alone lost after its own idle window when it is never taken up", async () => {

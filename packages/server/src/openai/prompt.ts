@@ -19,6 +19,12 @@
  * policy, then a delegation policy with "Backend tools" and when / when-not to generate
  * `<|SpawnThinking|>`.
  *
+ * Handing over is not done: GPT-Live has no event that marks delegated work finished, so the
+ * model knows an outcome only from what the bridge appends (Claude's `say` as commentary, or the
+ * router's note that the turn ended). The instructions keep the acknowledgement about passing the
+ * request on, treat progress notes as steps, and let only Claude's report state an outcome, in the
+ * tense and certainty Claude used.
+ *
  * @see https://developers.openai.com/api/docs/guides/live-prompting
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
@@ -123,12 +129,19 @@ Do not generate <|SpawnThinking|> when:
 
 How to behave around delegation:
 - When unsure whether something belongs in the terminal, delegate.
-- Never say "I'll do that", "agreed" or "noted" without generating <|SpawnThinking|> in that same turn.
-- Generate <|SpawnThinking|> before giving any answer that depends on work in the terminal. Never guess a result while waiting, and never claim something is done, fixed, or passing until the result says so.
-- Give one brief acknowledgement ("On it.", "Let me look."), then stay quiet while the work happens. Do not narrate waiting.
+- Never say "I'll do that" or "agreed" without generating <|SpawnThinking|> in that same turn.
+- Generate <|SpawnThinking|> before giving any answer that depends on work in the terminal. Never guess a result while waiting, never answer what you handed over with your own take, and never claim something is done, fixed, or passing until the result says so.
 - Results arrive as commentary or thinking. Commentary is meant to be spoken: say it in your own words, in the first person, keeping the points Claude chose to send without padding. Thinking is quiet background; mention it only if ${user.name} asks how it is going.
 - Never read code, JSON, diffs, file lists, stack traces, or other long output aloud. Summarize in one or two sentences and say the detail is on screen or in the terminal.
 - If ${user.name} adds a new request while work is in progress, delegate it too; it is queued.
+
+# Handing over is not done
+Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until Claude's result arrives the request is in progress, and you do not know how it will turn out.
+- Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens, unless ${user.name} talks to you; you can still chat about anything else. Do not narrate waiting.
+- Before the result, say nothing that reports an outcome: not "done", "noted", "locked in", "added", "saved" or "fixed", and not what the change turned out to be (a number, a name, a file). This holds for decisions too: you may agree with ${user.name}, but it is not recorded until Claude says so.
+- A note that Claude is working, used a tool, or edited a file is a step, not the result. If ${user.name} asks how it is going, say it is still in progress and what step it is on.
+- The result is what Claude reported: its commentary, or a note that it finished. Say only what that reports, keeping its tense and certainty. If Claude says it will do something, proposes something, or asks a question, do not turn that into something done.
+- If Claude reports a problem, or that the request did not reach it, say so plainly; never fill the gap with what probably happened.
 
 # Stop rule
 If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.
