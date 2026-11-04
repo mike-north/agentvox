@@ -188,7 +188,7 @@ function update(patch: Partial<CallFacts>): void {
 const remoteLinkControl = new RemoteLinkControl({
   // The link's call addresses the same person this page does.
   mint: async () => {
-    if (bridge === null) return { ok: false, message: "No connection to the bridge." };
+    if (bridge === null) return { ok: false, message: "No connection to your laptop." };
     return bridge.send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName });
   },
   canMint: () => bridge !== null && view.remoteLink.canMint,
@@ -705,7 +705,7 @@ function movedToPhone(): void {
 /** The bridge ended this page's call by restarting under it: drop the call and close. */
 function endedByBridgeRestart(): void {
   voice.end();
-  closeTab("The bridge restarted, so this call ended. You can close this tab.");
+  closeTab("Agent Vox restarted on your laptop, so this call ended. You can close this tab.");
 }
 
 /** The page's normal title: the product name, as in `index.html`. */
@@ -785,7 +785,7 @@ goToTabButton.addEventListener("click", () => {
   if (bridge === null) return;
   void bridge.send("page.focus", {}).then((outcome) => {
     if (!outcome.ok) noticeDetail.textContent = `Go to that tab failed: ${outcome.message}`;
-    else if (!outcome.result.focused) noticeDetail.textContent = "The bridge could not find the live tab in a browser.";
+    else if (!outcome.result.focused) noticeDetail.textContent = "Couldn't find the tab holding the call in a browser.";
   });
 });
 

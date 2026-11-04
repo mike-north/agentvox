@@ -13,15 +13,15 @@ import type { BridgeState } from "@agtvox/contracts";
 import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 
 const IDLE: BridgeState = {
-  call: { phase: "idle", media: null },
+  call: { phase: "idle", media: null, placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
-  features: { remoteLinks: false },
+  features: { remoteLinks: false, voice: { missing: [] } },
 };
-const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop" } };
+const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop", placement: null } };
 
 /** A session on a hand-driven clock. */
 function harness(): { session: PageSession; advance: (ms: number) => void } {
@@ -65,7 +65,7 @@ describe("PageSession first state on a local page", () => {
   it("treats a connecting or ending call as held elsewhere too", () => {
     for (const phase of ["connecting", "ending"] as const) {
       const { session } = localPage(false);
-      expect(session.handle({ type: "state", run: "r1", state: { ...IDLE, call: { phase, media: "laptop" } } })).toEqual([
+      expect(session.handle({ type: "state", run: "r1", state: { ...IDLE, call: { phase, media: "laptop", placement: null } } })).toEqual([
         { kind: "show-duplicate" },
       ]);
     }
@@ -216,5 +216,72 @@ describe("PageSession on pagehide", () => {
     session.handle({ type: "local-call", phase: "live" });
     session.handle({ type: "local-call", phase: "idle" });
     expect(session.handle({ type: "pagehide" })).toEqual([]);
+  });
+});
+
+/**
+ * A call placed from a session (`call.placement` waiting in the bridge's state) is started by a
+ * page that sees it, so pressing Call needs no press on the page.
+ */
+describe("PageSession and a call placed from a session", () => {
+  const placed = (id: string, status: "waiting" | "lapsed" = "waiting"): BridgeState => ({
+    ...IDLE,
+    call: { phase: "idle", media: null, placement: { id, status } },
+  });
+
+  it("starts the call when the page's first state shows a placement, without autostart", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([START]);
+  });
+
+  it("starts the call when an open page with no call sees a placement arrive", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([]);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([START]);
+  });
+
+  it("starts each placement once: a repeat of the same one, after a failed start, starts nothing", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([START]);
+    session.handle({ type: "local-call", phase: "connecting" });
+    session.handle({ type: "local-call", phase: "idle" });
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([]);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-2") })).toEqual([START]);
+  });
+
+  it("does not start a placement while its own call is up", () => {
+    const { session } = localPage(true);
+    session.handle({ type: "local-call", phase: "live" });
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([]);
+  });
+
+  it("starts nothing for a lapsed placement", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1", "lapsed") })).toEqual([]);
+  });
+
+  it("lets a deferring tab take up a placement once the other tab's call has ended", () => {
+    const { session, advance } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: LIVE })).toEqual([{ kind: "show-duplicate" }]);
+    advance(10_000);
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([
+      { kind: "leave-duplicate" },
+      START,
+    ]);
+  });
+
+  it("never starts a placement on a remote-link page, which has no bridge state", () => {
+    const { session } = harness();
+    session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: true });
+    expect(session.handle({ type: "state", run: "r1", state: placed("call-1") })).toEqual([]);
+  });
+});
+
+describe("PageSession autostart with a placement in the first state", () => {
+  it("starts once: the placement still showing in the next state starts nothing more", () => {
+    const { session } = localPage(true);
+    const placed: BridgeState = { ...IDLE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "waiting" } } };
+    expect(session.handle({ type: "state", run: "r1", state: placed })).toEqual([START]);
+    expect(session.handle({ type: "state", run: "r1", state: placed })).toEqual([]);
   });
 });

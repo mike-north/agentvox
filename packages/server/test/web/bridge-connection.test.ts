@@ -23,15 +23,15 @@ const SURFACE: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
 const URL = "ws://127.0.0.1:7444/api/surface";
 
 const IDLE: BridgeState = {
-  call: { phase: "idle", media: null },
+  call: { phase: "idle", media: null, placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
-  features: { remoteLinks: false },
+  features: { remoteLinks: false, voice: { missing: [] } },
 };
-const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop" } };
+const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop", placement: null } };
 
 /** A socket the test drives from the bridge's side. */
 class FakeSocket implements SocketLike {

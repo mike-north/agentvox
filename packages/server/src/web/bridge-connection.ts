@@ -169,7 +169,7 @@ export class BridgeConnection {
           resolve(
             parsed.success
               ? { ok: true, rev, result: parsed.data as CommandResult<N> }
-              : { ok: false, reason: "failed", message: `The bridge's answer to ${name} did not match its contract.` },
+              : { ok: false, reason: "failed", message: `Agent Vox's answer to ${name} didn't match what this page expects. Reload the page.` },
           );
         },
         failed: (reason, message) => {
@@ -263,7 +263,7 @@ export class BridgeConnection {
     for (const [id, command] of [...this.#pending]) {
       if (command.run === null || command.run === run) continue;
       this.#pending.delete(id);
-      command.failed("bridge-restarted", "The bridge restarted before it answered.");
+      command.failed("bridge-restarted", "Agent Vox restarted on your laptop before it answered.");
     }
   }
 
