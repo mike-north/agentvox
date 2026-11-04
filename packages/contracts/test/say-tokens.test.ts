@@ -6,11 +6,16 @@
  * `js-tiktoken`). The voice model's own tokenizer is not published, so the estimate is checked
  * against the one that can be measured, with a margin in the budget for the difference.
  *
+ * Measuring is the slow part: the tokenizer's pair merging is quadratic in the length of a run it
+ * cannot split (CJK, hangul, emoji), about half a second or more for 900 such characters. So each
+ * block that measures counts all its texts once, before its tests, under an explicit timeout, and
+ * every count is kept; the tests themselves only compare.
+ *
  * @see https://github.com/openai/tiktoken (o200k_base)
  * @see https://platform.openai.com/docs/guides/realtime (the append's 500-token limit)
  */
-import { getEncoding } from "js-tiktoken";
-import { describe, expect, it } from "vitest";
+import { getEncoding, type Tiktoken } from "js-tiktoken";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   estimateSayTokens,
   SAY_TOKEN_BUDGET,
@@ -19,8 +24,31 @@ import {
   sayTooManyTokensMessage,
 } from "../src/index.js";
 
-const o200k = getEncoding("o200k_base");
-const realTokens = (text: string): number => o200k.encode(text).length;
+/** The measured tokenizer, built on first use, once for the file. */
+let o200k: Tiktoken | null = null;
+/** What o200k_base counted for each text measured so far, so no text is encoded twice. */
+const measured = new Map<string, number>();
+
+/** How many tokens o200k_base counts for `text`. */
+function realTokens(text: string): number {
+  const known = measured.get(text);
+  if (known !== undefined) return known;
+  o200k ??= getEncoding("o200k_base");
+  const count = o200k.encode(text).length;
+  measured.set(text, count);
+  return count;
+}
+
+/**
+ * How long a block may spend measuring its texts up front. Unloaded, every block here finishes in
+ * a few seconds; this leaves ample room for a machine running many test workers at once.
+ */
+const MEASURE_TIMEOUT_MS = 60_000;
+
+/** Measures every text in `texts` now, so the tests that compare against them are fast. */
+function measureAll(texts: Iterable<string>): void {
+  for (const text of texts) realTokens(text);
+}
 
 /** Deterministic pseudo-random source (an LCG), so a failing sample can be reproduced. */
 function rng(seed: number): () => number {
@@ -117,12 +145,18 @@ describe("estimateSayTokens: against what the tokenizer counts", () => {
     ["combining marks", "e\u0301".repeat(450)],
   ];
   const lengths = [100, 250, 400, 650, 900];
+  /** `text` cut to each of the lengths tried. */
+  const cutsOf = (text: string): string[] => lengths.map((length) => Array.from(text).slice(0, length).join(""));
+  const englishLengths = [1, 10, 100, 400, 900];
+
+  beforeAll(() => {
+    measureAll([...hard.flatMap(([, text]) => cutsOf(text)), ...englishLengths.map(english)]);
+  }, MEASURE_TIMEOUT_MS);
 
   // The contract: whatever the estimate lets through fits the budget by the real count, so the
   // 10% between budget and limit is left for the voice model's tokenizer being a different one.
   it.each(hard)("lets nothing through that really exceeds the budget: %s", (_label, text) => {
-    for (const length of lengths) {
-      const cut = Array.from(text).slice(0, length).join("");
+    for (const cut of cutsOf(text)) {
       if (estimateSayTokens(cut) <= SAY_TOKEN_BUDGET) {
         expect(realTokens(cut)).toBeLessThanOrEqual(SAY_TOKEN_BUDGET);
       }
@@ -134,38 +168,44 @@ describe("estimateSayTokens: against what the tokenizer counts", () => {
   it.each(hard.filter(([label]) => !/letters|printable|URL|alternating|hex/.test(label)))(
     "never estimates %s below the real count",
     (_label, text) => {
-      for (const length of lengths) {
-        const cut = Array.from(text).slice(0, length).join("");
+      for (const cut of cutsOf(text)) {
         expect(estimateSayTokens(cut)).toBeGreaterThanOrEqual(realTokens(cut));
       }
     },
   );
 
   it("never estimates English below the real count, at any length up to the character cap", () => {
-    for (const length of [1, 10, 100, 400, 900]) {
+    for (const length of englishLengths) {
       expect(estimateSayTokens(english(length))).toBeGreaterThanOrEqual(realTokens(english(length)));
     }
   });
 });
 
 describe("estimateSayTokens: what the voice model would refuse is over the budget", () => {
-  // The voice model refuses an append over 500 tokens. Any text the tokenizer counts above the
-  // limit must also be estimated above the budget, or `say` would pass text that is then dropped.
-  it.each([
+  const refused: [string, string][] = [
     ["900 ASCII punctuation characters", sampleFrom("!@#$%^&*()_+-=[]{};:,.<>/?|~`", 900, 21)],
     ["900 random printable ASCII characters", sampleRange(0x20, 0x7e, 900, 22)],
     ["900 emoji", sampleRange(0x1f300, 0x1faff, 900, 23)],
     ["900 CJK ideographs", sampleRange(0x4e00, 0x9fff, 900, 24)],
     ["900 characters from the astral planes", sampleRange(0x10000, 0x10ffff, 900, 25)],
-  ])("%s", (_label, text) => {
+  ];
+  const digits = "7".repeat(900);
+
+  beforeAll(() => {
+    measureAll([...refused.map(([, text]) => text), digits]);
+  }, MEASURE_TIMEOUT_MS);
+
+  // The voice model refuses an append over 500 tokens. Any text the tokenizer counts above the
+  // limit must also be estimated above the budget, or `say` would pass text that is then dropped.
+  it.each(refused)("%s", (_label, text) => {
     expect(realTokens(text)).toBeGreaterThan(SAY_TOKEN_LIMIT);
     expect(estimateSayTokens(text)).toBeGreaterThan(SAY_TOKEN_BUDGET);
   });
 
-  // The brief measured about 700 tokens for 900 digits; o200k_base counts 300. The estimate keeps
-  // the pessimistic reading, since the voice model's tokenizer is not the one measured here.
+  // About 700 tokens were measured for 900 digits at the voice model; o200k_base counts 300. The
+  // estimate keeps the pessimistic reading, since the voice model's tokenizer is not the one
+  // measured here.
   it("treats 900 digits as over the budget although o200k_base counts only 300", () => {
-    const digits = "7".repeat(900);
     expect(realTokens(digits)).toBeLessThan(SAY_TOKEN_LIMIT);
     expect(estimateSayTokens(digits)).toBeGreaterThan(SAY_TOKEN_BUDGET);
   });
