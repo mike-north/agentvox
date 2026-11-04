@@ -183,6 +183,11 @@ export interface EventCatalogue {
   // ------------------------------------------------------------ the call and the voice model
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  /**
+   * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
+   * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).
+   */
+  "voice.start-failed": { readonly status: number | null };
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */

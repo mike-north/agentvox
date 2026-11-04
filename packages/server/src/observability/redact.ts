@@ -4,11 +4,11 @@
  * holds even for an event added carelessly. It runs at the sink, once per event, not at the call
  * sites.
  *
- * What it removes: the OpenAI key shape (`sk-…`), AWS access key ids, the signing parameters of a
- * presigned URL, a mailbox link's `#m=` fragment (it carries the link's key), the messaging
- * token, and anything under a secret-bearing field name (`token`, `link`, `key`, `secret`, …);
- * an SDP body becomes its byte length. What it keeps: everything else, including the user's
- * name, which is not a secret.
+ * What it removes: the OpenAI key shape (`sk-…`, and the masked form OpenAI echoes), AWS access
+ * key ids, the signing parameters of a presigned URL, a mailbox link's `#m=` fragment (it carries
+ * the link's key), the messaging token, and anything under a secret-bearing field name (`token`,
+ * `link`, `key`, `secret`, …); an SDP body becomes its byte length. What it keeps: everything
+ * else, including the user's name, which is not a secret.
  *
  * It never modifies its input and never throws on a value it does not recognise.
  *
@@ -33,6 +33,9 @@ const STRING_RULES: readonly StringRule[] = [
   { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>]*/g, replacement: "$1=[redacted]" },
   // A mailbox link's fragment is `#m=<version>.<id>.<key>`: the key opens the mailbox.
   { pattern: /#m=[^\s"'&<>]+/g, replacement: "#m=[redacted]" },
+  // A masked OpenAI key, as OpenAI's own error text echoes one (`sk-proj-****…abcd`, `sk-...abcd`):
+  // its visible head and tail are still part of the key.
+  { pattern: /\bsk-[A-Za-z0-9_-]*(?:\*+|\.{2,}|…)[A-Za-z0-9_*.…-]*/g, replacement: "[redacted:openai-key]" },
   // OpenAI API keys (`sk-…`, `sk-proj-…`).
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}/g, replacement: "[redacted:openai-key]" },
   // AWS access key ids (long-term `AKIA…`, temporary `ASIA…`).
