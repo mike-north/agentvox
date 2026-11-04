@@ -75,17 +75,19 @@ let nextCommandId: number;
 let events: EmitInput<EventKind>[];
 /** What the injected session resolver does for an id; defaults to "no such session". */
 let resolveBound: (sessionId: string) => Promise<BoundSession>;
+/** How long a placed call waits for a page before it lapses; long, unless a test shortens it. */
+let placementWaitMs: number;
 
 /** A fake messaging token that must never appear in an event. */
 const FAKE_TOKEN = "tok-test-not-real";
 const FAKE_SOCKET = "/tmp/cc-socks/9999.sock";
 
-function boundSessionFor(sessionId: string): BoundSession {
+function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   return {
     sessionId,
     socketPath: FAKE_SOCKET,
     token: FAKE_TOKEN,
-    label: "new-proj",
+    label,
     cwd: "/x/new-proj",
     interrupt: { kind: "none" },
   };
@@ -99,6 +101,7 @@ beforeEach(async () => {
   nextCommandId = 0;
   events = [];
   resolveBound = (sessionId) => Promise.reject(new SessionResolutionError(`No session ${sessionId}.`));
+  placementWaitMs = 60_000;
   const deps: LiveSessionDeps = {
     createSession: async () => {
       createCount += 1;
@@ -126,6 +129,7 @@ beforeEach(async () => {
       events.push(event);
     },
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
+    placementWaitMs: () => placementWaitMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -179,7 +183,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -237,7 +241,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -414,20 +418,20 @@ describe("the bridge state the server publishes", () => {
   it("starts idle and unbound at rev 0", () => {
     expect(server.stateStore.rev).toBe(0);
     expect(state()).toEqual({
-      call: { phase: "idle", media: null },
+      call: { phase: "idle", media: null, placement: null },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
-      features: { remoteLinks: false },
+      features: { remoteLinks: false, voice: { missing: [] } },
     });
   });
 
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
   });
 });
 
@@ -468,7 +472,7 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
     expect(resolved).toBe(false);
   });
 
-  it("lets a launcher bind, as /vox:voice does", async () => {
+  it("still lets a launcher bind while no call is up, as an older /vox:voice does", async () => {
     resolveBound = (id) => Promise.resolve(boundSessionFor(id));
     const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
     expect(res.body).toMatchObject({ type: "ack" });
@@ -481,5 +485,263 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
     const everything = JSON.stringify([events, res.body, state()]);
     expect(everything).not.toContain(FAKE_TOKEN);
     expect(everything).not.toContain(FAKE_SOCKET);
+  });
+});
+
+/** A bridge bound to `sessionId` (labelled `label`) with a laptop call live from page P1. */
+async function liveCallOn(sessionId: string, label: string): Promise<void> {
+  server.bindSession(boundSessionFor(sessionId, label));
+  const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+  expect(res.body).toMatchObject({ type: "ack" });
+  expect(state().call.phase).toBe("live");
+}
+
+/** The ack result of a call.place, or a failure naming what came back instead. */
+function placeResult(res: { body: unknown }): unknown {
+  expect(res.body).toMatchObject({ type: "ack" });
+  return (res.body as { result?: unknown }).result;
+}
+
+// Regression: `/vox:voice` sent session.bind with no check on the call,
+// and the handler accepted it, so running it in another session moved a live call there without
+// asking. No surface may do that now.
+describe("session.bind no longer silently moves a live call to another session (silent-move bug)", () => {
+  it("refuses a bind to another session while a call is up, and leaves the call and its session alone", async () => {
+    await liveCallOn("s-old", "old-proj");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id));
+    const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect((res.body as { message: string }).message).toContain("old-proj");
+    expect(state().session?.id).toBe("s-old");
+    expect(state().call.phase).toBe("live");
+    expect(sidebands[0]?.open).toBe(true);
+    expect(events.filter((e) => e.kind === "session.bound" && e.ids?.surface === LINK_CLI.id)).toHaveLength(0);
+  });
+
+  it("refuses the band's bind too, and a bind while a placed call waits for its page", async () => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, id));
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    const res = await send(BAND, "session.bind", { sessionId: "s-b" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  it("still binds the session the call is already on (nothing moves)", async () => {
+    await liveCallOn("s-old", "old-proj");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, "old-proj"));
+    const res = await send(BAND, "session.bind", { sessionId: "s-old" });
+    expect(res.body).toMatchObject({ type: "ack" });
+    expect(state().call.phase).toBe("live");
+  });
+});
+
+describe("POST /api/surface/commands: call.place (a person presses Call in a session)", () => {
+  beforeEach(() => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`));
+  });
+
+  it("with no call anywhere, binds that session and waits for a page to start the call", async () => {
+    const result = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
+    const { call } = result as { call: string };
+    expect(state().session?.id).toBe("s-a");
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" } });
+    expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
+  });
+
+  it("acks at a revision whose state already shows the placement", async () => {
+    const res = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect((res.body as { rev: number }).rev).toBe(server.stateStore.rev);
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("ends the placement when a page starts the call, keeping its call id", async () => {
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+    // Pressed again from another session, the busy answer names the same call.
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
+  });
+
+  it("answers here, changing nothing, when the call is already on that session", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const before = server.stateStore.rev;
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+    expect(server.stateStore.rev).toBe(before);
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("answers here while a call placed from that session still waits for its page", async () => {
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+  });
+
+  it("answers busy, naming the other session, and leaves its live call up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const before = server.stateStore.rev;
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    expect(busy).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect(server.stateStore.rev).toBe(before);
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("says a call is starting, not up, when the other session's call still waits for its page", async () => {
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    // No page holds it yet, so no device does either.
+    expect(busy).toMatchObject({ outcome: "busy", starting: true, media: null, session: { label: "proj-s-a" } });
+  });
+
+  it("with the person's yes, hangs the other call up as Hang up does and places this one", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    const result = placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: call }));
+    expect(result).toMatchObject({ outcome: "placing" });
+    expect((result as { call: string }).call).not.toBe(call);
+    expect(sidebands[0]?.open).toBe(false);
+    expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "terminal" }]);
+    expect(state().session?.id).toBe("s-b");
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("asks again, ending nothing, when the call the yes named is no longer the one up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call: first } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    // Meanwhile that call ends and another session places its own.
+    await send(BAND, "call.hangUp");
+    placeResult(await send(BAND, "call.place", { sessionId: "s-c" }));
+    const again = placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: first }));
+    expect(again).toMatchObject({ outcome: "busy", starting: true, session: { label: "proj-s-c" } });
+    expect((again as { call: string }).call).not.toBe(first);
+    expect(state().session?.id).toBe("s-c");
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("places at once when the call the yes named has already ended and nothing replaced it", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    await send(BAND, "call.hangUp");
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: call }))).toMatchObject({ outcome: "placing" });
+  });
+
+  it("lets only one of two sessions pressing Call at once win; the other is asked", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    resolveBound = async (id) => {
+      await gate;
+      return boundSessionFor(id, `proj-${id}`);
+    };
+    const fromA = send({ ...BAND, id: "band-a" }, "call.place", { sessionId: "s-a" });
+    const fromB = send({ ...BAND, id: "band-b" }, "call.place", { sessionId: "s-b" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const outcomes = [placeResult(await fromA), placeResult(await fromB)] as { outcome: string; starting?: boolean }[];
+    expect(outcomes.map((o) => o.outcome).sort()).toEqual(["busy", "placing"]);
+    expect(outcomes.find((o) => o.outcome === "busy")?.starting).toBe(true);
+    expect(events.filter((e) => e.kind === "session.bound")).toHaveLength(1);
+  });
+
+  it("does not move a live call when a bind and a placement race", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const bind = send(LINK_CLI, "session.bind", { sessionId: "s-b" });
+    const place = send(BAND, "call.place", { sessionId: "s-c" });
+    const [bound, placed] = await Promise.all([bind, place]);
+    expect(bound.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(placeResult(placed)).toMatchObject({ outcome: "busy" });
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("marks the placement lapsed when no page starts the call in time, and says so in an event", async () => {
+    placementWaitMs = 30;
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
+    await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" } });
+    expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
+    // A lapsed placement is not a call: another session places at once.
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
+  });
+
+  it("clears a lapsed placement once a page starts a call after all", async () => {
+    placementWaitMs = 30;
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+  });
+
+  it("cancels a waiting placement on Hang up, without calling it lapsed", async () => {
+    placementWaitMs = 30;
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await send(BAND, "call.hangUp");
+    expect(state().call.placement).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(state().call.placement).toBeNull();
+    expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(0);
+  });
+
+  it("refuses as unavailable, naming the missing .env setting and never its value, when the bridge cannot call", async () => {
+    await server.close();
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: null },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_PROJECT_ID"] });
+    const res = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "unavailable" });
+    const { message } = res.body as { message: string };
+    expect(message).toContain("OPENAI_PROJECT_ID");
+    // Actionable: the bridge reads .env only when it starts, so the person is told to restart it.
+    expect(message).toContain("restart Agent Vox");
+    expect(message).not.toContain("test-key-not-real");
+    expect(state().session).toBeNull();
+  });
+
+  it("reports a bridge that has everything a call needs as missing nothing", () => {
+    expect(state().features.voice).toEqual({ missing: [] });
+  });
+
+  it("refuses a session that is gone as not-allowed-now, ending nothing", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-gone" })) as { call: string };
+    resolveBound = (id) => Promise.reject(new SessionResolutionError(`No session ${id}.`));
+    const res = await send(BAND, "call.place", { sessionId: "s-gone", replacing: call });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "No session s-gone." });
+    expect(sidebands[0]?.open).toBe(true);
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  // The hang-up question is answered by a press only, never by voice. The page carries the
+  // voice model's events (tools, trigger phrases) and the phone carries a remote call; neither can
+  // send the yes, so a live call stays up whatever either sends.
+  it("refuses a yes (replacing) from the page, the phone or a launcher, and the call stays up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    for (const surface of [P1, PHONE, LINK_CLI]) {
+      const res = await send(surface, "call.place", { sessionId: "s-b", replacing: call });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    }
+    expect(sidebands[0]?.open).toBe(true);
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  it("may be sent by the band only: a page, the phone and a launcher are refused", async () => {
+    for (const surface of [P1, PHONE, LINK_CLI]) {
+      const res = await send(surface, "call.place", { sessionId: "s-a" });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    }
+    expect(state().session).toBeNull();
   });
 });

@@ -1,0 +1,5 @@
+---
+"agentvox": minor
+---
+
+A call is placed from a session with the new `call.place` command, which the bridge decides in one step: it binds that session and waits for the companion page to start the call, says the call is already there, or, when a call is up or starting in another session, changes nothing and names that session and whether the call is on the laptop or the phone, so the band can ask first. Only the band's own yes hangs that call up; nothing on the voice side can. A `session.bind` no longer moves a call that is up or starting in another session; it is refused with a message saying to hang up first. The bridge state now says when a placed call is waiting for its page (and when no page started it within 30 seconds), and which `.env` settings a call needs are missing, by name only. An open companion page starts a call placed from a session without another click on the page (the browser may still ask once for the microphone). The page no longer says "bridge": it speaks of your laptop and of Agent Vox.

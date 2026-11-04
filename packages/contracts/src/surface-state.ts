@@ -1,5 +1,5 @@
 /**
- * The bridge state every surface renders from: the call, the mute, the bound agent session, the
+ * The bridge state every surface renders from: the call (and one being placed), the mute, the bound agent session, the
  * spoken requests in flight, a pending permission question, the remote link's public half, and
  * which optional features the bridge has configured.
  *
@@ -15,6 +15,18 @@
  */
 import { z } from "zod";
 import { deliveryStateSchema, type DeliveryState } from "./agent.js";
+
+/**
+ * A call a person placed from the bound session (`call.place`) that no page has started:
+ *  - `waiting`: the bridge waits for a page to start it, and a page that sees it does;
+ *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
+ *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
+ * Its id is the one a `busy` answer names. Holds nothing secret.
+ */
+export interface CallPlacement {
+  readonly id: string;
+  readonly status: "waiting" | "lapsed";
+}
 
 /** Where a call is: none, being set up, carrying audio, or being torn down. */
 export type CallPhase = "idle" | "connecting" | "live" | "ending";
@@ -52,11 +64,25 @@ export interface RequestInFlight {
 export interface BridgeFeatures {
   /** Whether remote links (a phone joining through the mailbox) are configured. */
   readonly remoteLinks: boolean;
+  /**
+   * Whether this bridge can place a call: the voice model's settings it lacks, by the `.env` name
+   * a person would set, empty when it has them all. Presence only: never a value.
+   */
+  readonly voice: { readonly missing: readonly VoiceSetting[] };
 }
+
+/** The `.env` settings a call needs; a person fixes a missing one by its name. */
+export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
+export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
 /** The full state of a bridge, as every surface receives it. */
 export interface BridgeState {
-  readonly call: { readonly phase: CallPhase; readonly media: CallMedia | null };
+  readonly call: {
+    readonly phase: CallPhase;
+    readonly media: CallMedia | null;
+    /** A call placed from the bound session that no page has started yet; null when none. */
+    readonly placement: CallPlacement | null;
+  };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
   /** The bound agent session; null when the bridge is unbound. */
@@ -82,6 +108,7 @@ export const bridgeStateSchema = z.strictObject({
   call: z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
+    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
   }),
   muted: z.boolean(),
   session: z
@@ -100,5 +127,8 @@ export const bridgeStateSchema = z.strictObject({
   }),
   permission: z.strictObject({ id: z.string(), toolName: z.string(), description: z.string() }).nullable(),
   remoteLink: z.strictObject({ id: z.string(), expiresAt: z.string() }).nullable().exactOptional(),
-  features: z.strictObject({ remoteLinks: z.boolean() }),
+  features: z.strictObject({
+    remoteLinks: z.boolean(),
+    voice: z.strictObject({ missing: z.array(z.enum(VOICE_SETTINGS)).readonly() }),
+  }),
 });

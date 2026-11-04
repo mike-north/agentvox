@@ -23,8 +23,8 @@ Claude Code session.
 npm install -g agentvox
 ```
 
-Then install the Claude Code plugin, which provides the `/vox:voice` command, the hooks and a
-status bar above the prompt:
+Then install the Claude Code plugin, which provides the hooks and a status bar above the prompt
+with the Call button (and `/vox:voice`, which does the same):
 
 ```bash
 claude plugin marketplace add mike-north/agentvox
@@ -77,8 +77,8 @@ Code to confirm the file loaded.
 
 Without an OpenAI key or a microphone, `vox --version`, `claude plugin list` (shows
 `vox@agentvox` enabled) and, for the MCP path, `claude mcp list` (shows `vox` connected) confirm
-the install. The bridge binds to a running Claude Code session and starts from it with
-`/vox:voice`, so until a session runs those checks are all there is to run. Its log,
+the install. The bridge binds to a running Claude Code session and starts from it with Call
+(or `/vox:voice`), so until a session runs those checks are all there is to run. Its log,
 `~/.agentvox/server.log` (or the terminal, for a bridge started by hand with `vox start`), says
 what is still missing. The bridge also records each of those lines as a JSON event, with the ids
 of the call and request it concerns, in `~/.agentvox/events/` (or `VOX_EVENTS_DIR`), kept for 14
@@ -88,11 +88,11 @@ days. It keeps spoken text in full; `VOX_LOG_TRANSCRIPT=off` keeps only its leng
 
 The bridge, `vox say` and the `say` tool follow `VOX_PORT` (default `7331`); register the MCP
 server for another port with `claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp`. The
-plugin's hooks always report to `7331`, so a bridge on another port gets no hook events: no
-status bar, progress or spoken permission answers.
+plugin's hooks and its status bar always use `7331`, so a bridge on another port gets no hook
+events: no status bar or Call button, progress or spoken permission answers. Call and
+`/vox:voice` start and call the bridge on `7331` only.
 
-`/vox:voice` and the `vox say` commands Claude runs read `VOX_PORT` from Claude Code's own
-environment. Start Claude Code from a shell that has it (`VOX_PORT=<port> claude`), or set it in
+The `vox say` commands Claude runs read `VOX_PORT` from Claude Code's own environment. Start Claude Code from a shell that has it (`VOX_PORT=<port> claude`), or set it in
 the `env` block of a settings file, which Claude Code applies to every session and the commands
 it runs (a value there replaces one exported in the shell):
 
@@ -123,16 +123,17 @@ known-safe variables, so that form asks for approval every time.
 
    The key needs GPT-Live access.
 
-3. In the Claude Code session you want to talk to, run `/vox:voice`.
+3. In the Claude Code session you want to talk to, press **Call** on the bar above the prompt (or
+   run `/vox:voice`).
 
-The bridge starts in the background and the companion page opens at <http://127.0.0.1:7331>.
-Allow microphone access and talk.
+The bridge starts in the background, the companion page opens at <http://127.0.0.1:7331> and
+starts the call. Allow microphone access and talk.
 
 ## The `vox` command
 
 | Command               | Does                                                                                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                                                                                       |
+| `vox start [options]` | Starts the bridge and opens the companion page. Call (and `/vox:voice`) runs this for you.                                                                                            |
 | `vox say <text>`      | Speaks a reply as short as can be while giving you what you need to understand and decide, at most six sentences (900 characters) through the call. This is how Claude answers aloud. |
 | `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                                                                                    |
 | `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                                                                               |

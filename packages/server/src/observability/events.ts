@@ -230,6 +230,10 @@ export interface EventCatalogue {
   "call.moved-to-phone": NoData;
   /** The page holding the call is gone past the grace period; the call is hung up. */
   "call.page-gone": NoData;
+  /** A person placed a call from the bound session; the bridge waits for a page to start it. */
+  "call.placed": { readonly callId: string };
+  /** No page started a placed call in time, so it did not start. */
+  "call.placement-lapsed": { readonly callId: string; readonly waitedMs: number };
 
   // ------------------------------------------------------------ permissions
   /** A permission is held for a voice verdict, for up to `holdMs`. */

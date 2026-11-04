@@ -85,12 +85,26 @@ async function phoneOnCall(): Promise<{ phone: FakePhone; link: string; followed
   connection = conn;
   conn.start();
   await vi.waitFor(() => {
-    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone" });
+    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
   });
   return { phone, link, followed, conn };
 }
 
 describe("a phone's call through the mailbox", () => {
+  // The question that would hang up another session's call says so when it is on the phone.
+  it("answers Call from a session with busy, naming the call as the phone's", async () => {
+    await phoneOnCall();
+    const band: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
+    const res = await fetch(`${baseUrl}/api/surface/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface: band, command: { type: "command", id: "place-1", name: "call.place", args: { sessionId: "s-other" } } }),
+    });
+    const body = (await res.json()) as { type: string; result: unknown };
+    expect(body).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, media: "phone" } });
+    expect(server.stateStore.state.call.phase).toBe("live");
+  });
+
   it("follows the bridge's state as remote-media sees it: live on the phone, and no remoteLink key", async () => {
     const { followed } = await phoneOnCall();
     const last = followed.states.at(-1);

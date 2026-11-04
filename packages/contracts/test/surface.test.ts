@@ -41,7 +41,7 @@ import {
 
 /** A bridge bound to a session, with a laptop call live and one spoken request delivered. */
 const LIVE_STATE: BridgeState = {
-  call: { phase: "live", media: "laptop" },
+  call: { phase: "live", media: "laptop", placement: null },
   muted: false,
   session: {
     agent: "claude-code",
@@ -54,7 +54,7 @@ const LIVE_STATE: BridgeState = {
   agent: { requests: [{ id: "item_1", delivery: "delivered" }], lastEnded: null },
   permission: null,
   remoteLink: null,
-  features: { remoteLinks: true },
+  features: { remoteLinks: true, voice: { missing: [] } },
 };
 
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
@@ -125,7 +125,7 @@ describe("surfaceEnvelopeSchema", () => {
 });
 
 describe("commandArgsSchemas and commandResultSchemas", () => {
-  it("cover exactly the seven commands", () => {
+  it("cover exactly the eight commands", () => {
     const names: CommandName[] = [
       "call.start",
       "call.setMuted",
@@ -134,6 +134,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
       "remoteLink.mint",
       "page.focus",
       "session.bind",
+      "call.place",
     ];
     expect(Object.keys(commandArgsSchemas).sort()).toEqual([...names].sort());
     expect(Object.keys(commandResultSchemas).sort()).toEqual([...names].sort());
@@ -200,6 +201,45 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
     expect(commandResultSchemas["session.bind"].safeParse({}).success).toBe(false);
   });
 
+  it("types call.place as a session id and an optional call to replace, answered with what the bridge decided", () => {
+    expectTypeOf<CommandArgs<"call.place">>().toEqualTypeOf<{ sessionId: string; replacing?: string }>();
+    expectTypeOf<CommandResult<"call.place">>().toEqualTypeOf<
+      | { outcome: "placing"; call: string }
+      | { outcome: "here" }
+      | { outcome: "busy"; call: string; starting: boolean; media: "laptop" | "phone" | null; session: { label: string } }
+    >();
+  });
+
+  it("accepts call.place with a trimmed session id, with or without the call it replaces", () => {
+    expect(commandArgsSchemas["call.place"].parse({ sessionId: " s-1 " })).toEqual({ sessionId: "s-1" });
+    expect(commandArgsSchemas["call.place"].parse({ sessionId: "s-1", replacing: "call-3" })).toEqual({
+      sessionId: "s-1",
+      replacing: "call-3",
+    });
+  });
+
+  it("rejects call.place without a session, with an empty call to replace, or with an extra field", () => {
+    expect(commandArgsSchemas["call.place"].safeParse({}).success).toBe(false);
+    expect(commandArgsSchemas["call.place"].safeParse({ sessionId: "s-1", replacing: "" }).success).toBe(false);
+    expect(commandArgsSchemas["call.place"].safeParse({ sessionId: "s-1", force: true }).success).toBe(false);
+  });
+
+  it("accepts call.place's three answers and refuses a busy answer that does not name the call and session", () => {
+    const schema = commandResultSchemas["call.place"];
+    expect(schema.parse({ outcome: "placing", call: "call-1" })).toEqual({ outcome: "placing", call: "call-1" });
+    expect(schema.safeParse({ outcome: "placing" }).success).toBe(false);
+    expect(schema.parse({ outcome: "here" })).toEqual({ outcome: "here" });
+    const busy = { outcome: "busy", call: "call-3", starting: true, media: null, session: { label: "agentvox" } };
+    expect(schema.parse(busy)).toEqual(busy);
+    expect(schema.parse({ ...busy, starting: false, media: "phone" })).toEqual({ ...busy, starting: false, media: "phone" });
+    expect(schema.safeParse({ outcome: "busy", starting: false, media: null, session: { label: "agentvox" } }).success).toBe(false);
+    expect(schema.safeParse({ outcome: "busy", call: "call-3", starting: false, media: null }).success).toBe(false);
+    // The question must know whether it would hang up a phone call, so media is never left out.
+    expect(schema.safeParse({ outcome: "busy", call: "call-3", starting: false, session: { label: "agentvox" } }).success).toBe(false);
+    expect(schema.safeParse({ ...busy, media: "tablet" }).success).toBe(false);
+    expect(schema.safeParse({ outcome: "moved" }).success).toBe(false);
+  });
+
   it("accepts each result shape", () => {
     expect(commandResultSchemas["call.start"].parse({ sdpAnswer: "v=0 answer" })).toEqual({ sdpAnswer: "v=0 answer" });
     expect(commandResultSchemas["call.setMuted"].safeParse(undefined).success).toBe(true);
@@ -232,16 +272,38 @@ describe("bridgeStateSchema", () => {
   });
 
   it("says which features the bridge has configured, for every role, since the polling band gets no hello", () => {
-    expect(bridgeStateSchema.parse({ ...LIVE_STATE, features: { remoteLinks: false } }).features).toEqual({ remoteLinks: false });
+    const off = { remoteLinks: false, voice: { missing: ["OPENAI_PROJECT_ID"] } };
+    expect(bridgeStateSchema.parse({ ...LIVE_STATE, features: off }).features).toEqual(off);
     const { remoteLink: _remoteLink, ...phoneView } = LIVE_STATE;
-    expect(bridgeStateSchema.parse(phoneView).features).toEqual({ remoteLinks: true });
+    expect(bridgeStateSchema.parse(phoneView).features).toEqual({ remoteLinks: true, voice: { missing: [] } });
   });
 
   it("refuses a state without features, or with a feature it does not define", () => {
     const { features: _features, ...withoutFeatures } = LIVE_STATE;
     expect(bridgeStateSchema.safeParse(withoutFeatures).success).toBe(false);
-    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { remoteLinks: true, voice: true } }).success).toBe(false);
-    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { remoteLinks: "yes" } }).success).toBe(false);
+    expect(
+      bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { ...LIVE_STATE.features, phone: true } }).success,
+    ).toBe(false);
+    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { ...LIVE_STATE.features, remoteLinks: "yes" } }).success).toBe(false);
+  });
+
+  it("names a missing voice setting by its .env name only, and refuses anything shaped like a value", () => {
+    const voice = (missing: unknown) => ({ ...LIVE_STATE, features: { remoteLinks: true, voice: { missing } } });
+    expect(bridgeStateSchema.safeParse(voice(["OPENAI_API_KEY", "OPENAI_PROJECT_ID"])).success).toBe(true);
+    expect(bridgeStateSchema.safeParse(voice(["sk-not-a-real-key"])).success).toBe(false);
+    expect(
+      bridgeStateSchema.safeParse({ ...LIVE_STATE, features: { remoteLinks: true, voice: { missing: [], apiKey: "x" } } }).success,
+    ).toBe(false);
+  });
+
+  it("carries a placed call by its id and whether it still waits for a page or lapsed", () => {
+    const at = (placement: unknown) => ({ ...LIVE_STATE, call: { phase: "idle", media: null, placement } });
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting" })).call.placement).toEqual({ id: "call-1", status: "waiting" });
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed" })).call.placement).toEqual({ id: "call-1", status: "lapsed" });
+    expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "started" })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).success).toBe(false);
+    const { placement: _placement, ...withoutPlacement } = LIVE_STATE.call;
+    expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, call: withoutPlacement }).success).toBe(false);
   });
 
   it("refuses a session that says hooksSeen instead of activitySeen", () => {

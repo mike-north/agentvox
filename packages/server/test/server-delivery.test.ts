@@ -94,10 +94,13 @@ let sideband: ScriptedSideband;
 let inbox: Server;
 /** Lines the bridge wrote to the bound session's inbox socket. */
 let inboxLines: string[];
+/** Every event the bridge recorded, by kind. */
+let eventKinds: string[];
 
 beforeEach(async () => {
   sideband = new ScriptedSideband();
   inboxLines = [];
+  eventKinds = [];
   inboxBehavior = "hang-up";
   onInboxLine = null;
   inboxPostsFinished = 0;
@@ -118,6 +121,19 @@ beforeEach(async () => {
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     liveSessionDeps: deps,
+    emit: (event) => {
+      eventKinds.push(event.kind);
+    },
+    // Another session, for a call placed from elsewhere; its inbox is never written to here.
+    resolveBoundSession: (sessionId) =>
+      Promise.resolve({
+        sessionId,
+        socketPath: join(tmpdir(), "vox-other-session-not-listening.sock"),
+        token: null,
+        label: "other-session",
+        cwd: null,
+        interrupt: { kind: "none" },
+      }),
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
   server.bindSession({
@@ -428,5 +444,49 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(server.stateStore.state.session).toMatchObject({ id: "sess-adopted", label: "rebound", activitySeen: true });
     expect(server.stateStore.rev).toBeGreaterThan(before);
     expect(state().session?.id).toBe("sess-adopted");
+  });
+});
+
+describe("placing a call from another session while Claude works on a spoken request here", () => {
+  /** Posts one surface command from a band and returns the bridge's answer. */
+  async function fromBand(name: string, args: unknown, id: string): Promise<unknown> {
+    const res = await postJson(`${baseUrl}/api/surface/commands`, {
+      surface: { host: "claude-code", role: "control", id: "band-other" },
+      command: { type: "command", id, name, args },
+    });
+    return res.body;
+  }
+
+  it("ends the call only: Claude's turn here is neither interrupted nor sent anything, and its Stop is still taken", async () => {
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_busy", "refactor the parser");
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    const submitted = await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: request.text });
+    expect(submitted.status).toBe(200);
+    expect(state().agent.requests).toEqual([{ id: "d_busy", delivery: "taken-up" }]);
+
+    const busy = (await fromBand("call.place", { sessionId: "sess-other" }, "p1")) as { result: { call: string } };
+    expect(busy).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, session: { label: "delivery-test" } } });
+    const placed = await fromBand("call.place", { sessionId: "sess-other", replacing: busy.result.call }, "p2");
+    expect(placed).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+
+    // The call ended as a Hang up ends it, and the bridge now follows the other session.
+    expect(sideband.sent.some((event) => event.type === "session.close")).toBe(true);
+    expect(state().session?.id).toBe("sess-other");
+    // Nothing reached the working session: no interrupt, no message in its inbox.
+    expect(eventKinds).not.toContain("interrupt.requested");
+    expect(eventKinds).not.toContain("interrupt.sent");
+    expect(inboxLines).toEqual([]);
+    // The bridge stops following the request rather than pretend it finished.
+    expect(state().agent.lastEnded).toEqual({ id: "d_busy", delivery: "undelivered" });
+
+    // Claude finishes its turn in that session; the bridge acknowledges and ignores the hook.
+    const stopped = await postJson(`${baseUrl}/hooks/stop`, {
+      session_id: SESSION_ID,
+      last_assistant_message: "Parser refactored.",
+      stop_hook_active: false,
+    });
+    expect(stopped).toEqual({ status: 200, body: {} });
+    expect(state().session?.id).toBe("sess-other");
   });
 });

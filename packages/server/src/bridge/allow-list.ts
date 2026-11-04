@@ -9,9 +9,11 @@
  *
  * What the allow list can and cannot guarantee: it keys on the role a surface declares, and the
  * bridge cannot tell a human's press from any local process that claims the role. `session.bind`
- * is therefore only as trustworthy as the surface that sends it. A band (`control`) sends it
- * solely from its explicit "bind here" control, and a launcher sends it because the person at
- * the terminal ran the command; the allow list does not enforce either. A bridge-side check of
+ * is therefore only as trustworthy as the surface that sends it, and so is `call.place`. A band
+ * (`control`) sends `call.place` solely from its Call control and the `/vox:voice` command, and a
+ * launcher's `session.bind` comes from the person at the terminal running a command; the allow
+ * list does not enforce either. Whatever sends them, the bridge never lets a bind move a call
+ * that is up on another session. A bridge-side check of
  * who may bind belongs in one place, the `session.bind` handler's `authorizeSessionBind`
  * step in `server.ts`, so it can be tightened without touching this table.
  *
@@ -21,11 +23,13 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
 
 /**
  * The commands each role may send:
- *  - `media` (holds the mic on this machine) may send every command;
+ *  - `media` (holds the mic on this machine) may send every command but `call.place`: a page
+ *    starts the call a session placed, it does not place one;
  *  - `remote-media` (holds the mic through the mailbox) may mute, hang up and end the
  *    conversation, but not mint links, focus the laptop's page or choose the session;
- *  - `control` (shows state, no mic) may mute, hang up, bring the page forward and bind the
- *    bridge to a session;
+ *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, and place a call
+ *    from its session (`call.place`, the band's Call); it keeps `session.bind` only for bands
+ *    older than `call.place`;
  *  - `launcher` (a one-shot command-line caller) may hang up, bring the page forward, bind the
  *    bridge to a session and mint a remote link: `vox link` is the person at the terminal asking for one, and its answer comes
  *    back on the same request, so the link reaches only that caller.
@@ -44,7 +48,7 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
     "session.bind",
   ],
   "remote-media": ["call.setMuted", "call.hangUp", "conversation.end"],
-  control: ["call.setMuted", "call.hangUp", "page.focus", "session.bind"],
+  control: ["call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
   launcher: ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"],
 };
 

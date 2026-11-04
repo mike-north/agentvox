@@ -137,7 +137,7 @@ describe("the polling surface transport", () => {
       const phone = await poll(base, PHONE);
       expect(phone.body.state).toBeDefined();
       expect("remoteLink" in (phone.body.state ?? {})).toBe(false);
-      expect(phone.body.state?.features).toEqual({ remoteLinks: false });
+      expect(phone.body.state?.features).toEqual({ remoteLinks: false, voice: { missing: [] } });
       const band = await poll(base, BAND);
       expect("remoteLink" in (band.body.state ?? {})).toBe(true);
     });
@@ -306,13 +306,13 @@ describe("the answer queue's bound", () => {
   beforeEach(async () => {
     const store = new BridgeStateStore(
       {
-        call: { phase: "idle", media: null },
+        call: { phase: "idle", media: null, placement: null },
         muted: false,
         session: null,
         permission: null,
         requests: [],
         remoteLink: null,
-        features: { remoteLinks: false },
+        features: { remoteLinks: false, voice: { missing: [] } },
       } as unknown as ConstructorParameters<typeof BridgeStateStore>[0],
       "run-test",
     );
@@ -325,6 +325,7 @@ describe("the answer queue's bound", () => {
       "remoteLink.mint": () => Promise.resolve({ id: "m", link: "https://b.example/p", expiresAt: "2026-11-02T19:16:13.412Z" }),
       "page.focus": () => Promise.resolve({ focused: true }),
       "session.bind": none,
+      "call.place": () => Promise.resolve({ outcome: "here" }),
     };
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => store.rev });
     const polling = new SurfacePolling({

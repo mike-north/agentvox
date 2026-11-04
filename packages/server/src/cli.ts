@@ -6,8 +6,9 @@
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
- *    address, since the user's name belongs to each call, not to the bridge. When launched by the
- *    `/vox:voice` command from inside a session, `--socket`/`--token`/`--cwd` bind directly.
+ *    address, since the user's name belongs to each call, not to the bridge. Call on the band (and
+ *    `/vox:voice`) launches it with `--session <id> --cwd <dir>`; `--socket`/`--token` bind to an
+ *    inbox directly.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
@@ -62,10 +63,10 @@ function readVersion(): string {
 /** How either command picks its Claude Code session; shared by both help pages. */
 const SESSION_SELECTION_HELP = `Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
-  --socket <path>           bind directly to an inbox socket (used by /vox:voice)
+  --socket <path>           bind directly to an inbox socket
     --token <token>         messaging token exported by the session (optional on macOS)
     --session-id <uuid>     session id, when known
-    --cwd <dir>             the session's working directory, when known
+  --cwd <dir>               the session's working directory, when known
   (none)                    the single session running in the current directory
                             (or, failing that, in a parent directory)
 `;
@@ -81,8 +82,9 @@ Usage:
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
 
-The bridge binds to a running interactive Claude Code session. Usually /vox:voice, run
-inside that session, starts it for you; vox start is for starting it by hand.
+The bridge binds to a running interactive Claude Code session. Usually Call on the band
+above that session's prompt (or /vox:voice) starts it for you; vox start is for starting it
+by hand.
 
 ${SESSION_SELECTION_HELP}
 Options:

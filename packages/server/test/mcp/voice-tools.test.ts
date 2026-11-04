@@ -324,12 +324,12 @@ describe("vox MCP server: doctor", () => {
     run: "run-test-1",
     rev: 12,
     state: {
-      call: { phase: "idle", media: null },
+      call: { phase: "idle", media: null, placement: null },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
       permission: null,
-      features: { remoteLinks: false },
+      features: { remoteLinks: false, voice: { missing: [] } },
     },
     answers: [],
   };

@@ -30,12 +30,12 @@ const ID = "mailbox-1";
 
 /** A live phone call as `remote-media` sees it: no `remoteLink` key at all. */
 const PHONE_STATE: BridgeState = {
-  call: { phase: "live", media: "phone" },
+  call: { phase: "live", media: "phone", placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
-  features: { remoteLinks: true },
+  features: { remoteLinks: true, voice: { missing: [] } },
 };
 
 const OBJECT: MailboxState = {

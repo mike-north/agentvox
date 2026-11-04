@@ -100,7 +100,7 @@ describe("mailbox transport: cases of its own", () => {
     await harness.startCall();
     const second = await openOnPhone(harness.fake, harness.call().link);
     await expect(second.exchange("v=0 second-offer\r\n", "phone-client-2")).rejects.toBeInstanceOf(LinkTakenError);
-    expect(harness.server().stateStore.state.call).toEqual({ phase: "live", media: "phone" });
+    expect(harness.server().stateStore.state.call).toEqual({ phase: "live", media: "phone", placement: null });
   });
 
   it("accepts one attempt per link: the phone cannot send a second offer, and the bridge reads no other", async () => {

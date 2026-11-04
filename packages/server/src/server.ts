@@ -24,6 +24,9 @@
  *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
+ *  - Never moves a call between sessions on its own: a person pressing Call in a session
+ *    (`call.place`) is answered, atomically with any bind, with whether a call is up elsewhere;
+ *    only their yes ends that call, and a bind to another session is refused while one is up.
  */
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
@@ -59,6 +62,8 @@ import { buildInstructions } from "./openai/prompt.js";
 import type {
   AgentEvent,
   BridgeState,
+  CallPlacement,
+  CommandResult,
   CorrelationIds,
   CallMedia,
   CallPhase,
@@ -68,6 +73,7 @@ import type {
   SurfaceRole,
   VoiceCallRequest,
   VoiceCommand,
+  VoiceSetting,
 } from "@agtvox/contracts";
 import type { BoundSession } from "./claude/bound-session.js";
 
@@ -104,7 +110,20 @@ export interface AgentVoxServerOptions {
    * replace it.
    */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /**
+   * How long a placed call waits for a page to start it before it lapses, read at each placement;
+   * {@link PLACEMENT_WAIT_MS} when omitted (tests shorten it).
+   */
+  readonly placementWaitMs?: () => number;
 }
+
+/**
+ * How long a call placed from a session (`call.place`) waits for a page to start it before the
+ * bridge says it did not start. Long enough to open a browser tab, load the page and answer a
+ * first microphone prompt; short enough that a page that never opened is reported within half a
+ * minute rather than leaving the person waiting on silence.
+ */
+export const PLACEMENT_WAIT_MS = 30_000;
 
 /**
  * Call-owner prefix for calls answered through the mailbox. Such a phone has no socket to this
@@ -212,6 +231,28 @@ export class AgentVoxServer {
   readonly #setups: CallSetup[] = [];
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
   #closing = 0;
+  /**
+   * A call placed from the bound session that no page has started yet (the contracts package's
+   * `CallPlacement`); null when none. It belongs to the bound session, so a bind elsewhere
+   * clears it.
+   */
+  #placement: CallPlacement | null = null;
+  /** Marks a waiting placement lapsed once it has waited too long. */
+  #placementTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The id of the call that is up or being placed, which a `busy` answer names and a person's
+   * yes sends back. A placement mints it and the call a page starts for it keeps it; a call no
+   * placement asked for gets a fresh one.
+   */
+  #callId: string | null = null;
+  /** How many call ids have been minted this run. */
+  #callIds = 0;
+  /**
+   * Settles once every command that chooses the bound session (`call.place`, `session.bind`) has
+   * finished. Each waits on it, so "is a call up on another session?" and the bind that follows
+   * are one step: two sessions pressing Call at once cannot both win.
+   */
+  #sessionChoices: Promise<unknown> = Promise.resolve();
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
   readonly #dispatcher: CommandDispatcher;
@@ -342,6 +383,8 @@ export class AgentVoxServer {
     // name a session the new adapter ignores.
     this.#unsubscribeAdapter?.();
     this.#adapter?.close();
+    // A placement belongs to the session that placed it.
+    if (this.#adapter?.session.sessionId !== session.sessionId || session.sessionId === null) this.#clearPlacement();
     const adapter = new ClaudeCodeAdapter({
       session,
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
@@ -568,6 +611,9 @@ export class AgentVoxServer {
     const setup: CallSetup = { clientId: call.clientId, cancelled: false };
     this.#setups.push(setup);
     this.#muted = false;
+    // A page starting a call takes up the placement waiting for one, under its id.
+    this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
+    this.#clearPlacement();
     this.#publishStatus();
     const started = this.#callSetups.then(() => this.#startVoiceSession(call, setup));
     this.#callSetups = started.catch(() => undefined);
@@ -750,6 +796,7 @@ export class AgentVoxServer {
   }
 
   async close(): Promise<void> {
+    this.#clearPlacement();
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
     this.#adapter?.close();
@@ -818,13 +865,157 @@ export class AgentVoxServer {
       activitySeen: agent?.session.activitySeen ?? false,
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
+      placement: this.#placement,
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),
       pendingPermission: this.#delegation.pendingPermission(),
       pendingLink: this.#mailbox?.status().pending ?? null,
       remoteLinksConfigured: this.#mailbox !== null,
+      voiceMissing: this.#voiceMissing(),
     });
+  }
+
+  /** The `.env` settings a call needs that this bridge lacks, by name; presence only. */
+  #voiceMissing(): VoiceSetting[] {
+    const { openaiApiKey, openaiProjectId } = this.#opts.config;
+    const missing: VoiceSetting[] = [];
+    if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
+    if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
+    return missing;
+  }
+
+  #mintCallId(): string {
+    this.#callIds += 1;
+    return `call-${String(this.#callIds)}`;
+  }
+
+  /**
+   * Whether a call is up or on its way for the bound session: being set up or live, or placed
+   * and waiting for its page. A call being hung up (`ending`) or a lapsed placement is not.
+   */
+  #callUpOrPlaced(): boolean {
+    const phase = this.#callPhase();
+    return phase === "connecting" || phase === "live" || this.#placement?.status === "waiting";
+  }
+
+  /** Ends any placement, waiting or lapsed, and its timer. Publishing is the caller's. */
+  #clearPlacement(): void {
+    if (this.#placementTimer !== null) clearTimeout(this.#placementTimer);
+    this.#placementTimer = null;
+    this.#placement = null;
+  }
+
+  /** Places a call for the bound session: it waits for a page, and lapses if none starts it in time. */
+  #startPlacement(surfaceId: string): string {
+    this.#clearPlacement();
+    const id = this.#mintCallId();
+    this.#callId = id;
+    this.#placement = { id, status: "waiting" };
+    const waitMs = this.#opts.placementWaitMs?.() ?? PLACEMENT_WAIT_MS;
+    this.#placementTimer = setTimeout(() => {
+      this.#placementTimer = null;
+      if (this.#placement?.id !== id || this.#placement.status !== "waiting") return;
+      this.#placement = { id, status: "lapsed" };
+      this.#emit({
+        level: "warn",
+        src: "bridge",
+        kind: "call.placement-lapsed",
+        msg: `no page started the placed call ${id} within ${String(waitMs)} ms`,
+        ids: { surface: surfaceId },
+        data: { callId: id, waitedMs: waitMs },
+      });
+      this.#publishState();
+    }, waitMs);
+    this.#placementTimer.unref();
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "call.placed",
+      msg: `call ${id} placed; waiting for a page to start it`,
+      ids: { surface: surfaceId },
+      data: { callId: id },
+    });
+    this.#publishState();
+    return id;
+  }
+
+  /** Runs `choose` once every earlier session choice has finished; see {@link #sessionChoices}. */
+  #choosingSession<T>(choose: () => Promise<T>): Promise<T> {
+    const run = this.#sessionChoices.then(choose);
+    this.#sessionChoices = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Resolves a surface's session id to the live session it names, refusing one that is gone. */
+  async #resolveForSurface(sessionId: string): Promise<BoundSession> {
+    try {
+      return await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
+    } catch (err) {
+      if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
+      throw err;
+    }
+  }
+
+  /**
+   * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
+   * one session choice, so nothing else binds between the check and the bind.
+   */
+  async #placeCall(
+    surface: SurfaceIdentity,
+    sessionId: string,
+    replacing: string | undefined,
+  ): Promise<CommandResult<"call.place">> {
+    const missing = this.#voiceMissing();
+    if (missing.length > 0) {
+      const many = missing.length > 1;
+      throw new CommandRefusal(
+        "unavailable",
+        `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then restart Agent Vox.`,
+      );
+    }
+    const bound = this.boundSession;
+    const boundHere = bound !== null && bound.sessionId === sessionId;
+    const up = this.#callUpOrPlaced();
+    if (up && boundHere) return { outcome: "here" };
+    const callId = up ? (this.#callId ??= this.#mintCallId()) : null;
+    if (callId !== null && replacing !== callId) {
+      const phase = this.#callPhase();
+      return {
+        outcome: "busy",
+        call: callId,
+        starting: phase !== "live",
+        media: this.#callMedia(),
+        session: { label: bound?.label ?? "another session" },
+      };
+    }
+    // Resolve before ending anything, so a session that is gone costs the other call nothing.
+    const session = boundHere ? null : await this.#resolveForSurface(sessionId);
+    if (callId !== null) await this.#hangUp(surface);
+    if (session !== null) this.bindSession(session, { surfaceId: surface.id });
+    return { outcome: "placing", call: this.#startPlacement(surface.id) };
+  }
+
+  /**
+   * What a hang-up from `surface` does, whether pressed as Hang up or agreed to by placing a call
+   * elsewhere: cancels any call set-up and placement and ends the live call. It ends the call
+   * only: the session's own work goes on.
+   */
+  async #hangUp(surface: SurfaceIdentity): Promise<void> {
+    const idle = this.#callPhase() === "idle";
+    const owner = this.#currentOwner();
+    if (!idle && surface.role === "media" && owner !== null && owner !== surface.id) {
+      throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
+    }
+    const hadPlacement = this.#placement !== null;
+    this.#clearPlacement();
+    if (idle) {
+      if (hadPlacement) this.#publishState();
+      return;
+    }
+    this.#cancelSetups();
+    const live = this.#live;
+    if (live !== null) await this.#hangUpLive(live, hangUpSource(surface.role));
   }
 
   /**
@@ -890,14 +1081,7 @@ export class AgentVoxServer {
         return Promise.resolve(undefined);
       },
       "call.hangUp": async (surface) => {
-        if (this.#callPhase() === "idle") return undefined;
-        const owner = this.#currentOwner();
-        if (surface.role === "media" && owner !== null && owner !== surface.id) {
-          throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
-        }
-        this.#cancelSetups();
-        const live = this.#live;
-        if (live !== null) await this.#hangUpLive(live, hangUpSource(surface.role));
+        await this.#hangUp(surface);
         return undefined;
       },
       "conversation.end": () => {
@@ -916,29 +1100,33 @@ export class AgentVoxServer {
         }
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
-      "session.bind": async (surface, { sessionId }) => {
-        this.#authorizeSessionBind(surface);
-        let session: BoundSession;
-        try {
-          session = await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
-        } catch (err) {
-          if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
-          throw err;
-        }
-        this.bindSession(session, { surfaceId: surface.id });
-        return undefined;
-      },
+      "session.bind": (surface, { sessionId }) =>
+        this.#choosingSession(async () => {
+          this.#authorizeSessionBind(surface, sessionId);
+          const session = await this.#resolveForSurface(sessionId);
+          this.bindSession(session, { surfaceId: surface.id });
+          return undefined;
+        }),
+      "call.place": (surface, { sessionId, replacing }) =>
+        this.#choosingSession(() => this.#placeCall(surface, sessionId, replacing)),
     };
   }
 
   /**
-   * The one place the bridge decides whether `surface` may choose the bound session, after the
-   * allow list's role check has passed. It accepts every such surface: the bridge cannot tell a
-   * person's "bind here" press from a local process claiming the role (see `allow-list.ts`).
-   * A stricter rule refuses by throwing a {@link CommandRefusal}, here and nowhere else.
+   * The one place the bridge decides whether `surface` may bind session `sessionId`, after the
+   * allow list's role check has passed. The bridge cannot tell a person's press from a local
+   * process claiming the role (see `allow-list.ts`), so it does not judge the surface. It refuses
+   * one thing: moving a call. While a call is up or placed for the bound session, a bind to any
+   * other session is refused; ending that call first is the person's choice, made through
+   * `call.place`'s question or Hang up. A stricter rule refuses here and nowhere else.
    */
-  #authorizeSessionBind(_surface: SurfaceIdentity): void {
-    // Accepts every surface the allow list let through.
+  #authorizeSessionBind(_surface: SurfaceIdentity, sessionId: string): void {
+    const bound = this.boundSession;
+    if (!this.#callUpOrPlaced() || bound === null || bound.sessionId === sessionId) return;
+    throw new CommandRefusal(
+      "not-allowed-now",
+      `A call is ${this.#callPhase() === "live" ? "up" : "starting"} in ${bound.label}; hang it up before binding another session.`,
+    );
   }
 
   /** Sends a surface event to every connected surface. */

@@ -19,35 +19,37 @@ const QUIET: BridgeStateInput = {
   activitySeen: false,
   callPhase: "idle",
   callMedia: null,
+  placement: null,
   muted: false,
   requests: [],
   lastEndedRequest: null,
   pendingPermission: null,
   pendingLink: null,
   remoteLinksConfigured: false,
+  voiceMissing: [],
 };
 
 describe("deriveBridgeState", () => {
   it("maps a quiet, unbound bridge", () => {
     expect(deriveBridgeState(QUIET)).toEqual({
-      call: { phase: "idle", media: null },
+      call: { phase: "idle", media: null, placement: null },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
-      features: { remoteLinks: false },
+      features: { remoteLinks: false, voice: { missing: [] } },
     });
   });
 
   it("says remote links are a feature exactly when the bridge has them configured", () => {
-    expect(deriveBridgeState({ ...QUIET, remoteLinksConfigured: true }).features).toEqual({ remoteLinks: true });
-    expect(deriveBridgeState(QUIET).features).toEqual({ remoteLinks: false });
+    expect(deriveBridgeState({ ...QUIET, remoteLinksConfigured: true }).features).toEqual({ remoteLinks: true, voice: { missing: [] } });
+    expect(deriveBridgeState(QUIET).features).toEqual({ remoteLinks: false, voice: { missing: [] } });
   });
 
   it("maps a phone-owned live call", () => {
     const state = deriveBridgeState({ ...QUIET, callPhase: "live", callMedia: "phone" });
-    expect(state.call).toEqual({ phase: "live", media: "phone" });
+    expect(state.call).toEqual({ phase: "live", media: "phone", placement: null });
   });
 
   it("maps a bound session with its platform, reachability and activity", () => {
