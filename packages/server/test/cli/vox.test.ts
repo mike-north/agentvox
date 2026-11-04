@@ -41,7 +41,10 @@ import {
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
+  SAY_TOKEN_BUDGET,
+  estimateSayTokens,
   sayTooLongMessage,
+  sayTooManyTokensMessage,
   type CommandArgs,
   type BridgeState,
   type CommandResult,
@@ -49,6 +52,14 @@ import {
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
+import {
+  DIGITS_AT_CAP,
+  englishOfLength,
+  ENGLISH_AT_CAP,
+  MIXED_AT_BUDGET,
+  MIXED_ONE_OVER_BUDGET,
+  PUNCTUATION_AT_CAP,
+} from "../say-texts.js";
 import { listen, type RunningServer } from "../http/helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
@@ -297,12 +308,12 @@ describe("vox say", () => {
     });
 
     it("speaks 900 characters and refuses 901, by literal count", async () => {
-      expect(await run(["say", "a".repeat(900)])).toEqual({
+      expect(await run(["say", englishOfLength(900)])).toEqual({
         code: 0,
         stdout: `${SAY_RESULT_TEXT.sent}\n`,
         stderr: "",
       });
-      expect(await run(["say", "a".repeat(901)])).toEqual({
+      expect(await run(["say", englishOfLength(901)])).toEqual({
         code: 2,
         stdout: "",
         stderr: "vox: say text is 901 characters; the limit is 900\n",
@@ -313,14 +324,8 @@ describe("vox say", () => {
     const schemaLength = (text: string): number => Array.from(text.trim()).length;
 
     it.each([
-      ["ASCII", "a".repeat(SAY_MAX_CHARS)],
-      ["accented letters (two UTF-8 bytes, one code point each)", "é".repeat(SAY_MAX_CHARS)],
-      [
-        "emoji (four UTF-8 bytes, two UTF-16 code units, one code point each)",
-        "😀".repeat(SAY_MAX_CHARS),
-      ],
-      ["symbols (three UTF-8 bytes, one code point each)", "✓".repeat(SAY_MAX_CHARS)],
-      ["text padded with whitespace the schema trims", `  ${"a".repeat(SAY_MAX_CHARS)}\t\n`],
+      ["ordinary English", ENGLISH_AT_CAP],
+      ["English padded with whitespace the schema trims", `  ${ENGLISH_AT_CAP}\t\n`],
     ])("speaks text exactly at the limit: %s", async (_label, text) => {
       expect(schemaLength(text)).toBe(SAY_MAX_CHARS);
 
@@ -380,6 +385,85 @@ describe("vox say", () => {
         stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 1)}\n`,
       });
       server = await listen(new Router()); // afterEach closes something
+    });
+  });
+
+  /**
+   * MCP/CLI parity for the voice model's append limit. The bridge's `/api/tools/say` is the one
+   * place the script's token check runs (bash has no tokenizer), so `vox say` prints the bridge's
+   * refusal as its own usage error: the same text the MCP tool gives, with exit status 2, the
+   * shape of the length refusal above. The MCP side is pinned in `test/mcp/voice-tools.test.ts`
+   * with the same texts (`test/say-texts.ts`).
+   *
+   * Bug: text within the character cap that tokenizes badly passed `say`, was answered "sent",
+   * and was then refused by the voice model; nobody was told.
+   */
+  describe("the voice model's append limit", () => {
+    it("speaks 900 characters of ordinary English", async () => {
+      expect(await run(["say", ENGLISH_AT_CAP])).toEqual({
+        code: 0,
+        stdout: `${SAY_RESULT_TEXT.sent}\n`,
+        stderr: "",
+      });
+    });
+
+    it.each([
+      ["punctuation", PUNCTUATION_AT_CAP],
+      ["digits", DIGITS_AT_CAP],
+    ])(
+      "refuses 900 characters of %s with exit status 2, the shortening message, and sends nothing",
+      async (_label, text) => {
+        expect(Array.from(text).length).toBe(SAY_MAX_CHARS);
+
+        const res = await run(["say", text]);
+
+        expect(res).toEqual({
+          code: 2,
+          stdout: "",
+          stderr: `vox: ${sayTooManyTokensMessage(estimateSayTokens(text))}\n`,
+        });
+        expect(events).toEqual([]);
+      },
+    );
+
+    it("speaks a mixed text at the budget and refuses it one token over", async () => {
+      expect(estimateSayTokens(MIXED_AT_BUDGET)).toBe(SAY_TOKEN_BUDGET);
+      expect((await run(["say", MIXED_AT_BUDGET])).code).toBe(0);
+
+      expect(await run(["say", MIXED_ONE_OVER_BUDGET])).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: `vox: ${sayTooManyTokensMessage(SAY_TOKEN_BUDGET + 1)}\n`,
+      });
+      expect(events).toHaveLength(1);
+    });
+
+    it("refuses the same text from stdin the same way", async () => {
+      const res = await run(["say"], { input: `${PUNCTUATION_AT_CAP}\n` });
+
+      expect(res.code).toBe(2);
+      expect(res.stderr).toBe(`vox: ${sayTooManyTokensMessage(estimateSayTokens(PUNCTUATION_AT_CAP))}\n`);
+    });
+
+    it("mentions the limit in its help", async () => {
+      const help = await run(["say", "--help"]);
+
+      expect(help.stdout).toContain("voice model");
+      expect(help.stdout).toContain("tokens");
+    });
+
+    it("still reports any other rejection as the bridge's, exit status 1", async () => {
+      await server.close();
+      server = await listen(
+        new Router().on("POST", "/api/tools/say", (_req, res) => {
+          sendJson(res, 400, { unexpected: "shape" });
+        }),
+      );
+
+      const res = await run(["say", "Hi."], { env: { VOX_PORT: new URL(server.baseUrl).port } });
+
+      expect(res.code).toBe(1);
+      expect(res.stderr).toBe('voice bridge rejected the call (400): {"unexpected":"shape"}\n');
     });
   });
 

@@ -8,9 +8,24 @@
  */
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SAY_EMPTY_MESSAGE, sayTooLongMessage, type SayOutcome } from "@agtvox/contracts";
+import {
+  estimateSayTokens,
+  SAY_EMPTY_MESSAGE,
+  SAY_TOKEN_BUDGET,
+  sayTooLongMessage,
+  sayTooManyTokensMessage,
+  type SayOutcome,
+} from "@agtvox/contracts";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
+import {
+  DIGITS_AT_CAP,
+  englishOfLength,
+  ENGLISH_AT_CAP,
+  MIXED_AT_BUDGET,
+  MIXED_ONE_OVER_BUDGET,
+  PUNCTUATION_AT_CAP,
+} from "../say-texts.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
@@ -119,8 +134,8 @@ describe("POST /api/tools/say", () => {
   });
 
   it("accepts exactly 900 characters and rejects 901", async () => {
-    const ok = await postJson(url("/api/tools/say"), { text: "a".repeat(900) });
-    const tooLong = await postJson(url("/api/tools/say"), { text: "a".repeat(901) });
+    const ok = await postJson(url("/api/tools/say"), { text: englishOfLength(900) });
+    const tooLong = await postJson(url("/api/tools/say"), { text: englishOfLength(901) });
 
     expect(ok.status).toBe(200);
     expect(tooLong.status).toBe(400);
@@ -129,9 +144,43 @@ describe("POST /api/tools/say", () => {
 
   // Bug: the refusal was raw zod text, worded unlike `vox say`'s; every surface now shares one.
   it("refuses over-long text with the shared wording, counting the trimmed text", async () => {
-    const res = await postJson(url("/api/tools/say"), { text: `  ${"a".repeat(901)}  ` });
+    const res = await postJson(url("/api/tools/say"), { text: `  ${englishOfLength(901)}  ` });
 
     expect(res).toEqual({ status: 400, body: { error: `text: ${sayTooLongMessage(901)}` } });
+  });
+
+  // Bug: the voice model refuses a context append over 500 tokens, but `say` counted characters,
+  // so 900 punctuation characters were answered "sent" and then dropped: Claude was told they
+  // were spoken and the user heard nothing.
+  describe("the voice model's append limit (bug: said text the model then refused)", () => {
+    it("accepts 900 characters of ordinary English", async () => {
+      const res = await postJson(url("/api/tools/say"), { text: ENGLISH_AT_CAP });
+
+      expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+      expect(h.events).toHaveLength(1);
+    });
+
+    it.each([
+      ["punctuation", PUNCTUATION_AT_CAP],
+      ["digits", DIGITS_AT_CAP],
+    ])("refuses 900 characters of %s, with the shortening message, and says nothing", async (_label, text) => {
+      const res = await postJson(url("/api/tools/say"), { text });
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: `text: ${sayTooManyTokensMessage(estimateSayTokens(text))}` });
+      expect(h.events).toEqual([]);
+    });
+
+    it("accepts a mixed text at the budget and refuses it one token over", async () => {
+      expect((await postJson(url("/api/tools/say"), { text: MIXED_AT_BUDGET })).status).toBe(200);
+      const over = await postJson(url("/api/tools/say"), { text: MIXED_ONE_OVER_BUDGET });
+
+      expect(over).toEqual({
+        status: 400,
+        body: { error: `text: ${sayTooManyTokensMessage(SAY_TOKEN_BUDGET + 1)}` },
+      });
+      expect(h.events).toHaveLength(1);
+    });
   });
 
   it("refuses whitespace-only text with the shared wording", async () => {
@@ -169,7 +218,7 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
   });
 
   it("validates form fields with the same rules as JSON", async () => {
-    const res = await postForm("/api/tools/say", { text: "a".repeat(901) });
+    const res = await postForm("/api/tools/say", { text: PUNCTUATION_AT_CAP });
 
     expect(res.status).toBe(400);
     expect(h.events).toEqual([]);

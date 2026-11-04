@@ -19,6 +19,7 @@
  * together. While the bridge, adapters and engine still live inside `agentvox`, the rule binds
  * `contracts` and the root's use of it.
  */
+export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
   SAY_EMPTY_MESSAGE,

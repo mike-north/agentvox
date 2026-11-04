@@ -8,6 +8,9 @@
 import { describe, expect, it } from "vitest";
 import {
   doctorInputSchema,
+  estimateSayTokens,
+  SAY_TOKEN_BUDGET,
+  sayTooManyTokensMessage,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_OUTCOMES,
@@ -16,6 +19,14 @@ import {
   sayResultSchema,
   sayTooLongMessage,
 } from "../src/index.js";
+
+/** Ordinary English filled to exactly `length` code points. */
+function english(length: number): string {
+  const sentence =
+    "I ran the full test suite and everything passes, so I pushed the branch and opened the pull request. " +
+    "One decision is yours: the cache can live in memory, which is simple but forgets on restart, or in a file, which survives a restart but needs cleanup. ";
+  return sentence.repeat(Math.ceil(length / sentence.length)).slice(0, length).trimEnd().padEnd(length, "x");
+}
 
 describe("say input", () => {
   it("accepts one short sentence and trims it", () => {
@@ -31,15 +42,77 @@ describe("say input", () => {
   // Six sentences at about 25 words each is roughly 900 characters.
   it("rejects text longer than 900 characters", () => {
     expect(SAY_MAX_CHARS).toBe(900);
-    expect(sayInputSchema.safeParse({ text: "a".repeat(901) }).success).toBe(false);
-    expect(sayInputSchema.safeParse({ text: "a".repeat(900) }).success).toBe(true);
+    expect(sayInputSchema.safeParse({ text: english(901) }).success).toBe(false);
+    expect(sayInputSchema.safeParse({ text: english(900) }).success).toBe(true);
   });
 
-  it("counts the limit in code points, so 900 emoji fit and the refusal names the code-point length", () => {
-    expect(sayInputSchema.safeParse({ text: "🙂".repeat(900) }).success).toBe(true);
+  it("counts the limit in code points, so the refusal names the code-point length of emoji text", () => {
     const result = sayInputSchema.safeParse({ text: "🙂".repeat(901) });
     expect(result.error?.issues[0]?.message).toBe("say text is 901 characters; the limit is 900");
     expect(sayTooLongMessage(901)).toBe("say text is 901 characters; the limit is 900");
+  });
+
+  it("reports only the length when text is both over the cap and over the token budget", () => {
+    const result = sayInputSchema.safeParse({ text: "!".repeat(901) });
+    expect(result.error?.issues.map((i) => i.message)).toEqual([sayTooLongMessage(901)]);
+  });
+});
+
+describe("say input: the voice model's append limit", () => {
+  // Bug: `say` counted characters, but the voice model refuses an append over 500 tokens, so
+  // 900 characters of punctuation passed `say` and was then dropped: Claude was told it was spoken
+  // and the user heard nothing.
+  it("regression: refuses 900 characters of punctuation, which pass the character cap but not the append limit", () => {
+    const text = "!?;:,.-_=+*/#@%&".repeat(60).slice(0, 900);
+    expect(text).toHaveLength(900);
+    const result = sayInputSchema.safeParse({ text });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe(sayTooManyTokensMessage(estimateSayTokens(text)));
+  });
+
+  it("accepts 900 characters of ordinary English", () => {
+    expect(sayInputSchema.safeParse({ text: english(900) }).success).toBe(true);
+  });
+
+  it("refuses 900 digits", () => {
+    const result = sayInputSchema.safeParse({ text: "4".repeat(900) });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toContain("shorten it");
+  });
+
+  it("refuses a clearly over-limit emoji reply and a clearly over-limit CJK reply", () => {
+    expect(sayInputSchema.safeParse({ text: "🙂".repeat(400) }).success).toBe(false);
+    expect(sayInputSchema.safeParse({ text: "漢".repeat(400) }).success).toBe(false);
+  });
+
+  it("accepts a short emoji reply and a short CJK reply", () => {
+    expect(sayInputSchema.safeParse({ text: "🙂".repeat(20) }).success).toBe(true);
+    expect(sayInputSchema.safeParse({ text: "漢".repeat(40) }).success).toBe(true);
+  });
+
+  // The boundary of the estimate, built by hand: English filler, then ASCII punctuation, which
+  // costs exactly one token each.
+  it("accepts a mixed text whose estimate is exactly the budget and refuses one token more", () => {
+    const prefix = english(300);
+    const room = SAY_TOKEN_BUDGET - estimateSayTokens(prefix);
+    expect(room).toBeGreaterThan(0);
+    const atBudget = `${prefix}${"!".repeat(room)}`;
+    const overBudget = `${atBudget}!`;
+    expect(estimateSayTokens(atBudget)).toBe(SAY_TOKEN_BUDGET);
+    expect(sayInputSchema.safeParse({ text: atBudget }).success).toBe(true);
+    const result = sayInputSchema.safeParse({ text: overBudget });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe(sayTooManyTokensMessage(SAY_TOKEN_BUDGET + 1));
+  });
+
+  it("estimates the trimmed text, not the padding around it", () => {
+    const padded = `  ${english(100)}\n\n   `;
+    expect(sayInputSchema.parse({ text: padded }).text).toBe(english(100));
+  });
+
+  it("leaves empty text to the empty-text reason alone", () => {
+    const result = sayInputSchema.safeParse({ text: "   " });
+    expect(result.error?.issues.map((i) => i.message)).toEqual([SAY_EMPTY_MESSAGE]);
   });
 });
 

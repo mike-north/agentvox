@@ -16,8 +16,18 @@ import {
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
+  SAY_TOKEN_BUDGET,
   sayTooLongMessage,
+  sayTooManyTokensMessage,
+  estimateSayTokens,
 } from "@agtvox/contracts";
+import {
+  DIGITS_AT_CAP,
+  ENGLISH_AT_CAP,
+  MIXED_AT_BUDGET,
+  MIXED_ONE_OVER_BUDGET,
+  PUNCTUATION_AT_CAP,
+} from "../say-texts.js";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -234,17 +244,49 @@ describe("vox MCP server", () => {
     },
   );
 
-  it("accepts say text exactly at the limit in code points, though it is longer in UTF-16 units", async () => {
+  it("accepts say text exactly at the character cap when it is ordinary English", async () => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({
-      name: "say",
-      arguments: { text: "😀".repeat(SAY_MAX_CHARS) },
-    });
+    const result = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP } });
 
     expect(result.isError).toBe(false);
     expect(bridge.requests).toHaveLength(1);
+  });
+
+  /**
+   * Bug: the voice model refuses a context append over 500 tokens, but `say` counted characters,
+   * so text that tokenizes badly was reported as sent and then dropped. The tool refuses it up
+   * front with the shared wording, exactly as `vox say` does (see `test/cli/vox.test.ts`).
+   */
+  describe("the voice model's append limit", () => {
+    it.each([
+      ["punctuation", PUNCTUATION_AT_CAP],
+      ["digits", DIGITS_AT_CAP],
+      ["emoji", "😀".repeat(SAY_MAX_CHARS)],
+    ])("refuses 900 characters of %s, telling the agent to shorten it, without calling the bridge", async (_label, text) => {
+      const bridge = await withBridge();
+      const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+      const result = await client.callTool({ name: "say", arguments: { text } });
+
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain(sayTooManyTokensMessage(estimateSayTokens(text)));
+      expect(bridge.requests).toEqual([]);
+    });
+
+    it("accepts a mixed text at the budget and refuses it one token over", async () => {
+      const bridge = await withBridge();
+      const client = await connectHost({ VOX_PORT: String(bridge.port) });
+
+      const atBudget = await client.callTool({ name: "say", arguments: { text: MIXED_AT_BUDGET } });
+      const over = await client.callTool({ name: "say", arguments: { text: MIXED_ONE_OVER_BUDGET } });
+
+      expect(atBudget.isError).toBe(false);
+      expect(over.isError).toBe(true);
+      expect(textOf(over)).toContain(sayTooManyTokensMessage(SAY_TOKEN_BUDGET + 1));
+      expect(bridge.requests).toHaveLength(1);
+    });
   });
 
   it("rejects whitespace-only say text with the shared wording", async () => {
