@@ -1,11 +1,13 @@
 /**
- * Reassembly of Live transcript deltas into user turns and a recent-assistant tail.
+ * Reassembly of Live transcript deltas into turns: the conversation since a delegation, and a
+ * recent-assistant tail.
  *
  * GPT-Live streams `session.input_transcript.delta` / `session.output_transcript.delta`
  * fragments stamped with `start_ms`/`end_ms` on the session timeline. There is no turn-complete
  * event, and `session.delegation.created` carries only an `offset_ms`, never the request text. So
- * the delegation router rebuilds "what the user asked" from the user fragments spoken since the
- * previous delegation. This module owns that reconstruction.
+ * the delegation router rebuilds "what the user asked", and what the voice model said in between,
+ * from the fragments spoken since the previous delegation. This module owns that reconstruction;
+ * choosing which of the voice model's words a request carries is `core/exchange.ts`'s.
  *
  * Every Live session numbers its timeline from 0 ms, while the bridge outlives sessions. So each
  * session is anchored to a wall-clock epoch ({@link TranscriptAssembler.beginSession}) and every
@@ -19,6 +21,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
+import type { ExchangeSpeaker } from "@agtvox/contracts";
 import type {
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
@@ -45,11 +48,16 @@ interface Fragment {
   readonly text: string;
 }
 
-/** A contiguous stretch of user speech. */
+/** A contiguous stretch of one speaker's speech (the user's, unless said otherwise). */
 export interface UserTurn {
   readonly startMs: number;
   readonly endMs: number;
   readonly text: string;
+}
+
+/** A turn of either speaker, as {@link TranscriptAssembler.exchangeSince} returns it. */
+export interface ExchangeTurn extends UserTurn {
+  readonly speaker: ExchangeSpeaker;
 }
 
 /** Collapses runs of whitespace; fragments carry their own spacing so joining is plain concatenation. */
@@ -137,22 +145,27 @@ export class TranscriptAssembler {
   }
 
   /**
-   * The user's spoken request: all user speech fragments starting at or after `sinceMs`
-   * (absolute; null means from the beginning) and, when given, before `untilMs` (absolute).
-   * Fragments are filtered individually, so a turn straddling a boundary contributes only its
-   * in-range part. Turns are joined with a space. When the range holds no speech (the model
-   * re-delegated without new words) the most recent turn is returned instead; empty string
-   * only if the user has said nothing at all.
+   * The conversation behind a spoken request: every turn of either speaker whose fragments start
+   * at or after `sinceMs` (absolute; null means from the beginning) and, when given, before
+   * `untilMs` (absolute), oldest first by absolute start time, so the order holds across a
+   * resumed call. Fragments are filtered individually, so a turn straddling a boundary
+   * contributes only its in-range part. When the range holds no user speech (the model
+   * re-delegated without new words) the result is the most recent user turn alone, as the request
+   * it repeats; empty only if the user has said nothing at all. Nothing is filtered or shortened
+   * here: deciding which voice lines a request carries is `core/exchange.ts`'s job.
    */
-  requestTextSince(sinceMs: number | null, untilMs?: number): string {
-    const inRange = this.#input.filter(
-      (f) =>
-        (sinceMs === null || f.startMs >= sinceMs) &&
-        (untilMs === undefined || f.startMs < untilMs),
-    );
-    const grouped = this.#group(inRange);
-    const chosen = grouped.length > 0 ? grouped : this.turns().slice(-1);
-    return chosen.map((t) => t.text).join(" ");
+  exchangeSince(sinceMs: number | null, untilMs?: number): ExchangeTurn[] {
+    const inRange = (f: Fragment): boolean =>
+      (sinceMs === null || f.startMs >= sinceMs) && (untilMs === undefined || f.startMs < untilMs);
+    const user = this.#group(this.#input.filter(inRange));
+    if (user.length === 0) return this.turns().slice(-1).map((t) => ({ ...t, speaker: "user" }));
+    const voice = this.#group(this.#output.filter(inRange));
+    const tagged: ExchangeTurn[] = [
+      ...user.map((t) => ({ ...t, speaker: "user" as const })),
+      ...voice.map((t) => ({ ...t, speaker: "voice" as const })),
+    ];
+    // Stable sort: at equal start times the user's turn comes first, as it was listed first.
+    return tagged.sort((a, b) => a.startMs - b.startMs);
   }
 
   /** Groups start-ordered fragments into turns separated by gaps wider than the turn gap. */

@@ -129,8 +129,12 @@ export interface EventCatalogue {
   "request.taken-up": { readonly turn: number };
   /** Turn `turn`, which took the request up, ended: the request is answered. */
   "request.answered": { readonly turn: number };
-  /** The request was handed to the session (`durMs`: how long the hand-over took). */
-  "request.handed-over": { readonly chars: number };
+  /**
+   * The request was handed to the session (`durMs`: how long the hand-over took). `chars` is the
+   * length of the user's words; `voiceLines` and `voiceChars` count the voice model's lines it
+   * carries as context (never their words, which are logged as `voice.said`).
+   */
+  "request.handed-over": { readonly chars: number; readonly voiceLines: number; readonly voiceChars: number };
   /** No path to the session accepted the request. */
   "request.post-failed": { readonly error: string };
   /** The request was held for the bound session's plugin to claim. */

@@ -10,7 +10,7 @@
  * @see https://code.claude.com/docs/en/hooks (Notification types `idle_prompt`, `permission_prompt`)
  */
 import { describe, expect, it } from "vitest";
-import { agentEventSchema, type AgentEvent, type PermissionDecision } from "@agtvox/contracts";
+import { agentEventSchema, type AgentEvent, type DelegatedRequest, type PermissionDecision } from "@agtvox/contracts";
 import { ClaudeCodeAdapter, type ClaudeCodeAdapterDeps } from "../../src/claude/adapter.js";
 import type { BoundSession, InterruptCapability } from "../../src/claude/bound-session.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
@@ -123,13 +123,18 @@ function permissionRequest(
   };
 }
 
+/** A spoken request of the user's words alone, as the router hands it over. */
+function spoken(id: string, words: string): DelegatedRequest {
+  return { id, exchange: [{ speaker: "user", text: words }] };
+}
+
 describe("ClaudeCodeAdapter", () => {
   describe("delivery: plugin offer or inbox, never both", () => {
     it("offers a request to an attached plugin and posts nothing to the inbox", async () => {
       const h = harness();
       h.userName = "Ada";
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "Run the tests" });
+      await h.adapter.post(spoken("d_1", "Run the tests"));
       expect(h.inbox).toEqual([]);
       // The envelope's wording is the plugin's contract (claude/envelope.ts).
       expect(h.adapter.claim(BOUND)).toEqual({
@@ -144,9 +149,31 @@ describe("ClaudeCodeAdapter", () => {
       expect(h.logged.map((e) => e.kind)).toContain("request.offered");
     });
 
+    it("words the voice model's lines apart from the user's in the envelope it offers", async () => {
+      const h = harness();
+      h.userName = "Ada";
+      attach(h);
+      await h.adapter.post({
+        id: "d_1",
+        exchange: [
+          { speaker: "voice", text: "Which suite?" },
+          { speaker: "user", text: "The integration one." },
+        ],
+      });
+      expect(h.adapter.claim(BOUND)).toEqual({
+        id: "d_1",
+        text: [
+          "[agentvox · request d_1] Spoken request from Ada:",
+          'Voice agent: "Which suite?"',
+          'Ada: "The integration one."',
+          "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
+        ].join("\n"),
+      });
+    });
+
     it("posts a request to the inbox when no plugin is polling, leaving nothing to claim", async () => {
       const h = harness();
-      await h.adapter.post({ id: "d_1", text: "check the build" });
+      await h.adapter.post(spoken("d_1", "check the build"));
       expect(h.inbox).toEqual([
         '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.',
       ]);
@@ -158,21 +185,21 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       attach(h);
       h.clock += 4_001; // past the attach window (claude/request-handoff.DEFAULT_ATTACH_WINDOW_MS)
-      await h.adapter.post({ id: "d_1", text: "check the build" });
+      await h.adapter.post(spoken("d_1", "check the build"));
       expect(h.inbox).toHaveLength(1);
     });
 
     it("rejects a request when the inbox refuses it", async () => {
       const h = harness();
       h.inboxFails = true;
-      await expect(h.adapter.post({ id: "d_1", text: "x" })).rejects.toThrow(/ENOENT/);
+      await expect(h.adapter.post(spoken("d_1", "x"))).rejects.toThrow(/ENOENT/);
     });
 
     it("hands out claims oldest first", async () => {
       const h = harness();
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "first" });
-      await h.adapter.post({ id: "d_2", text: "second" });
+      await h.adapter.post(spoken("d_1", "first"));
+      await h.adapter.post(spoken("d_2", "second"));
       expect(h.adapter.claim(BOUND)?.id).toBe("d_1");
       expect(h.adapter.claim(BOUND)?.id).toBe("d_2");
       expect(h.adapter.claim(BOUND)).toBeNull();
@@ -181,7 +208,7 @@ describe("ClaudeCodeAdapter", () => {
     it("hands a claim from another session nothing, and keeps the request for the bound one", async () => {
       const h = harness();
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "first" });
+      await h.adapter.post(spoken("d_1", "first"));
       expect(h.adapter.claim(OTHER)).toBeNull();
       expect(h.adapter.claim(BOUND)?.id).toBe("d_1");
     });
@@ -197,7 +224,7 @@ describe("ClaudeCodeAdapter", () => {
     it("takes back an unclaimed offer so a late claim cannot run it", async () => {
       const h = harness();
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "run the tests" });
+      await h.adapter.post(spoken("d_1", "run the tests"));
       h.clock += 10_000;
       expect(h.adapter.withdraw("d_1")).toBe(true);
       expect(h.adapter.claim(BOUND)).toBeNull();
@@ -210,12 +237,12 @@ describe("ClaudeCodeAdapter", () => {
     it("reports false for a request already claimed, never held, or posted to the inbox", async () => {
       const h = harness();
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "run the tests" });
+      await h.adapter.post(spoken("d_1", "run the tests"));
       h.adapter.claim(BOUND);
       expect(h.adapter.withdraw("d_1")).toBe(false);
       expect(h.adapter.withdraw("d_unknown")).toBe(false);
       h.clock += 10_000;
-      await h.adapter.post({ id: "d_2", text: "inbox" });
+      await h.adapter.post(spoken("d_2", "inbox"));
       expect(h.adapter.withdraw("d_2")).toBe(false);
       expect(h.logged.filter((e) => e.kind === "request.withdrawn")).toEqual([]);
     });
@@ -523,7 +550,7 @@ describe("ClaudeCodeAdapter", () => {
       expect(h.events).toHaveLength(before);
       expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
       expect(h.adapter.claim(BOUND)).toBeNull();
-      await expect(h.adapter.post({ id: "d_1", text: "x" })).rejects.toThrow(/closed/);
+      await expect(h.adapter.post(spoken("d_1", "x"))).rejects.toThrow(/closed/);
       await expect(h.adapter.postMessage("x")).rejects.toThrow(/closed/);
       expect(await h.adapter.interrupt()).toBe(false);
       expect(h.inbox).toEqual([]);
@@ -532,7 +559,7 @@ describe("ClaudeCodeAdapter", () => {
     it("drops requests still waiting to be claimed", async () => {
       const h = harness();
       attach(h);
-      await h.adapter.post({ id: "d_1", text: "x" });
+      await h.adapter.post(spoken("d_1", "x"));
       h.adapter.close();
       expect(h.adapter.claim(BOUND)).toBeNull();
       expect(h.adapter.withdraw("d_1")).toBe(false);

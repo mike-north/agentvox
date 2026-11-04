@@ -6,7 +6,7 @@
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 24")
  */
-import type { AgentDescription, AgentEvent, PermissionDecision, SpokenRequest } from "@agtvox/contracts";
+import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision } from "@agtvox/contracts";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { AgentAdapter, AgentEventSource } from "../../src/bridge/agent-adapter.js";
 
@@ -34,7 +34,7 @@ function fakeAdapter(): AgentAdapter & { readonly emit: (event: AgentEvent) => v
     emit: (event) => {
       for (const listener of listeners) listener(event);
     },
-    post: (request: SpokenRequest) => {
+    post: (request: DelegatedRequest) => {
       held.add(request.id);
       return Promise.resolve();
     },
@@ -55,7 +55,7 @@ function fakeAdapter(): AgentAdapter & { readonly emit: (event: AgentEvent) => v
 
 describe("the AgentAdapter port", () => {
   it("has the operations the bridge relies on, with these signatures", () => {
-    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: SpokenRequest) => Promise<void>>();
+    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: DelegatedRequest) => Promise<void>>();
     expectTypeOf<AgentAdapter["postMessage"]>().toEqualTypeOf<(text: string) => Promise<void>>();
     expectTypeOf<AgentAdapter["withdraw"]>().toEqualTypeOf<(requestId: string) => boolean>();
     expectTypeOf<AgentAdapter["interrupt"]>().toEqualTypeOf<() => Promise<boolean>>();
@@ -76,7 +76,7 @@ describe("the AgentAdapter port", () => {
 
   it("withdraws only a request it still holds, and only once", async () => {
     const adapter = fakeAdapter();
-    await adapter.post({ id: "r-1", text: "hi" });
+    await adapter.post({ id: "r-1", exchange: [{ speaker: "user", text: "hi" }] });
     expect(adapter.withdraw("r-1")).toBe(true);
     expect(adapter.withdraw("r-1")).toBe(false);
     expect(adapter.withdraw("never-posted")).toBe(false);

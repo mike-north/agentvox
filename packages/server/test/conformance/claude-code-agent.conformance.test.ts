@@ -100,7 +100,7 @@ const fixtureLineSchema = z.discriminatedUnion("input", [
 ]);
 type FixtureLine = z.infer<typeof fixtureLineSchema>;
 
-const claimAnswerSchema = z.object({ request: z.object({ id: z.string() }).nullable() });
+const claimAnswerSchema = z.object({ request: z.object({ id: z.string(), text: z.string() }).nullable() });
 const permissionAnswerSchema = z.object({
   hookSpecificOutput: z
     .object({ decision: z.object({ behavior: z.enum(["allow", "deny"]) }) })
@@ -142,6 +142,7 @@ class ClaudeCodeHarness implements AgentHarness {
   readonly #voice: VoiceCommand[] = [];
   readonly #verdicts: (PermissionDecision["behavior"] | null)[] = [];
   readonly #handedOut: string[] = [];
+  readonly #prompts: string[] = [];
   readonly #pickups: { at: number; got: string | null }[] = [];
   readonly #handovers: Promise<void>[] = [];
   readonly #heldHooks: Promise<void>[] = [];
@@ -181,6 +182,15 @@ class ClaudeCodeHarness implements AgentHarness {
     };
   }
 
+  /**
+   * The text of every spoken request that reached the session, claimed by the plugin or posted to
+   * the inbox, in order: what Claude reads. Claude Code's own wording, so not part of
+   * {@link AgentRun}.
+   */
+  get prompts(): readonly string[] {
+    return this.#prompts;
+  }
+
   async close(): Promise<void> {
     const composition = this.#composition;
     if (composition === null) return;
@@ -212,9 +222,13 @@ class ClaudeCodeHarness implements AgentHarness {
           line.body,
         );
         if (line.call === "claim") {
-          const got = claimAnswerSchema.parse(answer.body).request?.id ?? null;
+          const claimed = claimAnswerSchema.parse(answer.body).request;
+          const got = claimed?.id ?? null;
           this.#pickups.push({ at: this.#clock.now() - T0, got });
-          if (got !== null) this.#handedOut.push(got);
+          if (claimed != null) {
+            this.#handedOut.push(claimed.id);
+            this.#prompts.push(claimed.text);
+          }
         }
         return;
       }
@@ -272,6 +286,7 @@ class ClaudeCodeHarness implements AgentHarness {
       postToInbox: async (_session, text) => {
         const id = delegationIdOfPrompt(text);
         if (id !== null) this.#handedOut.push(id);
+        this.#prompts.push(text);
         await clock.sleep(DEFAULT_REPLY_WINDOW_MS);
         return { reply: "", replyBytes: 0, connectMs: 1, totalMs: DEFAULT_REPLY_WINDOW_MS };
       },
@@ -367,6 +382,19 @@ describe("Claude Code agent adapter: cases only Claude Code has", () => {
 
   afterEach(async () => {
     await harness.close();
+  });
+
+  it("a request with no voice lines reaches the session in the envelope it has always had", async () => {
+    await harness.replayFixture("two-requests-inbox-folded.jsonl");
+    // The envelope's wording is the plugin's contract (claude/envelope.ts); the call carries no
+    // user name, and the voice said nothing between the requests, so each is one quoted line.
+    // (This recording hands B over 1.3 s after A, so B's words fall after A's delegation.)
+    const reply =
+      "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.";
+    expect(harness.prompts).toEqual([
+      ["[agentvox · request del_fixture_a] Spoken request from the user:", '"<spoken request del_fixture_a>"', reply].join("\n"),
+      ["[agentvox · request del_fixture_b] Spoken request from the user:", '"<spoken request del_fixture_b>"', reply].join("\n"),
+    ]);
   });
 
   it("a request posted to the inbox before the session's id is known is taken up during the post", async () => {

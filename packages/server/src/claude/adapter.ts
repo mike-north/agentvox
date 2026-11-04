@@ -38,6 +38,7 @@ import { resolve as resolvePath } from "node:path";
 import type {
   AgentDescription,
   AgentEvent,
+  DelegatedRequest,
   PermissionDecision,
   RequestDelivered,
   RequestDropped,
@@ -176,11 +177,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   // ---------------------------------------------------------------- the bridge asks
 
-  async post(request: SpokenRequest): Promise<void> {
+  async post(request: DelegatedRequest): Promise<void> {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
     const envelope: SpokenRequest = {
       id: request.id,
-      text: renderDelegationEnvelope(request.id, request.text, this.#deps.userName()),
+      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName()),
     };
     const sessionId = this.#session.sessionId;
     if (sessionId !== null && this.#handoff.isAttached(sessionId)) {

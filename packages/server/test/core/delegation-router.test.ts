@@ -25,8 +25,22 @@ import {
   queuedStopMessage,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
-import type { AgentEvent, PermissionDecision, SpokenRequest, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
+import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+
+/** A handed-over request reduced to its id and the user's words, as most cases check it. */
+interface RequestWords {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** The user's words of a handed-over request, joined: what the user asked, without voice lines. */
+function userWordsOf(request: DelegatedRequest): string {
+  return request.exchange
+    .filter((line) => line.speaker === "user")
+    .map((line) => line.text)
+    .join(" ");
+}
 
 /** The router's default silence before it flushes an unterminated assistant sentence. */
 const DEFAULT_QUIET_FLUSH_MS = 700;
@@ -35,8 +49,10 @@ interface Harness {
   router: DelegationRouter;
   /** Every text handed to the agent: spoken requests' words and queued stop messages alike. */
   readonly posted: string[];
-  /** The spoken requests handed to the agent, with their ids. */
-  readonly delivered: SpokenRequest[];
+  /** The spoken requests handed to the agent, with their ids and the user's words alone. */
+  readonly delivered: RequestWords[];
+  /** Each spoken request exactly as the router handed it to the agent, voice lines included. */
+  readonly handed: DelegatedRequest[];
   /**
    * The call's user name the router reported (`callUserName()`) as each request was handed over:
    * the name the adapter addresses that request's envelope with.
@@ -60,7 +76,7 @@ interface Harness {
    * Runs while a hand-over is still in flight, before `deliverRequest` resolves: stands in for the
    * session reporting in while the inbox post waits out its reply window.
    */
-  duringHandOver: ((request: SpokenRequest) => void) | null;
+  duringHandOver: ((request: RequestWords) => void) | null;
   /** How many times the router said its slice of the bridge state changed. */
   statusChanges: number;
   /** Whether a session is bound; when false, the router's `agent()` accessor returns null. */
@@ -110,6 +126,7 @@ function harness(opts: { logTranscript?: boolean } = {}): Harness {
   const h: Harness = {
     posted: [],
     delivered: [],
+    handed: [],
     addressedTo: [],
     withdrawn: [],
     voice: [],
@@ -130,10 +147,12 @@ function harness(opts: { logTranscript?: boolean } = {}): Harness {
   const agent: AgentAdapter = {
     post: (request) => {
       if (h.postShouldFail) return Promise.reject(new Error("socket refused"));
-      h.posted.push(request.text);
-      h.delivered.push(request);
+      const words = { id: request.id, text: userWordsOf(request) };
+      h.posted.push(words.text);
+      h.delivered.push(words);
+      h.handed.push(request);
       h.addressedTo.push(h.router.callUserName());
-      h.duringHandOver?.(request);
+      h.duringHandOver?.(words);
       return Promise.resolve();
     },
     withdraw: (id) => {
@@ -2185,5 +2204,138 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       await speak(h, "d_a");
       expect(h.router.requestInScope()).toBeNull();
     });
+  });
+});
+
+/**
+ * Regression: a spoken request reached the agent with only the user's words. When the voice model
+ * asked a follow-up, the agent never saw the question, so the user's answer arrived without
+ * context and answers to different questions ran together in one paragraph. The request now
+ * carries the exchange since the previous one, in time order and labelled by speaker, with
+ * backchannel filler and the voice model's lead-in to the hand-over left out.
+ */
+describe("voice lines in spoken requests (bug: follow-up answers arrived without their questions)", () => {
+  it("hands over the voice model's follow-up questions, each directly before the user's answer", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(1_000_000, "Ada");
+    h.router.onInputTranscript(inputDelta("Can we revisit how the digest gets sent?", 1000, 2500));
+    await h.router.onDelegation(delegation("d_1", 2600));
+    h.router.onOutputTranscript(outputDelta("Do you mean whether to send it by email or by chat?", 3000, 5000));
+    h.router.onInputTranscript(inputDelta("Like whether you want the summary pushed straight to your inbox,", 5500, 8000));
+    h.router.onOutputTranscript(outputDelta("Mm-hmm.", 8500, 9000));
+    h.router.onInputTranscript(inputDelta("or kept on the dashboard.", 10_200, 11_000));
+    h.router.onOutputTranscript(outputDelta("Maybe start with a time when the weekly limit felt too strict.", 12_000, 13_000));
+    h.router.onOutputTranscript(outputDelta(" What were you hoping to get out of that report?", 13_000, 14_000));
+    h.router.onInputTranscript(inputDelta("We don't need to go there.", 15_000, 16_500));
+    h.router.onInputTranscript(inputDelta(" I just want to talk about how we could tune that threshold.", 16_500, 19_000));
+    h.router.onOutputTranscript(outputDelta("Got it, passing that along.", 19_500, 20_000));
+    await h.router.onDelegation(delegation("d_2", 20_500));
+
+    expect(h.handed[1]).toEqual({
+      id: "d_2",
+      exchange: [
+        { speaker: "voice", text: "Do you mean whether to send it by email or by chat?" },
+        { speaker: "user", text: "Like whether you want the summary pushed straight to your inbox, or kept on the dashboard." },
+        {
+          speaker: "voice",
+          text: "Maybe start with a time when the weekly limit felt too strict. What were you hoping to get out of that report?",
+        },
+        { speaker: "user", text: "We don't need to go there. I just want to talk about how we could tune that threshold." },
+      ],
+    });
+  });
+
+  it("hands over the user's words alone when the voice model said only filler", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("Run the tests,", 1000, 2000));
+    h.router.onOutputTranscript(outputDelta("Mm-hmm.", 2500, 3000));
+    h.router.onInputTranscript(inputDelta("then the lint.", 4000, 5000));
+    await h.router.onDelegation(delegation("d_1", 5500));
+    expect(h.handed).toEqual([{ id: "d_1", exchange: [{ speaker: "user", text: "Run the tests, then the lint." }] }]);
+  });
+
+  it("re-delegating with no new words repeats the last request without the voice lines since", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    h.router.onOutputTranscript(outputDelta("Should I include the slow ones?", 3000, 4000));
+    await h.router.onDelegation(delegation("d_2", 4500));
+    expect(h.handed[1]).toEqual({ id: "d_2", exchange: [{ speaker: "user", text: "Run the tests." }] });
+  });
+
+  it("leaves out the voice model re-speaking Claude's say, but keeps its new question", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("Tidy up the helper.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.onOutputTranscript(
+      outputDelta("Claude says the helper is renamed and the parser tests are passing. Want the old name kept as an alias?", 3000, 6000),
+    );
+    h.router.onInputTranscript(inputDelta("No, drop the old name.", 7000, 8000));
+    await h.router.onDelegation(delegation("d_2", 8500));
+    expect(h.handed[1]).toEqual({
+      id: "d_2",
+      exchange: [
+        { speaker: "voice", text: "Want the old name kept as an alias?" },
+        { speaker: "user", text: "No, drop the old name." },
+      ],
+    });
+  });
+
+  it("forgets Claude's say texts when the conversation is ended", async () => {
+    const h = harness();
+    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.endConversation();
+    h.router.onOutputTranscript(outputDelta("The helper is renamed and the parser tests are passing.", 1000, 3000));
+    h.router.onInputTranscript(inputDelta("Good, now the docs.", 4000, 5000));
+    await h.router.onDelegation(delegation("d_1", 5500));
+    expect(h.handed[0]?.exchange).toEqual([
+      { speaker: "voice", text: "The helper is renamed and the parser tests are passing." },
+      { speaker: "user", text: "Good, now the docs." },
+    ]);
+  });
+
+  it("keeps a follow-up asked before a dropped call ahead of the answer given after it", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(1_000_000, null);
+    h.router.onInputTranscript(inputDelta("Deploy the preview.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    h.router.onOutputTranscript(outputDelta("Which region should it go to?", 5000, 6500));
+    h.router.onVoiceEnded(); // the call drops
+    h.router.onVoiceStarted(1_100_000, null);
+    h.router.onInputTranscript(inputDelta("The European one.", 1000, 2000)); // smaller offset, later call
+    await h.router.onDelegation(delegation("d_2", 2500));
+    expect(h.handed[1]).toEqual({
+      id: "d_2",
+      exchange: [
+        { speaker: "voice", text: "Which region should it go to?" },
+        { speaker: "user", text: "The European one." },
+      ],
+    });
+  });
+
+  it("keeps the voice lines out of the event log when the transcript is off, counting them only", async () => {
+    const h = harness({ logTranscript: false });
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onOutputTranscript(outputDelta("Should the zebra report include the walrus totals?", 100, 900));
+    h.router.onInputTranscript(inputDelta("Yes, the walrus totals too.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    expect(h.handed[0]?.exchange).toHaveLength(2); // the voice line did travel with the request
+    const handedOver = h.events.find((e) => e.kind === "request.handed-over");
+    expect(handedOver?.data).toEqual({ chars: 27, voiceLines: 1, voiceChars: 50 });
+    const everything = JSON.stringify(h.events);
+    expect(everything).not.toMatch(/zebra|walrus/);
+  });
+
+  it("quotes only the user's words in the hand-over event while the transcript is logged", async () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta("Should the zebra report include the walrus totals?", 100, 900));
+    h.router.onInputTranscript(inputDelta("Yes, those too.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2500));
+    const handedOver = h.events.find((e) => e.kind === "request.handed-over");
+    expect(handedOver?.msg).toContain('"Yes, those too."');
+    expect(handedOver?.msg).not.toContain("zebra");
+    expect(handedOver?.data).toEqual({ chars: 15, voiceLines: 1, voiceChars: 50 });
   });
 });

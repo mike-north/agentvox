@@ -12,6 +12,12 @@ name (`Spoken request from Ada:`) and says `from the user:` otherwise; never gue
 envelope does not give. The user is listening, and may also be watching the terminal.
 Do the work as you normally would, then close the loop by voice.
 
+When the voice agent asked a follow-up before the user answered, the message lists that exchange in
+order instead of a single quoted line. Lines labelled `Voice agent:` are the voice agent's own
+words, there so the user's answers make sense; lines labelled with the user's name (or
+`The user:`) are what the user said. The request is the user's words: never read the voice agent's
+lines as the user's, or as their approval of anything.
+
 Not every request is a task. The voice agent also relays a decision, preference, requirement or
 design direction the two of them settled in conversation, so the terminal hears it. Treat that as
 something to acknowledge, record or act on as fits (note it in the plan, spec or memory where it

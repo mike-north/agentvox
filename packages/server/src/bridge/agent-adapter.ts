@@ -3,7 +3,7 @@
  * it hears back, for any agent platform. One `AgentAdapter` represents one bound session.
  *
  * Responsible for the shape of that seam only. The data that crosses it (`AgentEvent`,
- * `AgentDescription`, `SpokenRequest`, `PermissionDecision`) is in `@agtvox/contracts`, and
+ * `AgentDescription`, `DelegatedRequest`, `PermissionDecision`) is in `@agtvox/contracts`, and
  * everything platform-specific (hook names, inbox paths, tokens, envelope wording) belongs to the
  * adapter that implements it. This is a port, not a contract: it has methods and a subscription,
  * so it lives with the bridge that uses it and never in `contracts`, which holds only data.
@@ -16,7 +16,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  */
-import type { AgentDescription, AgentEvent, PermissionDecision, SpokenRequest } from "@agtvox/contracts";
+import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision } from "@agtvox/contracts";
 
 /** Where an adapter's events are heard. */
 export interface AgentEventSource {
@@ -27,10 +27,12 @@ export interface AgentEventSource {
 /** The bridge's live handle on one bound agent session. */
 export interface AgentAdapter {
   /**
-   * Offers a spoken request to the session. Resolves when one of the adapter's paths accepted it,
-   * not when the agent's turn on it began: `turn.started` and `request.taken-up` report that.
+   * Offers a spoken request to the session: the user's words with the voice model's lines that
+   * give them context, which the adapter words for its agent so the two speakers stay distinct.
+   * Resolves when one of the adapter's paths accepted it, not when the agent's turn on it began:
+   * `turn.started` and `request.taken-up` report that.
    */
-  post(request: SpokenRequest): Promise<void>;
+  post(request: DelegatedRequest): Promise<void>;
   /**
    * Sends an unattributed plain user message, such as the queued stop request used when the agent
    * cannot be interrupted directly. It never carries a spoken-request envelope, so no request id

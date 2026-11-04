@@ -12,7 +12,7 @@ import type {
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
-import { TranscriptAssembler } from "../../src/core/turns.js";
+import { TranscriptAssembler, type ExchangeTurn } from "../../src/core/turns.js";
 
 let seq = 0;
 
@@ -34,6 +34,19 @@ function output(delta: string, start_ms: number, end_ms: number): OutputTranscri
     start_ms,
     end_ms,
   };
+}
+
+/** The user's words in an exchange, joined as one request: what the user asked. */
+function userWords(turns: readonly ExchangeTurn[]): string {
+  return turns
+    .filter((t) => t.speaker === "user")
+    .map((t) => t.text)
+    .join(" ");
+}
+
+/** An exchange as (speaker, text) pairs, for assertions that ignore timing. */
+function lines(turns: readonly ExchangeTurn[]): [string, string][] {
+  return turns.map((t) => [t.speaker, t.text]);
 }
 
 /** Feeds hand-written (text, start, end) user fragments in the given order. */
@@ -91,7 +104,7 @@ describe("turn grouping", () => {
   });
 });
 
-describe("requestTextSince", () => {
+describe("exchangeSince: the user's words", () => {
   function conversation(): TranscriptAssembler {
     const a = new TranscriptAssembler();
     feedUser(a, [
@@ -103,29 +116,29 @@ describe("requestTextSince", () => {
   }
 
   it("with null returns all user speech from the start", () => {
-    expect(conversation().requestTextSince(null)).toBe(
+    expect(userWords(conversation().exchangeSince(null))).toBe(
       "What files are in this project? Draw me the module diagram and keep it small.",
     );
   });
 
   it("returns only speech since the previous delegation offset", () => {
-    expect(conversation().requestTextSince(5000)).toBe(
+    expect(userWords(conversation().exchangeSince(5000))).toBe(
       "Draw me the module diagram and keep it small.",
     );
   });
 
   it("supports an upper bound for fragments that arrive after a later delegation", () => {
-    expect(conversation().requestTextSince(null, 5000)).toBe("What files are in this project?");
+    expect(userWords(conversation().exchangeSince(null, 5000))).toBe("What files are in this project?");
   });
 
   it("falls back to the most recent turn when nothing new was said", () => {
-    expect(conversation().requestTextSince(20_000)).toBe(
+    expect(userWords(conversation().exchangeSince(20_000))).toBe(
       "Draw me the module diagram and keep it small.",
     );
   });
 
   it("returns an empty string when the user has said nothing", () => {
-    expect(new TranscriptAssembler().requestTextSince(null)).toBe("");
+    expect(userWords(new TranscriptAssembler().exchangeSince(null))).toBe("");
   });
 
   it("splits a turn that straddles the delegation offset by fragment start", () => {
@@ -134,7 +147,7 @@ describe("requestTextSince", () => {
       ["Fix the bug", 1000, 2000],
       [" in the router", 2100, 3000],
     ]);
-    expect(a.requestTextSince(2050)).toBe("in the router");
+    expect(userWords(a.exchangeSince(2050))).toBe("in the router");
   });
 
   it("tracks the last delegation offset set by markDelegation", () => {
@@ -146,11 +159,68 @@ describe("requestTextSince", () => {
     expect(a.lastDelegationAtMs).toBe(9000);
   });
 
-  it("does not leak assistant speech into the request text", () => {
+  it("never attributes assistant speech to the user", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Run the tests", 0, 1000]]);
     a.feedOutput(output("Sure, running them.", 1200, 2000));
-    expect(a.requestTextSince(null)).toBe("Run the tests");
+    expect(userWords(a.exchangeSince(null))).toBe("Run the tests");
+  });
+});
+
+describe("exchangeSince: both speakers", () => {
+  it("interleaves the voice model's turns with the user's by start time, labelled by speaker", () => {
+    const a = new TranscriptAssembler();
+    a.feedOutput(output("Which branch", 1000, 1500));
+    a.feedOutput(output(" do you mean?", 1500, 2000));
+    feedUser(a, [["The release branch.", 2500, 3500]]);
+    a.feedOutput(output("And which tests?", 4000, 4800));
+    feedUser(a, [["Only the slow ones.", 5200, 6000]]);
+    expect(lines(a.exchangeSince(null))).toEqual([
+      ["voice", "Which branch do you mean?"],
+      ["user", "The release branch."],
+      ["voice", "And which tests?"],
+      ["user", "Only the slow ones."],
+    ]);
+  });
+
+  it("keeps only the turns inside the range, for both speakers", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["Old request.", 0, 500]]);
+    a.feedOutput(output("Old answer.", 600, 900));
+    a.feedOutput(output("New question?", 2000, 2500));
+    feedUser(a, [["New answer.", 3000, 3500]]);
+    a.feedOutput(output("After the delegation.", 5000, 5500));
+    expect(lines(a.exchangeSince(1000, 4000))).toEqual([
+      ["voice", "New question?"],
+      ["user", "New answer."],
+    ]);
+  });
+
+  it("re-delegating with no new words repeats the last user turn alone, without the voice", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["Run the tests.", 0, 1000]]);
+    a.feedOutput(output("Should I include the slow ones?", 2000, 3000));
+    expect(lines(a.exchangeSince(1500))).toEqual([["user", "Run the tests."]]);
+  });
+
+  it("is empty when the user has said nothing, whatever the voice said", () => {
+    const a = new TranscriptAssembler();
+    a.feedOutput(output("Hi there, what can I do?", 0, 1000));
+    expect(a.exchangeSince(null)).toEqual([]);
+  });
+
+  it("orders by absolute time across a resumed call, though the new session's offsets restart", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    feedUser(a, [["first request", 1000, 1500]]);
+    a.markDelegation(1600);
+    a.feedOutput(output("Which environment should it run in?", 5000, 6500)); // then the call drops
+    a.beginSession(1_100_000);
+    feedUser(a, [["staging, please", 1000, 1800]]);
+    expect(lines(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(2000)))).toEqual([
+      ["voice", "Which environment should it run in?"],
+      ["user", "staging, please"],
+    ]);
   });
 });
 
@@ -228,7 +298,7 @@ describe("wall-clock anchoring across voice sessions", () => {
     ]);
     expect(a.turns().map((t) => t.text)).toEqual(["you're sending tiny HTTP requests", "I am talking to you normally"]);
     expect(a.lastDelegationAtMs).toBe(1_002_500);
-    expect(a.requestTextSince(a.lastDelegationAtMs, a.absoluteMs(2600))).toBe("I am talking to you normally");
+    expect(userWords(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(2600)))).toBe("I am talking to you normally");
   });
 
   it("carries speech after the last delegation of a dropped call into the next session", () => {
@@ -239,7 +309,7 @@ describe("wall-clock anchoring across voice sessions", () => {
     feedUser(a, [["and one more thing", 3000, 3800]]); // never delegated: the call dropped
     a.beginSession(1_030_000);
     feedUser(a, [["as I was saying", 500, 1200]]);
-    expect(a.requestTextSince(a.lastDelegationAtMs, a.absoluteMs(1300))).toBe(
+    expect(userWords(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(1300)))).toBe(
       "and one more thing as I was saying",
     );
   });
@@ -264,6 +334,6 @@ describe("wall-clock anchoring across voice sessions", () => {
     expect(a.lastDelegationAtMs).toBeNull();
     expect(a.recentAssistantText(100)).toBe("");
     feedUser(a, [["fresh start", 4000, 4500]]);
-    expect(a.requestTextSince(a.lastDelegationAtMs)).toBe("fresh start");
+    expect(userWords(a.exchangeSince(a.lastDelegationAtMs))).toBe("fresh start");
   });
 });

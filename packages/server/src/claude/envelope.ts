@@ -4,9 +4,43 @@
  *
  * Its exact wording is a cross-package contract with the vox plugin: the status band
  * (agent-plugins/vox/hooks/register.tsx) and the voice-etiquette skill recognise a spoken request
- * by its `[agentvox · request <id>]` tag and its `Spoken request from <name>:` line.
+ * by its `[agentvox · request <id>]` tag and its `Spoken request from <name>:` line, and the band
+ * reads the user's words from the quoted line or from the lines labelled with the user's name.
+ *
+ * Invariant: only the envelope's own first line can open with the tag or the `Spoken request
+ * from` wording. Transcript text is always on a labelled line, or inside the quoted line, and
+ * never carries a line break.
  */
+import type { ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
+
+/** How the envelope labels the voice model's lines, telling them apart from the user's. */
+export const VOICE_LINE_LABEL = "Voice agent";
+
+/** The instruction that closes every envelope. */
+const REPLY_LINE =
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.";
+
+/**
+ * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a
+ * multiline `^` also honours) and control character becomes a space, so spoken words can never
+ * open a line of their own and pass for the tag or the `Spoken request from` line.
+ */
+function oneLine(text: string): string {
+  return text
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * The label on the user's lines: their name, or "The user" when the call carries none, or when
+ * the name would read as the voice model's own label.
+ */
+function userLineLabel(userName: string | null): string {
+  const name = addressee(userName).nameAtStart;
+  return name.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? addressee(null).nameAtStart : name;
+}
 
 /**
  * The prompt envelope posted into Claude Code for a delegated spoken request. The tag reads as
@@ -14,14 +48,33 @@ import { addressee } from "../core/user-name.js";
  * delegating to another; the id is the GPT-Live delegation id. The request is attributed to the
  * call's user by name when the call carries one (`Spoken request from Ada:`), otherwise to "the
  * user". Kept as a pure function so the exact wording is unit-testable; the plugin's status band
- * and etiquette skill match this tag and the `Spoken request from <name>:` line.
+ * and etiquette skill match this tag and the `Spoken request from <name>:` line, which open every
+ * envelope unchanged.
+ *
+ * A request whose exchange holds only the user's words is one quoted line, as it has always been.
+ * One that carries the voice model's lines lists the exchange in order, a line per speaker turn,
+ * each labelled (`Voice agent: "…"`, `Ada: "…"`), so Claude reads a follow-up question directly
+ * before the user's answer to it and never takes the voice model's words for the user's.
  */
-export function renderDelegationEnvelope(delegationId: string, transcript: string, userName: string | null): string {
-  return [
-    `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
-    `"${transcript.trim()}"`,
-    "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing (≤2 sentences); anything long or visual goes in the terminal.",
-  ].join("\n");
+export function renderDelegationEnvelope(
+  delegationId: string,
+  exchange: readonly ExchangeLine[],
+  userName: string | null,
+): string {
+  const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
+  const hasVoice = exchange.some((line) => line.speaker === "voice");
+  const userLabel = userLineLabel(userName);
+  const body = hasVoice
+    ? exchange.map((line) => `${line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel}: "${oneLine(line.text)}"`)
+    : [
+        `"${oneLine(
+          exchange
+            .filter((line) => line.speaker === "user")
+            .map((line) => line.text)
+            .join(" "),
+        )}"`,
+      ];
+  return [header, ...body, REPLY_LINE].join("\n");
 }
 
 /**
