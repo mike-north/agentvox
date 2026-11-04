@@ -45,7 +45,7 @@ A few things that make this work as a conversation rather than a command line wi
 - **The terminal stays the source of truth.** Claude Code is the same visible session you were
   already using. You can type into it at any time, and everything it did is in its scrollback.
 - **Short answers by voice, detail on screen.** Claude replies aloud with `vox say`, limited to 900
-  characters (up to six sentences, though shorter is better). Code, diffs and lists stay in the
+  characters (as short as can be while giving you what you need to understand and decide, at most six sentences). Code, diffs and lists stay in the
   terminal, and a choice or question is explained aloud rather than left to the screen.
 - **Permissions by voice.** When Claude asks to run a tool, the voice model describes the action
   and asks you. Your spoken yes or no resolves the prompt in the terminal (see [Privacy and safety](#privacy-and-safety)).
@@ -213,7 +213,7 @@ Use **End** on the page, or **Disconnect** in the terminal's status bar, to hang
   finishes a tool, or asks for permission. The bridge turns these into context for the voice model
   and into the indicators on the page.
 - **Claude answers aloud with `vox say`** (or the `say` tool), which asks the bridge to have the
-  voice model speak up to six sentences, though shorter is better. Nothing else Claude writes is ever spoken.
+  voice model speak a reply as short as can be while giving you what you need to understand and decide, at most six sentences. Nothing else Claude writes is ever spoken.
 - **The bridge never gets in the way.** If it is not running, the hooks and `vox say` fail fast
   and Claude Code carries on as normal.
 

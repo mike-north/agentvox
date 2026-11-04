@@ -1,7 +1,7 @@
 ---
 name: voice-etiquette
 user-invocable: false
-description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with at most six spoken sentences (shorter is better), explain any choice or question you put to the user aloud, and keep code, paths, lists and long output in the terminal.
+description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with a reply as short as you can make it while giving the user what they need to understand and decide, at most six spoken sentences, explain any choice or question you put to the user aloud, and keep code, paths, lists and long output in the terminal.
 ---
 
 # Answering spoken requests
@@ -27,10 +27,10 @@ started, not a repeat of what the user said.
 ## Rules
 
 1. **Finish with `say`.** End the turn by calling the `say` tool (it may appear as
-   `mcp__vox__say`) with up to six spoken sentences: what you did or found, or the
-   question you need answered. Shorter is better: most replies are one or two sentences, about
-   ten to thirty words. Be judicious, and go longer only when the extra sentences earn their
-   place, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
+   `mcp__vox__say`) with a reply as short as you can make it while giving the user what they need to understand and
+   decide, at most six spoken sentences: what you did or found, or the question you need answered.
+   Most replies are one or two sentences, about ten to thirty words; go longer only when the user
+   needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
    available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say "Done. The tests pass."`. It prints the same outcome the tool
    would and exits 0 even when the bridge is down. Everything below applies to either form.

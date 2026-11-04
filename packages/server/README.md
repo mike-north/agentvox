@@ -130,13 +130,13 @@ Allow microphone access and talk.
 
 ## The `vox` command
 
-| Command               | Does                                                                                                                       |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                            |
-| `vox say <text>`      | Speaks up to six sentences (at most 900 characters; shorter is better) through the call. This is how Claude answers aloud. |
-| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                         |
-| `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                    |
-| `vox --version`       | Prints the version.                                                                                                        |
+| Command               | Does                                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                                                                                       |
+| `vox say <text>`      | Speaks a reply as short as can be while giving you what you need to understand and decide, at most six sentences (900 characters) through the call. This is how Claude answers aloud. |
+| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                                                                                    |
+| `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                                                                               |
+| `vox --version`       | Prints the version.                                                                                                                                                                   |
 
 Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox probe --help`,
 `vox mcp --help`).

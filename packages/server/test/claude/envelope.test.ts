@@ -18,7 +18,7 @@ function userSaid(text: string): ExchangeLine[] {
 }
 
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: up to six sentences, but shorter is better, so be judicious and go longer only when the extra sentences earn their place. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.";
 
 describe("renderDelegationEnvelope", () => {
   it("tags the message as the named user's request relayed by Agent Vox, quoting the trimmed transcript", () => {
