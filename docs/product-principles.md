@@ -3,6 +3,8 @@
 These are long-lived outcomes for the people who use Agent Vox, not mechanisms. How the product
 meets them can change; the outcomes should not. Only the maintainer adds or changes a principle.
 
+The order in which the work is done is set by the [milestones](milestones.md).
+
 1. The session is real, and the call works without a screen. Voice is a way into a real session you
    can see when you're at your desk. When you're not, the call still has to work fully, and things
    get described aloud instead of printed to the console.
