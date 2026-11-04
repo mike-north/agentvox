@@ -70,8 +70,8 @@ Usage:
 With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
 must close before anything is sent; from a terminal it reads nothing and reports the missing text.
 
-Keep it as short as you can while giving the user what they need to understand and decide, at
-most six sentences. Most replies are one or two.
+Keep it as short as you can while giving the user what they need to understand and decide, at most six sentences.
+Most replies are one or two.
 The text is at most 900 characters once trimmed, counted in Unicode code points (an emoji or an
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
 without an approval prompt each time, allow the permission rule Bash(vox say:*).
