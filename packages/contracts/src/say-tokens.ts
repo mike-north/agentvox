@@ -9,17 +9,35 @@
  * An append the model refuses is dropped, so the user hears nothing; refusing the text up front
  * lets the agent shorten it and say it again.
  *
- * The voice model's own tokenizer is not published, so the estimate is calibrated against the
- * GPT-4o family's (o200k_base), the nearest one that can be measured, and pessimistic on purpose:
- * it must never pass text the model would refuse, and may refuse a little early. The contract is
- * pinned by `test/say-tokens.test.ts`, which compares the estimate with real counts.
+ * The voice model's own tokenizer is not published, so the estimate rests on two different kinds
+ * of ground, and the guarantee differs between them:
  *
- * Measured with js-tiktoken 1.0.21 (o200k_base) on 900 code points of random text of each kind,
- * worst of 20 runs, in tokens per code point:
+ *  - Non-ASCII text is inside the limit by proof. A token is at least one UTF-8 byte, so a text
+ *    never takes more tokens than bytes, and every non-ASCII weight is at least 0.9 of its
+ *    character's byte length (pinned by a test). An accepted non-ASCII reply is then at most
+ *    450 / 0.9 = 500 bytes, so at most 500 tokens, whatever the tokenizer.
+ *  - ASCII text (letters, digits, whitespace) is priced from measurement against the GPT-4o
+ *    family's tokenizer (o200k_base), the nearest one that can be measured, with a wide margin
+ *    over what it counts. That is not a proof: a tokenizer that splits ASCII far worse than
+ *    o200k_base could let a text through that the model refuses. Pricing ASCII at a token per
+ *    byte would prove it, but would cut English to about 450 characters, short of the six
+ *    sentences a reply may have.
+ *
+ * Either way the estimate may refuse a little early. `test/say-tokens.test.ts` compares it with
+ * real counts.
+ *
+ * Measured with js-tiktoken 1.0.21 (o200k_base), in tokens per code point: for the prose rows, one
+ * hand-written passage of 900 characters; for the others, 900 code points of random text of the
+ * kind, worst of 20 runs. Random code points are the worst case; fluent prose in a two-byte script
+ * costs about a fifth of the weight below, so the weight refuses prose that would have fit.
  *
  * | text                                  | measured |
  * | ------------------------------------- | -------- |
  * | ordinary English                      | 0.22     |
+ * | Russian prose (900 characters)        | 0.28     |
+ * | Arabic prose (900 characters)         | 0.33     |
+ * | Greek prose (900 characters)          | 0.36     |
+ * | Hebrew prose (900 characters)         | 0.37     |
  * | digits                                | 0.33     |
  * | random ASCII letters                  | 0.62     |
  * | random printable ASCII                | 0.76     |
@@ -49,8 +67,8 @@ export const SAY_TOKEN_BUDGET = 450;
 
 /**
  * Estimated tokens for each kind of character: the one place to tune how the estimate treats a
- * script. Each weight is the measured worst case in the table above with a margin, except where
- * noted.
+ * script. Every non-ASCII weight is at least 0.9 of its UTF-8 byte length (the proof in the module
+ * comment); the ASCII weights are measured with a margin.
  */
 export const SAY_TOKEN_WEIGHTS = {
   /** A run of ASCII letters of up to {@link SAY_TOKEN_WEIGHTS.shortWordLetters} letters: one token per this many letters, rounded up. */
@@ -69,8 +87,8 @@ export const SAY_TOKEN_WEIGHTS = {
   twoByte: 1.9,
   /** A code point of three UTF-8 bytes: CJK, Korean, most symbols (measured up to 2.39). */
   threeByte: 2.7,
-  /** An emoji or pictograph, U+1F000-1FAFF (measured up to 2.57). */
-  emoji: 2.8,
+  /** An emoji or pictograph, U+1F000-1FAFF, four UTF-8 bytes: at 0.9 of its byte length (measured up to 2.57). */
+  emoji: 3.6,
   /** Any other code point of four UTF-8 bytes (measured up to 3.97). */
   astral: 4.4,
 } as const;
@@ -99,8 +117,9 @@ function nonAsciiTokens(code: number): number {
 
 /**
  * The tokens `text` is estimated to take as a context append, rounded up. Pessimistic by design
- * (see the module comment): a text estimated within {@link SAY_TOKEN_BUDGET} fits the voice
- * model's append limit, and one estimated above it may still fit.
+ * (see the module comment): a text estimated within {@link SAY_TOKEN_BUDGET} is inside the voice
+ * model's append limit by proof for its non-ASCII characters and by measurement, with a margin,
+ * for its ASCII ones; one estimated above it may still fit.
  */
 export function estimateSayTokens(text: string): number {
   const w = SAY_TOKEN_WEIGHTS;
@@ -123,7 +142,8 @@ export function estimateSayTokens(text: string): number {
     else tokens += w.asciiOther;
   }
   closeLetterRun();
-  return Math.ceil(tokens);
+  // Summing fractional weights leaves float noise (125 x 3.6 is 450.00000000000006); drop it before rounding up.
+  return Math.max(0, Math.ceil(tokens - 1e-9));
 }
 
 /**

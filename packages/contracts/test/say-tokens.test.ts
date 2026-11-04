@@ -15,6 +15,7 @@ import {
   estimateSayTokens,
   SAY_TOKEN_BUDGET,
   SAY_TOKEN_LIMIT,
+  SAY_TOKEN_WEIGHTS,
   sayTooManyTokensMessage,
 } from "../src/index.js";
 
@@ -58,6 +59,27 @@ describe("the budget", () => {
     expect(SAY_TOKEN_LIMIT).toBe(500);
     expect(SAY_TOKEN_BUDGET).toBeLessThan(SAY_TOKEN_LIMIT);
     expect(SAY_TOKEN_BUDGET).toBeGreaterThanOrEqual(SAY_TOKEN_LIMIT * 0.8);
+  });
+});
+
+describe("the weights", () => {
+  // A token is at least one UTF-8 byte, so text never takes more tokens than bytes. A weight of at
+  // least 0.9 of the byte length keeps an accepted text within 450 / 0.9 = 500 bytes, the API
+  // limit, whatever the tokenizer. Lowering a non-ASCII weight below this gives up that proof.
+  it.each([
+    ["twoByte", 2],
+    ["threeByte", 3],
+    ["emoji", 4],
+    ["astral", 4],
+  ] as const)("keeps the %s weight at 0.9 of its byte length or more", (kind, bytes) => {
+    expect(SAY_TOKEN_WEIGHTS[kind]).toBeGreaterThanOrEqual(0.9 * bytes);
+  });
+
+  it("makes 450 estimated tokens at most 500 bytes of non-ASCII text, for every script", () => {
+    for (const [text, bytes] of [["é", 2], ["漢", 3], ["🙂", 4], ["\u{20000}", 4]] as const) {
+      const fits = Math.floor(SAY_TOKEN_BUDGET / (estimateSayTokens(text.repeat(100)) / 100));
+      expect(fits * bytes).toBeLessThanOrEqual(SAY_TOKEN_LIMIT);
+    }
   });
 });
 

@@ -85,6 +85,16 @@ describe("say input: the voice model's append limit", () => {
     expect(sayInputSchema.safeParse({ text: "漢".repeat(400) }).success).toBe(false);
   });
 
+  // Emoji are four UTF-8 bytes each, priced at 3.6 tokens: 125 emoji are exactly the 450 budget
+  // (and 500 bytes, the API limit), and a 126th is over it.
+  it("accepts 125 emoji, the most the budget allows, and refuses 126", () => {
+    expect(estimateSayTokens("🙂".repeat(125))).toBe(SAY_TOKEN_BUDGET);
+    expect(sayInputSchema.safeParse({ text: "🙂".repeat(125) }).success).toBe(true);
+    const result = sayInputSchema.safeParse({ text: "🙂".repeat(126) });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe(sayTooManyTokensMessage(Math.ceil(126 * 3.6)));
+  });
+
   it("accepts a short emoji reply and a short CJK reply", () => {
     expect(sayInputSchema.safeParse({ text: "🙂".repeat(20) }).success).toBe(true);
     expect(sayInputSchema.safeParse({ text: "漢".repeat(40) }).success).toBe(true);
