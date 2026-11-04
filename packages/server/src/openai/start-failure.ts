@@ -5,7 +5,8 @@
  * first and last characters), and anything it sends is outside our control. So the reason is
  * chosen from the HTTP status alone, names the `.env` setting to check where one applies, and
  * carries the status so the person (or `vox doctor`'s reader) can tell the cases apart. The
- * upstream text stays out of every surface and every log line built from this reason.
+ * upstream text stays out of every surface and every log line built from this reason. A 401 or 403
+ * says to press Call again once `.env` is fixed: the next Call reads it again after either.
  *
  * It describes a start that failed; it is not the place for refusals the bridge decides itself
  * (a missing key, a call hung up while it was set up), which have their own messages.
@@ -30,8 +31,8 @@ export function startFailureReason(err: unknown): string {
   }
   const status = startFailureStatus(err);
   if (status === null) return "The call couldn't start at OpenAI. Try again.";
-  if (status === 401) return "The OpenAI key was refused (401): check OPENAI_API_KEY in .env.";
-  if (status === 403) return "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env.";
+  if (status === 401) return "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again.";
+  if (status === 403) return "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env, then press Call again.";
   if (status === 429) return "OpenAI is limiting requests (429): wait a moment, then try again.";
   if (status >= 500) return `OpenAI's voice service failed (${String(status)}): try again in a moment.`;
   return `OpenAI refused the call (${String(status)}).`;

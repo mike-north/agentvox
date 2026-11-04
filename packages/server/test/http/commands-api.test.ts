@@ -11,6 +11,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Decided")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 10)
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
+ * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
+import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -812,8 +814,8 @@ describe("call.place with a voice setting missing reads .env again (restart dead
 
     // Each re-read is recorded by the names still missing, never a value.
     expect(events.filter((e) => e.kind === "voice.settings-reread").map((e) => e.data)).toEqual([
-      { missing: ["OPENAI_API_KEY"] },
-      { missing: [] },
+      { reason: "missing", missing: ["OPENAI_API_KEY"] },
+      { reason: "missing", missing: [] },
     ]);
     const logged = JSON.stringify(events);
     expect(logged).not.toContain("sk-test-not-real");
@@ -841,5 +843,149 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(createCount).toBe(1);
     expect(events.filter((e) => e.kind === "voice.settings-reread")).toHaveLength(1);
+  });
+});
+
+// Regression: a key that was present but wrong (OpenAI answers 401) still needed a restart of
+// Agent Vox to take a corrected .env, which nothing lets a person do. After a 401 or 403, the
+// next Call with no call up reads .env again; otherwise .env is not read on a press.
+describe("a start OpenAI refused over the key or project reads .env again on the next Call (wrong key)", () => {
+  const WRONG_KEY = "sk-test-wrong-not-real-0000";
+  const RIGHT_KEY = "sk-test-right-not-real-1111";
+  const WRONG_PROJECT = "proj-test-wrong-not-real";
+  const RIGHT_PROJECT = "proj-test-right-not-real";
+  /** The project's `.env`, which the test edits while the bridge runs. */
+  let envFile: string;
+  /** The key and project of every session OpenAI was asked to create, in order. */
+  let createdWith: { apiKey: string; projectId: string | null }[];
+  /** When true, OpenAI answers the next start 429 (rate limited), whatever the settings. */
+  let limitNext: boolean;
+
+  /** OpenAI's own error for a refused start, as its client throws it; its text holds no key. */
+  function refusal(status: 401 | 403 | 429): APIError {
+    return APIError.generate(status, { error: { message: `refused (${String(status)})` } }, undefined, new Headers());
+  }
+
+  /** A bridge started as the CLI starts it: settings from `.env`, read again through the real reader. */
+  async function startBridge(contents: string): Promise<void> {
+    await server.close();
+    const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
+    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
+    envFile = join(cwd, ".env");
+    writeFileSync(envFile, contents);
+    createdWith = [];
+    limitNext = false;
+    // A stand-in for OpenAI that accepts only the right key and project.
+    const deps: LiveSessionDeps = {
+      createSession: (_params, credentials) => {
+        createdWith.push({ apiKey: credentials.apiKey, projectId: credentials.projectId });
+        if (limitNext) {
+          limitNext = false;
+          return Promise.reject(refusal(429));
+        }
+        if (credentials.apiKey !== RIGHT_KEY) return Promise.reject(refusal(401));
+        if (credentials.projectId !== RIGHT_PROJECT) return Promise.reject(refusal(403));
+        createCount += 1;
+        return Promise.resolve({ session: { id: `live_${String(createCount)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
+      connect: () => {
+        const sideband = new FakeSideband(false);
+        sidebands.push(sideband);
+        return sideband;
+      },
+    };
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, ...rereadVoiceSettings(cwd, packageRoot, {}) },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      liveSessionDeps: deps,
+      emit: (event) => {
+        events.push(event);
+      },
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
+      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  }
+
+  function rereads(): unknown[] {
+    return events.filter((e) => e.kind === "voice.settings-reread").map((e) => e.data);
+  }
+
+  /** Presses Call in `sessionId` and has the page start the placed call; the start's answer. */
+  async function callFrom(sessionId: string): Promise<unknown> {
+    placeResult(await send(BAND, "call.place", { sessionId }));
+    return (await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body;
+  }
+
+  it("a wrong key is refused 401; once corrected in .env, the next Call places with the new key, no restart", async () => {
+    await startBridge(`OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(state().features.voice).toEqual({ missing: [] });
+    // The advice is true: pressing Call again is all a corrected key needs.
+    expect(await callFrom("s-a")).toMatchObject({
+      type: "rejected",
+      message: "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again.",
+    });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY]);
+    expect(rereads()).toEqual([]);
+
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY, RIGHT_KEY]);
+    expect(state().call.phase).toBe("live");
+    expect(rereads()).toEqual([{ reason: "refused", missing: [] }]);
+
+    // Names only: neither key, nor the project, reaches an event or the state.
+    const logged = JSON.stringify(events) + JSON.stringify(state());
+    for (const secret of [WRONG_KEY, RIGHT_KEY, RIGHT_PROJECT]) expect(logged).not.toContain(secret);
+  });
+
+  it("a wrong project is refused 403; once corrected in .env, the next Call places with it", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${WRONG_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({
+      type: "rejected",
+      message: "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env, then press Call again.",
+    });
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.projectId)).toEqual([WRONG_PROJECT, RIGHT_PROJECT]);
+    expect(rereads()).toEqual([{ reason: "refused", missing: [] }]);
+  });
+
+  it("a third press reads nothing: the re-read clears once the settings were read again", async () => {
+    await startBridge(`OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    await callFrom("s-a");
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    await callFrom("s-a");
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    // An edit after a good start is not read by the next press.
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY, RIGHT_KEY, RIGHT_KEY]);
+    expect(rereads()).toHaveLength(1);
+  });
+
+  it("nothing is read again under a call in progress: presses here and elsewhere, and a page reload, keep its settings", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${WRONG_PROJECT}\n`);
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "busy" });
+    // The page reloads mid-call: its new start replaces the call with the settings it had.
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    expect(createdWith).toEqual([
+      { apiKey: RIGHT_KEY, projectId: RIGHT_PROJECT },
+      { apiKey: RIGHT_KEY, projectId: RIGHT_PROJECT },
+    ]);
+    expect(rereads()).toEqual([]);
+  });
+
+  it("a refusal that is not about the settings (429) reads nothing again", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    limitNext = true;
+    expect(await callFrom("s-a")).toMatchObject({ type: "rejected" });
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([RIGHT_KEY, RIGHT_KEY]);
+    expect(rereads()).toEqual([]);
   });
 });

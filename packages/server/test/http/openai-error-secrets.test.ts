@@ -163,7 +163,7 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
     const rejected = await page.until((frame) => frame.type === "rejected");
     expect(rejected).toMatchObject({
       reason: "failed",
-      message: "The OpenAI key was refused (401): check OPENAI_API_KEY in .env.",
+      message: "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again.",
     });
     await expectNoLeak();
     // The log still says what happened: the status, without OpenAI's words.

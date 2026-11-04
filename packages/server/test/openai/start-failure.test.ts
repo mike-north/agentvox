@@ -16,8 +16,8 @@ function refused(status: number): APIError {
 
 describe("startFailureReason", () => {
   it.each([
-    [401, "The OpenAI key was refused (401): check OPENAI_API_KEY in .env."],
-    [403, "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env."],
+    [401, "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again."],
+    [403, "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env, then press Call again."],
     [429, "OpenAI is limiting requests (429): wait a moment, then try again."],
     [500, "OpenAI's voice service failed (500): try again in a moment."],
     [503, "OpenAI's voice service failed (503): try again in a moment."],

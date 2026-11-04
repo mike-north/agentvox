@@ -182,10 +182,14 @@ export interface EventCatalogue {
 
   // ------------------------------------------------------------ the call and the voice model
   /**
-   * A call found a voice setting missing, so the bridge read its settings again; what is still
-   * missing after the read, by name (empty when the call can now go ahead), never a value.
+   * A call read the voice settings again, because one was `missing` or OpenAI `refused` the last
+   * start over them (401 or 403); what is still missing after the read, by name (empty when the
+   * call can go ahead), never a value.
    */
-  "voice.settings-reread": { readonly missing: readonly ("OPENAI_API_KEY" | "OPENAI_PROJECT_ID")[] };
+  "voice.settings-reread": {
+    readonly reason: "missing" | "refused";
+    readonly missing: readonly ("OPENAI_API_KEY" | "OPENAI_PROJECT_ID")[];
+  };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**

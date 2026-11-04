@@ -117,9 +117,9 @@ export interface AgentVoxServerOptions {
   readonly placementWaitMs?: () => number;
   /**
    * Reads the voice settings again, as they are now: the `.env` the bridge loads, under the
-   * shell's values. Called only when a call finds a setting missing, so adding it to `.env` and
-   * pressing Call again is enough; nothing re-reads a setting that is present. The settings stay
-   * as `config` gave them when omitted.
+   * shell's values. Called only when a call, with none up, finds a setting missing or follows a
+   * start OpenAI refused over them (401 or 403), so fixing `.env` and pressing Call again is
+   * enough. The settings stay as `config` gave them when omitted.
    */
   readonly rereadVoiceSettings?: () => VoiceSettings;
 }
@@ -271,11 +271,16 @@ export class AgentVoxServer {
    */
   #sessionChoices: Promise<unknown> = Promise.resolve();
   /**
-   * The OpenAI key and project a call uses: `config`'s at first, replaced when a call that found
-   * one missing reads them again. A call needs both, so while one is missing no call is up and
-   * replacing them changes nothing a live call holds.
+   * The OpenAI key and project a call uses: `config`'s at first, replaced when a call reads them
+   * again (see {@link AgentVoxServerOptions.rereadVoiceSettings}). They are only replaced with no
+   * call up, so nothing a live call holds changes under it.
    */
   #voiceSettings: VoiceSettings;
+  /**
+   * OpenAI refused the last call start over the settings (401 or 403) and they have not been read
+   * again since. A refused start has already ended any call, so this is only ever set with none up.
+   */
+  #voiceSettingsRefused = false;
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
   readonly #dispatcher: CommandDispatcher;
@@ -668,7 +673,8 @@ export class AgentVoxServer {
   async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     if (setup.cancelled) throw new CallSetupCancelledError();
-    const missing = this.#voiceMissingAfterReread();
+    // A start that replaces a live call keeps the settings that call holds.
+    const missing = this.#live === null ? this.#voiceMissingAfterReread() : this.#voiceMissing();
     const apiKey = this.#voiceSettings.openaiApiKey;
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     if (this.#live !== null) {
@@ -689,7 +695,13 @@ export class AgentVoxServer {
         cwd: bound?.cwd ?? null,
       }),
       sdpOffer,
-    }, this.#opts.liveSessionDeps);
+    }, this.#opts.liveSessionDeps).catch((err: unknown) => {
+      // 401 is the key and 403 the project's voice access, both fixed in .env: the next Call reads
+      // it again, so a corrected setting works without a restart.
+      const status = startFailureStatus(err);
+      if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
+      throw err;
+    });
     if (wasCancelled(setup)) {
       this.#emit({
         level: "info",
@@ -909,22 +921,28 @@ export class AgentVoxServer {
   }
 
   /**
-   * What a call still lacks once the settings have been read again: re-read only when something
-   * is missing, so a person who added it to `.env` can press Call again without restarting
-   * anything. Publishes the state when the read changed what is missing; records names only.
+   * What a call with none up still lacks once the settings have been read again. They are read
+   * again only when something is missing or OpenAI refused the last start over them, so a person
+   * who fixed `.env` can press Call again without restarting anything, and `.env` is not read on
+   * every press. Publishes the state when the read changed what is missing; records names only.
    */
   #voiceMissingAfterReread(): VoiceSetting[] {
     const before = this.#voiceMissing();
     const reread = this.#opts.rereadVoiceSettings;
-    if (before.length === 0 || reread === undefined) return before;
+    const reason = before.length > 0 ? "missing" : this.#voiceSettingsRefused ? "refused" : null;
+    if (reason === null || reread === undefined) return before;
+    this.#voiceSettingsRefused = false;
     this.#voiceSettings = reread();
     const after = this.#voiceMissing();
     this.#emit({
       level: after.length === 0 ? "info" : "warn",
       src: "bridge",
       kind: "voice.settings-reread",
-      msg: after.length === 0 ? "voice settings found on reading .env again" : `still missing after reading .env again: ${after.join(", ")}`,
-      data: { missing: after },
+      msg:
+        after.length === 0
+          ? `read .env again (${reason === "missing" ? "a setting was missing" : "OpenAI refused the last start"})`
+          : `still missing after reading .env again: ${after.join(", ")}`,
+      data: { reason, missing: after },
     });
     if (after.join() !== before.join()) this.#publishState();
     return after;
@@ -1011,7 +1029,8 @@ export class AgentVoxServer {
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
-    const missing = this.#voiceMissingAfterReread();
+    // With a call up or placed, the settings it uses stay as they are.
+    const missing = this.#callUpOrPlaced() ? this.#voiceMissing() : this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
