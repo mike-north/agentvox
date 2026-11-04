@@ -12,7 +12,12 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { SAY_EMPTY_MESSAGE, SAY_MAX_CHARS, SAY_RESULT_TEXT, sayTooLongMessage } from "@agtvox/contracts";
+import {
+  SAY_EMPTY_MESSAGE,
+  SAY_MAX_CHARS,
+  SAY_RESULT_TEXT,
+  sayTooLongMessage,
+} from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -34,7 +39,10 @@ interface FakeBridge {
  * Starts a fake bridge that records requests and answers with `status`; a 200 answer carries
  * `body` (by default the `sent` outcome).
  */
-async function startFakeBridge(status = 200, body: unknown = { ok: true, outcome: "sent" }): Promise<FakeBridge> {
+async function startFakeBridge(
+  status = 200,
+  body: unknown = { ok: true, outcome: "sent" },
+): Promise<FakeBridge> {
   const requests: RecordedRequest[] = [];
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -42,7 +50,11 @@ async function startFakeBridge(status = 200, body: unknown = { ok: true, outcome
     req.on("end", () => {
       const text = Buffer.concat(chunks).toString("utf8");
       // A GET (the doctor's snapshot poll) has no body.
-      requests.push({ method: req.method, url: req.url, body: text === "" ? null : (JSON.parse(text) as unknown) });
+      requests.push({
+        method: req.method,
+        url: req.url,
+        body: text === "" ? null : (JSON.parse(text) as unknown),
+      });
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(status === 200 ? body : { error: "nope" }));
     });
@@ -109,26 +121,44 @@ describe("vox MCP server", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
     const say = tools.find((t) => t.name === "say");
+    expect(say?.description).toContain(
+      "as short as you can while giving them what they need to understand and decide, at most six sentences",
+    );
+    expect(say?.description).toContain("explained aloud");
+    expect(say?.description).not.toContain("judicious");
+    expect(say?.description).not.toContain("one or two short sentences");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
+    const schema = JSON.stringify(say?.inputSchema);
+    expect(schema).toContain('"maxLength":900');
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
   });
 
   it("say POSTs the text and the Claude session id to /api/tools/say", async () => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const client = await connectHost({
+      VOX_PORT: String(bridge.port),
+      CLAUDE_CODE_SESSION_ID: "sess-42",
+    });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Tests pass." } });
 
     expect(result.isError).toBe(false);
     expect(textOf(result)).toBe(SAY_RESULT_TEXT.sent);
     expect(bridge.requests).toEqual([
-      { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", sessionId: "sess-42" } },
+      {
+        method: "POST",
+        url: "/api/tools/say",
+        body: { text: "Tests pass.", sessionId: "sess-42" },
+      },
     ]);
   });
 
   it("B2: tells Claude, without an error, that a call from a session the bridge is not bound to was not spoken", async () => {
     const bridge = await withBridge(200, { ok: true, outcome: "not-bound-session" });
-    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-other" });
+    const client = await connectHost({
+      VOX_PORT: String(bridge.port),
+      CLAUDE_CODE_SESSION_ID: "sess-other",
+    });
 
     const result = await client.callTool({ name: "say", arguments: { text: "Not my call." } });
 
@@ -165,7 +195,9 @@ describe("vox MCP server", () => {
     expect(result.isError).toBe(false);
     // Bug: the message named `/voice`, but the plugin's command is `/vox:voice`; it also did not
     // say which port it tried, which matters when VOX_PORT points somewhere else.
-    expect(textOf(result)).toBe(`voice bridge is not running on port ${String(port)}; start it with /vox:voice`);
+    expect(textOf(result)).toBe(
+      `voice bridge is not running on port ${String(port)}; start it with /vox:voice`,
+    );
   });
 
   it("reports an error result when the bridge rejects the call", async () => {
@@ -188,22 +220,28 @@ describe("vox MCP server", () => {
     ["ASCII", "x".repeat(SAY_MAX_CHARS + 1), SAY_MAX_CHARS + 1],
     ["emoji", "😀".repeat(SAY_MAX_CHARS + 1), SAY_MAX_CHARS + 1],
     ["accented letters", "é".repeat(SAY_MAX_CHARS + 2), SAY_MAX_CHARS + 2],
-  ])("rejects over-long say text with the shared wording, without calling the bridge: %s", async (_label, text, length) => {
-    const bridge = await withBridge();
-    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+  ])(
+    "rejects over-long say text with the shared wording, without calling the bridge: %s",
+    async (_label, text, length) => {
+      const bridge = await withBridge();
+      const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text } });
+      const result = await client.callTool({ name: "say", arguments: { text } });
 
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain(sayTooLongMessage(length));
-    expect(bridge.requests).toEqual([]);
-  });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain(sayTooLongMessage(length));
+      expect(bridge.requests).toEqual([]);
+    },
+  );
 
   it("accepts say text exactly at the limit in code points, though it is longer in UTF-16 units", async () => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: "😀".repeat(SAY_MAX_CHARS) } });
+    const result = await client.callTool({
+      name: "say",
+      arguments: { text: "😀".repeat(SAY_MAX_CHARS) },
+    });
 
     expect(result.isError).toBe(false);
     expect(bridge.requests).toHaveLength(1);
@@ -259,7 +297,11 @@ describe("vox MCP server: doctor", () => {
 
     const { tools } = await client.listTools();
     const doctor = tools.find((t) => t.name === "doctor");
-    expect(doctor?.inputSchema).toMatchObject({ type: "object", properties: {}, additionalProperties: false });
+    expect(doctor?.inputSchema).toMatchObject({
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    });
   });
 
   it("polls the snapshot as a cli launcher and returns the report as a non-error result", async () => {
@@ -276,7 +318,9 @@ describe("vox MCP server: doctor", () => {
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
     );
     // One poll of the snapshot, plus the read of the bridge's version.
-    const polls = bridge.requests.filter((r) => r.url?.startsWith("/api/surface/snapshot") === true);
+    const polls = bridge.requests.filter(
+      (r) => r.url?.startsWith("/api/surface/snapshot") === true,
+    );
     expect(polls).toHaveLength(1);
     expect(bridge.requests.map((r) => r.method)).toEqual(["GET", "GET"]);
     expect(bridge.requests.some((r) => r.url === "/api/health")).toBe(true);
@@ -294,7 +338,9 @@ describe("vox MCP server: doctor", () => {
     const result = await client.callTool({ name: "doctor", arguments: {} });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toBe(`voice bridge is not running on port ${String(port)}; start it with /vox:voice`);
+    expect(textOf(result)).toBe(
+      `voice bridge is not running on port ${String(port)}; start it with /vox:voice`,
+    );
   });
 
   it("returns an error result, not a stack, for an answer that is not a state snapshot", async () => {

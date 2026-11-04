@@ -10,7 +10,7 @@
 Agent Vox puts a full-duplex voice conversation in front of a Claude Code session you can see and
 type into. A realtime voice model (OpenAI GPT-Live, `gpt-live-1`) holds the conversation and hands
 real work to your session. Claude does it in your terminal and tells you the result out loud in a
-sentence or two, while diffs, JSON and file lists stay on screen. You can interrupt at any time,
+few sentences at most, while diffs, JSON and file lists stay on screen. You can interrupt at any time,
 approve Claude's permission prompts by voice, and watch a live visualiser and transcript in a
 companion browser page.
 
@@ -130,13 +130,13 @@ Allow microphone access and talk.
 
 ## The `vox` command
 
-| Command               | Does                                                                                                           |
-| --------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                |
-| `vox say <text>`      | Speaks one or two short sentences (at most 400 characters) through the call. This is how Claude answers aloud. |
-| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.             |
-| `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.        |
-| `vox --version`       | Prints the version.                                                                                            |
+| Command               | Does                                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vox start [options]` | Starts the bridge and opens the companion page. `/vox:voice` runs this for you.                                                                                                       |
+| `vox say <text>`      | Speaks a reply as short as can be while giving you what you need to understand and decide, at most six sentences (900 characters) through the call. This is how Claude answers aloud. |
+| `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                                                                                    |
+| `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                                                                               |
+| `vox --version`       | Prints the version.                                                                                                                                                                   |
 
 Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox probe --help`,
 `vox mcp --help`).

@@ -39,13 +39,13 @@ NOT_BOUND="Not spoken: the voice bridge is bound to another Claude Code session;
 TIMEOUT_SECONDS=5
 # The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
 # sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
-SAY_MAX_CHARS=400
+SAY_MAX_CHARS=900
 SAY_EMPTY="say needs the text to speak"
 
 usage() {
   cat <<'USAGE'
 Usage:
-  vox say <text...>          speak one or two short sentences (text from stdin when omitted)
+  vox say <text...>          speak up to six sentences (text from stdin when omitted)
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it
@@ -63,14 +63,16 @@ USAGE
 say_usage() {
   cat <<'USAGE'
 Usage:
-  vox say <text...>          speak one or two short sentences through the voice call
+  vox say <text...>          speak up to six sentences through the voice call
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
 
 With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
 must close before anything is sent; from a terminal it reads nothing and reports the missing text.
 
-The text is at most 400 characters once trimmed, counted in Unicode code points (an emoji or an
+Keep it as short as you can while giving the user what they need to understand and decide, at most six sentences.
+Most replies are one or two.
+The text is at most 900 characters once trimmed, counted in Unicode code points (an emoji or an
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
 without an approval prompt each time, allow the permission rule Bash(vox say:*).
 
@@ -93,7 +95,7 @@ For a bridge on another port, pass the port to the server:
   claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp
 
 The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
-for approval. The tool takes the same text, with the same 400-character limit, as `vox say`.
+for approval. The tool takes the same text, with the same 900-character limit, as `vox say`.
 
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
 USAGE

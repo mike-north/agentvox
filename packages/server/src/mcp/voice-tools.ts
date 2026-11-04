@@ -105,7 +105,7 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
     {
       title: "Say aloud",
       description:
-        "Speak one or two short sentences to the user through the voice agent. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text.",
+        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text.",
       inputSchema: sayInputSchema,
     },
     ({ text }) => callBridge("say", { text }, target, fetchImpl),

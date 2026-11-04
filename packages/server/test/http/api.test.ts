@@ -118,9 +118,9 @@ describe("POST /api/tools/say", () => {
     expect(h.events).toEqual([{ kind: "say", sessionId: null, text: "Hi." }]);
   });
 
-  it("accepts exactly 400 characters and rejects 401", async () => {
-    const ok = await postJson(url("/api/tools/say"), { text: "a".repeat(400) });
-    const tooLong = await postJson(url("/api/tools/say"), { text: "a".repeat(401) });
+  it("accepts exactly 900 characters and rejects 901", async () => {
+    const ok = await postJson(url("/api/tools/say"), { text: "a".repeat(900) });
+    const tooLong = await postJson(url("/api/tools/say"), { text: "a".repeat(901) });
 
     expect(ok.status).toBe(200);
     expect(tooLong.status).toBe(400);
@@ -129,9 +129,9 @@ describe("POST /api/tools/say", () => {
 
   // Bug: the refusal was raw zod text, worded unlike `vox say`'s; every surface now shares one.
   it("refuses over-long text with the shared wording, counting the trimmed text", async () => {
-    const res = await postJson(url("/api/tools/say"), { text: `  ${"a".repeat(401)}  ` });
+    const res = await postJson(url("/api/tools/say"), { text: `  ${"a".repeat(901)}  ` });
 
-    expect(res).toEqual({ status: 400, body: { error: `text: ${sayTooLongMessage(401)}` } });
+    expect(res).toEqual({ status: 400, body: { error: `text: ${sayTooLongMessage(901)}` } });
   });
 
   it("refuses whitespace-only text with the shared wording", async () => {
@@ -169,7 +169,7 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
   });
 
   it("validates form fields with the same rules as JSON", async () => {
-    const res = await postForm("/api/tools/say", { text: "a".repeat(401) });
+    const res = await postForm("/api/tools/say", { text: "a".repeat(901) });
 
     expect(res.status).toBe(400);
     expect(h.events).toEqual([]);

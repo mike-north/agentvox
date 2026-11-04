@@ -67,7 +67,7 @@ export type ClaudeEvent =
   | {
       readonly kind: "say";
       readonly sessionId: string | null;
-      /** Short text Claude wants spoken (≤ 2 sentences enforced upstream). */
+      /** Text Claude wants spoken: guided to six sentences at most, bounded only by `SAY_MAX_CHARS`. */
       readonly text: string;
     }
   /**

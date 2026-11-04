@@ -171,6 +171,23 @@ describe("buildInstructions", () => {
     });
   });
 
+  // Mike, by voice: the terminal agent may pass up to six sentences, and the voice model keeps the
+  // points it was sent in its own words instead of shrinking them to one or two.
+  describe("commentary", () => {
+    const line = text.split("\n").find((l) => l.includes("Commentary is meant to be spoken")) ?? "";
+
+    it("is spoken in the model's own words, keeping the points Claude chose to send, without padding", () => {
+      expect(line).toMatch(/in your own words/);
+      expect(line).toMatch(/keeping the points/);
+      expect(line).toMatch(/without padding/);
+      expect(line).not.toMatch(/briefly/);
+    });
+
+    it("still never reads long output aloud", () => {
+      expect(text).toContain("Never read code, JSON, diffs, file lists, stack traces, or other long output aloud.");
+    });
+  });
+
   it("stays within the 16k-character budget (limit is 16,384 tokens)", () => {
     expect(text.length).toBeLessThan(16_000);
   });

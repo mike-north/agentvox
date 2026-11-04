@@ -14,14 +14,26 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CommandDispatcher, CommandRefusal, type CommandAnswer, type CommandHandlers } from "../../src/bridge/commands.js";
+import {
+  CommandDispatcher,
+  CommandRefusal,
+  type CommandAnswer,
+  type CommandHandlers,
+} from "../../src/bridge/commands.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
@@ -50,7 +62,11 @@ const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
  * no test writes into the developer's own `~/.agentvox/events`.
  */
 const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
-const NODE_ENV_FOR_SOURCES = { PATH: NODE_PATH, NODE_OPTIONS: "--import tsx", VOX_EVENTS_DIR: EVENTS_DIR };
+const NODE_ENV_FOR_SOURCES = {
+  PATH: NODE_PATH,
+  NODE_OPTIONS: "--import tsx",
+  VOX_EVENTS_DIR: EVENTS_DIR,
+};
 interface RunResult {
   readonly code: number | null;
   readonly stdout: string;
@@ -93,7 +109,8 @@ function snapshotOf(state: BridgeState): { status: number; body: unknown } {
 }
 
 /** The fake link the bridge mints: an obviously fake presigned page URL whose fragment is the key. */
-const FAKE_LINK = "https://fake-bucket.example/m-fake-1/page.html?X-Amz-Signature=not-real#m=fake-key-not-real";
+const FAKE_LINK =
+  "https://fake-bucket.example/m-fake-1/page.html?X-Amz-Signature=not-real#m=fake-key-not-real";
 const FAKE_MINTED: CommandResult<"remoteLink.mint"> = {
   id: "m-fake-1",
   link: FAKE_LINK,
@@ -152,10 +169,15 @@ beforeEach(async () => {
     },
   });
   // The real surface command route and dispatcher (with its real allow list), fake handlers.
-  const dispatcher = new CommandDispatcher({ handlers: fakeCommandHandlers(), currentRev: () => 7 });
+  const dispatcher = new CommandDispatcher({
+    handlers: fakeCommandHandlers(),
+    currentRev: () => 7,
+  });
   registerCommandRoutes(router, {
     dispatch: (surface, command, transport) =>
-      commandAnswerOverride === null ? dispatcher.dispatch(surface, command, transport) : Promise.resolve(commandAnswerOverride),
+      commandAnswerOverride === null
+        ? dispatcher.dispatch(surface, command, transport)
+        : Promise.resolve(commandAnswerOverride),
   });
   server = await listen(router);
   port = Number(new URL(server.baseUrl).port);
@@ -210,7 +232,11 @@ describe("vox say", () => {
     const res = await run(["say", "Not my call."]);
 
     // The same text the MCP tool returns for this outcome (MCP/CLI parity).
-    expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT["not-bound-session"]}\n`, stderr: "" });
+    expect(res).toEqual({
+      code: 0,
+      stdout: `${SAY_RESULT_TEXT["not-bound-session"]}\n`,
+      stderr: "",
+    });
   });
 
   it("delivers characters the shell and form encoding treat specially, unchanged", async () => {
@@ -259,13 +285,40 @@ describe("vox say", () => {
    * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
    */
   describe("the text length limit, counted as the shared schema counts it", () => {
+    // The cap fits six sentences (about 25 words each); `bin/vox` repeats it, so pin both here.
+    it("is 900 characters on the shared schema and in the script's help", async () => {
+      expect(SAY_MAX_CHARS).toBe(900);
+      const help = await run(["say", "--help"]);
+      expect(help.stdout).toContain("at most 900 characters");
+      expect(help.stdout).toContain(
+        "as short as you can while giving the user what they need to understand and decide, at most six sentences",
+      );
+      expect(help.stdout).not.toContain("judicious");
+    });
+
+    it("speaks 900 characters and refuses 901, by literal count", async () => {
+      expect(await run(["say", "a".repeat(900)])).toEqual({
+        code: 0,
+        stdout: `${SAY_RESULT_TEXT.sent}\n`,
+        stderr: "",
+      });
+      expect(await run(["say", "a".repeat(901)])).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "vox: say text is 901 characters; the limit is 900\n",
+      });
+    });
+
     /** The length the schema's `.trim().max()` compares against the limit. */
     const schemaLength = (text: string): number => Array.from(text.trim()).length;
 
     it.each([
       ["ASCII", "a".repeat(SAY_MAX_CHARS)],
       ["accented letters (two UTF-8 bytes, one code point each)", "é".repeat(SAY_MAX_CHARS)],
-      ["emoji (four UTF-8 bytes, two UTF-16 code units, one code point each)", "😀".repeat(SAY_MAX_CHARS)],
+      [
+        "emoji (four UTF-8 bytes, two UTF-16 code units, one code point each)",
+        "😀".repeat(SAY_MAX_CHARS),
+      ],
       ["symbols (three UTF-8 bytes, one code point each)", "✓".repeat(SAY_MAX_CHARS)],
       ["text padded with whitespace the schema trims", `  ${"a".repeat(SAY_MAX_CHARS)}\t\n`],
     ])("speaks text exactly at the limit: %s", async (_label, text) => {
@@ -283,23 +336,37 @@ describe("vox say", () => {
       ["ASCII", "a".repeat(SAY_MAX_CHARS + 1)],
       ["accented letters", "é".repeat(SAY_MAX_CHARS + 1)],
       ["emoji", "😀".repeat(SAY_MAX_CHARS + 1)],
-      ["a combining accent, which is a code point of its own", `${"e".repeat(SAY_MAX_CHARS)}\u0301`],
+      [
+        "a combining accent, which is a code point of its own",
+        `${"e".repeat(SAY_MAX_CHARS)}\u0301`,
+      ],
       ["mixed text", `Café ✓ 😀 ${"x".repeat(SAY_MAX_CHARS)}`],
-    ])("refuses text over the limit with exit status 2, and sends nothing: %s", async (_label, text) => {
-      expect(schemaLength(text)).toBeGreaterThan(SAY_MAX_CHARS);
+    ])(
+      "refuses text over the limit with exit status 2, and sends nothing: %s",
+      async (_label, text) => {
+        expect(schemaLength(text)).toBeGreaterThan(SAY_MAX_CHARS);
 
-      const res = await run(["say", text]);
+        const res = await run(["say", text]);
 
-      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(schemaLength(text))}\n` });
-      expect(events).toEqual([]);
-    });
+        expect(res).toEqual({
+          code: 2,
+          stdout: "",
+          stderr: `vox: ${sayTooLongMessage(schemaLength(text))}\n`,
+        });
+        expect(events).toEqual([]);
+      },
+    );
 
     it("refuses over-long text from stdin the same way", async () => {
       const text = "b".repeat(SAY_MAX_CHARS + 5);
 
       const res = await run(["say"], { input: `${text}\n` });
 
-      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 5)}\n` });
+      expect(res).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 5)}\n`,
+      });
     });
 
     it("refuses over-long text even when no bridge is running", async () => {
@@ -307,7 +374,11 @@ describe("vox say", () => {
 
       const res = await run(["say", "a".repeat(SAY_MAX_CHARS + 1)]);
 
-      expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 1)}\n` });
+      expect(res).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: `vox: ${sayTooLongMessage(SAY_MAX_CHARS + 1)}\n`,
+      });
       server = await listen(new Router()); // afterEach closes something
     });
   });
@@ -326,15 +397,18 @@ describe("vox say", () => {
   });
 
   // Bug: `vox say --help` posted the literal text "--help" to the bridge, to be spoken in the call.
-  it.each([["--help"], ["-h"]])("prints its own help for %s, exit status 0, and sends nothing", async (flag) => {
-    const res = await run(["say", flag]);
+  it.each([["--help"], ["-h"]])(
+    "prints its own help for %s, exit status 0, and sends nothing",
+    async (flag) => {
+      const res = await run(["say", flag]);
 
-    expect(res.code).toBe(0);
-    expect(res.stderr).toBe("");
-    expect(res.stdout).toContain("vox say <text...>");
-    expect(res.stdout).toContain(`${String(SAY_MAX_CHARS)} characters`);
-    expect(events).toEqual([]);
-  });
+      expect(res.code).toBe(0);
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toContain("vox say <text...>");
+      expect(res.stdout).toContain(`${String(SAY_MAX_CHARS)} characters`);
+      expect(events).toEqual([]);
+    },
+  );
 
   it("help says the no-argument form reads stdin until end of file", async () => {
     const res = await run(["say", "--help"]);
@@ -398,7 +472,14 @@ describe("vox usage", () => {
     const res = await run(["--help"]);
 
     expect(res.code).toBe(0);
-    for (const usage of ["vox say <text...>", "vox start [options]", "vox probe [options] <text>", "vox link [options]", "vox doctor", "vox mcp"]) {
+    for (const usage of [
+      "vox say <text...>",
+      "vox start [options]",
+      "vox probe [options] <text>",
+      "vox link [options]",
+      "vox doctor",
+      "vox mcp",
+    ]) {
       expect(res.stdout).toContain(usage);
     }
   });
@@ -406,7 +487,14 @@ describe("vox usage", () => {
   it("points to every subcommand's own help, probe included", async () => {
     const res = await run(["--help"]);
 
-    for (const help of ["vox say --help", "vox start --help", "vox probe --help", "vox link --help", "vox doctor --help", "vox mcp --help"]) {
+    for (const help of [
+      "vox say --help",
+      "vox start --help",
+      "vox probe --help",
+      "vox link --help",
+      "vox doctor --help",
+      "vox mcp --help",
+    ]) {
       expect(res.stdout).toContain(help);
     }
   });
@@ -430,7 +518,10 @@ describe("vox usage", () => {
  */
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
-    run(["link", ...args], { command: installFixture({ built: true }), env: { ...NODE_ENV_FOR_SOURCES, ...env } });
+    run(["link", ...args], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_ENV_FOR_SOURCES, ...env },
+    });
 
   it("prints the minted link on a line of its own, then when it expires, and exits 0", async () => {
     const res = await link([]);
@@ -472,9 +563,13 @@ describe("vox link", () => {
   });
 
   it("says which settings turn remote links on, never their values, when the bridge has none configured", async () => {
-    mintHandler = () => Promise.reject(new CommandRefusal("unavailable", "Remote links are not configured."));
+    mintHandler = () =>
+      Promise.reject(new CommandRefusal("unavailable", "Remote links are not configured."));
 
-    const res = await link([], { VOX_MAILBOX_BUCKET: "bucket-value-not-real", AWS_REGION: "region-value-not-real" });
+    const res = await link([], {
+      VOX_MAILBOX_BUCKET: "bucket-value-not-real",
+      AWS_REGION: "region-value-not-real",
+    });
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
@@ -512,7 +607,8 @@ describe("vox link", () => {
   });
 
   it("reports a mint refused for now, such as while a phone holds the call", async () => {
-    mintHandler = () => Promise.reject(new CommandRefusal("not-allowed-now", "A phone already holds the call."));
+    mintHandler = () =>
+      Promise.reject(new CommandRefusal("not-allowed-now", "A phone already holds the call."));
 
     const res = await link([]);
 
@@ -527,7 +623,9 @@ describe("vox link", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toBe(`vox: voice bridge is not running on port ${String(nobody)}; start it with /vox:voice\n`);
+    expect(res.stderr).toBe(
+      `vox: voice bridge is not running on port ${String(nobody)}; start it with /vox:voice\n`,
+    );
   });
 
   it("says the bridge is too old when it has no surface command route", async () => {
@@ -599,7 +697,10 @@ function installFixture({ built }: { built: boolean }): string {
   if (built) {
     mkdirSync(join(pkg, "dist", "mcp"), { recursive: true });
     symlinkSync(join(SERVER_ROOT, "src", "cli.ts"), join(pkg, "dist", "cli.js"));
-    symlinkSync(join(SERVER_ROOT, "src", "mcp", "voice-tools.ts"), join(pkg, "dist", "mcp", "voice-tools.js"));
+    symlinkSync(
+      join(SERVER_ROOT, "src", "mcp", "voice-tools.ts"),
+      join(pkg, "dist", "mcp", "voice-tools.js"),
+    );
   }
   mkdirSync(join(root, "bin"));
   const onPath = join(root, "bin", "vox");
@@ -617,8 +718,14 @@ function installFixture({ built }: { built: boolean }): string {
  * 2 for a usage error, as `vox link`'s.
  */
 describe("vox doctor", () => {
-  const doctor = (args: readonly string[] = [], env: Record<string, string> = {}): Promise<RunResult> =>
-    run(["doctor", ...args], { command: installFixture({ built: true }), env: { ...NODE_ENV_FOR_SOURCES, ...env } });
+  const doctor = (
+    args: readonly string[] = [],
+    env: Record<string, string> = {},
+  ): Promise<RunResult> =>
+    run(["doctor", ...args], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_ENV_FOR_SOURCES, ...env },
+    });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
   const header = (rev = 12): string =>
@@ -638,7 +745,14 @@ describe("vox doctor", () => {
     snapshotAnswer = snapshotOf(
       bridgeState({
         call: { phase: "live", media: "phone" },
-        session: { agent: "claude-code", label: "proj", cwd: "/x/proj", id: "s-42", reachable: true, activitySeen: true },
+        session: {
+          agent: "claude-code",
+          label: "proj",
+          cwd: "/x/proj",
+          id: "s-42",
+          reachable: true,
+          activitySeen: true,
+        },
         features: { remoteLinks: true },
       }),
     );
@@ -678,12 +792,21 @@ describe("vox doctor", () => {
   it("reports an unreachable session that has shown no activity, with its id unknown", async () => {
     snapshotAnswer = snapshotOf(
       bridgeState({
-        session: { agent: "claude-code", label: "proj", cwd: null, id: null, reachable: false, activitySeen: false },
+        session: {
+          agent: "claude-code",
+          label: "proj",
+          cwd: null,
+          id: null,
+          reachable: false,
+          activitySeen: false,
+        },
       }),
     );
     const res = await doctor();
 
-    expect(res.stdout).toContain("Session: proj (claude-code), id unknown, unreachable, no activity yet\n");
+    expect(res.stdout).toContain(
+      "Session: proj (claude-code), id unknown, unreachable, no activity yet\n",
+    );
   });
 
   it("polls as a cli launcher with a fresh surface id per run and no cursors", async () => {
@@ -704,7 +827,9 @@ describe("vox doctor", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toMatch(/^vox: voice bridge is not running on port \d+; start it with \/vox:voice\n$/);
+    expect(res.stderr).toMatch(
+      /^vox: voice bridge is not running on port \d+; start it with \/vox:voice\n$/,
+    );
   });
 
   it("exits 1 when the bridge answers something that is not a snapshot", async () => {
@@ -725,14 +850,17 @@ describe("vox doctor", () => {
     expect(res.stderr).toContain("older than this vox");
   });
 
-  it.each([["--help"], ["-h"]])("%s prints doctor's own help and exits 0 without asking the bridge", async (flag) => {
-    const res = await doctor([flag]);
+  it.each([["--help"], ["-h"]])(
+    "%s prints doctor's own help and exits 0 without asking the bridge",
+    async (flag) => {
+      const res = await doctor([flag]);
 
-    expect(res.code).toBe(0);
-    expect(res.stdout).toContain("vox doctor");
-    expect(res.stdout).toContain("Bash(vox doctor:*)");
-    expect(snapshotQueries).toEqual([]);
-  });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("vox doctor");
+      expect(res.stdout).toContain("Bash(vox doctor:*)");
+      expect(snapshotQueries).toEqual([]);
+    },
+  );
 
   it("is a usage error, exit 2, for an unknown option or a stray argument, with the doctor usage", async () => {
     const option = await doctor(["--verbose"]);
@@ -749,7 +877,10 @@ describe("vox doctor", () => {
 
 describe("vox node subcommands, reached through a PATH symlink", () => {
   it("vox start --help reaches the bridge CLI's own help", async () => {
-    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["start", "--help"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
     expect(res.code).toBe(0);
     expect(res.stdout).toContain(`Agent Vox ${readPackageVersion()}`);
@@ -759,7 +890,10 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
 
   // Bug: help never said the bridge needs a running Claude Code session, or how to start one.
   it("vox start --help says the bridge binds to a running Claude Code session and names /vox:voice", async () => {
-    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["start", "--help"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
     expect(res.stdout).toMatch(/running interactive Claude Code session/);
     expect(res.stdout).toContain("/vox:voice");
@@ -767,7 +901,10 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
   });
 
   it("vox start --help says the plugin's hooks report only to the default port", async () => {
-    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["start", "--help"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
     expect(res.stdout).toMatch(/--port <n>\s+HTTP port \(default 7331\)/);
     expect(res.stdout).toContain("the plugin's hooks report only to 7331");
@@ -775,38 +912,57 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
 
   // Bug (W2-8): `vox probe --help` printed the start help, and nothing said probe types a real
   // message into the session it finds.
-  it.each([["--help"], ["-h"]])("vox probe %s prints probe's own help: what it posts, where, and its exit codes", async (flag) => {
-    const res = await run(["probe", flag], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+  it.each([["--help"], ["-h"]])(
+    "vox probe %s prints probe's own help: what it posts, where, and its exit codes",
+    async (flag) => {
+      const res = await run(["probe", flag], {
+        command: installFixture({ built: true }),
+        env: NODE_ENV_FOR_SOURCES,
+      });
 
-    expect(res.code).toBe(0);
-    expect(res.stderr).toBe("");
-    expect(res.stdout).toContain("vox probe [session options] <text>");
-    expect(res.stdout).toContain("inbox socket");
-    expect(res.stdout).toMatch(/arrives as a real message typed into the session/);
-    expect(res.stdout).toMatch(/needs that session to be running/);
-    expect(res.stdout).toContain("--session <name|id|pid>");
-    expect(res.stdout).toContain("posted; no reply bytes");
-    expect(res.stdout).toMatch(/Exit status: 0 when the message was written to the socket; 1 when/);
-    expect(res.stdout).not.toContain("vox start [options]");
-    expect(res.stdout).not.toContain("--port <n>");
-  });
+      expect(res.code).toBe(0);
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toContain("vox probe [session options] <text>");
+      expect(res.stdout).toContain("inbox socket");
+      expect(res.stdout).toMatch(/arrives as a real message typed into the session/);
+      expect(res.stdout).toMatch(/needs that session to be running/);
+      expect(res.stdout).toContain("--session <name|id|pid>");
+      expect(res.stdout).toContain("posted; no reply bytes");
+      expect(res.stdout).toMatch(
+        /Exit status: 0 when the message was written to the socket; 1 when/,
+      );
+      expect(res.stdout).not.toContain("vox start [options]");
+      expect(res.stdout).not.toContain("--port <n>");
+    },
+  );
 
   it("vox --version prints the package.json version", async () => {
-    const res = await run(["--version"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["--version"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
     expect(res).toEqual({ code: 0, stdout: `${readPackageVersion()}\n`, stderr: "" });
   });
 
   it("vox start --help describes --user as naming the user in the page address, with no default", async () => {
-    const res = await run(["start", "--help"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["start", "--help"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
-    expect(res.stdout).toMatch(/--user <name>\s+name the voice agent calls you, added to the page address/);
+    expect(res.stdout).toMatch(
+      /--user <name>\s+name the voice agent calls you, added to the page address/,
+    );
     expect(res.stdout).toContain("?user=<name>");
     expect(res.stdout).not.toMatch(/default Mike|Mike/);
   });
 
   it("vox start passes its arguments to the bridge CLI, which rejects a stray one with the vox prefix", async () => {
-    const res = await run(["start", "bogus"], { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES });
+    const res = await run(["start", "bogus"], {
+      command: installFixture({ built: true }),
+      env: NODE_ENV_FOR_SOURCES,
+    });
 
     expect(res.code).toBe(1);
     expect(res.stderr).toBe("vox: unexpected argument: bogus\n");
@@ -834,7 +990,10 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
 
   // Bug: `vox mcp --help` ignored the flag and silently started the stdio server.
   it("vox mcp --help prints how to register and allow the say tool, without starting the server", async () => {
-    const res = await run(["mcp", "--help"], { command: installFixture({ built: false }), env: { PATH: NODE_PATH } });
+    const res = await run(["mcp", "--help"], {
+      command: installFixture({ built: false }),
+      env: { PATH: NODE_PATH },
+    });
 
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
@@ -845,7 +1004,10 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
   // Bug: help showed `claude mcp add -s user -e VOX_PORT=<port> vox -- vox mcp`, which fails
   // because `-e` takes every following word as a variable, so the server name has to come first.
   it("vox mcp --help names the server before -e when registering another port", async () => {
-    const res = await run(["mcp", "--help"], { command: installFixture({ built: false }), env: { PATH: NODE_PATH } });
+    const res = await run(["mcp", "--help"], {
+      command: installFixture({ built: false }),
+      env: { PATH: NODE_PATH },
+    });
 
     expect(res.stdout).toContain("claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp");
     expect(res.stdout).not.toMatch(/-e VOX_PORT=\S+ vox --/);
@@ -855,11 +1017,16 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     ["start", "dist/cli.js"],
     ["mcp", "dist/mcp/voice-tools.js"],
   ])("vox %s explains a missing build instead of failing obscurely", async (subcommand, entry) => {
-    const res = await run([subcommand], { command: installFixture({ built: false }), env: { PATH: NODE_PATH } });
+    const res = await run([subcommand], {
+      command: installFixture({ built: false }),
+      env: { PATH: NODE_PATH },
+    });
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toContain(`/lib/agentvox/${entry} is missing; build the package first (pnpm build)`);
+    expect(res.stderr).toContain(
+      `/lib/agentvox/${entry} is missing; build the package first (pnpm build)`,
+    );
   });
 });
 
@@ -876,7 +1043,10 @@ describe("vox start, naming the user in the page address", () => {
    * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
    * to that address. `VOX_USER_NAME` defaults to empty so a developer's own `.env` cannot leak in.
    */
-  async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
+  async function pageAddress(
+    args: readonly string[],
+    env: Record<string, string> = {},
+  ): Promise<string> {
     const bridgePort = await freePort();
     const child = spawn(
       installFixture({ built: true }),
@@ -904,7 +1074,9 @@ describe("vox start, naming the user in the page address", () => {
         });
         child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
         child.on("close", (code) => {
-          reject(new Error(`vox start exited (${String(code)}) before printing the page: ${stderr}`));
+          reject(
+            new Error(`vox start exited (${String(code)}) before printing the page: ${stderr}`),
+          );
         });
       });
     } finally {
@@ -947,10 +1119,13 @@ describe("vox start, naming the user in the page address", () => {
   });
 
   it("refuses a name the page could not use, with exit status 1", async () => {
-    const res = await run(["start", "--user", "x".repeat(41), "--no-open", "--socket", "/nonexistent/absent.sock"], {
-      command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" },
-    });
+    const res = await run(
+      ["start", "--user", "x".repeat(41), "--no-open", "--socket", "/nonexistent/absent.sock"],
+      {
+        command: installFixture({ built: true }),
+        env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" },
+      },
+    );
 
     expect(res.code).toBe(1);
     expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
@@ -971,9 +1146,11 @@ describe("vox start records its events", () => {
     const probe = createServer();
     await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
     const address = probe.address();
-    await new Promise<void>((resolve) => probe.close(() => {
-      resolve();
-    }));
+    await new Promise<void>((resolve) =>
+      probe.close(() => {
+        resolve();
+      }),
+    );
     if (address === null || typeof address === "string") throw new Error("no port");
     const child = spawn(
       installFixture({ built: true }),
@@ -987,7 +1164,10 @@ describe("vox start records its events", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SERVER_ROOT, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir } },
+      {
+        cwd: SERVER_ROOT,
+        env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir },
+      },
     );
     let stdout = "";
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
@@ -1004,14 +1184,21 @@ describe("vox start records its events", () => {
     expect(await exited).toBe(0);
 
     const [first] = stdout.split("\n");
-    expect(first).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}cli bridge\.started /);
+    expect(first).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}cli bridge\.started /,
+    );
     const day = /^(\d{4}-\d{2}-\d{2})T/.exec(first ?? "")?.[1] ?? "";
     const events = readFileSync(join(eventsDir, `bridge-${day}.jsonl`), "utf8")
       .trimEnd()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     const started = events.find((e) => e["kind"] === "bridge.started");
-    expect(started).toMatchObject({ v: 1, level: "info", src: "cli", data: { port: address.port, version: readPackageVersion() } });
+    expect(started).toMatchObject({
+      v: 1,
+      level: "info",
+      src: "cli",
+      data: { port: address.port, version: readPackageVersion() },
+    });
     expect(started?.["run"]).toMatch(/^r_[0-9a-f]{6}$/);
     // Every event of the run carries the same run id, through to the shutdown.
     expect(new Set(events.map((e) => e["run"]))).toEqual(new Set([started?.["run"]]));
@@ -1046,13 +1233,16 @@ describe("vox log lines", () => {
       expect(res.code).toBe(0);
       const lines = res.stdout.trimEnd().split("\n");
       expect(lines).toHaveLength(2);
-      for (const line of lines) expect(line).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}/);
+      for (const line of lines)
+        expect(line).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z info {2}/);
       expect(lines[0]).toContain(`posting to ${dir.split("/").at(-1) ?? ""} via ${socketPath}`);
       expect(lines[1]).toMatch(/ posted; no reply bytes$/);
     } finally {
-      await new Promise<void>((resolve) => inbox.close(() => {
-        resolve();
-      }));
+      await new Promise<void>((resolve) =>
+        inbox.close(() => {
+          resolve();
+        }),
+      );
     }
   });
 });
