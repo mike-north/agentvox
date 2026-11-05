@@ -2,8 +2,10 @@
  * Test stand-ins for what sits beneath the vox hooks module in a session: the bridge on
  * 127.0.0.1:7331 (answered through the `http.fetch` hook), the engine's state store, the session's
  * id, working directory and start, its environment, and the toasts and processes the band asks
- * for. The plugin's `*.test.tsx` files
- * share it; the engine never loads it as a hooks module.
+ * for. A test can make the host refuse `http.fetch` as Claude Code does with nonessential traffic
+ * disabled ({@link Engine.fetchRefusal}); the band's `curl` runs are then answered by the same
+ * fake bridge. The plugin's `*.test.tsx` files share it; the engine never loads it as a hooks
+ * module.
  *
  * The fake bridge follows the polling transport as the architecture plan specifies it (Task 20):
  * a poll naming the current run and revision gets no `state`; answers stay queued per surface
@@ -59,6 +61,8 @@ export function liveState(
 
 /** One request the band made of the bridge. */
 export interface Hit {
+  /** How the request was made: through the host's fetch, or by a `curl` process. */
+  readonly via: "fetch" | "curl";
   readonly method: string;
   /** The path, without the bridge's origin or the query. */
   readonly path: string;
@@ -124,6 +128,15 @@ export interface Engine {
   onProcess: (argv: readonly string[]) => ProcessOutcome;
   /** The environment `$.env.get` reads; empty by default. */
   readonly env: Record<string, string>;
+  /**
+   * When set, the host refuses every `$.http.fetch` with this reason, as Claude Code does when
+   * nonessential network traffic is disabled; null (the default) lets fetches through.
+   */
+  fetchRefusal: string | null;
+  /** How many fetches the host refused for {@link fetchRefusal}. */
+  refusedFetches: number;
+  /** When true, `curl` cannot run (as on a host without processes); false by default. */
+  curlMissing: boolean;
   /** The plugin's stored values, by key. */
   stored(key: string): unknown;
 }
@@ -204,6 +217,9 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     processEnvs: [],
     onProcess: () => ({ exitCode: 0 }),
     env: {},
+    fetchRefusal: null,
+    refusedFetches: 0,
+    curlMissing: false,
     stored: (key) => kept.get(key)?.value ?? null,
   };
 
@@ -223,6 +239,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     return { value: undefined };
   });
   on("process.run", (_, e) => {
+    if (e.argv[0] === "curl") {
+      if (engine.curlMissing) throw new Error("spawn curl ENOENT");
+      return { value: curl(e.argv, e.init?.stdin) };
+    }
     engine.processes.push(e.argv);
     engine.processEnvs.push(e.init?.env);
     const outcome = engine.onProcess(e.argv);
@@ -236,11 +256,21 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       },
     };
   });
-  on("http.fetch", (_, e) => {
-    const url = new URL(e.url);
-    const body: unknown = e.init?.body === undefined ? null : JSON.parse(e.init.body);
+  /**
+   * The fake bridge answering one request, however it was made. Throws as a refused connection
+   * would when the bridge is down or the URL is not the bridge's.
+   */
+  const serve = (
+    via: Hit["via"],
+    method: string,
+    rawUrl: string,
+    rawBody: string | undefined,
+  ): { value: { status: number; ok: boolean; headers: Record<string, string>; text: string } } => {
+    const url = new URL(rawUrl);
+    const body: unknown = rawBody === undefined ? null : JSON.parse(rawBody);
     bridge.hits.push({
-      method: e.init?.method ?? "GET",
+      via,
+      method,
       path: url.pathname,
       query: Object.fromEntries(url.searchParams),
       body,
@@ -276,6 +306,33 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return json(200, { request: bridge.claims.shift() ?? null });
     }
     return json(200, { ok: true });
+  };
+
+  /** A `curl` run as `bridge-http.ts` makes it: `-X <method>`, the URL last, the body on stdin. */
+  const curl = (argv: readonly string[], stdin: string | undefined) => {
+    const method = argv[argv.indexOf("-X") + 1] ?? "GET";
+    const url = argv[argv.length - 1] ?? "";
+    const body = argv.includes("--data-binary") ? stdin : undefined;
+    try {
+      const { value } = serve("curl", method, url, body);
+      return { exitCode: 0, stdout: `${value.text}\n${String(value.status)}`, stderr: "", isStdoutTruncated: false, isStderrTruncated: false };
+    } catch {
+      return {
+        exitCode: 7,
+        stdout: "",
+        stderr: "curl: (7) Failed to connect to 127.0.0.1 port 7331: Connection refused",
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      };
+    }
+  };
+
+  on("http.fetch", (_, e) => {
+    if (engine.fetchRefusal !== null) {
+      engine.refusedFetches += 1;
+      return { deny: engine.fetchRefusal };
+    }
+    return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body);
   });
   return engine;
 }

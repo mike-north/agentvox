@@ -1,0 +1,141 @@
+/**
+ * The band's `curl` fallback against a real `curl` and a real HTTP listener: the command
+ * `curlArgv` builds, run with `curlInit`'s standard input, must carry the method, headers and body
+ * to the server, and `readCurlResult` must read back the server's status and body exactly, or
+ * reject as `$.http.fetch` would when nothing listens. The engine tests (`bridge-http.test.tsx`)
+ * fake `curl`; this is where the real one is exercised.
+ *
+ * @see https://curl.se/docs/manpage.html (`-sS`, `-X`, `-H`, `--data-binary @-`, `-w %{http_code}`)
+ */
+import { spawn } from "node:child_process";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { curlArgv, curlInit, isBridgeUrl, isNonessentialRefusal, readCurlResult } from "./bridge-http";
+
+interface Seen {
+  readonly method: string;
+  readonly path: string;
+  readonly contentType: string | undefined;
+  readonly body: string;
+}
+
+let server: Server;
+let origin: string;
+const seen: Seen[] = [];
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
+    req.on("end", () => resolve(body));
+  });
+}
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    void readBody(req).then((body) => {
+      seen.push({ method: req.method ?? "", path: req.url ?? "", contentType: req.headers["content-type"], body });
+      if (req.url === "/missing") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end('{"error":"no such route"}');
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      // Two lines, so a reader that cut at the first newline would lose part of it.
+      res.end('{"type":"ack",\n"rev":3}');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+/**
+ * Runs the command `curlArgv` builds, as `$.process.run` would (asynchronously, so this process's
+ * server can answer it), and reads it.
+ */
+async function run(url: string, request: Parameters<typeof curlArgv>[1]) {
+  const [command, ...args] = curlArgv(url, request);
+  const init = curlInit(request);
+  const child = spawn(command ?? "curl", args, { timeout: init.timeoutMs });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+  child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+  child.stdin.end(init.stdin ?? "");
+  const exitCode = await new Promise<number>((resolve) => child.on("close", (code) => resolve(code ?? 1)));
+  return readCurlResult({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
+}
+
+describe("the curl fallback against a real server", () => {
+  it("posts the method, content type and body, and reads the status and the whole body", async () => {
+    seen.length = 0;
+    const body = JSON.stringify({ surface: { id: "band-1" }, command: { name: "call.place" } });
+    const answer = await run(`${origin}/api/surface/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(seen).toEqual([
+      { method: "POST", path: "/api/surface/commands", contentType: "application/json", body },
+    ]);
+    expect(answer).toEqual({ status: 200, ok: true, text: '{"type":"ack",\n"rev":3}' });
+  });
+
+  it("makes a GET with no body when the request has none", async () => {
+    seen.length = 0;
+    await run(`${origin}/api/surface/snapshot?host=claude-code&role=control`, {});
+    expect(seen).toEqual([
+      { method: "GET", path: "/api/surface/snapshot?host=claude-code&role=control", contentType: undefined, body: "" },
+    ]);
+  });
+
+  it("reads an error status as not ok, with the server's body", async () => {
+    expect(await run(`${origin}/missing`, {})).toEqual({ status: 404, ok: false, text: '{"error":"no such route"}' });
+  });
+
+  it("rejects when nothing listens, as a refused fetch would", async () => {
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const port = (closed.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => closed.close(() => resolve()));
+    await expect(run(`http://127.0.0.1:${String(port)}/api/health`, {})).rejects.toThrow(/curl could not reach the bridge/);
+  });
+});
+
+describe("readCurlResult", () => {
+  it("rejects output with no status line", () => {
+    expect(() =>
+      readCurlResult({ exitCode: 0, stdout: "no status", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }),
+    ).toThrow(/no HTTP status/);
+  });
+
+  it("rejects a zero status, which curl writes when no answer came", () => {
+    expect(() =>
+      readCurlResult({ exitCode: 0, stdout: "\n000", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }),
+    ).toThrow(/no HTTP status/);
+  });
+});
+
+describe("when the fallback applies", () => {
+  it("is only for the bridge's own origin", () => {
+    expect(isBridgeUrl("http://127.0.0.1:7331/api/health")).toBe(true);
+    expect(isBridgeUrl("http://127.0.0.1:7331")).toBe(false);
+    expect(isBridgeUrl("http://127.0.0.1:73310/api/health")).toBe(false);
+    expect(isBridgeUrl("https://example.com/api/health")).toBe(false);
+  });
+
+  it("is only for the host refusing nonessential traffic", () => {
+    // The text Claude Code 2.1.285 rejects a hooks module's fetch with when the switch is on.
+    const refused = new Error("$.http.fetch: refused: nonessential network traffic is disabled for this session");
+    expect(isNonessentialRefusal(refused)).toBe(true);
+    expect(isNonessentialRefusal(new Error("$.http.fetch: refused: blocked by policy"))).toBe(false);
+    expect(isNonessentialRefusal(new Error("connect ECONNREFUSED 127.0.0.1:7331"))).toBe(false);
+    expect(isNonessentialRefusal("nonessential network traffic is disabled")).toBe(false);
+  });
+});

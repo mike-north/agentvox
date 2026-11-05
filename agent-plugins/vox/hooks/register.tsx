@@ -31,7 +31,8 @@
  * press of its own waits, every two seconds while a call is up or starting in any other session
  * (so that session's band shows it promptly), and every five seconds otherwise. Every network call
  * fails fast when no bridge listens, and at most one poll is in flight, so the band never holds
- * Claude Code up.
+ * Claude Code up. Every request goes through `fetchBridge`, which falls back to `curl` in a
+ * session that refuses a hooks module's network traffic (see `bridge-http.ts`).
  *
  * What it draws is the bridge's confirmed state, never the press. Mute and hang-up are `command`
  * envelopes posted with `answer: "poll"`, whose answers arrive in a later poll; such a command
@@ -62,6 +63,17 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register } from "claude-code";
 
 import type { VoiceStatus } from "../types";
+import {
+  createBridgeHttp,
+  curlArgv,
+  curlInit,
+  isBridgeUrl,
+  isNonessentialRefusal,
+  readCurlResult,
+  type BridgeHttp,
+  type BridgeRequest,
+  type BridgeResponse,
+} from "./bridge-http";
 import {
   BRIDGE_ORIGIN,
   BRIDGE_PORT,
@@ -217,6 +229,8 @@ interface BandLink {
   pollsStarted: number;
   /** Whether a poll is in flight; one at a time, so a slow bridge cannot stack them. */
   polling: boolean;
+  /** Whether requests reach the bridge by `$.http.fetch` or by `curl`; see `fetchBridge`. */
+  readonly http: BridgeHttp;
 }
 
 /** Which remote-link wording the state calls for, where remote links are configured. */
@@ -307,12 +321,39 @@ async function publish($: EngineInterface, link: BandLink): Promise<void> {
 }
 
 /**
+ * Makes `request` of `url` on the bridge: with `$.http.fetch`, or with `curl` once the host has
+ * refused a fetch because nonessential traffic is disabled (see `bridge-http.ts`). Rejects when
+ * the bridge cannot be reached.
+ */
+async function fetchBridge(
+  $: EngineInterface,
+  link: BandLink,
+  url: string,
+  request: BridgeRequest = {},
+): Promise<BridgeResponse> {
+  if (!isBridgeUrl(url)) return $.http.fetch(url, { ...request });
+  if (link.http.viaCurl) return curlBridge($, url, request);
+  try {
+    return await $.http.fetch(url, { ...request });
+  } catch (err) {
+    if (!isNonessentialRefusal(err)) throw err;
+    link.http.viaCurl = true;
+    return curlBridge($, url, request);
+  }
+}
+
+/** Makes `request` of `url` on the bridge with `curl`; rejects where processes cannot run. */
+async function curlBridge($: EngineInterface, url: string, request: BridgeRequest): Promise<BridgeResponse> {
+  return readCurlResult(await $.process.run(curlArgv(url, request), curlInit(request)));
+}
+
+/**
  * Posts a pending command for a later poll's answer. Resolves whether the bridge accepted it; one
  * it did not stays pending for the next tick to post again.
  */
 async function post($: EngineInterface, link: BandLink, pending: PendingCommand): Promise<boolean> {
   try {
-    const res = await $.http.fetch(SURFACE_COMMANDS_URL, {
+    const res = await fetchBridge($, link, SURFACE_COMMANDS_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(postedCommand(BAND_SURFACE, pending.command)),
@@ -345,10 +386,14 @@ async function retry($: EngineInterface, link: BandLink): Promise<void> {
  * under the same id, which the bridge answers with the same outcome rather than running it twice.
  * Null when no bridge gives a well-formed answer.
  */
-async function ask($: EngineInterface, command: BandCommand): Promise<AckEnvelope | RejectedEnvelope | null> {
+async function ask(
+  $: EngineInterface,
+  link: BandLink,
+  command: BandCommand,
+): Promise<AckEnvelope | RejectedEnvelope | null> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const res = await $.http.fetch(SURFACE_COMMANDS_URL, {
+      const res = await fetchBridge($, link, SURFACE_COMMANDS_URL, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(answeredCommand(BAND_SURFACE, command)),
@@ -377,7 +422,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
     let snapshot = null;
     try {
-      const res = await $.http.fetch(snapshotUrl(BAND_SURFACE, cursor), { headers: { "x-agentvox-call-drop": "1" } });
+      const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), { headers: { "x-agentvox-call-drop": "1" } });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
       snapshot = null;
@@ -469,8 +514,8 @@ async function pageUrl($: EngineInterface): Promise<string> {
  * call), and only when no tab takes focus is the page opened in the browser. When neither works
  * the band says where the page is. Resolves what happened.
  */
-async function showPage($: EngineInterface): Promise<"raised" | "opened" | "failed"> {
-  const answer = await ask($, focusPageCommand(crypto.randomUUID()));
+async function showPage($: EngineInterface, link: BandLink): Promise<"raised" | "opened" | "failed"> {
+  const answer = await ask($, link, focusPageCommand(crypto.randomUUID()));
   if (answer?.type === "ack" && pageWasFocused(answer.result)) return "raised";
   const url = await pageUrl($);
   if (answer === null) {
@@ -536,20 +581,20 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       if (notStarted !== null) return fail(notStarted);
       press.calling = "asking";
     }
-    const answer = await ask($, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
+    const answer = await ask($, link, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
     if (answer.type === "rejected") return fail(answer.message);
     const result = parsePlaceCallResult(answer.result);
     if (result === null) return fail("Agent Vox gave an answer this band doesn't understand; update the vox plugin.");
     switch (result.outcome) {
       case "placing": {
-        const page = await showPage($);
+        const page = await showPage($, link);
         return page === "failed"
           ? "Calling from this session: open the page to start the call."
           : "Calling from this session: the page starts the call.";
       }
       case "here":
-        await showPage($);
+        await showPage($, link);
         return "The call is already on this session; the page is in front.";
       case "busy":
         press.question = {
@@ -825,6 +870,7 @@ export const register: Register = (on) => {
     lastPollAt: null,
     pollsStarted: 0,
     polling: false,
+    http: createBridgeHttp(),
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
   // envelope reached this session (posted directly, or relayed by another session). The full
@@ -881,7 +927,7 @@ export const register: Register = (on) => {
               body: { sessionId, requestId: request.id, reason: dropped.slice(0, DROP_REASON_MAX) },
             };
       try {
-        await $.http.fetch(report.url, {
+        await fetchBridge($, link, report.url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(report.body),
@@ -902,7 +948,7 @@ export const register: Register = (on) => {
       claiming = true;
       try {
         const sessionId = await $.session.id();
-        const res = await $.http.fetch(REQUEST_CLAIM_URL, {
+        const res = await fetchBridge($, link, REQUEST_CLAIM_URL, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId }),
@@ -946,7 +992,7 @@ export const register: Register = (on) => {
       void placeCall($, link);
     };
     const page = (): void => {
-      void showPage($);
+      void showPage($, link);
     };
     // The press asks for the other of what the band shows, or of what a press still pending asked.
     const toggleMute = (): void => {
