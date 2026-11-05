@@ -533,12 +533,12 @@ describe("mailboxTransport", () => {
   it("follows the bridge during the call through the status URL sealed in the page", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const state: BridgeState = {
-      call: { phase: "live", media: "phone" },
+      call: { phase: "live", media: "phone", placement: null },
       muted: false,
       session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
       agent: { requests: [], lastEnded: null },
       permission: null,
-      features: { remoteLinks: true },
+      features: { remoteLinks: true, voice: { missing: [] } },
     };
     const body = await sealMailboxState(LINK.key, LINK.id, { run: "r_1", rev: 4, state, acks: [] });
     const { fetchFn, calls } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice()))]);

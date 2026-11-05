@@ -12,16 +12,16 @@ import { BridgeStateStore, type StateChange } from "../../src/bridge/state-store
 const RUN = "r_0a1b2c";
 
 const IDLE: BridgeState = {
-  call: { phase: "idle", media: null },
+  call: { phase: "idle", media: null, placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
-  features: { remoteLinks: false },
+  features: { remoteLinks: false, voice: { missing: [] } },
 };
 
-const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop" } };
+const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop", placement: null } };
 
 describe("BridgeStateStore", () => {
   it("starts at rev 0 with the initial state and the given run", () => {

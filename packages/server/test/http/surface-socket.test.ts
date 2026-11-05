@@ -316,13 +316,13 @@ describe("the surface socket on the assembled bridge", () => {
 
 describe("SurfaceSocket timing, mounted alone", () => {
   const IDLE: BridgeState = {
-    call: { phase: "idle", media: null },
+    call: { phase: "idle", media: null, placement: null },
     muted: false,
     session: null,
     agent: { requests: [], lastEnded: null },
     permission: null,
     remoteLink: null,
-    features: { remoteLinks: false },
+    features: { remoteLinks: false, voice: { missing: [] } },
   };
   let running: RunningServer | null = null;
   let socket: SurfaceSocket | null = null;

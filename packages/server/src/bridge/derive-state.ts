@@ -7,13 +7,22 @@
  * Rules it owns:
  *  - `muted` is reported only while a call is up (connecting or live): a mute pressed before the
  *    session opened counts, a mute left over from a finished call does not;
+ *  - `call.placement` and `features.voice` carry ids, a status and setting names, never a value;
  *  - `remoteLink` carries the pending link's id and expiry and nothing else, whatever the caller's
  *    record holds, since the link's fragment is its key. Hiding it from roles that may not see it
  *    is the transports' job.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Domain state")
  */
-import type { BridgeState, CallMedia, CallPhase, DeliveryState, EndedDelivery } from "@agtvox/contracts";
+import type {
+  BridgeState,
+  CallMedia,
+  CallPhase,
+  CallPlacement,
+  DeliveryState,
+  EndedDelivery,
+  VoiceSetting,
+} from "@agtvox/contracts";
 
 /** Everything the bridge state is derived from, as `server.ts` records it. */
 export interface BridgeStateInput {
@@ -25,6 +34,8 @@ export interface BridgeStateInput {
   readonly activitySeen: boolean;
   readonly callPhase: CallPhase;
   readonly callMedia: CallMedia | null;
+  /** A call placed from the bound session that no page has started; null when none. */
+  readonly placement: CallPlacement | null;
   /** The bridge's record of the call's mute, which may outlive the call. */
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
@@ -33,6 +44,8 @@ export interface BridgeStateInput {
   readonly pendingLink: { readonly id: string; readonly expiresAt: string } | null;
   /** Whether remote links are configured (the bridge has a mailbox). */
   readonly remoteLinksConfigured: boolean;
+  /** The `.env` settings a call needs that the bridge lacks, by name. */
+  readonly voiceMissing: readonly VoiceSetting[];
 }
 
 /** The bridge state every surface renders from, derived from `input`. */
@@ -40,7 +53,11 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
   const callUp = input.callPhase === "connecting" || input.callPhase === "live";
   return {
-    call: { phase: input.callPhase, media: input.callMedia },
+    call: {
+      phase: input.callPhase,
+      media: input.callMedia,
+      placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },
+    },
     muted: callUp && input.muted,
     session:
       bound === null
@@ -65,6 +82,6 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         ? null
         : { id: pendingPermission.requestId, toolName: pendingPermission.toolName, description: pendingPermission.description },
     remoteLink: pendingLink === null ? null : { id: pendingLink.id, expiresAt: pendingLink.expiresAt },
-    features: { remoteLinks: input.remoteLinksConfigured },
+    features: { remoteLinks: input.remoteLinksConfigured, voice: { missing: [...input.voiceMissing] } },
   };
 }

@@ -267,7 +267,7 @@ export class MailboxConnection {
   #dropStatementsNotFor(run: string): void {
     const dropped = this.#pending.filter((p) => p.run !== null && p.run !== run);
     this.#pending = this.#pending.filter((p) => p.run === null || p.run === run);
-    for (const p of dropped) p.failed("bridge-restarted", "The bridge restarted before it answered.");
+    for (const p of dropped) p.failed("bridge-restarted", "Agent Vox restarted on your laptop before it answered.");
   }
 
   #setLink(link: LinkState): void {

@@ -19,6 +19,10 @@
  *  - A deferring tab whose other call ends within the handover window is a reload taking over
  *    (the old page's hang-up was still in flight), so it becomes the active tab and autostarts;
  *    after the window, the call simply ended elsewhere and the tab closes.
+ *  - A call placed from a session (`call.placement` waiting) is started by the active local page
+ *    that sees it with no call of its own, on its first state or any later one: that is how
+ *    pressing Call in a session reaches an open page. Each placement is started at most once, so
+ *    a start that failed (a refused microphone) is not retried behind the person's back.
  *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
  *    of this page's call, so a call this page had up ends.
  *  - Leaving the page while its call is up tells the bridge to hang up.
@@ -76,6 +80,8 @@ export class PageSession {
   /** The bridge run the last state came from; null before the first state. */
   #run: string | null = null;
   #localCall: LocalCallPhase = "idle";
+  /** The placements this page has started a call for, by id. */
+  readonly #placementsTaken = new Set<string>();
 
   constructor(opts: { now: () => number; handoverMs?: number }) {
     this.#now = opts.now;
@@ -113,6 +119,7 @@ export class PageSession {
     if (restarted && this.#localCall !== "idle") return [{ kind: "end-local-call", why: "bridge-restarted" }];
 
     const otherCallUp = state.call.phase !== "idle";
+    const placed = this.#newPlacement(state);
     if (!this.#decided) {
       this.#decided = true;
       if (this.#localCall !== "idle") return [];
@@ -120,16 +127,34 @@ export class PageSession {
         this.#duplicateSince = this.#now();
         return [{ kind: "show-duplicate" }];
       }
-      return this.#autostart ? [{ kind: "start-call" }] : [];
+      // Taken even under autostart, so the same placement does not start a second call later.
+      const takesPlacement = this.#take(placed);
+      return this.#autostart || takesPlacement ? [{ kind: "start-call" }] : [];
     }
 
     if (this.#duplicateSince !== null && !otherCallUp) {
       const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
       this.#duplicateSince = null;
+      if (this.#take(placed)) return [{ kind: "leave-duplicate" }, { kind: "start-call" }];
       if (handover) return this.#autostart ? [{ kind: "leave-duplicate" }, { kind: "start-call" }] : [{ kind: "leave-duplicate" }];
       return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
     }
+    if (this.#duplicateSince === null && this.#localCall === "idle" && this.#take(placed)) return [{ kind: "start-call" }];
     return [];
+  }
+
+  /** The id of a waiting placement in `state` this page has not started a call for; null when none. */
+  #newPlacement(state: BridgeState): string | null {
+    const placement = state.call.placement;
+    if (placement?.status !== "waiting" || this.#placementsTaken.has(placement.id)) return null;
+    return placement.id;
+  }
+
+  /** Records that this page starts the call for placement `id`; false when there is none to start. */
+  #take(id: string | null): boolean {
+    if (id === null) return false;
+    this.#placementsTaken.add(id);
+    return true;
   }
 
   #noStateYet(): PageSessionEffect[] {

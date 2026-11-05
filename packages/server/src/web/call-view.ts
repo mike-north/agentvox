@@ -1,7 +1,7 @@
 /**
  * What the companion page shows, derived from what it knows. The page is the microphone and
  * speaker for one call; it shows that call as a pipeline of four nodes read left to right like a
- * network diagnostic (microphone, voice model, laptop bridge, Claude session), a visualiser that
+ * network diagnostic (microphone, voice model, the laptop, Claude session), a visualiser that
  * makes "you are being heard" and "the model is speaking" visible, and one status line.
  *
  * This module is DOM-free so the derivation rules can be unit tested; `main.ts` renders the
@@ -178,14 +178,14 @@ function voiceNode(f: CallFacts): PipelineNode {
 
 function bridgeNode(f: CallFacts): PipelineNode {
   const base = { id: "bridge" as const, muted: false };
-  if (f.bridge === null) return { ...base, state: "unknown", description: `Laptop bridge: ${UNKNOWN_FROM_PHONE}` };
+  if (f.bridge === null) return { ...base, state: "unknown", description: `Your laptop: ${UNKNOWN_FROM_PHONE}` };
   switch (f.bridge.stream) {
     case "open":
-      return { ...base, state: "on", description: "Laptop bridge: on" };
+      return { ...base, state: "on", description: "Your laptop: on" };
     case "waiting":
-      return { ...base, state: "connecting", description: "Laptop bridge: connecting" };
+      return { ...base, state: "connecting", description: "Your laptop: connecting" };
     case "lost":
-      return { ...base, state: "warning", description: "Laptop bridge: unreachable, retrying" };
+      return { ...base, state: "warning", description: "Your laptop: unreachable, retrying" };
   }
 }
 
@@ -195,7 +195,7 @@ function sessionNode(f: CallFacts): PipelineNode {
   const state = f.bridge.state;
   // Without the bridge the last known session state is stale, so it is not claimed.
   if (f.bridge.stream !== "open" || state === null) {
-    return { ...base, state: "unknown", description: "Claude session: unknown while the bridge is unreachable" };
+    return { ...base, state: "unknown", description: "Claude session: unknown while your laptop is unreachable" };
   }
   // The node shows only whether the session is connected: bound, still running, and heard from
   // through its hooks. Whether Claude is working is the thinking wheel's job.

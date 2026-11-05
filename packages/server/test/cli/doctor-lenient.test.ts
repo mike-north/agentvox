@@ -42,12 +42,12 @@ interface FakeAnswer {
 }
 
 const IDLE_STATE = {
-  call: { phase: "idle", media: null },
+  call: { phase: "idle", media: null, placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
-  features: { remoteLinks: false },
+  features: { remoteLinks: false, voice: { missing: [] } },
 };
 
 /** What the fake bridge answers; each case sets what it needs. */

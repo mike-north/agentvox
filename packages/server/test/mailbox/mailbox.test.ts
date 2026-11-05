@@ -81,12 +81,12 @@ interface Harness {
 
 /** A live phone call as `remote-media` sees it: no `remoteLink` key at all. */
 const PHONE_STATE: BridgeState = {
-  call: { phase: "live", media: "phone" },
+  call: { phase: "live", media: "phone", placement: null },
   muted: false,
   session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
   agent: { requests: [], lastEnded: null },
   permission: null,
-  features: { remoteLinks: true },
+  features: { remoteLinks: true, voice: { missing: [] } },
 };
 
 /** Every service a test built, stopped after it so no poll or status heartbeat outlives the test. */
@@ -773,7 +773,7 @@ describe("MailboxService state for the phone", () => {
     });
     // As the bridge does: it tells the service, then publishes the ended call in the same turn.
     h.service.noteCallEnded();
-    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null } };
+    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
     h.bridge.change = { run: "r_test", rev: 6, state: idle };
     await vi.waitFor(async () => {
       expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });

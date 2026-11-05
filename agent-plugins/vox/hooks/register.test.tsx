@@ -2,8 +2,8 @@
  * The UserMessage render hook: a spoken request the bridge posted draws as one styled line
  * (microphone cue, who spoke, the quoted words) whether the envelope opens the row or arrives
  * wrapped by another session's relay; everything else, and the expanded view, goes to the
- * engine untouched. The AbovePrompt band says what the call and any remote link are doing, and
- * offers Disconnect only when there is a call (or a connecting one) to end.
+ * engine untouched. The AbovePrompt band words each situation the one Call action can be in,
+ * and offers hang up only when there is a call (or one starting) to end.
  *
  * Envelope shape: `renderDelegationEnvelope` in packages/server/src/claude/envelope.ts: the
  * request is from the call's user by name, or from "the user" when the call carries no name,
@@ -230,6 +230,14 @@ for (const surface of SURFACES) {
 /**
  * The band above the prompt, drawn from what the session's poll of the surface snapshot stored.
  * The state and the clock are answered by hooks standing for the engine.
+ *
+ * Expected, from the band's design: the band always draws one line where the
+ * plugin is enabled, even with no bridge. At rest it is glyphs and colour, no sentences; each
+ * state can be told apart by glyph and colour alone; its words (`Ready to call`, `Can't call:
+ * <reason>`, `On a call in <session>`, what is wrong with the link to Claude) are revealed on
+ * hover, and an always-shown help button lists them in words without hover. "Can't tell" has its
+ * own glyph, apart from healthy and warning, and a call elsewhere looks unlike a call here. The
+ * question that would hang up a call is the one thing always in words. It never says "bridge".
  */
 const BAND = {
   plugin: "vox",
@@ -245,94 +253,407 @@ const BAND = {
   },
 } as const;
 
-/** What the poll stores for a bridge bound to this session; overridden per test. */
+/** What the poll stores for a bridge bound to this session with no call; overridden per test. */
 function bridge(overrides: Partial<VoiceStatus>): VoiceStatus {
   return {
     reachable: true,
+    voiceMissing: [],
     boundLabel: "agentvox",
     boundHere: true,
-    voiceConnected: false,
+    call: "none",
     muted: false,
     mutePending: false,
-    working: false,
     pendingTool: null,
     remoteLink: "none",
-    bindPending: false,
+    health: null,
+    calling: null,
+    question: null,
+    callError: null,
+    helpOpen: false,
     ...overrides,
   };
 }
 
-/** Answers the band's reads: `status` as given, no arming, and a fixed clock. */
-function seed(on: On, status: VoiceStatus): void {
-  on("state.get", (_, e) => ({ value: { value: e.key === "status" ? status : null, version: 1 } }));
+/** What the poll stores while no bridge answers. */
+const NO_BRIDGE = bridge({ reachable: false, boundHere: false, boundLabel: null });
+
+/**
+ * Answers the band's reads: `status` as given and a fixed clock. The returned function changes the
+ * status a later mount reads (the stand-ins must be registered before the test's first `$` call).
+ */
+function seed(on: On, status: unknown): (next: unknown) => void {
+  let current = status;
+  on("state.get", (_, e) => ({ value: { value: e.key === "status" ? current : null, version: 1 } }));
   on("clock.now", () => ({ value: 1_700_000_000_000 }));
+  return (next) => {
+    current = next;
+  };
 }
 
+/** Stands for the engine's own prompt chrome, drawn when the band passes. */
+function engineDrawsPrompt(on: On): void {
+  on("ui.render", { component: "AbovePrompt" }, ($, e) => {
+    const { Box } = $.ui.resolve(e);
+    return <Box />;
+  });
+}
+
+/** A drawn element as the tree carries it. */
+interface Drawn {
+  readonly type?: string;
+  readonly props?: Record<string, unknown>;
+  readonly hover?: Record<string, unknown>;
+  readonly children?: readonly unknown[];
+}
+
+/** One piece of shown text: what it says and how it is coloured (`dim` for dimColor). */
+interface Shown {
+  readonly text: string;
+  readonly tone: string | undefined;
+}
+
+/**
+ * What the band shows, split into what is drawn at rest and what only a hover reveals (a Box drawn
+ * `display: "none"` that a hover turns to `flex`). A Button with no children shows its label.
+ */
+function shown(node: unknown, hidden = false, tone?: string, out: { rest: Shown[]; hover: Shown[] } = { rest: [], hover: [] }) {
+  if (typeof node === "string") {
+    (hidden ? out.hover : out.rest).push({ text: node, tone });
+    return out;
+  }
+  if (typeof node !== "object" || node === null) return out;
+  const el = node as Drawn;
+  const isHidden = hidden || (el.type === "Box" && el.props?.["display"] === "none" && el.hover?.["display"] === "flex");
+  const color = el.props?.["color"];
+  const own = el.type === "Text" ? (el.props?.["dimColor"] === true ? "dim" : typeof color === "string" ? color : tone) : tone;
+  const children = el.children ?? [];
+  if (el.type === "Button" && children.length === 0) {
+    (isHidden ? out.hover : out.rest).push({ text: String(el.props?.["label"] ?? ""), tone: own });
+  }
+  for (const child of children) shown(child, isHidden, own, out);
+  return out;
+}
+
+/** The band's at-rest text, joined. */
+function restText(tree: unknown): string {
+  return shown(tree).rest.map((s) => s.text).join("");
+}
+
+/** The band's at-rest look: every shown piece with its colour, which must tell states apart. */
+function look(tree: unknown): string {
+  return shown(tree)
+    .rest.filter((s) => s.text.trim() !== "")
+    .map((s) => `${s.text.trim()}:${s.tone ?? "plain"}`)
+    .join(" ");
+}
+
+/** Every situation the band can be in, for checks that hold across all of them. */
+const SITUATIONS: readonly (readonly [string, VoiceStatus])[] = [
+  ["no bridge", NO_BRIDGE],
+  ["starting Agent Vox", { ...NO_BRIDGE, calling: "starting" }],
+  ["a press that could not call", { ...NO_BRIDGE, callError: "Can't call: cannot find Agent Vox." }],
+  ["ready", bridge({})],
+  ["missing a key", bridge({ voiceMissing: ["OPENAI_API_KEY"] })],
+  ["placing here", bridge({ call: "placing" })],
+  ["lapsed here", bridge({ call: "lapsed" })],
+  ["live here", bridge({ call: "live" })],
+  ["live here, Claude's session gone", bridge({ call: "live", health: { text: "Claude's session isn't answering", known: true } })],
+  ["live here, can't tell", bridge({ call: "live", health: { text: "Can't tell yet whether Claude is receiving your requests", known: false } })],
+  ["live here, waiting for permission", bridge({ call: "live", pendingTool: "Bash" })],
+  ["live elsewhere", bridge({ call: "live", boundHere: false, boundLabel: "other-repo" })],
+  ["starting elsewhere", bridge({ call: "placing", boundHere: false, boundLabel: "other-repo" })],
+  ["remote link waiting", bridge({ remoteLink: "pending" })],
+];
+
+/**
+ * Situations that are one state on the band, so they share a look: Can't call, with the reason in
+ * words and Call to try again. A missing .env setting is such a reason, since pressing Call again
+ * reads .env again.
+ */
+const ONE_STATE = new Map<string, string>([["missing a key", "a press that could not call"]]);
+
+/** The question a `busy` answer left. */
+const QUESTION = bridge({
+  call: "live",
+  boundHere: false,
+  boundLabel: "other-repo",
+  question: { label: "other-repo", call: "call-7", starting: false, phone: false },
+});
+
 for (const surface of SURFACES) {
-  // Ruling: a pending link cannot be cancelled, and Disconnect (which posts the hang-up route)
-  // does nothing to it, so the band must not offer one when no call is up.
-  test(`a pending link with no call shows no Disconnect (${surface})`, async ($, on) => {
-    seed(on, bridge({ remoteLink: "pending" }));
+  for (const [situation, status] of SITUATIONS) {
+    test(`at rest the band is glyphs, no words, and never says "bridge": ${situation} (${surface})`, async ($, on) => {
+      seed(on, status);
+      const ui = await $.ui.mount({ ...BAND, surface });
+      const tree = await ui.drawn();
+      expect(restText(tree)).not.toMatch(/[A-Za-z]/);
+      expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
+      expect(JSON.stringify(tree)).not.toMatch(/127\.0\.0\.1|http/);
+      // The help button is always there.
+      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("Help");
+      await ui.unmount();
+    });
+
+    test(`the help says in words what everything on the band means: ${situation} (${surface})`, async ($, on) => {
+      seed(on, { ...status, helpOpen: true });
+      const ui = await $.ui.mount({ ...BAND, surface });
+      const tree = await ui.drawn();
+      // Every hover word is in the help too, so nothing needs a pointer.
+      const closed = shown(tree).rest.map((s) => s.text).join("\n");
+      expect(closed).toMatch(/Close this help/);
+      expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
+      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("Close help");
+      await ui.unmount();
+    });
+  }
+
+  test(`each state can be told apart by glyph and colour alone (${surface})`, async ($, on) => {
+    const reseed = seed(on, null);
+    const looks = new Map<string, string>();
+    for (const [situation, status] of SITUATIONS) {
+      reseed(status);
+      const ui = await $.ui.mount({ ...BAND, surface });
+      looks.set(situation, look(await ui.drawn()));
+      await ui.unmount();
+    }
+    const seen = new Map<string, string>();
+    for (const [situation, at] of looks) {
+      const state = ONE_STATE.get(situation) ?? situation;
+      const other = seen.get(at);
+      if (other !== undefined && (ONE_STATE.get(other) ?? other) === state) continue;
+      expect(other, `${situation} looks like ${other ?? ""}: ${at}`).toBeUndefined();
+      seen.set(at, situation);
+    }
+    // The situations that are one state do look alike.
+    expect(looks.get("missing a key")).toBe(looks.get("a press that could not call"));
+  });
+
+  test(`each state's words are revealed on hover and listed by the help (${surface})`, async ($, on) => {
+    const reseed = seed(on, null);
+    for (const [situation, status] of SITUATIONS) {
+      reseed(status);
+      const rest = await $.ui.mount({ ...BAND, surface });
+      const hoverWords = shown(await rest.drawn()).hover.map((s) => s.text.trim()).filter((t) => t !== "");
+      await rest.unmount();
+      expect(hoverWords.length, situation).toBeGreaterThan(0);
+      reseed({ ...status, helpOpen: true });
+      const help = await $.ui.mount({ ...BAND, surface });
+      const helpText = shown(await help.drawn()).rest.map((s) => s.text).join("\n");
+      await help.unmount();
+      for (const words of hoverWords) expect(helpText, situation).toContain(words);
+    }
+  });
+
+  test(`the help button opens and closes the help (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE_ID, idleState(HERE_ID));
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /remote link ready/ }))?.text).toBe(
-      "remote link ready · waiting for the phone",
-    );
-    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
-    expect(await ui.find({ key: "open" })).toBeDefined();
+    await ui.press({ key: "help" });
+    await ui.unmount();
+    expect((engine.stored("status") as VoiceStatus).helpOpen).toBe(true);
+    const open = await $.ui.mount({ ...BAND, surface });
+    expect((await open.find({ type: "Text", text: /Ready to call/ }))?.text).toBe("●  Ready to call");
+    expect((await open.find({ type: "Text", text: /Call from this session/ }))?.text).toBe("📞  Call from this session");
+    await open.press({ key: "help" });
+    await open.unmount();
+    expect((engine.stored("status") as VoiceStatus).helpOpen).toBe(false);
+  });
+
+  test(`with no bridge the band is a dim unchecked mark and Call, and does not claim it can call (${surface})`, async ($, on) => {
+    seed(on, NO_BRIDGE);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^○$/ }))?.props["dimColor"]).toBe(true);
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect(await ui.find({ type: "Text", text: /Ready to call/ })).toBeUndefined();
+    expect((await ui.find({ type: "Text", text: /isn't running/ }))?.text).toBe(" Agent Vox isn't running; Call starts it");
     await ui.unmount();
   });
 
-  test(`a live call keeps its Disconnect (${surface})`, async ($, on) => {
-    seed(on, bridge({ voiceConnected: true }));
+  test(`a bridge that can call is a green ready mark with Call, words "Ready to call" (${surface})`, async ($, on) => {
+    seed(on, bridge({ boundHere: false, boundLabel: "other-repo" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ type: "Text", text: /^●$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ type: "Text", text: /Ready to call/ }))?.text).toBe(" Ready to call");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    for (const gone of ["page", "mute", "hang-up", "bind-here", "open"]) expect(await ui.find({ key: gone })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a missing .env setting is a warning whose words name it and what to do, with Call kept (${surface})`, async ($, on) => {
+    seed(on, bridge({ voiceMissing: ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(
+      " Can't call: OPENAI_API_KEY and OPENAI_PROJECT_ID aren't set in .env. Add them, then press Call again.",
+    );
+    // Pressing Call again is what the words ask for, so Call stays on the band.
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    await ui.unmount();
+  });
+
+  test(`a call in another session is a blue phone unlike a call here, with mic, hang up and Call here (${surface})`, async ($, on) => {
+    seed(on, bridge({ call: "live", boundHere: false, boundLabel: "other-repo" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^☏$/ }))?.props["color"]).toBe("blue");
+    expect((await ui.find({ type: "Text", text: /On a call/ }))?.text).toBe(" On a call in other-repo");
+    expect(await ui.find({ key: "mute" })).toBeDefined();
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call here");
+    expect(await ui.find({ key: "page" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`a call starting in another session says it is starting, not up (${surface})`, async ($, on) => {
+    const reseed = seed(on, null);
+    for (const call of ["placing", "connecting"] as const) {
+      reseed(bridge({ call, boundHere: false, boundLabel: "other-repo" }));
+      const ui = await $.ui.mount({ ...BAND, surface });
+      expect((await ui.find({ type: "Text", text: /^☏…$/ }))?.props["color"]).toBe("blue");
+      expect((await ui.find({ type: "Text", text: /call is starting/ }))?.text).toBe(" A call is starting in other-repo");
+      expect(await ui.find({ key: "mute" })).toBeUndefined();
+      await ui.unmount();
+    }
+  });
+
+  test(`a call placed here and waiting for its page is a yellow phone with the page and hang up (${surface})`, async ($, on) => {
+    seed(on, bridge({ call: "placing" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^☎…$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
+    expect(await ui.find({ key: "hang-up" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  // When a placement lapses the band says plainly the call didn't start; it never just clears.
+  test(`a placed call no page started is a warning that the call didn't start, with the page and Call (${surface})`, async ($, on) => {
+    seed(on, bridge({ call: "lapsed" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ type: "Text", text: /didn't start/ }))?.text).toBe(" The call didn't start: check the page");
+    expect(await ui.find({ key: "page" })).toBeDefined();
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect(await ui.find({ key: "hang-up" })).toBeUndefined();
+    await ui.unmount();
+  });
+
+  test(`the question is always words: it names the other session in one line, with Yes and No (${surface})`, async ($, on) => {
+    const reseed = seed(on, QUESTION);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect(restText(await ui.drawn())).toContain("Hang up the call in other-repo and call from here?");
+    expect((await ui.find({ key: "yes" }))?.props["label"]).toBe("Yes");
+    expect((await ui.find({ key: "no" }))?.props["label"]).toBe("No");
+    expect(await ui.find({ key: "hang-up" })).toBeUndefined();
+    await ui.unmount();
+
+    reseed({ ...QUESTION, call: "placing", question: { label: "other-repo", call: "call-7", starting: true, phone: false } });
+    const starting = await $.ui.mount({ ...BAND, surface });
+    expect(restText(await starting.drawn())).toContain("A call is starting in other-repo. Hang it up and call from here?");
+    await starting.unmount();
+
+    reseed({ ...QUESTION, question: { label: "other-repo", call: "call-7", starting: false, phone: true } });
+    const phone = await $.ui.mount({ ...BAND, surface });
+    expect(restText(await phone.drawn())).toContain("Hang up the phone call in other-repo and call from here?");
+    await phone.unmount();
+  });
+
+  test(`a press that could not call keeps its reason behind a warning, with Call to try again (${surface})`, async ($, on) => {
+    seed(on, { ...NO_BRIDGE, callError: "Can't call: cannot find Agent Vox. Install it." });
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(" Can't call: cannot find Agent Vox. Install it.");
+    expect(await ui.find({ key: "call" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  // Ruling: a pending link cannot be cancelled, and hang up does nothing to it, so the band must
+  // not offer one when no call is up.
+  test(`a pending link with no call shows no hang up (${surface})`, async ($, on) => {
+    seed(on, bridge({ remoteLink: "pending" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /remote link/ }))?.text).toBe(" A remote link is ready, waiting for the phone");
+    expect(await ui.find({ key: "hang-up" })).toBeUndefined();
+    expect(await ui.find({ key: "call" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  test(`a live call here is the green phone with the page, mic and hang up, and no warning (${surface})`, async ($, on) => {
+    seed(on, bridge({ call: "live" }));
+    const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
+    expect(await ui.find({ key: "mute" })).toBeDefined();
+    expect(await ui.find({ key: "call" })).toBeUndefined();
+    expect(await ui.find({ type: "Text", text: /^[⚠?]$/ })).toBeUndefined();
     await ui.unmount();
   });
 
   // A phone opening a link minted during a live call takes that call over.
   test(`a link pending during a live call says opening it moves the call (${surface})`, async ($, on) => {
-    seed(on, bridge({ voiceConnected: true, remoteLink: "pending" }));
+    seed(on, bridge({ call: "live", remoteLink: "pending" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /remote link ready/ }))?.text).toBe(
-      " · remote link ready (opening it moves this call to the phone)",
+    expect((await ui.find({ type: "Text", text: /remote link/ }))?.text).toBe(
+      " A remote link is ready; opening it moves this call to the phone",
     );
-    expect(await ui.find({ type: "Text", text: /busy/ })).toBeUndefined();
-    expect(await ui.find({ key: "disconnect" })).toBeDefined();
     await ui.unmount();
   });
 
   test(`a joined remote page shows as joined (${surface})`, async ($, on) => {
-    seed(on, bridge({ voiceConnected: true, remoteLink: "joined" }));
+    seed(on, bridge({ call: "live", remoteLink: "joined" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /remote page joined/ }))?.text).toBe(
-      " · remote page joined",
-    );
+    expect((await ui.find({ type: "Text", text: /on your phone/ }))?.text).toBe(" The call is on your phone");
+    await ui.unmount();
+  });
+
+  test(`a broken link to Claude is a warning, and "can't tell" its own glyph (${surface})`, async ($, on) => {
+    const reseed = seed(on, bridge({ call: "live", health: { text: "Claude's session isn't answering", known: true } }));
+    const gone = await $.ui.mount({ ...BAND, surface });
+    expect((await gone.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    expect((await gone.find({ type: "Text", text: /isn't answering/ }))?.text).toBe(" Claude's session isn't answering");
+    await gone.unmount();
+
+    reseed(bridge({ call: "live", health: { text: "Can't tell yet whether Claude is receiving your requests", known: false } }));
+    const unsure = await $.ui.mount({ ...BAND, surface });
+    expect((await unsure.find({ type: "Text", text: /^\?$/ }))?.props["color"]).toBe("cyan");
+    expect(await unsure.find({ type: "Text", text: /^⚠$/ })).toBeUndefined();
+    expect((await unsure.find({ type: "Text", text: /Can't tell/ }))?.text).toBe(" Can't tell yet whether Claude is receiving your requests");
+    await unsure.unmount();
+  });
+
+  test(`a status an older version of the band stored draws nothing until the next poll (${surface})`, async ($, on) => {
+    seed(on, {
+      reachable: true,
+      boundLabel: "agentvox",
+      boundHere: true,
+      voiceConnected: true,
+      muted: false,
+      mutePending: false,
+      working: false,
+      pendingTool: null,
+      remoteLink: "none",
+      bindPending: false,
+    });
+    engineDrawsPrompt(on);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect(await ui.find({ type: "Text", text: /[☎○●]/ })).toBeUndefined();
     await ui.unmount();
   });
 }
 
+const HERE_ID = "sess-here";
+
 for (const surface of SURFACES) {
   // Regression: the poll read the session id once, at session.start. After the conversation was
   // resumed under a new id (no session.start fires for that), the bridge bound to the new id never
-  // matched, the arming from the voice command never cleared, and the band stayed up after the
-  // call ended until Disconnect was pressed.
+  // matched, and the band kept showing a call that had ended.
   test(`the band clears after a call on a session resumed under a new id (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(on, "old-id", liveState("new-id"));
-    // What the engine draws when the band passes: its own prompt chrome, here an empty box.
-    on("ui.render", { component: "AbovePrompt" }, ($, e) => {
-      const { Box } = $.ui.resolve(e);
-      return <Box />;
-    });
+    engineDrawsPrompt(on);
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     engine.sessionId = "new-id";
-    await $.command.run({
-      command: "vox:voice",
-      args: "",
-      origin: "user",
-      presentation: "full",
-    } as never);
     await clock.advance(3000);
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
@@ -341,102 +662,17 @@ for (const surface of SURFACES) {
     await clock.advance(3000);
     // The state stand-in does not redraw a mounted band, so the band is drawn afresh.
     const after = await $.ui.mount({ ...BAND, surface });
-    expect(await after.find({ key: "disconnect" })).toBeUndefined();
-    expect(await after.find({ type: "Text", text: /connecting|☎/ })).toBeUndefined();
-    expect((await after.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
-      "voice · bridge on · no call",
-    );
+    expect(await after.find({ key: "hang-up" })).toBeUndefined();
+    expect(await after.find({ type: "Text", text: /☎/ })).toBeUndefined();
+    expect((await after.find({ type: "Text", text: /^●$/ }))?.props["color"]).toBe("green");
     await after.unmount();
   });
 }
 
 for (const surface of SURFACES) {
-  // The band used to draw nothing while the bridge ran with no call, so a quiet bar could not
-  // tell a running bridge from a stopped one.
-  test(`an idle bridge bound here shows one dim line with Open page and no call buttons (${surface})`, async ($, on) => {
-    seed(on, bridge({}));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
-      "voice · bridge on · no call",
-    );
-    expect(await ui.find({ key: "open" })).toBeDefined();
-    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
-    expect(await ui.find({ key: "mute" })).toBeUndefined();
-    await ui.unmount();
-  });
-
-  // Open page stays away while the bridge is bound elsewhere: the page would voice the other
-  // session. Bind here is the one control, and it binds only when pressed.
-  test(`a bridge bound to another session says which and offers only Bind here (${surface})`, async ($, on) => {
-    seed(on, bridge({ boundHere: false, boundLabel: "other-project" }));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
-      "voice · bridge on · bound to other-project",
-    );
-    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
-    expect(await ui.find({ key: "open" })).toBeUndefined();
-    expect(await ui.find({ key: "disconnect" })).toBeUndefined();
-    await ui.unmount();
-  });
-
-  test(`a Bind here press waiting for its answer shows a pending cue (${surface})`, async ($, on) => {
-    seed(on, bridge({ boundHere: false, boundLabel: "other-project", bindPending: true }));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
-    expect(await ui.find({ type: "Text", text: /^…$/ })).toBeDefined();
-    await ui.unmount();
-  });
-
-  test(`a call on another session's bridge reads as bound elsewhere here, not as live (${surface})`, async ($, on) => {
-    seed(on, bridge({ boundHere: false, boundLabel: "other-project", voiceConnected: true }));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
-      "voice · bridge on · bound to other-project",
-    );
-    expect(await ui.find({ key: "mute" })).toBeUndefined();
-    await ui.unmount();
-  });
-
-  test(`an unbound bridge says so and offers Bind here (${surface})`, async ($, on) => {
-    seed(on, bridge({ boundHere: false, boundLabel: null }));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /bridge on/ }))?.text).toBe(
-      "voice · bridge on · not bound to a session",
-    );
-    expect((await ui.find({ key: "bind-here" }))?.props["label"]).toBe("Bind here");
-    await ui.unmount();
-  });
-
-  test(`a stopped bridge leaves the prompt as it is (${surface})`, async ($, on) => {
-    seed(on, bridge({ reachable: false, boundHere: false, boundLabel: null }));
-    on("ui.render", { component: "AbovePrompt" }, ($, e) => {
-      const { Box } = $.ui.resolve(e);
-      return <Box />;
-    });
-    const ui = await $.ui.mount({ ...BAND, surface });
-    expect(await ui.find({ type: "Text", text: /voice/ })).toBeUndefined();
-    await ui.unmount();
-  });
-}
-
-for (const surface of SURFACES) {
-  // Feedback: "working on a request" became a glyph that turns like the companion page's thinking
-  // wheel (four triangles, red while Claude works).
-  test(`a request being worked on shows the red wheel at its stored frame (${surface})`, async ($, on) => {
-    const status = bridge({ voiceConnected: true, working: true });
-    on("state.get", (_, e) => ({
-      value: { value: e.key === "status" ? status : e.key === "wheelFrame" ? 2 : null, version: 1 },
-    }));
-    on("clock.now", () => ({ value: 1_700_000_000_000 }));
-    const ui = await $.ui.mount({ ...BAND, surface });
-    const wheel = await ui.find({ type: "Text", text: /[◥◢◣◤]/ });
-    expect(wheel?.text).toBe(" ◣");
-    expect(wheel?.props["color"]).toBe("red");
-    expect(await ui.find({ type: "Text", text: /working on a request/ })).toBeUndefined();
-    await ui.unmount();
-  });
-
-  test(`the wheel turns on the timer only while a request is being worked on (${surface})`, async ($, on) => {
+  // Claude working on a spoken request is Claude Code's own turn spinner, so the band draws no
+  // wheel of its own and keeps no timer to turn one.
+  test(`a request being worked on draws no wheel on the band and stores no frame (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(
       on,
@@ -445,19 +681,13 @@ for (const surface of SURFACES) {
         agent: { requests: [{ id: "d-1", delivery: "taken-up" }], lastEnded: null },
       }),
     );
-    const frame = (): unknown => engine.stored("wheelFrame");
+    engineDrawsPrompt(on);
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
-    await clock.advance(250);
-    const first = frame();
-    await clock.advance(250);
-    expect(frame()).not.toBe(first);
-
-    engine.bridge.change({
-      agent: { requests: [], lastEnded: { id: "d-1", delivery: "answered" } },
-    });
     await clock.advance(3000);
-    const stopped = frame();
-    await clock.advance(1000);
-    expect(frame()).toBe(stopped);
+    expect(engine.stored("wheelFrame")).toBeNull();
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
+    await ui.unmount();
   });
 }

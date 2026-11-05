@@ -1,7 +1,8 @@
 /**
  * Test stand-ins for what sits beneath the vox hooks module in a session: the bridge on
  * 127.0.0.1:7331 (answered through the `http.fetch` hook), the engine's state store, the session's
- * id and start, and the toasts and processes the band asks for. The plugin's `*.test.tsx` files
+ * id, working directory and start, its environment, and the toasts and processes the band asks
+ * for. The plugin's `*.test.tsx` files
  * share it; the engine never loads it as a hooks module.
  *
  * The fake bridge follows the polling transport as the architecture plan specifies it (Task 20):
@@ -17,12 +18,18 @@ import type { On } from "claude-code";
 
 import type { AckEnvelope, BridgeState, PollingAnswer, RejectedEnvelope } from "../surface";
 
+/** What a stand-in process run exits with. */
+export interface ProcessOutcome {
+  readonly exitCode: number;
+  readonly stderr?: string;
+}
+
 export const BRIDGE = "http://127.0.0.1:7331";
 
 /** The state of a running bridge with no call, bound to `sessionId` (unbound when null). */
 export function idleState(sessionId: string | null): BridgeState {
   return {
-    call: { phase: "idle", media: null },
+    call: { phase: "idle", media: null, placement: null },
     muted: false,
     session:
       sessionId === null
@@ -38,7 +45,7 @@ export function idleState(sessionId: string | null): BridgeState {
     agent: { requests: [], lastEnded: null },
     permission: null,
     remoteLink: null,
-    features: { remoteLinks: true },
+    features: { remoteLinks: true, voice: { missing: [] } },
   };
 }
 
@@ -47,7 +54,7 @@ export function liveState(
   sessionId: string | null,
   overrides: Partial<BridgeState> = {},
 ): BridgeState {
-  return { ...idleState(sessionId), call: { phase: "live", media: "laptop" }, ...overrides };
+  return { ...idleState(sessionId), call: { phase: "live", media: "laptop", placement: null }, ...overrides };
 }
 
 /** One request the band made of the bridge. */
@@ -89,6 +96,11 @@ export interface FakeBridge {
   change(patch: Partial<BridgeState>): void;
   /** A new bridge process: a new run, revision 0, no queued answers. */
   restart(run: string, state: BridgeState, rev?: number): void;
+  /**
+   * Answers a command posted without `answer: "poll"` (on the request itself). By default
+   * `call.place` is placed as `call-1` and `page.focus` finds no tab; a test replaces it.
+   */
+  respond: (posted: Posted) => AckEnvelope | RejectedEnvelope;
   /** Queues an answer for the surface that sent `commandId`. */
   answer(envelope: AckEnvelope | RejectedEnvelope): void;
   /** The polls the band made. */
@@ -106,6 +118,12 @@ export interface Engine {
   sessionId: string;
   readonly toasts: string[];
   readonly processes: (readonly string[])[];
+  /** The environment each process run was given, in the order of {@link processes}. */
+  readonly processEnvs: (Readonly<Record<string, string>> | undefined)[];
+  /** How a process run ends; by default it exits 0. A test replaces it (say, to start the bridge). */
+  onProcess: (argv: readonly string[]) => ProcessOutcome;
+  /** The environment `$.env.get` reads; empty by default. */
+  readonly env: Record<string, string>;
   /** The plugin's stored values, by key. */
   stored(key: string): unknown;
 }
@@ -138,6 +156,16 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollBody: null,
     claims: [],
     hits: [],
+    respond: (posted) => {
+      const rev = bridge.rev;
+      if (posted.command.name === "call.place") {
+        return { type: "ack", commandId: posted.command.id, rev, result: { outcome: "placing", call: "call-1" } };
+      }
+      if (posted.command.name === "page.focus") {
+        return { type: "ack", commandId: posted.command.id, rev, result: { focused: false } };
+      }
+      return { type: "ack", commandId: posted.command.id, rev };
+    },
     change(patch) {
       bridge.state = { ...bridge.state, ...patch };
       bridge.rev += 1;
@@ -173,6 +201,9 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     sessionId,
     toasts: [],
     processes: [],
+    processEnvs: [],
+    onProcess: () => ({ exitCode: 0 }),
+    env: {},
     stored: (key) => kept.get(key)?.value ?? null,
   };
 
@@ -185,17 +216,21 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   on("session.start", () => ({ cwd: "/repo" }));
   on("command.run", () => ({}));
   on("session.id", () => ({ value: engine.sessionId }));
+  on("session.cwd", () => ({ value: "/repo" }));
+  on("env.get", (_, e) => ({ value: engine.env[e.name] }));
   on("ui.toast", (_, e) => {
     engine.toasts.push(e.text);
     return { value: undefined };
   });
   on("process.run", (_, e) => {
     engine.processes.push(e.argv);
+    engine.processEnvs.push(e.init?.env);
+    const outcome = engine.onProcess(e.argv);
     return {
       value: {
-        exitCode: 0,
+        exitCode: outcome.exitCode,
         stdout: "",
-        stderr: "",
+        stderr: outcome.stderr ?? "",
         isStdoutTruncated: false,
         isStderrTruncated: false,
       },
@@ -235,7 +270,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
       const posted = body as Posted;
       commandSender.set(posted.command.id, posted.surface.id);
-      return json(202, { ok: true });
+      return posted.answer === "poll" ? json(202, { ok: true }) : json(200, bridge.respond(posted));
     }
     if (url.pathname === "/api/requests/claim") {
       return json(200, { request: bridge.claims.shift() ?? null });

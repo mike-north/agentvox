@@ -43,6 +43,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": 0,
     "page.focus": 0,
     "session.bind": 0,
+    "call.place": 0,
   };
   const base: CommandHandlers = {
     "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
@@ -53,6 +54,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
       Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
     "page.focus": () => Promise.resolve({ focused: true }),
     "session.bind": () => Promise.resolve(undefined),
+    "call.place": () => Promise.resolve({ outcome: "here" }),
   };
   const merged = { ...base, ...overrides };
   const handlers: CommandHandlers = {
@@ -84,6 +86,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
       calls["session.bind"] += 1;
       return merged["session.bind"](s, a);
     },
+    "call.place": (s, a) => {
+      calls["call.place"] += 1;
+      return merged["call.place"](s, a);
+    },
   };
   return { handlers, calls };
 }
@@ -113,8 +119,9 @@ describe("SURFACE_ALLOW_LIST", () => {
     expect([...SURFACE_ALLOW_LIST["remote-media"]].sort()).toEqual(
       ["call.hangUp", "call.setMuted", "conversation.end"].sort(),
     );
+    // The band places a call from its session; session.bind stays only for older bands.
     expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(
-      ["call.hangUp", "call.setMuted", "page.focus", "session.bind"].sort(),
+      ["call.hangUp", "call.place", "call.setMuted", "page.focus", "session.bind"].sort(),
     );
     // `vox link` mints from the terminal as a launcher; the band and the phone still may not.
     expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(

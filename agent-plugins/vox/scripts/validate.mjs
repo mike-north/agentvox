@@ -101,9 +101,19 @@ if (hooksFile) {
 }
 
 // --- command and skill ---------------------------------------------------------------------
-const commandPath = join(pluginRoot, "commands", "voice.md");
-if (!/^description:\s*\S/m.test(frontmatter(commandPath)))
-  fail("commands/voice.md: frontmatter needs a description");
+// `/vox:voice` is named by this file and answered by the hooks module's `command.run` hook, so it
+// spends no model turn. A registered command cannot take the name (`voice` is a built-in's, and a
+// registered name has no `vox:` prefix). The file is only a fallback for a session where the
+// module did not load, so it must run nothing.
+const voicePath = join(pluginRoot, "commands", "voice.md");
+if (!existsSync(voicePath)) fail("commands/voice.md is missing (it names /vox:voice)");
+else {
+  const voice = readFileSync(voicePath, "utf8");
+  if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(voicePath)))
+    fail("commands/voice.md: frontmatter must set `disable-model-invocation: true`");
+  if (/allowed-tools|```/.test(voice))
+    fail("commands/voice.md must run nothing (no allowed-tools, no command block)");
+}
 const skillPath = join(pluginRoot, "skills", "voice-etiquette", "SKILL.md");
 const skillMeta = frontmatter(skillPath);
 if (!/^description:\s*\S/m.test(skillMeta)) fail("SKILL.md: frontmatter needs a description");
@@ -119,18 +129,15 @@ if (/^disable-model-invocation:\s*true\s*$/m.test(skillMeta))
   fail(
     "SKILL.md: frontmatter must not set `disable-model-invocation: true` (Claude loads this skill)",
   );
-const voiceStartPath = join(pluginRoot, "scripts", "voice-start.sh");
-if (!existsSync(voiceStartPath)) {
-  fail("scripts/voice-start.sh is missing (used by /voice)");
+const startBridgePath = join(pluginRoot, "scripts", "start-bridge.sh");
+if (!existsSync(startBridgePath)) {
+  fail("scripts/start-bridge.sh is missing (run by Call and /vox:voice when no bridge answers)");
 } else {
-  // The launcher talks to a running bridge as a surface, through the surface command route; the
-  // retired control routes must not creep back in.
-  const launcher = readFileSync(voiceStartPath, "utf8");
-  if (!launcher.includes("/api/surface/commands"))
-    fail("scripts/voice-start.sh must send its commands to /api/surface/commands");
-  for (const retired of ["/api/bind", "/api/page/focus"]) {
-    if (launcher.includes(retired))
-      fail(`scripts/voice-start.sh must not use the retired ${retired} route`);
+  // The start script only starts a bridge; the band sends every command. Neither a command route
+  // nor a retired control route belongs in it.
+  const starter = readFileSync(startBridgePath, "utf8");
+  for (const route of ["/api/surface/commands", "/api/bind", "/api/page/focus"]) {
+    if (starter.includes(route)) fail(`scripts/start-bridge.sh must not use ${route}`);
   }
 }
 

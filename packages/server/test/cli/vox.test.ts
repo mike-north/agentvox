@@ -104,12 +104,12 @@ let snapshotQueries: URLSearchParams[];
 /** An idle, unbound bridge state, which a case overrides field by field. */
 function bridgeState(overrides: Partial<BridgeState> = {}): BridgeState {
   return {
-    call: { phase: "idle", media: null },
+    call: { phase: "idle", media: null, placement: null },
     muted: false,
     session: null,
     agent: { requests: [], lastEnded: null },
     permission: null,
-    features: { remoteLinks: false },
+    features: { remoteLinks: false, voice: { missing: [] } },
     ...overrides,
   };
 }
@@ -142,6 +142,7 @@ function fakeCommandHandlers(): CommandHandlers {
     },
     "page.focus": () => Promise.resolve({ focused: false }),
     "session.bind": none,
+    "call.place": () => Promise.resolve({ outcome: "here" }),
   };
 }
 
@@ -828,7 +829,7 @@ describe("vox doctor", () => {
   it("reports a live call on the phone, a bound session and remote links being configured", async () => {
     snapshotAnswer = snapshotOf(
       bridgeState({
-        call: { phase: "live", media: "phone" },
+        call: { phase: "live", media: "phone", placement: null },
         session: {
           agent: "claude-code",
           label: "proj",
@@ -837,7 +838,7 @@ describe("vox doctor", () => {
           reachable: true,
           activitySeen: true,
         },
-        features: { remoteLinks: true },
+        features: { remoteLinks: true, voice: { missing: [] } },
       }),
     );
     const res = await doctor();
@@ -852,7 +853,7 @@ describe("vox doctor", () => {
   it("reports two requests in flight by delivery state, and the tool a permission is pending for", async () => {
     snapshotAnswer = snapshotOf(
       bridgeState({
-        call: { phase: "connecting", media: "laptop" },
+        call: { phase: "connecting", media: "laptop", placement: null },
         agent: {
           requests: [
             { id: "r1", delivery: "delivered" },

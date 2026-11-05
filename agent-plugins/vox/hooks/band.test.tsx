@@ -1,8 +1,8 @@
 /**
  * The voice band above the prompt: while a call is live on this session it says what the call
- * is doing and offers its buttons, without printing the companion page's address (the Open page
- * button reaches the page). Its controls are surface-contract commands posted for a poll answer
- * (packages/server src/http/commands-api.ts).
+ * is doing and offers its buttons, without printing the companion page's address (the Show page
+ * button reaches the page). Mute and hang up are surface-contract commands posted for a poll
+ * answer (packages/server src/http/commands-api.ts).
  */
 import { expect, test } from "claude-code/testing";
 
@@ -12,15 +12,19 @@ const SURFACES = ["terminal", "desktop"] as const;
 
 const LIVE: VoiceStatus = {
   reachable: true,
+  voiceMissing: [],
   boundLabel: "agentvox",
   boundHere: true,
-  voiceConnected: true,
+  call: "live",
   muted: false,
   mutePending: false,
-  working: false,
   pendingTool: null,
   remoteLink: "none",
-  bindPending: false,
+  health: null,
+  calling: null,
+  question: null,
+  callError: null,
+  helpOpen: false,
 };
 
 const BAND = {
@@ -42,13 +46,13 @@ for (const surface of SURFACES) {
       value: { value: e.key === "status" ? LIVE : null, version: 1 },
     }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    // A call in progress is a green phone, not a word; idle, the wheel is not drawn.
+    // A call in progress is a green phone, not a word; the band draws no wheel of its own.
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
     // The controls are glyphs whose labels name them.
-    expect((await ui.find({ key: "open" }))?.props["label"]).toBe("Open page");
-    expect((await ui.find({ key: "disconnect" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();
     expect(await ui.find({ type: "Link" })).toBeUndefined();
     await ui.unmount();
@@ -98,7 +102,7 @@ for (const surface of SURFACES) {
     written.clear();
     const quiet = await $.ui.mount({ ...BAND, surface });
     expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe("🔇");
-    expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" · muted");
+    expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" On a call here, muted");
     await quiet.unmount();
   });
 }

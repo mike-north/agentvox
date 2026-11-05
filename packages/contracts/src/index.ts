@@ -69,14 +69,17 @@ export {
   type VoiceCallRequest,
 } from "./call.js";
 export {
+  VOICE_SETTINGS,
   bridgeStateSchema,
   type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,
   type CallMedia,
   type CallPhase,
+  type CallPlacement,
   type EndedDelivery,
   type RequestInFlight,
+  type VoiceSetting,
 } from "./surface-state.js";
 export {
   COMMAND_NAMES,

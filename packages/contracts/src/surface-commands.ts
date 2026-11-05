@@ -4,10 +4,27 @@
  *
  * A command is an intent; its effect shows up in the next bridge state. The result carries only
  * what state cannot: an SDP answer, a minted link (whose fragment is its key), whether a page took
- * focus. `session.bind` names the agent session to bind to by its id alone: the inbox socket and
- * messaging token that reaching a session takes are resolved on the bridge and never travel in a
- * command, an ack or an event. New controls become new commands here, never new routes. Which surface role may send
- * which command is the bridge's allow list, not part of this contract.
+ * focus, how a `call.place` was decided. `session.bind` and `call.place` name the agent session by
+ * its id alone: the inbox socket and messaging token that reaching a session takes are resolved
+ * on the bridge and never travel in a command, an ack or an event. New controls become new
+ * commands here, never new routes. Which surface role may send which command is the bridge's
+ * allow list, not part of this contract.
+ *
+ * `call.place` is a person pressing Call in a session: "make the call from here". The bridge
+ * decides it atomically, and its ack's `result` says what it decided, the state changing only for
+ * `placing`:
+ *  - `placing`: no call was up or being placed; the bridge is bound to that session now and waits
+ *    for a page to start the call (`call.placement` in state, `waiting`, under the answer's `call`);
+ *  - `here`: a call is already up, or being placed, on that session; nothing changed;
+ *  - `busy`: a call is up (`starting` false) or being placed (`starting` true) on another session,
+ *    named by its label, on the laptop or the phone (`media`); nothing changed. Sending
+ *    `call.place` again with `replacing` set to the answer's `call` hangs that call up and places
+ *    this one, but only while that same call is the one up: if a different call is up meanwhile,
+ *    the answer is `busy` again, for that call; if no call is up any more, the call is placed.
+ *
+ * `replacing` is a person's yes, pressed on the band. Only the `control` role may send `call.place`
+ * (the bridge's allow list), so nothing on the voice side (the voice model's tools and trigger
+ * phrases, the page, the phone, a spoken request) can answer that question.
  *
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands")
  */
@@ -25,6 +42,12 @@ const sdpOfferSchema = z.string().refine((value) => value.trim().length > 0, "sd
 /** An agent session's id as a surface names it in `session.bind`: trimmed, 1 to 128 characters. */
 const sessionIdSchema = z.string().trim().min(1).max(128);
 
+/**
+ * The id the bridge gives a call (or a call being placed) when it answers `call.place` with
+ * `busy`; sending it back as `replacing` is the person's yes to hanging that call up.
+ */
+const callIdSchema = z.string().min(1).max(128);
+
 /** Each command's argument schema, by name. Strict, so a command cannot carry unknown fields. */
 export const commandArgsSchemas = {
   "call.start": z.strictObject({ sdpOffer: sdpOfferSchema, user: userNameSchema.exactOptional() }),
@@ -34,6 +57,7 @@ export const commandArgsSchemas = {
   "remoteLink.mint": z.strictObject({ user: userNameSchema.exactOptional() }),
   "page.focus": z.strictObject({}),
   "session.bind": z.strictObject({ sessionId: sessionIdSchema }),
+  "call.place": z.strictObject({ sessionId: sessionIdSchema, replacing: callIdSchema.exactOptional() }),
 } as const;
 
 /** Each command's result schema, by name; `undefined` for a command whose ack carries no result. */
@@ -45,6 +69,21 @@ export const commandResultSchemas = {
   "remoteLink.mint": z.strictObject({ id: z.string(), link: z.string(), expiresAt: z.string() }),
   "page.focus": z.strictObject({ focused: z.boolean() }),
   "session.bind": z.undefined(),
+  "call.place": z.discriminatedUnion("outcome", [
+    z.strictObject({ outcome: z.literal("placing"), call: callIdSchema }),
+    z.strictObject({ outcome: z.literal("here") }),
+    z.strictObject({
+      outcome: z.literal("busy"),
+      call: callIdSchema,
+      starting: z.boolean(),
+      /**
+       * Which device holds that call's microphone, so the question can say it is a phone call;
+       * null while it is still placed and waiting for a page, before any device holds it.
+       */
+      media: z.enum(["laptop", "phone"]).nullable(),
+      session: z.strictObject({ label: z.string() }),
+    }),
+  ]),
 } as const;
 
 /** The name of a command the bridge knows. */

@@ -30,12 +30,12 @@ const LINK: MailboxLink = {
 };
 
 const LIVE: BridgeState = {
-  call: { phase: "live", media: "phone" },
+  call: { phase: "live", media: "phone", placement: null },
   muted: false,
   session: null,
   agent: { requests: [], lastEnded: null },
   permission: null,
-  features: { remoteLinks: true },
+  features: { remoteLinks: true, voice: { missing: [] } },
 };
 
 /** A manual clock: timers run only when the test advances it. */

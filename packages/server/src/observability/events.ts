@@ -181,6 +181,15 @@ export interface EventCatalogue {
   "conversation.resumed": NoData;
 
   // ------------------------------------------------------------ the call and the voice model
+  /**
+   * A call read the voice settings again, because one was `missing` or OpenAI `refused` the last
+   * start over them (401 or 403); what is still missing after the read, by name (empty when the
+   * call can go ahead), never a value.
+   */
+  "voice.settings-reread": {
+    readonly reason: "missing" | "refused";
+    readonly missing: readonly ("OPENAI_API_KEY" | "OPENAI_PROJECT_ID")[];
+  };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**
@@ -230,6 +239,10 @@ export interface EventCatalogue {
   "call.moved-to-phone": NoData;
   /** The page holding the call is gone past the grace period; the call is hung up. */
   "call.page-gone": NoData;
+  /** A person placed a call from the bound session; the bridge waits for a page to start it. */
+  "call.placed": { readonly callId: string };
+  /** No page started a placed call in time, so it did not start. */
+  "call.placement-lapsed": { readonly callId: string; readonly waitedMs: number };
 
   // ------------------------------------------------------------ permissions
   /** A permission is held for a voice verdict, for up to `holdMs`. */

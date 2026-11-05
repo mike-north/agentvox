@@ -199,9 +199,19 @@ export interface LiveVoiceSessionInit {
   readonly closeTimeoutMs?: number;
 }
 
+/** The OpenAI key and project a Live session is created with. */
+export interface LiveCredentials {
+  readonly apiKey: string;
+  readonly projectId: string | null;
+}
+
 /** Network seams of {@link LiveVoiceSession.create}, replaceable in tests. */
 export interface LiveSessionDeps {
-  readonly createSession: (params: LiveCreateParams) => PromiseLike<LiveCreateResponse>;
+  /**
+   * Creates the session. `credentials` are the ones the call is made with: OpenAI's own client was
+   * built with them already, and a stand-in uses them to answer as OpenAI would (a refused key).
+   */
+  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials) => PromiseLike<LiveCreateResponse>;
   readonly connect: (sessionId: string) => SidebandLike;
 }
 
@@ -249,11 +259,15 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
   ): Promise<LiveVoiceSession> {
-    const resolved = deps ?? openAiDeps(opts.apiKey, opts.projectId ?? null);
-    const created = await resolved.createSession({
-      session: buildSessionConfig(opts),
-      transport: { type: "webrtc", sdp: opts.sdpOffer },
-    });
+    const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
+    const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
+    const created = await resolved.createSession(
+      {
+        session: buildSessionConfig(opts),
+        transport: { type: "webrtc", sdp: opts.sdpOffer },
+      },
+      credentials,
+    );
     return new LiveVoiceSession({
       sessionId: created.session.id,
       sdpAnswer: created.transport.sdp,

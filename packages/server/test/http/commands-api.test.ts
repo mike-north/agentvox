@@ -11,6 +11,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Decided")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 10)
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
+ * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,9 +19,11 @@ import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
+import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -75,17 +78,19 @@ let nextCommandId: number;
 let events: EmitInput<EventKind>[];
 /** What the injected session resolver does for an id; defaults to "no such session". */
 let resolveBound: (sessionId: string) => Promise<BoundSession>;
+/** How long a placed call waits for a page before it lapses; long, unless a test shortens it. */
+let placementWaitMs: number;
 
 /** A fake messaging token that must never appear in an event. */
 const FAKE_TOKEN = "tok-test-not-real";
 const FAKE_SOCKET = "/tmp/cc-socks/9999.sock";
 
-function boundSessionFor(sessionId: string): BoundSession {
+function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   return {
     sessionId,
     socketPath: FAKE_SOCKET,
     token: FAKE_TOKEN,
-    label: "new-proj",
+    label,
     cwd: "/x/new-proj",
     interrupt: { kind: "none" },
   };
@@ -99,6 +104,7 @@ beforeEach(async () => {
   nextCommandId = 0;
   events = [];
   resolveBound = (sessionId) => Promise.reject(new SessionResolutionError(`No session ${sessionId}.`));
+  placementWaitMs = 60_000;
   const deps: LiveSessionDeps = {
     createSession: async () => {
       createCount += 1;
@@ -126,6 +132,7 @@ beforeEach(async () => {
       events.push(event);
     },
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
+    placementWaitMs: () => placementWaitMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -179,7 +186,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -237,7 +244,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -414,20 +421,20 @@ describe("the bridge state the server publishes", () => {
   it("starts idle and unbound at rev 0", () => {
     expect(server.stateStore.rev).toBe(0);
     expect(state()).toEqual({
-      call: { phase: "idle", media: null },
+      call: { phase: "idle", media: null, placement: null },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
       permission: null,
       remoteLink: null,
-      features: { remoteLinks: false },
+      features: { remoteLinks: false, voice: { missing: [] } },
     });
   });
 
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
   });
 });
 
@@ -468,7 +475,7 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
     expect(resolved).toBe(false);
   });
 
-  it("lets a launcher bind, as /vox:voice does", async () => {
+  it("still lets a launcher bind while no call is up, as an older /vox:voice does", async () => {
     resolveBound = (id) => Promise.resolve(boundSessionFor(id));
     const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
     expect(res.body).toMatchObject({ type: "ack" });
@@ -481,5 +488,504 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
     const everything = JSON.stringify([events, res.body, state()]);
     expect(everything).not.toContain(FAKE_TOKEN);
     expect(everything).not.toContain(FAKE_SOCKET);
+  });
+});
+
+/** A bridge bound to `sessionId` (labelled `label`) with a laptop call live from page P1. */
+async function liveCallOn(sessionId: string, label: string): Promise<void> {
+  server.bindSession(boundSessionFor(sessionId, label));
+  const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+  expect(res.body).toMatchObject({ type: "ack" });
+  expect(state().call.phase).toBe("live");
+}
+
+/** The ack result of a call.place, or a failure naming what came back instead. */
+function placeResult(res: { body: unknown }): unknown {
+  expect(res.body).toMatchObject({ type: "ack" });
+  return (res.body as { result?: unknown }).result;
+}
+
+// Regression: `/vox:voice` sent session.bind with no check on the call,
+// and the handler accepted it, so running it in another session moved a live call there without
+// asking. No surface may do that now.
+describe("session.bind no longer silently moves a live call to another session (silent-move bug)", () => {
+  it("refuses a bind to another session while a call is up, and leaves the call and its session alone", async () => {
+    await liveCallOn("s-old", "old-proj");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id));
+    const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect((res.body as { message: string }).message).toContain("old-proj");
+    expect(state().session?.id).toBe("s-old");
+    expect(state().call.phase).toBe("live");
+    expect(sidebands[0]?.open).toBe(true);
+    expect(events.filter((e) => e.kind === "session.bound" && e.ids?.surface === LINK_CLI.id)).toHaveLength(0);
+  });
+
+  it("refuses the band's bind too, and a bind while a placed call waits for its page", async () => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, id));
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    const res = await send(BAND, "session.bind", { sessionId: "s-b" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  it("still binds the session the call is already on (nothing moves)", async () => {
+    await liveCallOn("s-old", "old-proj");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, "old-proj"));
+    const res = await send(BAND, "session.bind", { sessionId: "s-old" });
+    expect(res.body).toMatchObject({ type: "ack" });
+    expect(state().call.phase).toBe("live");
+  });
+});
+
+describe("POST /api/surface/commands: call.place (a person presses Call in a session)", () => {
+  beforeEach(() => {
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`));
+  });
+
+  it("with no call anywhere, binds that session and waits for a page to start the call", async () => {
+    const result = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
+    const { call } = result as { call: string };
+    expect(state().session?.id).toBe("s-a");
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" } });
+    expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
+  });
+
+  it("acks at a revision whose state already shows the placement", async () => {
+    const res = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect((res.body as { rev: number }).rev).toBe(server.stateStore.rev);
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("ends the placement when a page starts the call, keeping its call id", async () => {
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+    // Pressed again from another session, the busy answer names the same call.
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
+  });
+
+  it("answers here, changing nothing, when the call is already on that session", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const before = server.stateStore.rev;
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+    expect(server.stateStore.rev).toBe(before);
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("answers here while a call placed from that session still waits for its page", async () => {
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+  });
+
+  it("answers busy, naming the other session, and leaves its live call up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const before = server.stateStore.rev;
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    expect(busy).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect(server.stateStore.rev).toBe(before);
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("says a call is starting, not up, when the other session's call still waits for its page", async () => {
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
+    // No page holds it yet, so no device does either.
+    expect(busy).toMatchObject({ outcome: "busy", starting: true, media: null, session: { label: "proj-s-a" } });
+  });
+
+  it("with the person's yes, hangs the other call up as Hang up does and places this one", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    const result = placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: call }));
+    expect(result).toMatchObject({ outcome: "placing" });
+    expect((result as { call: string }).call).not.toBe(call);
+    expect(sidebands[0]?.open).toBe(false);
+    expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "terminal" }]);
+    expect(state().session?.id).toBe("s-b");
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("asks again, ending nothing, when the call the yes named is no longer the one up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call: first } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    // Meanwhile that call ends and another session places its own.
+    await send(BAND, "call.hangUp");
+    placeResult(await send(BAND, "call.place", { sessionId: "s-c" }));
+    const again = placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: first }));
+    expect(again).toMatchObject({ outcome: "busy", starting: true, session: { label: "proj-s-c" } });
+    expect((again as { call: string }).call).not.toBe(first);
+    expect(state().session?.id).toBe("s-c");
+    expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("places at once when the call the yes named has already ended and nothing replaced it", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    await send(BAND, "call.hangUp");
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b", replacing: call }))).toMatchObject({ outcome: "placing" });
+  });
+
+  it("lets only one of two sessions pressing Call at once win; the other is asked", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    resolveBound = async (id) => {
+      await gate;
+      return boundSessionFor(id, `proj-${id}`);
+    };
+    const fromA = send({ ...BAND, id: "band-a" }, "call.place", { sessionId: "s-a" });
+    const fromB = send({ ...BAND, id: "band-b" }, "call.place", { sessionId: "s-b" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const outcomes = [placeResult(await fromA), placeResult(await fromB)] as { outcome: string; starting?: boolean }[];
+    expect(outcomes.map((o) => o.outcome).sort()).toEqual(["busy", "placing"]);
+    expect(outcomes.find((o) => o.outcome === "busy")?.starting).toBe(true);
+    expect(events.filter((e) => e.kind === "session.bound")).toHaveLength(1);
+  });
+
+  it("does not move a live call when a bind and a placement race", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const bind = send(LINK_CLI, "session.bind", { sessionId: "s-b" });
+    const place = send(BAND, "call.place", { sessionId: "s-c" });
+    const [bound, placed] = await Promise.all([bind, place]);
+    expect(bound.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(placeResult(placed)).toMatchObject({ outcome: "busy" });
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("marks the placement lapsed when no page starts the call in time, and says so in an event", async () => {
+    placementWaitMs = 30;
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
+    await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" } });
+    expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
+    // A lapsed placement is not a call: another session places at once.
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
+  });
+
+  it("clears a lapsed placement once a page starts a call after all", async () => {
+    placementWaitMs = 30;
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+  });
+
+  it("cancels a waiting placement on Hang up, without calling it lapsed", async () => {
+    placementWaitMs = 30;
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await send(BAND, "call.hangUp");
+    expect(state().call.placement).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(state().call.placement).toBeNull();
+    expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(0);
+  });
+
+  it("refuses as unavailable, naming the missing .env setting and never its value, when the bridge cannot call", async () => {
+    await server.close();
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: null },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_PROJECT_ID"] });
+    const res = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "unavailable" });
+    const { message } = res.body as { message: string };
+    expect(message).toContain("OPENAI_PROJECT_ID");
+    // Actionable: the bridge reads .env again on the next Call, so that is all the person needs.
+    expect(message).toMatch(/Add it, then press Call again\.$/);
+    expect(message).not.toContain("restart");
+    expect(message).not.toContain("test-key-not-real");
+    expect(state().session).toBeNull();
+  });
+
+  it("reports a bridge that has everything a call needs as missing nothing", () => {
+    expect(state().features.voice).toEqual({ missing: [] });
+  });
+
+  it("refuses a session that is gone as not-allowed-now, ending nothing", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-gone" })) as { call: string };
+    resolveBound = (id) => Promise.reject(new SessionResolutionError(`No session ${id}.`));
+    const res = await send(BAND, "call.place", { sessionId: "s-gone", replacing: call });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "No session s-gone." });
+    expect(sidebands[0]?.open).toBe(true);
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  // The hang-up question is answered by a press only, never by voice. The page carries the
+  // voice model's events (tools, trigger phrases) and the phone carries a remote call; neither can
+  // send the yes, so a live call stays up whatever either sends.
+  it("refuses a yes (replacing) from the page, the phone or a launcher, and the call stays up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    for (const surface of [P1, PHONE, LINK_CLI]) {
+      const res = await send(surface, "call.place", { sessionId: "s-b", replacing: call });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    }
+    expect(sidebands[0]?.open).toBe(true);
+    expect(state().session?.id).toBe("s-a");
+  });
+
+  it("may be sent by the band only: a page, the phone and a launcher are refused", async () => {
+    for (const surface of [P1, PHONE, LINK_CLI]) {
+      const res = await send(surface, "call.place", { sessionId: "s-a" });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    }
+    expect(state().session).toBeNull();
+  });
+});
+
+// Regression: a bridge started without its OpenAI settings told the person to restart Agent Vox,
+// which nothing on the band or the page can do. Call reads .env again when a setting is missing.
+describe("call.place with a voice setting missing reads .env again (restart dead end)", () => {
+  /** The project's `.env`, which the test edits while the bridge runs. */
+  let envFile: string;
+
+  beforeEach(async () => {
+    await server.close();
+    const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
+    // An empty package root, so no real `.env` above the test's is ever read.
+    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
+    envFile = join(cwd, ".env");
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\n");
+    const deps: LiveSessionDeps = {
+      createSession: () => {
+        createCount += 1;
+        return Promise.resolve({ session: { id: `live_${String(createCount)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
+      connect: () => {
+        const sideband = new FakeSideband(false);
+        sidebands.push(sideband);
+        return sideband;
+      },
+    };
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      liveSessionDeps: deps,
+      emit: (event) => {
+        events.push(event);
+      },
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  });
+
+  it("refuses while the key is missing, then places the call once it is in .env, without a restart", async () => {
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] });
+
+    // Pressed with only the project in .env: the re-read finds it, and the key is still missing.
+    const refused = await send(BAND, "call.place", { sessionId: "s-a" });
+    expect(refused.body).toMatchObject({
+      type: "rejected",
+      reason: "unavailable",
+      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+    });
+    expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY"] });
+    expect(state().session).toBeNull();
+
+    // The person adds the key and presses Call again.
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    const placed = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    expect(placed).toEqual({ outcome: "placing", call: expect.any(String) as string });
+    expect(state().features.voice).toEqual({ missing: [] });
+    expect(state().session?.id).toBe("s-a");
+
+    // The page starts the placed call with the settings just read.
+    const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(started.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+    expect(createCount).toBe(1);
+
+    // Each re-read is recorded by the names still missing, never a value.
+    expect(events.filter((e) => e.kind === "voice.settings-reread").map((e) => e.data)).toEqual([
+      { reason: "missing", missing: ["OPENAI_API_KEY"] },
+      { reason: "missing", missing: [] },
+    ]);
+    const logged = JSON.stringify(events);
+    expect(logged).not.toContain("sk-test-not-real");
+    expect(logged).not.toContain("proj-test-not-real");
+    expect(JSON.stringify(state())).not.toContain("sk-test-not-real");
+  });
+
+  it("a page's call.start with the key missing reads .env again too, and says to press Call again", async () => {
+    const refused = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(refused.body).toMatchObject({
+      type: "rejected",
+      reason: "unavailable",
+      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+    });
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(started.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+  });
+
+  it("does not read .env again while every setting is present", async () => {
+    writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    // The settings are present now; a later edit to .env is not read by the next call.
+    writeFileSync(envFile, "");
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(createCount).toBe(1);
+    expect(events.filter((e) => e.kind === "voice.settings-reread")).toHaveLength(1);
+  });
+});
+
+// Regression: a key that was present but wrong (OpenAI answers 401) still needed a restart of
+// Agent Vox to take a corrected .env, which nothing lets a person do. After a 401 or 403, the
+// next Call with no call up reads .env again; otherwise .env is not read on a press.
+describe("a start OpenAI refused over the key or project reads .env again on the next Call (wrong key)", () => {
+  const WRONG_KEY = "sk-test-wrong-not-real-0000";
+  const RIGHT_KEY = "sk-test-right-not-real-1111";
+  const WRONG_PROJECT = "proj-test-wrong-not-real";
+  const RIGHT_PROJECT = "proj-test-right-not-real";
+  /** The project's `.env`, which the test edits while the bridge runs. */
+  let envFile: string;
+  /** The key and project of every session OpenAI was asked to create, in order. */
+  let createdWith: { apiKey: string; projectId: string | null }[];
+  /** When true, OpenAI answers the next start 429 (rate limited), whatever the settings. */
+  let limitNext: boolean;
+
+  /** OpenAI's own error for a refused start, as its client throws it; its text holds no key. */
+  function refusal(status: 401 | 403 | 429): APIError {
+    return APIError.generate(status, { error: { message: `refused (${String(status)})` } }, undefined, new Headers());
+  }
+
+  /** A bridge started as the CLI starts it: settings from `.env`, read again through the real reader. */
+  async function startBridge(contents: string): Promise<void> {
+    await server.close();
+    const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
+    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
+    envFile = join(cwd, ".env");
+    writeFileSync(envFile, contents);
+    createdWith = [];
+    limitNext = false;
+    // A stand-in for OpenAI that accepts only the right key and project.
+    const deps: LiveSessionDeps = {
+      createSession: (_params, credentials) => {
+        createdWith.push({ apiKey: credentials.apiKey, projectId: credentials.projectId });
+        if (limitNext) {
+          limitNext = false;
+          return Promise.reject(refusal(429));
+        }
+        if (credentials.apiKey !== RIGHT_KEY) return Promise.reject(refusal(401));
+        if (credentials.projectId !== RIGHT_PROJECT) return Promise.reject(refusal(403));
+        createCount += 1;
+        return Promise.resolve({ session: { id: `live_${String(createCount)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
+      connect: () => {
+        const sideband = new FakeSideband(false);
+        sidebands.push(sideband);
+        return sideband;
+      },
+    };
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, ...rereadVoiceSettings(cwd, packageRoot, {}) },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      liveSessionDeps: deps,
+      emit: (event) => {
+        events.push(event);
+      },
+      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
+      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+    });
+    baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  }
+
+  function rereads(): unknown[] {
+    return events.filter((e) => e.kind === "voice.settings-reread").map((e) => e.data);
+  }
+
+  /** Presses Call in `sessionId` and has the page start the placed call; the start's answer. */
+  async function callFrom(sessionId: string): Promise<unknown> {
+    placeResult(await send(BAND, "call.place", { sessionId }));
+    return (await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body;
+  }
+
+  it("a wrong key is refused 401; once corrected in .env, the next Call places with the new key, no restart", async () => {
+    await startBridge(`OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(state().features.voice).toEqual({ missing: [] });
+    // The advice is true: pressing Call again is all a corrected key needs.
+    expect(await callFrom("s-a")).toMatchObject({
+      type: "rejected",
+      message: "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again.",
+    });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY]);
+    expect(rereads()).toEqual([]);
+
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY, RIGHT_KEY]);
+    expect(state().call.phase).toBe("live");
+    expect(rereads()).toEqual([{ reason: "refused", missing: [] }]);
+
+    // Names only: neither key, nor the project, reaches an event or the state.
+    const logged = JSON.stringify(events) + JSON.stringify(state());
+    for (const secret of [WRONG_KEY, RIGHT_KEY, RIGHT_PROJECT]) expect(logged).not.toContain(secret);
+  });
+
+  it("a wrong project is refused 403; once corrected in .env, the next Call places with it", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${WRONG_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({
+      type: "rejected",
+      message: "OpenAI refused voice access (403): check OPENAI_PROJECT_ID in .env, then press Call again.",
+    });
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.projectId)).toEqual([WRONG_PROJECT, RIGHT_PROJECT]);
+    expect(rereads()).toEqual([{ reason: "refused", missing: [] }]);
+  });
+
+  it("a third press reads nothing: the re-read clears once the settings were read again", async () => {
+    await startBridge(`OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    await callFrom("s-a");
+    writeFileSync(envFile, `OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    await callFrom("s-a");
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    // An edit after a good start is not read by the next press.
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([WRONG_KEY, RIGHT_KEY, RIGHT_KEY]);
+    expect(rereads()).toHaveLength(1);
+  });
+
+  it("nothing is read again under a call in progress: presses here and elsewhere, and a page reload, keep its settings", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${WRONG_PROJECT}\n`);
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toEqual({ outcome: "here" });
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "busy" });
+    // The page reloads mid-call: its new start replaces the call with the settings it had.
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    expect(createdWith).toEqual([
+      { apiKey: RIGHT_KEY, projectId: RIGHT_PROJECT },
+      { apiKey: RIGHT_KEY, projectId: RIGHT_PROJECT },
+    ]);
+    expect(rereads()).toEqual([]);
+  });
+
+  it("a refusal that is not about the settings (429) reads nothing again", async () => {
+    await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    limitNext = true;
+    expect(await callFrom("s-a")).toMatchObject({ type: "rejected" });
+    writeFileSync(envFile, `OPENAI_API_KEY=${WRONG_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
+    expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
+    expect(createdWith.map((c) => c.apiKey)).toEqual([RIGHT_KEY, RIGHT_KEY]);
+    expect(rereads()).toEqual([]);
   });
 });

@@ -30,13 +30,13 @@ const SESSION: BridgeSessionState = {
 
 /** A laptop call with a bound, reachable session that has reported in, and nothing in flight. */
 const HEALTHY_STATE: BridgeState = {
-  call: { phase: "live", media: "laptop" },
+  call: { phase: "live", media: "laptop", placement: null },
   muted: false,
   session: SESSION,
   agent: { requests: [], lastEnded: null },
   permission: null,
   remoteLink: null,
-  features: { remoteLinks: false },
+  features: { remoteLinks: false, voice: { missing: [] } },
 };
 
 /** {@link HEALTHY_STATE} with the bound session changed. */
@@ -185,9 +185,28 @@ describe("deriveCallView pipeline nodes", () => {
     expect(node(connecting, "voice").state).toBe("connecting");
   });
 
+  // The page names the laptop, not the bridge: "bridge" is not a word the person needs.
+  it("never says bridge in a node's description, whatever the bridge's stream", () => {
+    const streams: CallFacts["bridge"][] = [
+      null,
+      { stream: "open", state: HEALTHY_STATE },
+      { stream: "waiting", state: null },
+      { stream: "lost", state: HEALTHY_STATE },
+    ];
+    for (const bridge of streams) {
+      for (const mode of ["local", "remote"] as const) {
+        for (const n of deriveCallView({ ...LIVE_LOCAL, mode, bridge }).nodes) expect(n.description).not.toMatch(/bridge/i);
+      }
+    }
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "waiting", state: null } }, "bridge").description).toBe("Your laptop: connecting");
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "lost", state: HEALTHY_STATE } }, "bridge").description).toBe(
+      "Your laptop: unreachable, retrying",
+    );
+  });
+
   it("lights the bridge and session on the phone from the mailbox status during its call", () => {
     const phone: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: { stream: "open", state: HEALTHY_STATE } };
-    expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Laptop bridge: on" });
+    expect(node(phone, "bridge")).toMatchObject({ state: "on", description: "Your laptop: on" });
     expect(node(phone, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
     expect(deriveCallView(phone).links.every((l) => l === "solid")).toBe(true);
   });
@@ -202,7 +221,7 @@ describe("deriveCallView pipeline nodes", () => {
 
   it("reads the bridge and session as unknown on the phone copy outside a call, never down", () => {
     const remote: CallFacts = { ...LIVE_LOCAL, mode: "remote", bridge: null };
-    expect(node(remote, "bridge")).toMatchObject({ state: "unknown", description: "Laptop bridge: unknown from this phone" });
+    expect(node(remote, "bridge")).toMatchObject({ state: "unknown", description: "Your laptop: unknown from this phone" });
     expect(node(remote, "session")).toMatchObject({ state: "unknown", description: "Claude session: unknown from this phone" });
   });
 
@@ -428,7 +447,7 @@ describe("whoIsSpeaking", () => {
  */
 describe("deriveCallView remote link", () => {
   it("allows minting on the local page when no call is up", () => {
-    const quiet: CallFacts = { ...IDLE_LOCAL, bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "idle", media: null } } } };
+    const quiet: CallFacts = { ...IDLE_LOCAL, bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "idle", media: null, placement: null } } } };
     expect(deriveCallView(quiet).remoteLink).toEqual({ canMint: true, hint: null });
   });
 
@@ -443,7 +462,7 @@ describe("deriveCallView remote link", () => {
   it("refuses while a phone holds the call", () => {
     const phoneLive: CallFacts = {
       ...IDLE_LOCAL,
-      bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "live", media: "phone" } } },
+      bridge: { stream: "open", state: { ...HEALTHY_STATE, call: { phase: "live", media: "phone", placement: null } } },
     };
     expect(deriveCallView(phoneLive).remoteLink).toEqual({ canMint: false, hint: "The phone has the call." });
   });

@@ -1,37 +1,51 @@
 /**
- * Agent Vox status band: a one-line bar above the prompt that appears when the voice
- * command runs and stays while the call is live on this session. It opens the companion page
- * on request, shows what the call is doing (connecting; a green phone while the call is up; a
- * turning wheel while Claude works on a request; words for a permission wait, mute or the
- * remote link) and hangs the call up from the terminal. Its controls are glyphs (a globe, the
- * microphone, a red phone) whose labels name them. It also shows while a disposable remote link
- * waits for a phone; that link cannot be cancelled from here, so with no call up and nothing
- * connecting the band offers no hang-up button. While the bridge runs with no call here, the band
- * is one dim line saying so; bound to another session or to none, it says which and offers Bind
- * here. Only when the bridge is down does the band draw nothing.
+ * Agent Vox status band: a one-line bar above the prompt with the one Call action, and what a
+ * call is doing once there is one.
  *
- * The band is a `control` surface of the bridge's surface contract, on the polling transport
- * (see ./surface.ts). It has one surface id, made when the module loads, so `/clear` and resume,
- * which change the session id under a running band, do not change who the bridge thinks it is.
- * One one-second tick drives it: the band polls `/api/surface/snapshot` every second while the
- * bridge is bound to this session or a command of its own waits for an answer, and every five
- * seconds otherwise, so a band in any other session stays cheap and quiet (no toasts, no errors
- * while no bridge runs). Every network call fails fast when no bridge listens, and at most one poll
- * is in flight, so the band never holds Claude Code up.
+ * Call (and `/vox:voice`, which runs the same path, {@link placeCall}) is the only way a session
+ * comes to be voiced. With no bridge running it starts one bound to this session (the plugin's
+ * `scripts/start-bridge.sh`); then it asks the bridge to place the call from this session
+ * (`call.place`), and the bridge decides atomically: it binds this session and waits for a page
+ * to start the call (`placing`), says the call is already here (`here`), or, when a call is up or
+ * starting in another session, changes nothing and names that session (`busy`). Only then does
+ * the band ask the person, in one line, whether to hang up there and call from here; a yes sends
+ * `call.place` again with that call's id, and the bridge hangs it up exactly as Hang up would
+ * (ending the call only, never Claude's work in that session). For `placing` and `here` the band
+ * raises the companion page's tab, or opens the page when no tab holds it; the page starts a
+ * placed call by itself.
  *
- * What it draws is the bridge's confirmed state, never the press. Each control is a `command`
- * envelope posted with `answer: "poll"`; its answer arrives in a later poll. A command stays
- * pending, and is posted again under the same id if its post failed or a later poll did not
+ * What the band draws is glyphs and colour, not sentences ({@link bandView}): at rest a mark for
+ * the state (unchecked, ready, can't call, a call starting or up here, a call in another session,
+ * what needs attention during a call, or that the band can't tell) and glyph controls (Call, the
+ * page, the mic, hang up). That Claude is working on a request is Claude Code's own turn spinner,
+ * not the band's. Each mark's words, in the
+ * person's terms (`Ready to call`, `Can't call: <what to do>`, `On a call in <session>`, what is
+ * wrong with the link to Claude), are revealed on hover; the help button (`ⓘ`, always on the band)
+ * lists them all in words, with every warning's reason, since hover is not always available. The one thing drawn in words at rest is the question that would
+ * hang up another session's call: it decides, so it must be unmistakable. It never says "bridge".
+ *
+ * The band is a `control` surface of the bridge's surface contract (see ./surface.ts). It has one
+ * surface id, made when the module loads, so `/clear` and resume, which change the session id
+ * under a running band, do not change who the bridge thinks it is. One one-second tick drives it:
+ * it polls `/api/surface/snapshot` every second while the bridge is bound to this session or a
+ * press of its own waits, every two seconds while a call is up or starting in any other session
+ * (so that session's band shows it promptly), and every five seconds otherwise. Every network call
+ * fails fast when no bridge listens, and at most one poll is in flight, so the band never holds
+ * Claude Code up.
+ *
+ * What it draws is the bridge's confirmed state, never the press. Mute and hang-up are `command`
+ * envelopes posted with `answer: "poll"`, whose answers arrive in a later poll; such a command
+ * stays pending, and is posted again under the same id if its post failed or a later poll did not
  * bring its answer, until it is rejected (the message is toasted) or acked and the band holds the
- * state at the ack's revision. Mute shows the bridge's value with a pending cue meanwhile: unlike
- * the device holding the mic, the band never flips the displayed mute itself. A new bridge run
- * voids the band's cursors and every pending command before its state is drawn.
+ * state at the ack's revision. `call.place` and `page.focus` take their answer on the request
+ * itself, since what the press does next depends on it. A new bridge run voids the band's cursors
+ * and every pending command before its state is drawn.
  *
- * Binding is the person's act, never the band's: `session.bind` is sent from the Bind here
- * button's press and from nowhere else (no tick, poll, state change, session change or session
- * start). The bridge cannot tell a press from any local process that claims the `control` role,
- * so this is the band's own guarantee, and the only thing that makes a band's bind mean that
- * someone asked for it here.
+ * Binding is the person's act, never the band's: `call.place` is sent from a press of Call, Call
+ * here or the question's Yes, and from `/vox:voice`, and from nowhere else (no tick, poll, state
+ * change, session change or session start). The band never sends `session.bind`. The bridge
+ * cannot tell a press from any local process that claims the `control` role, so this is the
+ * band's own guarantee.
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
@@ -50,31 +64,41 @@ import type { EngineInterface, Register } from "claude-code";
 import type { VoiceStatus } from "../types";
 import {
   BRIDGE_ORIGIN,
+  BRIDGE_PORT,
   SURFACE_COMMANDS_URL,
-  bindSessionCommand,
+  answeredCommand,
   focusPageCommand,
   hangUpCommand,
   pageWasFocused,
+  parseAnswer,
+  parsePlaceCallResult,
   parseSnapshot,
+  placeCallCommand,
   postedCommand,
   setMutedCommand,
   snapshotUrl,
+  type AckEnvelope,
   type BandCommand,
   type BridgeState,
   type PollCursor,
+  type RejectedEnvelope,
   type SurfaceIdentity,
 } from "./surface";
 
-/** The companion page, served by the bridge at its root. */
-const PAGE_URL = BRIDGE_ORIGIN;
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
 const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
 const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
 const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
 /**
+ * Whether the band draws its line in every session with the plugin, even while no bridge runs
+ * (a dim `voice` and Call). This is a default the maintainer may overrule: set it to false and,
+ * with no bridge answering and no press under way, the band draws nothing, as it used to.
+ */
+const BAND_ALWAYS_SHOWN = true;
+/**
  * The band's one clock. Each tick polls when a poll is due and, while bound here, asks for a
  * spoken request. Claude Code's clock offers a fixed `every`, not a timeout that could be
- * rescheduled, so the slower cadence skips ticks rather than using a second timer.
+ * rescheduled, so the slower cadences skip ticks rather than using a second timer.
  */
 const TICK_MS = 1000;
 /**
@@ -83,12 +107,22 @@ const TICK_MS = 1000;
  * is claiming and posts to the inbox instead.
  */
 const BOUND_POLL_MS = 1000;
+/**
+ * How often any other band polls while a call is up or starting in some session, so that it shows
+ * `On a call in <session>` within about two seconds. Only the few minutes a call lasts pay it.
+ */
+const CALL_ELSEWHERE_POLL_MS = 2000;
 /** How often any other band polls: cheap, since every session with the plugin runs a band. */
-const UNBOUND_POLL_MS = 5000;
+const IDLE_POLL_MS = 5000;
+/**
+ * How long the start script may run: it waits up to about 15 s for the bridge to answer, plus the
+ * time to find `vox`. Past this the press says Agent Vox did not start.
+ */
+const START_TIMEOUT_MS = 25_000;
+/** Where the start script tells the bridge to log, for the press's "did not start" line. */
+const SERVER_LOG = "~/.agentvox/server.log";
 /** The bridge's limit on a dropped request's reason. */
 const DROP_REASON_MAX = 500;
-/** How long the band waits for the page to connect after the voice command before giving up. */
-const ARM_MS = 90_000;
 /** Microphone toggle faces: what the press does is the other one. */
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
@@ -100,17 +134,16 @@ const PENDING_CUE = "…";
  * the colour.
  */
 const PHONE = "☎";
-/** The Open page button's face: a globe, for "open in the browser". */
+/** The Show page button's face: a globe, for "the page in the browser". */
 const BROWSER = "🌐";
+/** The Call button's face: a telephone receiver, for "place a call". */
+const CALL = "📞";
 /**
- * The band's thinking wheel: one triangle stepping clockwise through the four corners, echoing
- * the companion page's wheel of four triangles, which also turns red while Claude works.
+ * The plugin's slash command the band answers itself, so it spends no model turn. It is a plugin
+ * command file (`commands/voice.md`) rather than a registered one, because `$.command.register`
+ * cannot take this name: `voice` is a built-in's and a registered name has no `vox:` prefix.
  */
-const WHEEL_FRAMES = ["◥", "◢", "◣", "◤"] as const;
-/** How often the wheel steps while a request is being worked on. */
-const WHEEL_MS = 250;
-/** Commands that open the companion page; the band shows as soon as one runs. */
-const VOICE_COMMANDS = new Set(["vox:voice", "voice"]);
+const VOICE_COMMAND = "vox:voice";
 
 /**
  * Who this band is to the bridge, for as long as the module is loaded: the same across `/clear`
@@ -123,21 +156,6 @@ const BAND_SURFACE: SurfaceIdentity = {
 };
 
 const status = atom({ plugin: "vox", key: "status" } as const, null);
-const armedUntil = atom({ plugin: "vox", key: "armedUntil" } as const, null);
-const wheelFrame = atom({ plugin: "vox", key: "wheelFrame" } as const, 0);
-
-const OFFLINE: VoiceStatus = {
-  reachable: false,
-  boundLabel: null,
-  boundHere: false,
-  voiceConnected: false,
-  muted: false,
-  mutePending: false,
-  working: false,
-  pendingTool: null,
-  remoteLink: "none",
-  bindPending: false,
-};
 
 /** A spoken request the bridge handed this session: its delegation id and the envelope to submit. */
 interface SpokenRequest {
@@ -170,7 +188,15 @@ interface PendingCommand {
    */
   acceptedAfterPoll: number | null;
   /** The ack, once it arrived; the command stays pending until the band holds `rev`. */
-  ack: { readonly rev: number; readonly result: unknown } | null;
+  ack: { readonly rev: number } | null;
+}
+
+/** What a press of Call (or `/vox:voice`) is doing or left behind, in the band alone. */
+interface Press {
+  calling: VoiceStatus["calling"];
+  question: VoiceStatus["question"];
+  callError: string | null;
+  helpOpen: boolean;
 }
 
 /** The band's link to the bridge: what it holds, what it has processed, what it waits for. */
@@ -183,6 +209,8 @@ interface BandLink {
   reachable: boolean | null;
   /** Commands waiting for the bridge, by command id, oldest first. */
   readonly pending: Map<string, PendingCommand>;
+  /** The Call press under way, or the question or error it left. */
+  readonly press: Press;
   /** When the last poll started (the clock's milliseconds); null before the first. */
   lastPollAt: number | null;
   /** How many polls have started. */
@@ -198,99 +226,88 @@ function remoteLinkOf(state: BridgeState): VoiceStatus["remoteLink"] {
   return state.remoteLink != null ? "pending" : "none";
 }
 
-/** Which of the band's controls have a command waiting for the bridge. */
-function pendingCues(link: BandLink): Pick<VoiceStatus, "mutePending" | "bindPending"> {
-  const names = [...link.pending.values()].map((p) => p.command.name);
-  return {
-    mutePending: names.includes("call.setMuted"),
-    bindPending: names.includes("session.bind"),
-  };
+/** Where the bridge's call is, in the band's terms. */
+function callOf(state: BridgeState): VoiceStatus["call"] {
+  switch (state.call.phase) {
+    case "connecting":
+      return "connecting";
+    case "live":
+    case "ending":
+      return "live";
+    case "idle":
+      if (state.call.placement === null) return "none";
+      return state.call.placement.status === "waiting" ? "placing" : "lapsed";
+  }
+}
+
+/**
+ * What is wrong, or not yet known, about the link between a call and the bound session, from the
+ * bridge's presence signals only: whether the session is still there, whether the last request
+ * ended without reaching Claude, and whether the session has been heard from at all since it was
+ * bound. Null when none of those says anything is amiss.
+ */
+function healthOf(state: BridgeState): VoiceStatus["health"] {
+  const session = state.session;
+  if (session === null) return null;
+  if (!session.reachable) return { text: "Claude's session isn't answering", known: true };
+  if (state.agent.requests.length === 0 && state.agent.lastEnded?.delivery === "undelivered") {
+    return { text: "Claude didn't receive your last request", known: true };
+  }
+  if (!session.activitySeen) return { text: "Can't tell yet whether Claude is receiving your requests", known: false };
+  return null;
 }
 
 /** What the band draws for `link`, seen from the session `sessionId`. */
 function viewOf(link: BandLink, sessionId: string): VoiceStatus {
-  const { mutePending, bindPending } = pendingCues(link);
-  if (link.reachable !== true || link.held === null) return OFFLINE;
+  const names = [...link.pending.values()].map((p) => p.command.name);
+  const press = {
+    mutePending: names.includes("call.setMuted"),
+    calling: link.press.calling,
+    question: link.press.question,
+    callError: link.press.callError,
+    helpOpen: link.press.helpOpen,
+  };
+  if (link.reachable !== true || link.held === null) {
+    return {
+      reachable: false,
+      voiceMissing: [],
+      boundLabel: null,
+      boundHere: false,
+      call: "none",
+      muted: false,
+      pendingTool: null,
+      remoteLink: "none",
+      health: null,
+      ...press,
+    };
+  }
   const { state } = link.held;
+  const boundHere = state.session !== null && state.session.id === sessionId;
   return {
     reachable: true,
+    voiceMissing: [...state.features.voice.missing],
     boundLabel: state.session?.label ?? null,
-    boundHere: state.session !== null && state.session.id === sessionId,
-    voiceConnected: state.call.phase === "live" || state.call.phase === "ending",
+    boundHere,
+    call: callOf(state),
     muted: state.muted,
-    mutePending,
-    working: state.agent.requests.length > 0,
     pendingTool: state.permission?.toolName ?? null,
     remoteLink: remoteLinkOf(state),
-    bindPending,
+    health: boundHere ? healthOf(state) : null,
+    ...press,
   };
 }
 
-/**
- * The call's state, worded for a glance. A listening call is shown by the green phone (`inCall`)
- * rather than a word, and a request being worked on by the turning wheel (`working`); `text`
- * carries whatever still needs words (a permission wait, mute, the remote link), and may be empty.
- */
-interface CallLine {
-  inCall: boolean;
-  working: boolean;
-  text: string;
-  color: "green" | "yellow" | undefined;
-}
-
-function describe(s: VoiceStatus, isArmed: boolean): CallLine {
-  if (!s.voiceConnected) {
-    const base = { inCall: false, working: false };
-    if (s.remoteLink === "pending")
-      return { ...base, text: "remote link ready · waiting for the phone", color: "yellow" };
-    return isArmed
-      ? { ...base, text: "opening the page and connecting…", color: "yellow" }
-      : { ...base, text: "voice off", color: undefined };
-  }
-  // A phone opening a link that waits during this call takes the call over; say so.
-  const remote =
-    s.remoteLink === "joined"
-      ? "remote page joined"
-      : s.remoteLink === "pending"
-        ? "remote link ready (opening it moves this call to the phone)"
-        : "";
-  const withRemote = (text: string): string =>
-    [text, remote].filter((part) => part !== "").join(" · ");
-  if (s.pendingTool !== null) {
-    return {
-      inCall: true,
-      working: false,
-      text: withRemote(`waiting for permission: ${s.pendingTool}`),
-      color: "yellow",
-    };
-  }
-  if (s.muted)
-    return { inCall: true, working: s.working, text: withRemote("muted"), color: "yellow" };
-  return { inCall: true, working: s.working, text: remote, color: "green" };
-}
-
-/**
- * Writes what the band draws, if it changed. Before any poll has ended the band knows nothing
- * of the bridge, so only the pending cues are brought up to date.
- */
+/** Writes what the band draws, if it changed. Before any poll has ended the band draws nothing. */
 async function publish($: EngineInterface, link: BandLink): Promise<void> {
-  if (link.reachable === null) {
-    const cues = pendingCues(link);
-    await update($, status, (s) => (s === null ? s : { ...s, ...cues }));
-    return;
-  }
+  if (link.reachable === null && link.press.calling === null) return;
   const fresh = viewOf(link, await $.session.id());
-  // Once the call is up the band no longer needs the arming from the command.
-  if (fresh.voiceConnected && fresh.boundHere && (await read($, armedUntil)) !== null) {
-    await update($, armedUntil, () => null);
-  }
   const previous = await read($, status);
   if (JSON.stringify(previous) !== JSON.stringify(fresh)) await update($, status, () => fresh);
 }
 
 /**
- * Posts a pending command. Resolves whether the bridge accepted it; one it did not stays
- * pending for the next tick to post again.
+ * Posts a pending command for a later poll's answer. Resolves whether the bridge accepted it; one
+ * it did not stays pending for the next tick to post again.
  */
 async function post($: EngineInterface, link: BandLink, pending: PendingCommand): Promise<boolean> {
   try {
@@ -307,20 +324,15 @@ async function post($: EngineInterface, link: BandLink, pending: PendingCommand)
   }
 }
 
-/**
- * Sends a command from a press: pending from now until the bridge answers it.
- */
-async function send($: EngineInterface, link: BandLink, command: BandCommand): Promise<boolean> {
+/** Sends a command from a press: pending from now until the bridge answers it. */
+async function send($: EngineInterface, link: BandLink, command: BandCommand): Promise<void> {
   const pending: PendingCommand = { command, acceptedAfterPoll: null, ack: null };
   link.pending.set(command.id, pending);
-  const accepted = await post($, link, pending);
+  await post($, link, pending);
   await publish($, link);
-  return accepted;
 }
 
-/**
- * Posts again every pending command whose post failed or whose answer a later poll did not bring.
- */
+/** Posts again every pending command whose post failed or whose answer a later poll did not bring. */
 async function retry($: EngineInterface, link: BandLink): Promise<void> {
   for (const pending of [...link.pending.values()]) {
     if (pending.ack === null && pending.acceptedAfterPoll === null) await post($, link, pending);
@@ -328,31 +340,25 @@ async function retry($: EngineInterface, link: BandLink): Promise<void> {
 }
 
 /**
- * What the band does once a command has taken effect.
+ * Sends `command` and takes its answer on the same request. A lost answer is asked for once more
+ * under the same id, which the bridge answers with the same outcome rather than running it twice.
+ * Null when no bridge gives a well-formed answer.
  */
-async function settled($: EngineInterface, pending: PendingCommand): Promise<void> {
-  // The bridge raises the tab that already shows the page (one tab per call); only when no
-  // browser has it is a fresh one opened.
-  if (pending.command.name === "page.focus" && !pageWasFocused(pending.ack?.result)) {
+async function ask($: EngineInterface, command: BandCommand): Promise<AckEnvelope | RejectedEnvelope | null> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      await $.process.run(["open", PAGE_URL]);
+      const res = await $.http.fetch(SURFACE_COMMANDS_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(answeredCommand(BAND_SURFACE, command)),
+      });
+      const answer = res.ok ? parseAnswer(res.text) : null;
+      if (answer !== null) return answer;
     } catch {
-      $.ui.toast(`Open ${PAGE_URL} in your browser`);
+      // No bridge, or it went away mid-answer; asked once more, then given up on.
     }
   }
-}
-
-/**
- * Asks the bridge to raise the page's tab (opening the page if no tab takes focus, once the ack
- * says so). When the bridge does not take the command, the band says where the page is instead:
- * a focus is not tried again later, since the page jumping forward then would surprise.
- */
-async function focusPage($: EngineInterface, link: BandLink): Promise<void> {
-  const command = focusPageCommand(crypto.randomUUID());
-  if (await send($, link, command)) return;
-  link.pending.delete(command.id);
-  await publish($, link);
-  $.ui.toast(`Open ${PAGE_URL} in your browser`);
+  return null;
 }
 
 /**
@@ -384,6 +390,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.held = null;
       link.seen = 0;
       link.pending.clear();
+      link.press.question = null;
     }
     if (snapshot.state !== undefined) {
       link.held = { run: snapshot.run, rev: snapshot.rev, state: snapshot.state };
@@ -403,19 +410,19 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
         link.pending.delete(envelope.commandId);
         $.ui.toast(envelope.message);
       } else {
-        pending.ack = { rev: envelope.rev, result: envelope.result };
+        pending.ack = { rev: envelope.rev };
       }
     }
     for (const [id, pending] of [...link.pending]) {
       if (pending.ack !== null) {
-        if (pending.ack.rev <= link.held.rev) {
-          link.pending.delete(id);
-          await settled($, pending);
-        }
+        if (pending.ack.rev <= link.held.rev) link.pending.delete(id);
       } else if (pending.acceptedAfterPoll !== null && started > pending.acceptedAfterPoll) {
         pending.acceptedAfterPoll = null;
       }
     }
+    // A question about another session's call is moot once no call is up or starting anywhere.
+    const { call } = link.held.state;
+    if (call.phase === "idle" && call.placement?.status !== "waiting") link.press.question = null;
   } finally {
     link.polling = false;
     await publish($, link);
@@ -423,14 +430,16 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
 }
 
 /**
- * How often the band polls now: each second while the bridge is bound to this session or a
- * command waits for its answer, otherwise every five seconds.
+ * How often the band polls now: each second while the bridge is bound to this session or a press
+ * waits, every two seconds while a call is up or starting in another session, else every five.
  */
 async function pollEvery($: EngineInterface, link: BandLink): Promise<number> {
-  if (link.pending.size > 0) return BOUND_POLL_MS;
-  const session = link.reachable === true ? link.held?.state.session : null;
-  const bound = session != null && session.id === (await $.session.id());
-  return bound ? BOUND_POLL_MS : UNBOUND_POLL_MS;
+  if (link.pending.size > 0 || link.press.calling !== null) return BOUND_POLL_MS;
+  const state = link.reachable === true ? link.held?.state : undefined;
+  if (state === undefined) return IDLE_POLL_MS;
+  if (state.session !== null && state.session.id === (await $.session.id())) return BOUND_POLL_MS;
+  const callAnywhere = state.call.phase !== "idle" || state.call.placement?.status === "waiting";
+  return callAnywhere ? CALL_ELSEWHERE_POLL_MS : IDLE_POLL_MS;
 }
 
 /**
@@ -446,6 +455,292 @@ async function tick($: EngineInterface, link: BandLink): Promise<void> {
   } else {
     await publish($, link);
   }
+}
+
+/** The companion page's address, naming the call's user when `VOX_USER_NAME` is set. */
+async function pageUrl($: EngineInterface): Promise<string> {
+  const user = await $.env.get("VOX_USER_NAME");
+  return user === undefined || user === "" ? `${BRIDGE_ORIGIN}/` : `${BRIDGE_ORIGIN}/?user=${encodeURIComponent(user)}`;
+}
+
+/**
+ * Brings the companion page forward: the bridge raises the tab that already shows it (one tab per
+ * call), and only when no tab takes focus is the page opened in the browser. When neither works
+ * the band says where the page is. Resolves what happened.
+ */
+async function showPage($: EngineInterface): Promise<"raised" | "opened" | "failed"> {
+  const answer = await ask($, focusPageCommand(crypto.randomUUID()));
+  if (answer?.type === "ack" && pageWasFocused(answer.result)) return "raised";
+  const url = await pageUrl($);
+  if (answer === null) {
+    // No bridge answered, so a page opened now would only show an error.
+    $.ui.toast(`Open ${url} in your browser once Agent Vox is running`);
+    return "failed";
+  }
+  try {
+    if ((await $.process.run(["open", url])).exitCode === 0) return "opened";
+  } catch {
+    // No `open` here (not macOS), or it hung; the toast below says where the page is.
+  }
+  $.ui.toast(`Open ${url} in your browser`);
+  return "failed";
+}
+
+/**
+ * Starts Agent Vox bound to this session when none answers. Null once it answers, else why it did
+ * not start, in the start script's words (which say what to do).
+ */
+async function startAgentVox($: EngineInterface, sessionId: string): Promise<string | null> {
+  try {
+    const result = await $.process.run(
+      ["bash", `${$.plugin.root}/scripts/start-bridge.sh`, sessionId, await $.session.cwd()],
+      { env: { VOX_PORT: String(BRIDGE_PORT) }, timeoutMs: START_TIMEOUT_MS },
+    );
+    if (result.exitCode === 0) return null;
+    const first = result.stderr.split("\n").find((line) => line.trim() !== "");
+    return first === undefined ? `Agent Vox did not start; see ${SERVER_LOG}.` : first.replace(/^vox: /, "");
+  } catch {
+    return `Agent Vox did not start in time; see ${SERVER_LOG}.`;
+  }
+}
+
+/** The line a refused press shows: the bridge's reason, worded as why the band can't call. */
+function cantCall(reason: string): string {
+  return reason.startsWith("Can't call") ? reason : `Can't call: ${reason}`;
+}
+
+/**
+ * The one Call path: a press of Call, Call here or the question's Yes (with `replacing`, the
+ * call the person agreed to hang up), and `/vox:voice`. Resolves one line saying what happened,
+ * which `/vox:voice` prints; the band shows the same through its state.
+ */
+async function placeCall($: EngineInterface, link: BandLink, replacing?: string): Promise<string> {
+  const { press } = link;
+  if (press.calling !== null) return "A call is already being placed from this session.";
+  press.question = null;
+  press.callError = null;
+  press.calling = "asking";
+  await publish($, link);
+  const fail = (reason: string): string => {
+    press.callError = cantCall(reason);
+    return press.callError;
+  };
+  try {
+    const sessionId = await $.session.id();
+    if (link.reachable !== true) await poll($, link);
+    if (link.reachable !== true) {
+      press.calling = "starting";
+      await publish($, link);
+      const notStarted = await startAgentVox($, sessionId);
+      if (notStarted !== null) return fail(notStarted);
+      press.calling = "asking";
+    }
+    const answer = await ask($, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
+    if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
+    if (answer.type === "rejected") return fail(answer.message);
+    const result = parsePlaceCallResult(answer.result);
+    if (result === null) return fail("Agent Vox gave an answer this band doesn't understand; update the vox plugin.");
+    switch (result.outcome) {
+      case "placing": {
+        const page = await showPage($);
+        return page === "failed"
+          ? "Calling from this session: open the page to start the call."
+          : "Calling from this session: the page starts the call.";
+      }
+      case "here":
+        await showPage($);
+        return "The call is already on this session; the page is in front.";
+      case "busy":
+        press.question = {
+          label: result.session.label,
+          call: result.call,
+          starting: result.starting,
+          phone: result.media === "phone",
+        };
+        return `${questionText(press.question)} Answer on the band above the prompt.`;
+    }
+  } finally {
+    press.calling = null;
+    // Read what the press changed (a placement, a bind) at once rather than at the next tick.
+    await poll($, link);
+    await publish($, link);
+  }
+}
+
+/**
+ * Whether `s` was written by this version of the module. A reload keeps the session's state, so
+ * for up to one tick the band can read a status an older version wrote; it draws nothing from that
+ * rather than misread it, and the next poll writes a current one.
+ */
+function isCurrent(s: VoiceStatus): boolean {
+  const written: Partial<Record<keyof VoiceStatus, unknown>> = s;
+  return typeof written.call === "string" && typeof written.helpOpen === "boolean";
+}
+
+/**
+ * The one-line question a `busy` answer puts to the person, always in words: it decides whether to
+ * hang up a call, so it must be unmistakable, and it says so when that call is on the phone.
+ */
+function questionText(q: NonNullable<VoiceStatus["question"]>): string {
+  const call = q.phone ? "phone call" : "call";
+  return q.starting
+    ? `A ${call} is starting in ${q.label}. Hang it up and call from here?`
+    : `Hang up the ${call} in ${q.label} and call from here?`;
+}
+
+/** How a mark is coloured: dim when nothing needs attention, else the state's colour. */
+type Tone = "dim" | "green" | "yellow" | "blue" | "cyan";
+
+/**
+ * One glyph of the band's state. At rest only `face` is drawn, in `tone`; `words` say what it
+ * means, revealed on hover and listed by the band's help (hover is not always there).
+ */
+interface Mark {
+  readonly key: string;
+  readonly face: string;
+  readonly tone: Tone;
+  readonly words: string;
+}
+
+/** A control the band offers, drawn at the right in this order. */
+type Control = "page" | "mute" | "hang-up" | "call" | "call-here";
+
+/**
+ * What the band draws for a status: its marks at the left, its controls at the right, and the
+ * question, the one thing always drawn in words, since it decides whether to hang up a call.
+ */
+interface BandView {
+  readonly marks: readonly Mark[];
+  readonly controls: readonly Control[];
+  readonly question: string | null;
+}
+
+/**
+ * The band's glyphs. Each state can be told apart by glyph and colour alone:
+ *  - `○` dim: no Agent Vox answers, so nothing is checked; `●` green: ready to call (checked).
+ *  - `⚠` yellow: something to act on (can't call, the call didn't start, the link to Claude).
+ *  - `?` cyan: the band can't tell yet, which is neither healthy nor a warning.
+ *  - `☎` green: a call up here; `☎…` yellow: one starting here.
+ *  - `☏` blue: a call in another session; `☏…` blue: one starting there.
+ *  - `…` dim: a Call press under way. `✋`: Claude waits for a permission answer. `📱`: the remote
+ *    link (`📱…` waiting for the phone).
+ */
+const READY = "●";
+const UNCHECKED = "○";
+const WARNING = "⚠";
+const UNKNOWN = "?";
+const ELSEWHERE_PHONE = "☏";
+const PERMISSION = "✋";
+const REMOTE = "📱";
+const BUSY = "…";
+/** The help button's face: always on the band, it opens the words for everything on it. */
+const HELP = "ⓘ";
+
+/** What `control` does, in words, for the band's help. */
+function controlWords(control: Control, s: VoiceStatus): string {
+  const elsewhere = s.boundLabel ?? "another session";
+  switch (control) {
+    case "page":
+      return "Bring the call's page to the front";
+    case "mute":
+      return s.muted ? "Unmute your microphone" : "Mute your microphone";
+    case "hang-up":
+      return s.boundHere ? "Hang up the call" : `Hang up the call in ${elsewhere}`;
+    case "call":
+      return "Call from this session";
+    case "call-here":
+      return `Call from here instead (asks before hanging up ${elsewhere})`;
+  }
+}
+
+/** The face of `control`, as the band draws it, for the help's lines. */
+function controlFace(control: Control, s: VoiceStatus): string {
+  switch (control) {
+    case "page":
+      return BROWSER;
+    case "mute":
+      return s.muted ? MIC_OFF : MIC_ON;
+    case "hang-up":
+      return PHONE;
+    case "call":
+    case "call-here":
+      return CALL;
+  }
+}
+
+/**
+ * The band's help: one line per thing on the band now, its glyph and what it means, every warning's
+ * reason included, then the help button itself.
+ */
+function helpLines(view: BandView, s: VoiceStatus): string[] {
+  return [
+    ...view.marks.map((mark) => `${mark.face}  ${mark.words}`),
+    ...view.controls.map((control) => `${controlFace(control, s)}  ${controlWords(control, s)}`),
+    `${HELP}  Close this help`,
+  ];
+}
+
+/** The band's marks and controls for `s`, seen from this session. */
+function bandView(s: VoiceStatus): BandView {
+  const view = (marks: Mark[], controls: Control[] = []): BandView => ({ marks, controls, question: null });
+  const state = (face: string, tone: Tone, words: string): Mark => ({ key: "state", face, tone, words });
+  const warning = (words: string): Mark => ({ key: "why", face: WARNING, tone: "yellow", words });
+
+  if (s.calling === "starting") return view([state(BUSY, "dim", "Starting Agent Vox…")]);
+  if (s.calling === "asking") return view([state(BUSY, "dim", "Calling…")]);
+  if (s.question !== null) return { ...view([]), question: questionText(s.question) };
+  if (!s.reachable) {
+    return s.callError === null
+      ? view([state(UNCHECKED, "dim", "Agent Vox isn't running; Call starts it")], ["call"])
+      : view([warning(s.callError)], ["call"]);
+  }
+
+  const elsewhere = s.boundLabel ?? "another session";
+  if (!s.boundHere && s.call === "live") {
+    return view([state(ELSEWHERE_PHONE, "blue", `On a call in ${elsewhere}`)], ["mute", "hang-up", "call-here"]);
+  }
+  if (!s.boundHere && (s.call === "connecting" || s.call === "placing")) {
+    return view([state(`${ELSEWHERE_PHONE}${BUSY}`, "blue", `A call is starting in ${elsewhere}`)], ["hang-up", "call-here"]);
+  }
+  if (s.callError !== null) return view([warning(s.callError)], ["call"]);
+  const noCallHere = !s.boundHere || s.call === "none" || s.call === "lapsed";
+  // Call stays: the bridge reads .env again when it is pressed, so adding the setting is enough.
+  if (s.voiceMissing.length > 0 && noCallHere) return view([warning(missingLine(s.voiceMissing))], ["call"]);
+  if (!s.boundHere || s.call === "none") {
+    if (s.boundHere && s.remoteLink === "pending") {
+      return view([{ key: "remote", face: `${REMOTE}${BUSY}`, tone: "yellow", words: "A remote link is ready, waiting for the phone" }], ["call"]);
+    }
+    return view([state(READY, "green", "Ready to call")], ["call"]);
+  }
+  if (s.call === "lapsed") {
+    return view([state(PHONE, "yellow", "No call here"), warning("The call didn't start: check the page")], ["page", "call"]);
+  }
+  if (s.call === "placing") return view([state(`${PHONE}${BUSY}`, "yellow", "Starting the call: the page starts it")], ["page", "hang-up"]);
+  if (s.call === "connecting") return view([state(`${PHONE}${BUSY}`, "yellow", "Connecting the call")], ["page", "hang-up"]);
+
+  // A call up here: the green phone, and a mark only for what needs one.
+  const marks: Mark[] = [state(PHONE, "green", s.muted ? "On a call here, muted" : "On a call here")];
+  if (s.pendingTool !== null) {
+    marks.push({ key: "permission", face: PERMISSION, tone: "yellow", words: `Waiting for your permission: ${s.pendingTool}` });
+  }
+  if (s.health !== null) {
+    marks.push(s.health.known ? { ...warning(s.health.text), key: "health" } : { key: "health", face: UNKNOWN, tone: "cyan", words: s.health.text });
+  }
+  // A phone opening a link that waits during this call takes the call over; say so.
+  if (s.remoteLink === "joined") marks.push({ key: "remote", face: REMOTE, tone: "dim", words: "The call is on your phone" });
+  if (s.remoteLink === "pending") {
+    marks.push({ key: "remote", face: `${REMOTE}${BUSY}`, tone: "yellow", words: "A remote link is ready; opening it moves this call to the phone" });
+  }
+  return view(marks, ["page", "mute", "hang-up"]);
+}
+
+/**
+ * `missing` .env settings, as the line that says the band can't call and what to do. Pressing Call
+ * again is enough once they are added: the bridge reads .env again when a call finds one missing.
+ */
+function missingLine(missing: readonly string[]): string {
+  const many = missing.length > 1;
+  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then press Call again.`;
 }
 
 /**
@@ -514,12 +809,14 @@ function speakerLabel(who: string | undefined): string {
 /** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
 const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
+
 export const register: Register = (on) => {
   const link: BandLink = {
     held: null,
     seen: 0,
     reachable: null,
     pending: new Map(),
+    press: { calling: null, question: null, callError: null, helpOpen: false },
     lastPollAt: null,
     pollsStarted: 0,
     polling: false,
@@ -619,45 +916,32 @@ export const register: Register = (on) => {
       void tick($, link);
       void claim();
     });
-    // Turn the wheel only while a request is being worked on in a live call here, so an idle
-    // band never redraws on the timer.
-    $.clock.every(WHEEL_MS, () => {
-      void (async () => {
-        const s = await read($, status);
-        if (s?.voiceConnected === true && s.boundHere && s.working) {
-          await update($, wheelFrame, (frame) => (frame + 1) % WHEEL_FRAMES.length);
-        }
-      })();
-    });
     return next(e);
   });
 
-  // The voice command opens the page; show the band at once so the link is there while the
-  // page connects.
-  on("command.run", async ($, e, next) => {
-    if (VOICE_COMMANDS.has(e.command)) {
-      const until = (await $.clock.now()) + ARM_MS;
-      await update($, armedUntil, () => until);
+  // `/vox:voice` is the Call press typed: the same path, answered here so no model turn is spent.
+  on("command.run", { command: VOICE_COMMAND }, async ($) => {
+    try {
+      return { text: await placeCall($, link) };
+    } catch (err) {
+      // Never let a failure fall through to the command file, which would spend a model turn.
+      return { text: cantCall(err instanceof Error ? err.message : String(err)) };
     }
-    return next(e);
-  });
+  }).catch(() => ({ text: "Can't call: the band hit an error. Try Call on the band above the prompt." }));
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
-    if (e.props.hasSurvey || s === null) return next(e);
-    const armed = await read($, armedUntil);
-    const isArmed = armed !== null && armed > (await $.clock.now());
-    const isLive = s.reachable && s.boundHere && s.voiceConnected;
-    const hasRemoteLink = s.reachable && s.boundHere && s.remoteLink !== "none";
-    if (!isLive && !isArmed && !hasRemoteLink && !s.reachable) return next(e);
+    if (e.props.hasSurvey || s === null || !isCurrent(s)) return next(e);
+    const idleOffline = !s.reachable && s.calling === null && s.callError === null;
+    if (idleOffline && !BAND_ALWAYS_SHOWN) return next(e);
 
     const { Box, Text, Button } = $.ui.resolve(e);
-    const line = describe(s, isArmed);
-    const frame =
-      WHEEL_FRAMES[(await read($, wheelFrame)) % WHEEL_FRAMES.length] ?? WHEEL_FRAMES[0];
     const cue = <Text dimColor>{PENDING_CUE}</Text>;
-    const openPage = (): void => {
-      void focusPage($, link);
+    const call = (): void => {
+      void placeCall($, link);
+    };
+    const page = (): void => {
+      void showPage($);
     };
     // The press asks for the other of what the band shows, or of what a press still pending asked.
     const toggleMute = (): void => {
@@ -668,84 +952,111 @@ export const register: Register = (on) => {
       const current = asked?.name === "call.setMuted" ? asked.args.muted : s.muted;
       void send($, link, setMutedCommand(crypto.randomUUID(), !current));
     };
-    const disconnect = (): void => {
-      void update($, armedUntil, () => null);
+    const hangUp = (): void => {
       void send($, link, hangUpCommand(crypto.randomUUID()));
     };
-    // The one place a band sends session.bind: this press, naming the session as it is now.
-    const bindHere = (): void => {
-      if (s.bindPending) return;
-      void (async () => {
-        const sessionId = await $.session.id();
-        await send($, link, bindSessionCommand(crypto.randomUUID(), sessionId));
-      })();
+    const question = s.question;
+    const yes = (): void => {
+      if (question !== null) void placeCall($, link, question.call);
     };
-    const openButton = (
-      <Button key="open" label="Open page" onPress={openPage}>
-        {BROWSER}
+    const no = (): void => {
+      link.press.question = null;
+      void publish($, link);
+    };
+    const toggleHelp = (): void => {
+      link.press.helpOpen = !link.press.helpOpen;
+      void publish($, link);
+    };
+
+    const micFace = s.muted ? MIC_OFF : MIC_ON;
+    const controls: Record<Control, ReturnType<typeof Button>> = {
+      page: (
+        <Button key="page" label="Show page" onPress={page}>
+          {BROWSER}
+        </Button>
+      ),
+      mute: s.mutePending ? (
+        <Button key="mute" label={micFace} onPress={toggleMute}>
+          {micFace}
+          {cue}
+        </Button>
+      ) : (
+        <Button key="mute" label={micFace} onPress={toggleMute} />
+      ),
+      "hang-up": (
+        <Button key="hang-up" label="Hang up" onPress={hangUp}>
+          <Text color="red">{PHONE}</Text>
+        </Button>
+      ),
+      call: (
+        <Button key="call" label="Call" onPress={call}>
+          {CALL}
+        </Button>
+      ),
+      "call-here": (
+        <Button key="call" label="Call here" onPress={call}>
+          {CALL}
+        </Button>
+      ),
+    };
+    const helpButton = (
+      <Button key="help" label={s.helpOpen ? "Close help" : "Help"} onPress={toggleHelp}>
+        <Text dimColor>{HELP}</Text>
       </Button>
     );
-    if (!isLive && !isArmed && !hasRemoteLink) {
-      // The bridge is up with no call for this session. Open page only where the bridge is bound
-      // here: elsewhere the page would voice the other session.
-      if (!s.boundHere) {
-        const where = s.boundLabel === null ? "not bound to a session" : `bound to ${s.boundLabel}`;
-        return (
-          <Box justifyContent="space-between" width="100%">
-            <Text dimColor>voice · bridge on · {where}</Text>
-            {s.bindPending ? (
-              <Button key="bind-here" label="Bind here" onPress={bindHere}>
-                Bind here {cue}
-              </Button>
-            ) : (
-              <Button key="bind-here" label="Bind here" onPress={bindHere} />
-            )}
-          </Box>
-        );
-      }
+    const view = bandView(s);
+    if (s.helpOpen) {
+      // The help: what everything on the band means, in words, one line each (or one wrapped line
+      // where the band has too few rows), so it works without a pointer.
+      const lines = view.question === null ? helpLines(view, s) : [view.question, "Yes hangs that call up and calls from here; No changes nothing", `${HELP}  Close this help`];
+      const fits = lines.length <= e.props.maxRows;
       return (
-        <Box justifyContent="space-between" width="100%">
-          <Text dimColor>voice · bridge on · no call</Text>
-          {openButton}
+        <Box flexDirection="column" width="100%">
+          {fits ? (
+            lines.map((line, i) => (
+              <Box key={`help-${String(i)}`} justifyContent="space-between" width="100%">
+                <Text>{line}</Text>
+                {i === 0 ? helpButton : null}
+              </Box>
+            ))
+          ) : (
+            <Box justifyContent="space-between" width="100%">
+              <Text>{lines.join(" · ")}</Text>
+              {helpButton}
+            </Box>
+          )}
         </Box>
       );
     }
-    // Hanging up ends a call or the wait for one; it does nothing to a pending remote link.
-    const canDisconnect = s.voiceConnected || isArmed;
-    const micFace = s.muted ? MIC_OFF : MIC_ON;
-    // What the call is doing on the left, its controls on the right: the green phone while the
-    // call is up, the wheel while Claude works on a request, and words only for what needs them.
-    // The buttons are glyphs; each keeps a spoken-word `label` that names the control. The
-    // microphone toggle shows the bridge's mute, with the pending cue while a press waits.
+    if (view.question !== null) {
+      return (
+        <Box justifyContent="space-between" width="100%">
+          <Text color="yellow">{view.question}</Text>
+          <Box gap={1}>
+            <Button key="yes" label="Yes" onPress={yes} />
+            <Button key="no" label="No" onPress={no} />
+            {helpButton}
+          </Box>
+        </Box>
+      );
+    }
+    // Each mark is its glyph at rest; its words show on hover, and the help lists them all.
+    const marks = view.marks.map((mark) => (
+      <Box key={mark.key}>
+        <Text {...(mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}>{mark.face}</Text>
+        <Box display="none" hover={{ display: "flex" }}>
+          <Text dimColor> {mark.words}</Text>
+        </Box>
+      </Box>
+    ));
     return (
       <Box justifyContent="space-between" width="100%">
-        <Box>
-          <Text dimColor>voice </Text>
-          {line.inCall ? <Text color="green">{PHONE}</Text> : null}
-          {line.working ? <Text color="red"> {frame}</Text> : null}
-          {line.text === "" ? null : (
-            <Text {...(line.color === undefined ? {} : { color: line.color })}>
-              {line.inCall ? ` · ${line.text}` : line.text}
-            </Text>
-          )}
+        <Box gap={1}>
+          {marks}
         </Box>
         <Box gap={1}>
-          {openButton}
-          {s.voiceConnected ? (
-            s.mutePending ? (
-              <Button key="mute" label={micFace} onPress={toggleMute}>
-                {micFace}
-                {cue}
-              </Button>
-            ) : (
-              <Button key="mute" label={micFace} onPress={toggleMute} />
-            )
-          ) : null}
-          {canDisconnect ? (
-            <Button key="disconnect" label="Hang up" onPress={disconnect}>
-              <Text color="red">{PHONE}</Text>
-            </Button>
-          ) : null}
+          {view.controls.map((control) => controls[control])}
+          {helpButton}
         </Box>
       </Box>
     );

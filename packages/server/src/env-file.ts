@@ -6,9 +6,14 @@
  * shell: Node's `process.loadEnvFile` never overrides a variable that is already set, so the shell
  * wins for the variables it sets and the file fills in the rest. Only the first file found is
  * loaded.
+ *
+ * The voice settings can also be read again while the bridge runs, from the same file under the
+ * same rule, so a key added to `.env` after start-up reaches the next call without a restart.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { parseEnv } from "node:util";
+import type { VoiceSettings } from "./config.js";
 
 /** How many directories above `cwd` are searched for a `.env`. */
 const MAX_DEPTH = 6;
@@ -46,4 +51,37 @@ export function loadDotEnv(cwd: string, packageRoot: string): string | null {
     }
   }
   return null;
+}
+
+/** The two voice settings as an environment gives them; an unset variable reads as null. */
+export function voiceSettingsFrom(env: Readonly<Record<string, string | undefined>>): VoiceSettings {
+  return { openaiApiKey: env["OPENAI_API_KEY"] ?? null, openaiProjectId: env["OPENAI_PROJECT_ID"] ?? null };
+}
+
+/**
+ * The voice settings as they are now: `shell`'s values where it set them, otherwise the first
+ * readable `.env` among {@link dotEnvCandidates}, read afresh. `shell` is the environment as it was
+ * before any `.env` was loaded, so a value that came from the file can be replaced by the file's
+ * new one. Only these two settings are read; `process.env` is left alone. Never throws.
+ */
+export function rereadVoiceSettings(
+  cwd: string,
+  packageRoot: string,
+  shell: Readonly<Record<string, string | undefined>>,
+): VoiceSettings {
+  const fromShell = voiceSettingsFrom(shell);
+  let fromFile: VoiceSettings = { openaiApiKey: null, openaiProjectId: null };
+  for (const file of dotEnvCandidates(cwd, packageRoot)) {
+    if (!existsSync(file)) continue;
+    try {
+      fromFile = voiceSettingsFrom(parseEnv(readFileSync(file, "utf8")));
+      break;
+    } catch {
+      // ignore unreadable env files and keep looking, as loading does
+    }
+  }
+  return {
+    openaiApiKey: fromShell.openaiApiKey ?? fromFile.openaiApiKey,
+    openaiProjectId: fromShell.openaiProjectId ?? fromFile.openaiProjectId,
+  };
 }

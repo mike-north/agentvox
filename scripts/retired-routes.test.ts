@@ -35,7 +35,6 @@ const NAMES_THEM_TO_FORBID_THEM: ReadonlySet<string> = new Set([
   "scripts/retired-routes.test.ts",
   "packages/server/test/http/api.test.ts",
   "packages/server/test/http/retired-routes.test.ts",
-  "packages/server/test/cli/voice-start.test.ts",
   "agent-plugins/vox/scripts/validate.mjs",
   "agent-plugins/vox/hooks/polling.test.tsx",
 ]);
@@ -58,7 +57,7 @@ describe("retired state and control routes", () => {
   it("scans a meaningful set of files", () => {
     const files = scannedFiles();
     expect(files).toContain("packages/server/src/server.ts");
-    expect(files).toContain("agent-plugins/vox/scripts/voice-start.sh");
+    expect(files).toContain("agent-plugins/vox/scripts/start-bridge.sh");
     expect(files).toContain(".claude/rules/live-bridge.md");
     expect(files).toContain("CONTRIBUTING.md");
     expect(files.some((file) => file.endsWith("CHANGELOG.md"))).toBe(false);
