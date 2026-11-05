@@ -296,9 +296,7 @@ export class AgentVoxServer {
     this.#delegation = new DelegationRouter({
       agent: () => this.#adapter,
       sendVoice: (command: VoiceCommand) => {
-        if (this.#live === null) return false;
-        this.#live.send(command);
-        return true;
+        return this.#live?.trySend(command) ?? false;
       },
       hangUp: () => this.#endVoiceForAgent(),
       ui: (event) => {
@@ -855,16 +853,18 @@ export class AgentVoxServer {
   }
 
   /**
-   * A `say` call from Claude's tool. The bound session's adapter decides whether it speaks for
-   * that session. While nothing is bound, only a call naming no session (`vox say` run where
-   * Claude Code set no session id) is spoken: there is no session to tell it apart from.
+   * A `say` call from Claude's tool: session filtering precedes a synchronous voice handoff, and
+   * the outcome records that handoff rather than assuming session eligibility means speech.
+   * While nothing is bound, only a call naming no session is eligible: there is no session to
+   * tell it apart from. No accepted text is saved for a future call.
    */
   #say(call: SayCall): SayOutcome {
     const adapter = this.#adapter;
-    if (adapter !== null) return adapter.acceptSay(call);
-    const outcome: SayOutcome = call.sessionId === null ? "sent" : "not-bound-session";
+    if (adapter !== null) return adapter.acceptSay(call, () => this.#delegation.onSay(call.text));
+    const outcome: SayOutcome = call.sessionId === null
+      ? (this.#delegation.onSay(call.text) ? "sent" : "no-live-call")
+      : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
-    if (outcome === "sent") this.#onAgentEvent({ kind: "say", text: call.text });
     return outcome;
   }
 

@@ -163,6 +163,14 @@ describe("vox MCP server", () => {
     ]);
   });
 
+  it("say-no-call: tells Claude nothing was spoken without treating it as an error", async () => {
+    const bridge = await withBridge(200, { ok: true, outcome: "no-live-call" });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: { text: "Test reply." } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe("Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.");
+  });
+
   it("B2: tells Claude, without an error, that a call from a session the bridge is not bound to was not spoken", async () => {
     const bridge = await withBridge(200, { ok: true, outcome: "not-bound-session" });
     const client = await connectHost({

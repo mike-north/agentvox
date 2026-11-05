@@ -17,11 +17,14 @@ through Agent Vox, possibly while you work on Agent Vox itself.
 3. **Warn before you cut the line.** If the work needs the bridge restarted or the page reloaded,
    `say` so and wait for a yes first (see `live-bridge.md`); afterwards the user presses Call (or runs `/vox:voice`)
    again or reloads the page.
-4. **A failed `say` is not a bug to chase mid-task.** If the bridge is down, carry on in the
-   terminal. Debug `say` only when that is the task.
+4. **A failed or unspoken `say` is not a bug to chase mid-task.** If the bridge is down or `say`
+   reports `no-live-call` ("Not spoken: no live call could accept this reply"), give the reply in
+   the terminal. Do not retry `say` or investigate the result as a bug. Debug `say` only when
+   that is the task.
 5. **Do not test `vox say` against the live call.** Speak test phrases through a bridge on another
    port, or through the UAT, not into the user's conversation.
 
 ## Verify
 
-Every voiced turn ended with exactly one short spoken reply, and no unvoiced turn spoke.
+Every voiced turn attempted one short spoken reply and, if it was not spoken, answered in the
+terminal without retrying. No unvoiced turn spoke.

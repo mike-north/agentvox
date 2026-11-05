@@ -29,6 +29,10 @@ class ClosingSideband implements SidebandLike {
   readonly sent: ConnectClientEvent[] = [];
   /** Whether the socket is still up (false once the session asked to close). */
   open = true;
+  /** Hold the close handshake open to exercise replies during ending and replacement. */
+  holdClose = false;
+  failSend = false;
+  isOpen = true;
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
@@ -37,12 +41,14 @@ class ClosingSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    if (this.failSend) throw new Error("test send failure");
     this.sent.push(event);
-    if (event.type === "session.close") this.close();
+    if (event.type === "session.close" && !this.holdClose) this.close();
   }
 
   close(): void {
     this.open = false;
+    this.isOpen = false;
     for (const l of this.#onClose.splice(0)) l();
   }
 }
@@ -260,6 +266,76 @@ function spokenCommentary(): string[] {
 function boundSessionId(): Promise<unknown> {
   return Promise.resolve(server.stateStore.state.session?.id ?? null);
 }
+
+describe("say-no-call: never claim a dropped reply was sent", () => {
+  it("reports no-live-call for anonymous and bound callers without a call", async () => {
+    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." })).toEqual({
+      status: 200, body: { ok: true, outcome: "no-live-call" },
+    });
+    bindTo("sess-bound");
+    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: "sess-bound" })).toEqual({
+      status: 200, body: { ok: true, outcome: "no-live-call" },
+    });
+    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: "other" })).toEqual({
+      status: 200, body: { ok: true, outcome: "not-bound-session" },
+    });
+  });
+
+  it("refuses connecting sidebands, failed sends, closing calls and disconnected calls", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const live = sidebands[0];
+    if (live === undefined) throw new Error("missing fake sideband");
+    const say = () => postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." });
+    const unspoken = { status: 200, body: { ok: true, outcome: "no-live-call" } };
+    live.isOpen = false;
+    expect(await say()).toEqual(unspoken);
+    live.isOpen = true;
+    live.failSend = true;
+    expect(await say()).toEqual(unspoken);
+    live.failSend = false;
+    live.holdClose = true;
+    const ending = server.endVoice();
+    try { expect(await say()).toEqual(unspoken); }
+    finally { live.close(); await ending; }
+    expect(await say()).toEqual(unspoken);
+    expect(spokenCommentary()).toEqual([]);
+  });
+
+  it("refuses the old call during replacement and the gap before the new call, then sends to the new call", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const old = sidebands[0];
+    if (old === undefined) throw new Error("missing fake sideband");
+    old.holdClose = true;
+    let release = (): void => undefined;
+    creationGate = new Promise<void>((resolve) => { release = resolve; });
+    const replacing = startCall(baseUrl, { clientId: "tab-2" });
+    const say = () => postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." });
+    try {
+      await expect.poll(() => old.sent.some((e) => e.type === "session.close")).toBe(true);
+      expect(await say()).toEqual({ status: 200, body: { ok: true, outcome: "no-live-call" } });
+      old.close();
+      await expect.poll(() => created.length).toBe(2);
+      expect(await say()).toEqual({ status: 200, body: { ok: true, outcome: "no-live-call" } });
+    } finally { old.close(); release(); await replacing; }
+    expect(spokenCommentary()).toEqual([]);
+    expect(await say()).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(old.sent.filter((e) => e.type === "session.commentary.append")).toEqual([]);
+    expect(spokenCommentary()).toEqual(["Test reply."]);
+  });
+
+  it("does not queue a reply while the call's SDP exchange is connecting", async () => {
+    let release = (): void => undefined;
+    creationGate = new Promise<void>((resolve) => { release = resolve; });
+    const starting = startCall(baseUrl, { clientId: "tab-1" });
+    await expect.poll(() => created.length).toBe(1);
+    try {
+      expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." })).toEqual({
+        status: 200, body: { ok: true, outcome: "no-live-call" },
+      });
+    } finally { release(); await starting; }
+    expect(spokenCommentary()).toEqual([]);
+  });
+});
 
 describe("B2: say is spoken only for the bound session", () => {
   beforeEach(async () => {

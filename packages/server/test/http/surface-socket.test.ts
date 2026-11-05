@@ -39,6 +39,8 @@ import { listen, type RunningServer } from "./helpers.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly #onClose: (() => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;

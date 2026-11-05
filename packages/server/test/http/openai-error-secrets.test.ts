@@ -30,6 +30,8 @@ const LEAKS = [/sk-/, /abcd/, /Incorrect API key/];
 
 /** A sideband the test drives: it lets the test emit server events and closes on request. */
 class FakeSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly #listeners = new Map<keyof SidebandEvents, ((...args: never[]) => void)[]>();
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {

@@ -82,7 +82,7 @@ export interface DelegationRouterDeps {
    * permission its verdict.
    */
   readonly agent: () => AgentAdapter | null;
-  /** Sends an append to the live voice session; returns false when no voice session is up. */
+  /** Hands an append to the live voice transport now; false if absent, connecting, closing or failed. */
   readonly sendVoice: (command: VoiceCommand) => boolean;
   /**
    * Ends the live call because the voice model spoke the hang-up phrase, by whichever path the
@@ -612,7 +612,7 @@ export class DelegationRouter {
         this.#onStop(event.finalText);
         return;
       case "say":
-        this.#onSay(event.text);
+        this.onSay(event.text);
         return;
       case "permission.requested":
         this.#onPermissionRequest(event);
@@ -933,13 +933,17 @@ export class DelegationRouter {
   }
 
   /**
-   * Claude spoke. The words belong to the current turn's most recently taken-up request and reach
+   * Attempts to hand Claude's reply to the current voice session, returning whether it accepted
+   * the text. A refusal records no spoken summary; it is never queued for a later call.
+   * The words belong to the current turn's most recently taken-up request and reach
    * the voice keyed to it, but do not answer it: only the turn's end does. With no such request
    * the words are spoken unattributed; while a request still waits to be taken up they are an
    * earlier turn's, neither proof it arrived nor its answer.
    */
-  #onSay(text: string): void {
+  onSay(text: string): boolean {
+    this.#lastSessionActivityAt = this.#now();
     const target = this.#attributionTarget();
+    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text })) return false;
     if (target !== null) this.#saidInTurn = true;
     const waiting = target === null ? this.#waiting()[0] : undefined;
     const earlierTurn = waiting !== undefined;
@@ -952,11 +956,10 @@ export class DelegationRouter {
       ids: target !== null ? { request: target.id } : waiting !== undefined ? { request: waiting.id } : {},
       data: { chars: text.length, earlierTurn },
     });
-    if (this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text })) {
-      this.#spokenSays.push(text);
-      if (this.#spokenSays.length > REMEMBERED_SAYS) this.#spokenSays.shift();
-    }
+    this.#spokenSays.push(text);
+    if (this.#spokenSays.length > REMEMBERED_SAYS) this.#spokenSays.shift();
     this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });
+    return true;
   }
 
   /**

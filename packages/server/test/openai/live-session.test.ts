@@ -34,6 +34,9 @@ import {
 class FakeSideband implements SidebandLike {
   readonly sent: ConnectClientEvent[] = [];
   closeCalls = 0;
+  isOpen = true;
+  failSend = false;
+  reportSendFailure = false;
   readonly #listeners: {
     event: ((e: ConnectServerEvent) => void)[];
     error: ((e: Error) => void)[];
@@ -52,6 +55,11 @@ class FakeSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    if (this.failSend) throw new Error("test send failure");
+    if (this.reportSendFailure) {
+      this.fail(new Error("test SDK send failure"));
+      return;
+    }
     this.sent.push(event);
   }
 
@@ -96,6 +104,28 @@ const closedEvent: SessionClosedEvent = {
 };
 
 describe("event fan-out", () => {
+  it("say-no-call: only a currently open sideband accepts a reply; closing, closed and send failures refuse it", async () => {
+    const { session, sideband } = setup(1);
+    const command = { kind: "commentary", delegationId: null, content: "Test reply." } as const;
+    sideband.isOpen = false;
+    expect(session.trySend(command)).toBe(false);
+    expect(sideband.sent).toEqual([]);
+    sideband.isOpen = true;
+    expect(session.trySend(command)).toBe(true);
+    sideband.failSend = true;
+    expect(session.trySend(command)).toBe(false);
+    sideband.failSend = false;
+    sideband.reportSendFailure = true;
+    expect(session.trySend(command)).toBe(false);
+    sideband.reportSendFailure = false;
+    const closing = session.close();
+    expect(session.trySend(command)).toBe(false);
+    sideband.receive(closedEvent);
+    await closing;
+    expect(session.trySend(command)).toBe(false);
+    expect(sideband.sent.filter((e) => e.type === "session.commentary.append")).toHaveLength(1);
+  });
+
   it("routes each server event type to its matching session event", () => {
     const { session, sideband } = setup();
     const started: SessionStartedEvent[] = [];

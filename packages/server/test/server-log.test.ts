@@ -25,6 +25,8 @@ import { postJson, startCall } from "./http/helpers.js";
  * drops as soon as the session asks to close, the way the real socket ends after `session.close`.
  */
 class ScriptedSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly sent: ConnectClientEvent[] = [];
   readonly #listeners = new Map<keyof SidebandEvents, ((...args: never[]) => void)[]>();
 
@@ -209,6 +211,17 @@ describe("the bridge logs the hops that were silent", () => {
       expect.objectContaining({ level: "info", ids: expect.objectContaining({ session: BOUND_SESSION }) as unknown }),
     ]);
     expect(ofKind("session.turn-ended")).not.toEqual([]);
+  });
+
+  it("say-no-call: records the real tool outcome and no request.said after the call drops", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    sideband.close();
+    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: BOUND_SESSION })).toEqual({
+      status: 200, body: { ok: true, outcome: "no-live-call" },
+    });
+    expect(ofKind("tool.say.received")).toMatchObject([{ data: { chars: 11, outcome: "no-live-call" } }]);
+    expect(ofKind("request.said")).toEqual([]);
+    expect(ofKind("voice.command.dropped")).toHaveLength(1);
   });
 
   it("records a request the bridge refused for its cross-site Origin, and a say from another session", async () => {

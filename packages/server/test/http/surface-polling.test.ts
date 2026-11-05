@@ -35,6 +35,8 @@ const LINK_CLI: SurfaceIdentity = { host: "cli", role: "launcher", id: "link-run
 
 /** A sideband that accepts everything and drops once the session asks to close. */
 class QuietSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly #onClose: (() => void)[] = [];
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {

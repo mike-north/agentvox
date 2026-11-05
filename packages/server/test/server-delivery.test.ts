@@ -27,6 +27,8 @@ const SESSION_ID = "sess-delivery";
 
 /** A sideband the test drives: it records what the bridge sends and replays scripted server events. */
 class ScriptedSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly sent: ConnectClientEvent[] = [];
   readonly #onEvent: ((event: ConnectServerEvent) => void)[] = [];
   readonly #onClose: (() => void)[] = [];
@@ -333,6 +335,24 @@ describe("queued spoken requests through the assembled bridge", () => {
       .filter((event) => event.type === "session.commentary.append")
       .map((event) => [(event as { delegation_id?: unknown }).delegation_id, (event as { content?: unknown }).content]);
   }
+
+  it("say-no-call: a dropped reply leaves no spoken record while Stop ends the request as an agent answer", async () => {
+    speakAt("d_drop", "check", 100);
+    await eventually(() => (published().requests[0]?.delivery === "delivered" ? true : undefined));
+    await hook("user-prompt-submit", { prompt: "[agentvox · request d_drop] Test request." });
+    sideband.close();
+    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: SESSION_ID })).toEqual({
+      status: 200, body: { ok: true, outcome: "no-live-call" },
+    });
+    expect(published().requests).toEqual([{ id: "d_drop", delivery: "taken-up" }]);
+    expect(eventKinds).not.toContain("request.said");
+    await hook("stop", { last_assistant_message: "Test reply.", stop_hook_active: false });
+    expect(published().requests).toEqual([]);
+    // Answered describes the agent turn, not the user's hearing. Undelivered would falsely
+    // claim that the request never reached the agent, which this prompt hook proved it did.
+    expect(published().lastEnded).toEqual({ id: "d_drop", delivery: "answered" });
+    expect(eventKinds).toContain("request.answered");
+  });
 
   it("publishes both requests until each ends, attributes A's say to A, and answers each at its own Stop", async () => {
     speakAt("d_a", "fix the parser", 100);

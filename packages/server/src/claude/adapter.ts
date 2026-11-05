@@ -8,7 +8,8 @@
  *    otherwise posted to the session's inbox socket (`inbox.ts`). Never both, so a request cannot
  *    run twice. An offer can be withdrawn until it is claimed; a plain message goes to the inbox.
  *  - Translation. Hook payloads (already normalized to {@link ClaudeEvent} by `hooks-receiver.ts`),
- *    the plugin's claim-leg reports and `say` calls become data-only {@link AgentEvent}s. Claude
+ *    and the plugin's claim-leg reports become data-only {@link AgentEvent}s. `say` calls are
+ *    session-filtered before a synchronous voice handoff reports their actual outcome. Claude
  *    Code's own names (hook kinds, notification types) stay here and in the event log.
  *  - Permission holds. A held PermissionRequest's callback is kept here by its id and released
  *    through {@link answerPermission}; nothing carrying a callback leaves the adapter. Claude Code
@@ -405,17 +406,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /**
-   * A `say` call: spoken when it comes from the bound session. A call naming any other session is
+   * Filters a `say` by session, then uses the synchronous voice handoff's result. Session identity
+   * alone never proves the text was sent; a refused handoff is recorded as `no-live-call`.
+   * A call naming any other session is
    * not spoken. One naming no session (`vox say` run where Claude Code set no session id) is
-   * spoken, as is any call while the bound id is still unknown: there is nothing to compare
+   * eligible, as is any call while the bound id is still unknown: there is nothing to compare
    * against, and a `say` carries no working directory to adopt an id by, so it never adopts one.
    */
-  acceptSay(call: SayCall): SayOutcome {
+  acceptSay(call: SayCall, deliver: () => boolean): SayOutcome {
     const boundId = this.#session.sessionId;
     const speaksForBound = !this.#closed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
-    const outcome: SayOutcome = speaksForBound ? "sent" : "not-bound-session";
+    const outcome: SayOutcome = speaksForBound ? (deliver() ? "sent" : "no-live-call") : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, speaksForBound ? (this.#deps.requestInScope?.() ?? null) : null));
-    if (speaksForBound) this.#publish({ kind: "say", text: call.text });
     return outcome;
   }
 
