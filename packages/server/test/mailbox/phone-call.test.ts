@@ -31,6 +31,7 @@ const PHONE_SDP = "v=0 phone-offer-sdp-not-for-logs";
 let fake: FakeStore;
 let server: AgentVoxServer;
 let baseUrl: string;
+let dropCall: (reason: string) => void;
 let events: EmitInput<EventKind>[];
 let connection: MailboxConnection | null;
 
@@ -46,6 +47,7 @@ beforeEach(async () => {
     },
   });
   server = started.server;
+  dropCall = started.dropCall;
   baseUrl = `http://127.0.0.1:${String(started.port)}`;
 });
 
@@ -73,9 +75,9 @@ interface Followed {
 }
 
 /** Mints a link, opens it on a phone, answers for a call and starts following it. */
-async function phoneOnCall(): Promise<{ phone: FakePhone; link: string; followed: Followed; conn: MailboxConnection }> {
+async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; link: string; followed: Followed; conn: MailboxConnection }> {
   const link = await mint();
-  const phone = await openOnPhone(fake, link);
+  const phone = await openOnPhone(fake, link, legacyOffer);
   expect(await phone.exchange(PHONE_SDP, "phone-client-1")).toBe(FAKE_SDP_ANSWER);
   const followed: Followed = { states: [], links: [] };
   const conn = phone.connect({
@@ -91,6 +93,36 @@ async function phoneOnCall(): Promise<{ phone: FakePhone; link: string; followed
 }
 
 describe("a phone's call through the mailbox", () => {
+  it("sends the phone a persistent drop reason in its final mailbox state", async () => {
+    const { followed } = await phoneOnCall();
+    dropCall("connection_lost");
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "idle", dropped: "connection-lost" }); });
+    expect(server.stateStore.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("keeps the strict older phone state shape after a drop", async () => {
+    const { followed } = await phoneOnCall(true);
+    dropCall("expired");
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call.phase).toBe("idle"); });
+    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "idle", media: null, placement: null });
+    expect(server.stateStore.state.call.dropped).toBe("expired");
+  });
+
+  it("a move from the laptop to the phone produces no drop warning", async () => {
+    const res = await fetch(`${baseUrl}/api/surface/commands`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+    });
+    expect((await res.json())).toMatchObject({ type: "ack" });
+    const seenDrops: unknown[] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state }) => { if (state.call.dropped !== undefined) seenDrops.push(state.call.dropped); });
+    try {
+      await phoneOnCall();
+      expect(events.some((event) => event.kind === "call.moved-to-phone")).toBe(true);
+      expect(seenDrops).toEqual([]);
+    } finally { unsubscribe(); }
+  });
+
   // The question that would hang up another session's call says so when it is on the phone.
   it("answers Call from a session with busy, naming the call as the phone's", async () => {
     await phoneOnCall();

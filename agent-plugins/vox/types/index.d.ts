@@ -5,6 +5,8 @@
  * confirmed state; a press never changes one.
  */
 export interface VoiceStatus {
+  /** Last unexpected call end, visible in every session until the next call action. */
+  readonly dropped?: "connection-lost" | "expired" | "unknown";
   /** Whether the last poll got a well-formed snapshot: false while no bridge answers. */
   reachable: boolean;
   /**

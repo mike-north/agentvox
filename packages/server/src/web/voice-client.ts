@@ -15,6 +15,7 @@
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
  * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
  */
+import { callDropReason, type CallDropReason } from "@agtvox/contracts";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
@@ -24,6 +25,8 @@ export type { VoiceState } from "./voice-state.js";
 
 /** Callbacks through which the client reports to the page. */
 export interface VoiceClientEvents {
+  /** Unexpected media end, before idle is reported, so a phone can retain its warning. */
+  readonly onDropped?: (reason: CallDropReason) => void;
   readonly onState: (state: VoiceState) => void;
   readonly onTranscript: (role: TranscriptRole, delta: string, startMs: number, endMs: number) => void;
   /** The server acknowledged that microphone input is now muted (`true`) or live (`false`). */
@@ -127,6 +130,7 @@ export class VoiceClient {
         if (connection !== this.#peer) return;
         switch (connection.connectionState) {
           case "failed":
+            if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
             this.#events.onError("The voice connection failed.");
             this.#cleanup();
             break;
@@ -245,9 +249,12 @@ export class VoiceClient {
           this.#clearTimer();
           this.#setState("live");
           break;
-        case "session.closed":
+        case "session.closed": {
+          const reason = callDropReason(event.reason ?? "unknown");
+          if (reason !== null && this.#state !== "closing") this.#events.onDropped?.(reason);
           this.#cleanup();
           break;
+        }
         case "session.input_transcript.delta":
           this.#events.onTranscript("user", event.delta, event.start_ms, event.end_ms);
           break;
@@ -267,6 +274,7 @@ export class VoiceClient {
     });
     channel.addEventListener("close", () => {
       if (channel !== this.#channel) return; // already cleaned up (normal close)
+      if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
       this.#events.onError("Disconnected from the voice session.");
       this.#cleanup();
     });

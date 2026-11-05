@@ -194,6 +194,18 @@ describe("the surface socket on the assembled bridge", () => {
     await server.close();
   });
 
+  it("omits the drop extension for an older open page and sends it to an opted-in page", async () => {
+    await startBridge();
+    const old = await connect(P1);
+    const current = await TestClient.open(`${wsUrl}?callDrop=1`);
+    clients.push(current);
+    current.hello(P2);
+    await current.next("state");
+    server.stateStore.set({ ...server.stateStore.state, call: { phase: "idle", media: null, placement: null, dropped: "expired" } });
+    expect((await old.next("state", (frame) => frame.rev === server.stateStore.rev)).state.call).toEqual({ phase: "idle", media: null, placement: null });
+    expect((await current.next("state", (frame) => frame.rev === server.stateStore.rev)).state.call.dropped).toBe("expired");
+  });
+
   it("answers hello with the store's run, rev and an idle state", async () => {
     await startBridge();
     const client = await TestClient.open(wsUrl);

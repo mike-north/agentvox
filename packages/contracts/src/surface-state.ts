@@ -1,6 +1,6 @@
 /**
  * The bridge state every surface renders from: the call (and one being placed), the mute, the bound agent session, the
- * spoken requests in flight, a pending permission question, the remote link's public half, and
+ * last unexpected call end, spoken requests in flight, a pending permission question, the remote link's public half, and
  * which optional features the bridge has configured.
  *
  * State is the contract. A surface must be able to draw itself from state alone, since the
@@ -26,6 +26,23 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 export interface CallPlacement {
   readonly id: string;
   readonly status: "waiting" | "lapsed";
+}
+
+/** Why a call ended unexpectedly, without service payloads or transcript text. @public */
+export type CallDropReason = "connection-lost" | "expired" | "unknown";
+
+/** Classifies service reasons; an explicit close request is an intentional end. @public */
+export function callDropReason(reason: string): CallDropReason | null {
+  if (reason === "close_requested") return null;
+  if (reason === "expired") return "expired";
+  if (reason === "connection_lost" || reason === "disconnected") return "connection-lost";
+  return "unknown";
+}
+
+/** The explanation surfaces give a person, without exposing an unknown service reason. @public */
+export function callDropDetail(reason: CallDropReason): string {
+  const explanation = reason === "connection-lost" ? "The connection was lost." : reason === "expired" ? "The voice session expired." : "The call ended unexpectedly.";
+  return `${explanation} Press Call to start again.`;
 }
 
 /** Where a call is: none, being set up, carrying audio, or being torn down. */
@@ -82,6 +99,8 @@ export interface BridgeState {
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started yet; null when none. */
     readonly placement: CallPlacement | null;
+    /** Last unexpected end, until the next call, placement, hang-up or bind. Absent on older bridges. */
+    readonly dropped?: CallDropReason;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -109,6 +128,7 @@ export const bridgeStateSchema = z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
     placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
+    dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
   }),
   muted: z.boolean(),
   session: z

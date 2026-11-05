@@ -157,7 +157,7 @@ export function mailboxExchange(
     // A fresh key per attempt: only this attempt's offer carries it, so only this page can open
     // the SDP answer, whoever else holds the link.
     const replyKey = newKey();
-    const base = { attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
+    const base = { callDrop: true, attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
     const offer = await seal(link.key, offerAad(link.id), JSON.stringify(userName === null ? base : { ...base, user: userName }));
     signal.throwIfAborted();
     // Checked after the seal so two attempts started together cannot both send an offer.

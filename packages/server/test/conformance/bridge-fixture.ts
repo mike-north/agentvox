@@ -24,15 +24,22 @@ export interface BridgeExtras {
 /** A sideband that accepts everything and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
   readonly #onClose: (() => void)[] = [];
+  readonly #onEvent: ((event: unknown) => void)[] = [];
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
     const l: unknown = listener;
     if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "event") this.#onEvent.push(l as (event: unknown) => void);
   }
 
   send(event: ConnectClientEvent): void {
     if (event.type === "session.close") this.close();
+  }
+
+  /** Ends from the service side, without a person asking for it. */
+  drop(reason: string): void {
+    for (const listener of this.#onEvent) listener({ type: "session.closed", reason });
   }
 
   close(): void {
@@ -41,24 +48,29 @@ class FakeSideband implements SidebandLike {
 }
 
 /** OpenAI's network, answered locally. */
-function fakeOpenAi(): LiveSessionDeps {
+function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
   let created = 0;
   return {
     createSession: () => {
       created += 1;
       return Promise.resolve({ session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
     },
-    connect: () => new FakeSideband(),
+    connect: () => {
+      const sideband = new FakeSideband();
+      sidebands.push(sideband);
+      return sideband;
+    },
   };
 }
 
 /** The SDP answer every call this bridge opens is given; it never belongs in an event. */
 export const FAKE_SDP_ANSWER = "v=0 answer";
 
-export async function startBridge(port: number, extras: BridgeExtras = {}): Promise<{ server: AgentVoxServer; port: number }> {
+export async function startBridge(port: number, extras: BridgeExtras = {}): Promise<{ server: AgentVoxServer; port: number; dropCall: (reason: string) => void }> {
   const publicDir = mkdtempSync(join(tmpdir(), "agentvox-public-"));
   const { mailbox, emit } = extras;
   if (mailbox !== undefined) writeFileSync(join(publicDir, "remote.html"), "<!doctype html><html><head></head><body></body></html>");
+  const sidebands: FakeSideband[] = [];
   const server = new AgentVoxServer({
     config: {
       ...DEFAULT_CONFIG,
@@ -69,11 +81,11 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
     publicDir,
-    liveSessionDeps: fakeOpenAi(),
+    liveSessionDeps: fakeOpenAi(sidebands),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
   });
-  return { server, port: await server.listen() };
+  return { server, port: await server.listen(), dropCall: (reason) => sidebands.at(-1)?.drop(reason) };
 }

@@ -69,6 +69,9 @@ export {
   type VoiceCallRequest,
 } from "./call.js";
 export {
+  callDropReason,
+  callDropDetail,
+  type CallDropReason,
   VOICE_SETTINGS,
   bridgeStateSchema,
   type BridgeFeatures,

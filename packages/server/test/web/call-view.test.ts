@@ -554,3 +554,13 @@ describe("deriveCallView requestDelivery", () => {
     expect(viewWith(["queued"]).status).toEqual({ text: "Listening", tone: "hearing" });
   });
 });
+
+// A dropped call must remain legible even when the live media has already gone idle.
+it("shows the silent drop from bridge state on laptop and phone", () => {
+  for (const mode of ["local", "remote"] as const) {
+    const view = deriveCallView({ ...LIVE_LOCAL, mode, voice: "idle", bridge: { stream: "open", state: {
+      ...HEALTHY_STATE, call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" },
+    } } });
+    expect(view.screen).toEqual({ kind: "ended", title: "Your call dropped", detail: "The connection was lost. Press Call to start again." });
+  }
+});

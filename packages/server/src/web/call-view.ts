@@ -14,6 +14,7 @@
  * nodes as the laptop page's own connection does; outside a call those nodes read as "unknown"
  * there, never "down".
  */
+import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
 import type { VoiceState } from "./voice-state.js";
 import type { BridgeState } from "@agtvox/contracts";
 
@@ -68,6 +69,8 @@ export interface BridgeFacts {
 
 /** Everything the page knows at one moment. */
 export interface CallFacts {
+  /** Unexpected end observed directly on the media channel, including on an older bridge. */
+  readonly dropped?: CallDropReason;
   /** "local": served by the bridge. "remote": the phone copy opened from a remote link. */
   readonly mode: "local" | "remote";
   readonly voice: VoiceState;
@@ -240,6 +243,8 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
 
 function screenFor(f: CallFacts): Screen {
   if (f.page === "duplicate") return { kind: "duplicate", canRaise: f.mode === "local" };
+  const dropped = f.bridge?.state?.call.dropped ?? f.dropped;
+  if (dropped !== undefined) return { kind: "ended", title: "Your call dropped", detail: callDropDetail(dropped) };
   if (f.page === "ended") {
     const title = f.endedHow === "moved" ? "Call moved to your phone" : "Call ended";
     return { kind: "ended", title, detail: f.endedDetail ?? "You can close this tab." };

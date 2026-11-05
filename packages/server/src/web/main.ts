@@ -34,6 +34,7 @@
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
+import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
@@ -119,7 +120,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: surfaceSocketUrl(location),
+      url: `${surfaceSocketUrl(location)}?callDrop=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -559,6 +560,7 @@ function followMuteControl(): void {
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
+  if (state.call.dropped !== undefined) showDrop(state.call.dropped);
   renderRemoteLink(state);
   if (facts.voice === "live" && muteControl !== null) {
     muteControl.onConfirmedState(state.muted, rev);
@@ -673,6 +675,11 @@ remoteNewButton.addEventListener("click", () => {
 });
 
 // ---------- Page lifecycle: ended, duplicate ----------
+
+/** Keeps unexpected ends on screen so the user can learn what happened before closing the tab. */
+function showDrop(reason: CallDropReason): void {
+  update({ dropped: reason, page: "ended", endedHow: "ended", endedDetail: callDropDetail(reason) });
+}
 
 /**
  * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
@@ -829,6 +836,7 @@ function followCallBridge(state: VoiceState): void {
     onState: (bridgeState, rev) => {
       if (callLink !== link) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
+      if (bridgeState.call.dropped !== undefined) showDrop(bridgeState.call.dropped);
       if (facts.voice === "live" && muteControl !== null) {
         muteControl.onConfirmedState(bridgeState.muted, rev);
         followMuteControl();
@@ -850,6 +858,10 @@ function onVoiceState(state: VoiceState): void {
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };
   if (state === "connecting") {
+    delete facts.dropped;
+    patch.page = "active";
+    patch.endedHow = null;
+    patch.endedDetail = null;
     patch.error = null;
   }
   if (state !== "live" && muteControl !== null) {
@@ -882,6 +894,7 @@ const voice = new VoiceClient(
   remoteAudio,
   {
     onState: onVoiceState,
+    onDropped: showDrop,
     onTranscript: (role, delta, startMs, endMs) => {
       renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
     },
