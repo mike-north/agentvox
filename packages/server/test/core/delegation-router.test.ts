@@ -14,8 +14,12 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EventLog } from "../../src/observability/event-log.js";
 import type { CorrelationIds } from "@agtvox/contracts";
-import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 import {
   DEFAULT_BUSY_SILENCE_MS,
   DEFAULT_DELIVERY_CONFIRM_MS,
@@ -121,7 +125,7 @@ function inFlightIds(h: Harness): string[] {
   return h.router.requestsInFlight().map((r) => r.id);
 }
 
-function harness(opts: { logTranscript?: boolean } = {}): Harness {
+function harness(opts: { logTranscript?: boolean; sink?: EventSink } = {}): Harness {
   heldDecisions.clear();
   const h: Harness = {
     posted: [],
@@ -194,6 +198,7 @@ function harness(opts: { logTranscript?: boolean } = {}): Harness {
     },
     emit: (event) => {
       h.events.push(event);
+      opts.sink?.(event);
     },
     now: () => h.nowMs,
     setTimer: (fn, ms) => {
@@ -2471,5 +2476,180 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     expect(handedOver?.msg).toContain('"Yes, those too."');
     expect(handedOver?.msg).not.toContain("zebra");
     expect(handedOver?.data).toEqual({ chars: 15, voiceLines: 1, voiceChars: 50 });
+  });
+});
+
+
+/**
+ * PR #15's measurement counts lexical output candidates, never semantic success claims.
+ * Windows follow observed request lifecycle, not sentence-flush time or user speech.
+ * @see https://github.com/mike-north/agentvox/pull/15
+ */
+describe("early outcome word diagnostics", () => {
+  /** Diagnostic candidates alone; normal transcript events keep their separate policy. */
+  function candidates(h: Harness): EmitInput<EventKind>[] {
+    return h.events.filter((event) => event.kind === "voice.early-outcome-word");
+  }
+
+  /** A deterministic request with enough user speech to be delegated. */
+  async function queue(h: Harness, id = "d_1", offset = 100): Promise<void> {
+    h.router.onInputTranscript(inputDelta("Please check the code", offset, offset + 10));
+    await h.router.onDelegation(delegation(id, offset + 20));
+  }
+
+  it("warns for all six accepted terms in generated output, preserving controls and captions", async () => {
+    const h = harness({ logTranscript: false });
+    await queue(h);
+    const voice = [...h.voice];
+    const posted = [...h.posted];
+    const status = h.statusChanges;
+    const text = "DONE, noted; locked in. Added saved fixed. ";
+    h.router.onOutputTranscript(outputDelta(text, 200, 300));
+    expect(candidates(h).map((e) => e.data)).toEqual([
+      { term: "done" }, { term: "noted" }, { term: "locked in" },
+      { term: "added" }, { term: "saved" }, { term: "fixed" },
+    ]);
+    expect(candidates(h).every((e) => e.level === "warn" && e.ids?.request === "d_1")).toBe(true);
+    expect(h.voice).toEqual(voice);
+    expect(h.posted).toEqual(posted);
+    expect(h.statusChanges).toBe(status);
+    expect(h.hangUps).toBe(0);
+    expect(h.ui.at(-1)).toEqual({ kind: "caption", role: "assistant", text, final: false });
+    expect(inFlightIds(h)).toEqual(["d_1"]);
+  });
+
+  it("does not inspect user speech, agent text, or output with no pending request", async () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta("Done. ", 0, 10));
+    await queue(h);
+    h.router.onInputTranscript(inputDelta("Done noted locked in added saved fixed", 200, 300));
+    h.router.onAgentEvent(toolUsed("fixed the code"));
+    h.router.onAgentEvent({ kind: "say", text: "Done" }); // earlier turn, not this request
+    expect(candidates(h)).toEqual([]);
+    h.router.onOutputTranscript(outputDelta("noted. ", 400, 500));
+    expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_1"]);
+  });
+
+  it("joins split tokens and whitespace phrases, counts repeats, and rejects larger tokens", async () => {
+    const h = harness();
+    await queue(h);
+    h.router.onOutputTranscript(outputDelta("undone notedly prefixed added2 saved_name éfixed fixedé locked-in ", 200, 300));
+    expect(candidates(h)).toEqual([]);
+    for (const part of ["Do", "Ne ", "locked", " ", "\tIN! ", "done done "]) {
+      h.router.onOutputTranscript(outputDelta(part, 400, 500));
+    }
+    expect(candidates(h).map((e) => e.data)).toEqual([
+      { term: "done" }, { term: "locked in" }, { term: "done" }, { term: "done" },
+    ]);
+  });
+
+  it("counts negation and quotes as candidates rather than interpreting meaning", async () => {
+    const h = harness();
+    await queue(h);
+    h.router.onOutputTranscript(outputDelta('Not done; you said "saved". ', 200, 300));
+    expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }, { term: "saved" }]);
+  });
+
+  it("closes only the attributed request at its first say, even when another is queued", async () => {
+    const h = harness();
+    await queue(h);
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+    await queue(h, "d_2", 300);
+    h.router.onAgentEvent({ kind: "say", text: "Done" });
+    h.router.onOutputTranscript(outputDelta("Done. ", 500, 600));
+    expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_2"]);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done" });
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_2" });
+    h.router.onAgentEvent({ kind: "say", text: "Saved" });
+    h.router.onOutputTranscript(outputDelta("Saved. ", 700, 800));
+    expect(candidates(h)).toHaveLength(1);
+  });
+
+  it("records each open request as context without pretending output has request attribution", async () => {
+    const h = harness();
+    await queue(h);
+    await queue(h, "d_2", 300);
+    h.router.onOutputTranscript(outputDelta("Fixed. ", 500, 600));
+    expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_1", "d_2"]);
+  });
+
+  it.each(["completion", "post failure", "timeout", "rebind", "session gone", "drop", "call end", "call start", "conversation end"])(
+    "clears its window and partial tokens at %s", async (ending) => {
+      const h = harness();
+      if (ending === "post failure") h.postShouldFail = true;
+      await queue(h);
+      h.router.onOutputTranscript(outputDelta("sa", 200, 210));
+      switch (ending) {
+        case "completion":
+          h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+          h.router.onAgentEvent({ kind: "turn.finished", finalText: "done" });
+          break;
+        case "timeout": h.timers.find((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS)?.fn(); break;
+        case "rebind": h.router.onSessionBound(); break;
+        case "session gone": goneAway(h); break;
+        case "drop": h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: "refused" }); break;
+        case "call end": h.router.onVoiceEnded(); break;
+        case "call start": h.router.onVoiceStarted(1_000_000, null); break;
+        case "conversation end": h.router.endConversation(); break;
+      }
+      h.router.onOutputTranscript(outputDelta("ved done. ", 220, 300));
+      expect(candidates(h)).toEqual([]);
+    },
+  );
+
+  it("uses receipt boundaries before any say, rather than delayed sentence handling", async () => {
+    const h = harness();
+    await queue(h);
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+    h.router.onOutputTranscript(outputDelta("Done ", 200, 300));
+    h.router.onAgentEvent({ kind: "say", text: "Now reporting" });
+    h.router.onOutputTranscript(outputDelta("saved. ", 400, 500));
+    expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
+  });
+
+  it("flushes a final token at quiet time, but never after a say closes the window", async () => {
+    const h = harness();
+    await queue(h);
+    h.router.onOutputTranscript(outputDelta("Done", 200, 300));
+    expect(candidates(h)).toEqual([]);
+    h.timers.filter((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled).at(-1)?.fn();
+    expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
+    h.router.onOutputTranscript(outputDelta("saved", 400, 500));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+    h.router.onAgentEvent({ kind: "say", text: "Reporting" });
+    h.timers.filter((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled).at(-1)?.fn();
+    expect(candidates(h)).toHaveLength(1);
+  });
+
+  it("does not acquire partial words or phrases that began before the request", async () => {
+    const h = harness();
+    h.router.onOutputTranscript(outputDelta("un", 0, 10));
+    await queue(h);
+    h.router.onOutputTranscript(outputDelta("done ", 200, 300));
+    expect(candidates(h)).toEqual([]);
+  });
+
+  it("sends the real diagnostic to the redacting file sink without transcript text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vox-outcome-"));
+    const log = new EventLog({ dir, run: "r_test", now: () => new Date("2026-11-06T00:00:00Z") });
+    try {
+      const h = harness({ logTranscript: false, sink: log.emit });
+      await queue(h);
+      h.router.onOutputTranscript(outputDelta("Private synthetic detail, done sk-fake12345678901234567890. ", 200, 300));
+      await log.close();
+      const file = readFileSync(join(dir, "bridge-2026-11-06.jsonl"), "utf8");
+      const line = file.split("\n").find((value) => value.includes('"kind":"voice.early-outcome-word"'));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line ?? "null")).toMatchObject({
+        level: "warn", src: "router", request: "d_1", data: { term: "done" },
+      });
+      expect(file).not.toContain("Private synthetic detail");
+      expect(file).not.toContain("sk-fake12345678901234567890");
+      expect(line).not.toContain("chars");
+      expect(log.writeErrors).toBe(0);
+    } finally {
+      await log.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

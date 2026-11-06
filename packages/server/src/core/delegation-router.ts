@@ -52,6 +52,7 @@ import type {
   InputTranscriptDeltaEvent,
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
+import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
@@ -264,6 +265,8 @@ export class DelegationRouter {
   readonly #splitter = new SentenceSplitter();
   /** Every spoken request handed over, by id, and how each ended. */
   readonly #ledger: RequestLedger;
+  /** Passive lexical diagnostics, with windows supplied by actual request and say attribution. */
+  readonly #earlyOutcomeWords: EarlyOutcomeWords;
   /** The number of the newest turn opened; turns are numbered from 1 per router. */
   #turnCount = 0;
   /** The turn running in the session, as its start and end signals report it; null between turns. */
@@ -310,6 +313,7 @@ export class DelegationRouter {
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
+    this.#earlyOutcomeWords = new EarlyOutcomeWords((event) => { this.#deps.emit?.(event); });
     this.#ledger = new RequestLedger({
       now: () => this.#now(),
       onTransition: (record, transition) => {
@@ -369,6 +373,7 @@ export class DelegationRouter {
   }
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
+    this.#earlyOutcomeWords.output(delta.delta);
     this.#assembler.feedOutput(delta);
     this.#deps.ui({ kind: "caption", role: "assistant", text: delta.delta, final: false });
     this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, this.#assembler.absoluteMs(delta.end_ms));
@@ -383,6 +388,7 @@ export class DelegationRouter {
     }
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = this.#setTimer(() => {
+      this.#earlyOutcomeWords.quiet();
       const tail = this.#splitter.flush();
       if (tail !== null) this.#handleAssistantSentence(tail);
     }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
@@ -484,6 +490,7 @@ export class DelegationRouter {
    * interrupted by a dropped call is still assembled from the speech after the last delegation.
    */
   onVoiceStarted(epochMs: number, userName: string | null): void {
+    this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
   }
@@ -520,6 +527,7 @@ export class DelegationRouter {
    * the next.
    */
   onVoiceEnded(): void {
+    this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = null;
     this.#cancelHangUp?.();
@@ -609,6 +617,7 @@ export class DelegationRouter {
    * feed the next session's first delegation.
    */
   endConversation(): void {
+    this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
     this.#spokenSays.length = 0;
   }
@@ -685,6 +694,8 @@ export class DelegationRouter {
 
   /** Records a ledger transition as its event, timed from the handover, and republishes status. */
   #onTransition(record: RequestRecord, transition: RequestTransition): void {
+    if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
+    if (transition.state === "answered" || transition.state === "undelivered") this.#earlyOutcomeWords.end(record.id);
     this.#statusChanged();
     if (transition.state === "undelivered") return; // recorded by #undeliver, with its reason
     const durMs = transition.at - record.handedOverAt;
@@ -962,7 +973,10 @@ export class DelegationRouter {
     this.#lastSessionActivityAt = this.#now();
     const target = this.#attributionTarget();
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text })) return false;
-    if (target !== null) this.#saidInTurn = true;
+    if (target !== null) {
+      this.#earlyOutcomeWords.end(target.id);
+      this.#saidInTurn = true;
+    }
     const waiting = target === null ? this.#waiting()[0] : undefined;
     const earlierTurn = waiting !== undefined;
     this.#emit({

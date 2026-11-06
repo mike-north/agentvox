@@ -15,6 +15,7 @@
  */
 import type { CorrelationIds, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
+import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 
 /**
@@ -58,6 +59,12 @@ export type SpokenText = { readonly text: string } | { readonly chars: number };
  * mailbox. Durations in `data` are milliseconds; a span the event closes is in `durMs` instead.
  */
 export interface EventCatalogue {
+  /**
+   * One lexical term occurrence in generated output while `ids.request` was in flight before
+   * its first attributed say. Request context is not attribution of the speech's subject.
+   * No text is logged; negations, quotations and relayed words can match. Receipt order only.
+   */
+  "voice.early-outcome-word": { readonly term: EarlyOutcomeTerm };
   // ------------------------------------------------------------ bridge process (cli)
   /** The bridge process is serving: its package version, HTTP port and process id. */
   "bridge.started": { readonly version: string; readonly port: number; readonly pid: number };
