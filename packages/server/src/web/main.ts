@@ -559,13 +559,14 @@ function followMuteControl(): void {
 // ---------- The bridge (local page) ----------
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
+  if (!pageSession.acceptsState(run, rev)) return;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   renderRemoteLink(state);
   if (facts.voice === "live" && muteControl !== null) {
     muteControl.onConfirmedState(state.muted, rev);
     followMuteControl();
   }
-  decide({ type: "state", run, state });
+  decide({ type: "state", run, rev, state });
 }
 
 /** The link to the bridge as the bridge node shows it; reconnecting reads as unreachable. */
@@ -688,6 +689,7 @@ function showDrop(reason: CallDropReason): void {
  * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
+  decide({ type: "confirmed-ending" });
   delete facts.dropped;
   update({ page: "ended", endedHow: how, endedDetail: detail });
   window.close();
@@ -777,7 +779,10 @@ function carryOut(effect: PageSessionEffect): void {
       closeTab(effect.message);
       break;
     case "end-local-call":
-      endedByBridgeRestart();
+      if (effect.why === "moved-to-phone") {
+        closeTab("You can close this tab.", "moved");
+        voice.release();
+      } else endedByBridgeRestart();
       break;
     case "end-call":
       voice.end();
@@ -881,13 +886,13 @@ function followCallBridge(state: VoiceState): void {
   if (callLink !== null) return;
   const link = connect({
     onState: (bridgeState, rev, run) => {
-      if (callLink !== link) return;
+      if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
       if (facts.voice === "live" && muteControl !== null) {
         muteControl.onConfirmedState(bridgeState.muted, rev);
         followMuteControl();
       }
-      decide({ type: "state", run, state: bridgeState });
+      decide({ type: "state", run, rev, state: bridgeState });
     },
     onLink: (linkState) => {
       if (callLink !== link) return;
@@ -942,8 +947,8 @@ const voice = new VoiceClient(
   {
     onState: onVoiceState,
     onDropped: (reason) => {
+      decide({ type: "media-dropped", reason });
       if (isLocal) showDrop(reason);
-      else decide({ type: "media-dropped", reason });
     },
     onTranscript: (role, delta, startMs, endMs) => {
       renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));

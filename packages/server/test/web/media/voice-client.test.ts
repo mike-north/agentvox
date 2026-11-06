@@ -116,7 +116,7 @@ it("regression: terminal-to-phone hang-up remains intentional without a final se
     agent: { requests: [], lastEnded: null }, permission: null,
     features: { remoteLinks: true, voice: { missing: [] } },
   };
-  const effects = session.handle({ type: "state", run: "r1", state: ending });
+  const effects = session.handle({ type: "state", run: "r1", rev: 1, state: ending });
   expect(effects).toEqual([{ kind: "end-call" }]);
   for (const effect of effects) if (effect.kind === "end-call") voice.end();
   channel.dispatchEvent(new Event("close"));
@@ -211,9 +211,9 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
         return () => { timers.delete(timer); };
       },
       onLink: () => undefined,
-      onState: (state, _rev, run) => {
+      onState: (state, rev, run) => {
         followed.push(state);
-        apply(session.handle({ type: "state", run, state }));
+        apply(session.handle({ type: "state", run, rev, state }));
       },
     });
     await vi.waitFor(() => { expect(fake.objects.has(`calls/${phone.link.id}/status`)).toBe(true); });

@@ -94,9 +94,9 @@ const LIVE: BridgeState = {
 const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
 
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
-async function openCall(): Promise<{
-  page: Page; channel: Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
-}> {
+function bootPage(): {
+  page: Page; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
+} {
   const elements = new Map<string, Element>();
   const close = vi.fn();
   const channels: Channel[] = [];
@@ -142,14 +142,26 @@ async function openCall(): Promise<{
     fetch: () => Promise.reject(new Error("a page lifecycle test must not open the network")),
   });
   const page = module.exports as Page;
-  page.onBridgeState(IDLE, 1, "run");
-  await page.voice.start();
-  const callChannel = channels.at(-1);
-  if (callChannel === undefined) throw new Error("media channel was not created");
-  callChannel.message({ type: "session.started" });
-  page.onBridgeState(LIVE, 2, "run");
-  expect(page.voice.state).toBe("live");
-  return { page, channel: callChannel, elements, close };
+  return {
+    page, elements, close,
+    latestChannel: () => {
+      const channel = channels.at(-1);
+      if (channel === undefined) throw new Error("media channel was not created");
+      return channel;
+    },
+  };
+}
+
+/** One explicitly started laptop call whose owning run/revision is known before media loss. */
+async function openCall(): Promise<ReturnType<typeof bootPage> & { channel: Channel }> {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  await h.page.voice.start();
+  const channel = h.latestChannel();
+  channel.message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 2, "run");
+  expect(h.page.voice.state).toBe("live");
+  return { ...h, channel };
 }
 
 it.each([
@@ -184,4 +196,112 @@ it("keeps a genuine laptop drop visible when no intentional ending supersedes it
   expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
   expect(h.page.facts.dropped).toBe("connection-lost");
   expect(h.close).not.toHaveBeenCalled();
+});
+
+
+it.each(["terminal", "agent"] as const)("regression: state-only %s ending supersedes owned laptop loss without call.ended replay", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  // Both requested endings have the same authoritative ordinary idle state; the event was missed.
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call ended");
+  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended" });
+  expect(h.page.facts.dropped).toBeUndefined();
+  h.channel.message({ type: "session.closed", reason: "connection_lost" });
+  h.channel.dispatchEvent(new Event("close"));
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call ended");
+});
+
+it("regression: current phone state explains a completed move after laptop loss without the move event", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState({ ...LIVE, call: { ...LIVE.call, media: "phone" } }, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call moved to your phone");
+  expect(h.page.facts.dropped).toBeUndefined();
+  expect(h.page.voice.state).toBe("idle");
+  h.channel.message({ type: "session.closed", reason: "expired" });
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call moved to your phone");
+});
+
+it("keeps the bridge's genuine expiry reason when state settles a provisional laptop loss", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "expired" } }, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.page.view.screen).toMatchObject({ detail: "The voice session expired. Press Call to start again." });
+});
+
+it("does not let a stale idle snapshot settle a loss before a current same-run snapshot arrives", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState(IDLE, 1, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call ended");
+});
+
+it("does not restore a drop from an older snapshot after a current ordinary ending", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState(IDLE, 4, "run");
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "expired" } }, 3, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call ended");
+  expect(h.page.facts.dropped).toBeUndefined();
+});
+
+it("does not treat a new bridge run or its retired predecessor as proof of an intentional owned ending", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState(IDLE, 1, "new-run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  h.page.onBridgeState(IDLE, 8, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+});
+
+it("keeps a fresh page and pre-start idle state from canceling a new explicit attempt", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
+  await h.page.voice.start();
+  h.page.onBridgeState(IDLE, 2, "run");
+  expect(h.page.voice.state).toBe("connecting");
+  h.latestChannel().message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 3, "run");
+  expect(h.page.voice.state).toBe("live");
+});
+
+it("keeps an explicit replacement isolated from old snapshots and released media events", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState(IDLE, 1, "new-run");
+  await h.page.voice.start();
+  h.page.onBridgeState(IDLE, 2, "new-run");
+  expect(h.page.voice.state).toBe("connecting");
+  h.latestChannel().message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 3, "new-run");
+  h.page.onBridgeState(IDLE, 9, "run");
+  h.page.onBridgeState(IDLE, 2, "new-run");
+  h.channel.message({ type: "session.closed", reason: "connection_lost" });
+  h.channel.dispatchEvent(new Event("close"));
+  expect(h.page.voice.state).toBe("live");
+  expect(h.page.view.screen).toEqual({ kind: "call" });
+  expect(h.page.facts.dropped).toBeUndefined();
+});
+
+it("does not mistake another device's call state for ownership of a pre-start laptop attempt", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  await h.page.voice.start();
+  h.page.onBridgeState({ ...LIVE, call: { ...LIVE.call, media: "phone" } }, 2, "run");
+  h.page.onBridgeState(IDLE, 3, "run");
+  expect(h.page.voice.state).toBe("connecting");
+});
+
+it("does not let a different bridge run erase a genuine ended-call warning", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "expired" } }, 4, "run");
+  h.page.onBridgeState(IDLE, 1, "new-run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.page.view.screen).toMatchObject({ detail: "The voice session expired. Press Call to start again." });
 });
