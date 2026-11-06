@@ -193,6 +193,8 @@ describe("the bound session's presence, from the system to the page's status", (
         probe: { processAlive: () => session.alive, socketExists: () => Promise.resolve(true) },
         intervalMs: 20,
       },
+      // No session with the bound id runs anywhere else, so one whose process exited is gone.
+      resolveBoundSession: (sessionId) => Promise.reject(new Error(`no running session ${sessionId}`)),
     });
     await presenceServer.listen();
   });

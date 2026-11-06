@@ -419,6 +419,7 @@ export class AgentVoxServer {
     const adapter = new ClaudeCodeAdapter({
       session,
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
+      relocate: (sessionId) => this.#lookUpSession(sessionId),
       emit: this.#emit,
       userName: () => this.#delegation.callUserName(),
       requestInScope: () => this.#delegation.requestInScope(),
@@ -1016,6 +1017,18 @@ export class AgentVoxServer {
     const run = this.#sessionChoices.then(choose);
     this.#sessionChoices = run.catch(() => undefined);
     return run;
+  }
+
+  /**
+   * The session with this id as it runs now, for an adapter whose session lost its inbox socket
+   * (a resumed session runs in a new process); null when no running session has the id.
+   */
+  async #lookUpSession(sessionId: string): Promise<BoundSession | null> {
+    try {
+      return await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
+    } catch {
+      return null;
+    }
   }
 
   /** Resolves a surface's session id to the live session it names, refusing one that is gone. */

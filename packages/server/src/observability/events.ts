@@ -108,6 +108,12 @@ export interface EventCatalogue {
   "session.first-hook": NoData;
   /** The bound session became reachable again, or stopped being reachable. */
   "session.reachability": { readonly label: string; readonly reachable: boolean };
+  /**
+   * The bound session is running in a new Claude Code process (a `claude --resume` keeps the
+   * session id but opens a new inbox socket), and the bridge now reaches it there. The socket path
+   * stays off the event, as it does for a bind a surface commanded.
+   */
+  "session.relocated": { readonly label: string };
   /** The session submitted a prompt; `spoken` when it was a spoken request (`ids.request`). */
   "session.prompt-submitted": { readonly spoken: boolean };
   /** A turn ended while no spoken request was open. */

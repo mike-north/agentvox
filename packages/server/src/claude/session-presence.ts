@@ -1,7 +1,9 @@
 /**
- * Whether the bound Claude Code session is still there to talk to. Binding checks a session once;
- * this module keeps checking for as long as it stays bound, so the companion page's session node
- * can say "connected" only while that is true, and "disconnected" once the session has exited.
+ * Whether the bound Claude Code session can still be reached through the inbox socket it was bound
+ * by. Binding checks a socket once; this module keeps checking it for as long as it is watched, so
+ * the companion page's session node can say "connected" only while that is true. A socket that is
+ * gone does not by itself mean the session has ended: a resumed session runs in a new process
+ * with a new socket, and following it there is the adapter's job (`adapter.ts`).
  *
  * A session counts as reachable while its inbox socket file exists and, when the socket's name
  * carries the owning pid (`<pid>.sock`), that process is still running. Neither check sends

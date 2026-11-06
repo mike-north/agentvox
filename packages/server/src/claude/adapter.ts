@@ -18,6 +18,10 @@
  *    for ran (a PostToolUse with the same call key), or the turn ended.
  *  - The session's description: who it is (adopting an id from the first hook when binding did
  *    not know it), whether it is still running, and whether its hooks have been heard.
+ *  - Following the session. A Claude Code session can outlive its process: `claude --resume`
+ *    runs the same session id in a new process with a new inbox socket. When the bound socket
+ *    goes away, or a hook arrives from the bound session while it reads unreachable, the session
+ *    is looked up again by id; if it runs on, its new socket is adopted and it stays reachable.
  *
  * Not responsible for what any of it means for the call: the delegation router decides that from
  * the events, and the composition root (`server.ts`) owns the HTTP routes and hands their input in.
@@ -80,6 +84,12 @@ export interface ClaudeCodeAdapterDeps {
    * new answer (the first compared against reachable); returns a function that stops the watch.
    */
   readonly watchPresence?: (socketPath: string, onChange: (reachable: boolean) => void) => () => void;
+  /**
+   * Looks the session with this id up again: the session as it runs now, perhaps in a new process
+   * with a new inbox socket, or null when it runs nowhere. Absent, a session that lost its socket
+   * is never followed.
+   */
+  readonly relocate?: (sessionId: string) => Promise<BoundSession | null>;
   readonly now?: () => number;
   /** Where the adapter records what it did, with Claude Code's own names kept in the data. */
   readonly emit?: EventSink;
@@ -140,16 +150,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * the tool call each is for.
    */
   readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
-  readonly #stopPresence: () => void;
+  /** Stops watching the inbox socket the session is reached through now. */
+  #stopPresence: () => void;
+  /** The lookup in flight that may move the session to a new socket; one at a time. */
+  #relocating: Promise<void> | null = null;
+  /** A socket failure heard during lookup must be reconsidered after that lookup settles. */
+  #presenceFailedDuringRelocation = false;
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
     this.#session = deps.session;
     this.#handoff = deps.handoff ?? new RequestHandoff({ now: () => this.#now() });
-    const watch = deps.watchPresence ?? ((socketPath, onChange) => watchSessionPresence(socketPath, onChange));
-    this.#stopPresence = watch(deps.session.socketPath, (reachable) => {
-      this.#onPresence(reachable);
-    });
+    this.#stopPresence = this.#watchPresence(deps.session.socketPath);
   }
 
   /** The bound session as the adapter knows it now; its id may have been adopted since binding. */
@@ -283,6 +295,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return true;
     }
     const matches = session.sessionId === sessionId;
+    // The bound session is talking although its socket is gone: it likely runs in a new process.
+    if (matches && !this.#reachable) this.#followSession();
     if (matches && !this.#activitySeen) {
       this.#activitySeen = true;
       this.#emit({
@@ -447,8 +461,78 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     else this.#publish({ kind: "agent.notice", category: "other", message });
   }
 
+  #watchPresence(socketPath: string): () => void {
+    const watch = this.#deps.watchPresence ?? ((path, onChange) => watchSessionPresence(path, onChange));
+    return watch(socketPath, (reachable) => {
+      this.#onPresence(reachable);
+    });
+  }
+
   #onPresence(reachable: boolean): void {
     if (this.#closed) return;
+    if (reachable) {
+      this.#presenceFailedDuringRelocation = false;
+      this.#setReachable(true);
+    } else if (this.#relocating !== null) {
+      // Presence watches report transitions only. Dropping this failure could leave an adopted
+      // socket marked reachable forever, even though every later probe still finds it gone.
+      this.#presenceFailedDuringRelocation = true;
+    } else this.#followSession();
+  }
+
+  /**
+   * Looks the session up again by id and, when it runs in a new process, reaches it there;
+   * otherwise records it unreachable. A lookup already in flight is not repeated.
+   */
+  #followSession(): void {
+    if (this.#closed || this.#relocating !== null) return;
+    if (this.#session.sessionId === null || this.#deps.relocate === undefined) {
+      this.#setReachable(false);
+      return;
+    }
+    this.#relocating = this.#relocate()
+      .then((moved) => {
+        if (!moved) this.#setReachable(false);
+      })
+      .finally(() => {
+        this.#relocating = null;
+        if (this.#presenceFailedDuringRelocation) {
+          this.#presenceFailedDuringRelocation = false;
+          this.#followSession();
+        }
+      });
+  }
+
+  /** Whether the session was found running behind a different inbox socket, and adopted there. */
+  async #relocate(): Promise<boolean> {
+    const { sessionId, socketPath } = this.#session;
+    const lookUp = this.#deps.relocate;
+    if (sessionId === null || lookUp === undefined) return false;
+    let found: BoundSession | null;
+    try {
+      found = await lookUp(sessionId);
+    } catch {
+      return false;
+    }
+    if (this.#closed || found?.sessionId !== sessionId || found.socketPath === socketPath) return false;
+    this.#stopPresence();
+    this.#session = { ...this.#session, socketPath: found.socketPath, token: found.token, interrupt: found.interrupt };
+    this.#stopPresence = this.#watchPresence(found.socketPath);
+    const { label } = this.#session;
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "session.relocated",
+      msg: `session ${label} is running in a new Claude Code process; reaching it there`,
+      data: { label },
+    });
+    this.#setReachable(true);
+    this.#changed();
+    return true;
+  }
+
+  #setReachable(reachable: boolean): void {
+    if (this.#closed || this.#reachable === reachable) return;
     this.#reachable = reachable;
     const { label } = this.#session;
     this.#emit({

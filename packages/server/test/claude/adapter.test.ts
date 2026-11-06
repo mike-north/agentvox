@@ -509,6 +509,159 @@ describe("ClaudeCodeAdapter", () => {
       ]);
     });
 
+    describe("following a session that moved to a new process", () => {
+      /** The same session, resumed in a new Claude Code process with its own inbox socket. */
+      const RESUMED: BoundSession = { ...SESSION, socketPath: "/tmp/cc-socks/5151.sock", interrupt: { kind: "none" } };
+
+      /** A harness whose presence watch is recorded per socket, with `lookUp` as the relocation. */
+      function following(lookUp: (sessionId: string) => Promise<BoundSession | null>) {
+        const watched: { path: string; onChange: (reachable: boolean) => void; stopped: boolean }[] = [];
+        const posted: string[] = [];
+        const lookups: string[] = [];
+        const h = harness(SESSION, {
+          watchPresence: (path, onChange) => {
+            const watch = { path, onChange, stopped: false };
+            watched.push(watch);
+            return () => {
+              watch.stopped = true;
+            };
+          },
+          relocate: (sessionId) => {
+            lookups.push(sessionId);
+            return lookUp(sessionId);
+          },
+          postToInbox: (session) => {
+            posted.push(session.socketPath);
+            return Promise.resolve({ reply: "", replyBytes: 0, connectMs: 1, totalMs: 2 });
+          },
+        });
+        /** Lets a lookup and what follows it settle. */
+        const settle = async (): Promise<void> => {
+          for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        };
+        return { h, watched, posted, lookups, settle };
+      }
+
+      it("follows a resumed session to its new socket and stays reachable", async () => {
+        const { h, watched, posted, lookups, settle } = following(() => Promise.resolve(RESUMED));
+        watched[0]?.onChange(false);
+        await settle();
+
+        expect(lookups).toEqual([BOUND]);
+        expect(h.adapter.describe().session.reachable).toBe(true);
+        expect(h.adapter.session.socketPath).toBe("/tmp/cc-socks/5151.sock");
+        // The new process's own interrupt path replaces the old one.
+        expect(h.adapter.describe().capabilities.interrupt).toBe(false);
+        // The old socket is no longer watched; the new one is.
+        expect(watched.map((w) => [w.path, w.stopped])).toEqual([
+          ["/tmp/cc-socks/4242.sock", true],
+          ["/tmp/cc-socks/5151.sock", false],
+        ]);
+        expect(h.logged.filter((e) => e.kind === "session.relocated").map((e) => e.data)).toEqual([{ label: "agentvox" }]);
+        expect(h.logged.filter((e) => e.kind === "session.reachability")).toEqual([]);
+        // What goes to the inbox now goes to the new socket.
+        await h.adapter.postMessage("hello");
+        expect(posted).toEqual(["/tmp/cc-socks/5151.sock"]);
+      });
+
+      it("reads unreachable when the session runs nowhere", async () => {
+        const { h, watched, settle } = following(() => Promise.resolve(null));
+        watched[0]?.onChange(false);
+        await settle();
+        expect(h.adapter.describe().session.reachable).toBe(false);
+        expect(h.adapter.session.socketPath).toBe("/tmp/cc-socks/4242.sock");
+        expect(h.logged.filter((e) => e.kind === "session.relocated")).toEqual([]);
+        expect(h.logged.filter((e) => e.kind === "session.reachability").map((e) => e.data)).toEqual([
+          { label: "agentvox", reachable: false },
+        ]);
+      });
+
+      it("preserves a replacement socket's presence failure during relocation", async () => {
+        const { h, watched, lookups, settle } = following(() => Promise.resolve(RESUMED));
+        watched[0]?.onChange(false);
+        // Adoption has installed the replacement watch, but the lookup is still settling.
+        await Promise.resolve();
+        expect(watched).toHaveLength(2);
+        watched[1]?.onChange(false);
+        await settle();
+        await settle();
+
+        expect(h.adapter.describe().session.reachable).toBe(false);
+        expect(lookups).toEqual([BOUND, BOUND]);
+        expect(watched).toHaveLength(2);
+      });
+
+      it("reads unreachable when the lookup fails", async () => {
+        const { h, watched, settle } = following(() => Promise.reject(new Error("claude agents --json failed")));
+        watched[0]?.onChange(false);
+        await settle();
+        expect(h.adapter.describe().session.reachable).toBe(false);
+      });
+
+      it("does not adopt the same socket again, or a different session", async () => {
+        for (const found of [SESSION, { ...RESUMED, sessionId: OTHER }]) {
+          const { h, watched, settle } = following(() => Promise.resolve(found));
+          watched[0]?.onChange(false);
+          await settle();
+          expect(h.adapter.describe().session.reachable).toBe(false);
+          expect(h.adapter.session.socketPath).toBe("/tmp/cc-socks/4242.sock");
+        }
+      });
+
+      it("follows the session when it reports in after reading unreachable", async () => {
+        // Gone when its socket vanished; resumed later, its next hook brings it back.
+        let resumed = false;
+        const { h, watched, settle } = following(() => Promise.resolve(resumed ? RESUMED : null));
+        watched[0]?.onChange(false);
+        await settle();
+        expect(h.adapter.describe().session.reachable).toBe(false);
+
+        resumed = true;
+        expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+        await settle();
+        expect(h.adapter.describe().session.reachable).toBe(true);
+        expect(h.adapter.session.socketPath).toBe("/tmp/cc-socks/5151.sock");
+        expect(h.logged.filter((e) => e.kind === "session.reachability").map((e) => e.data)).toEqual([
+          { label: "agentvox", reachable: false },
+          { label: "agentvox", reachable: true },
+        ]);
+      });
+
+      it("looks the session up once at a time, and not for another session's hook", async () => {
+        let finish: (found: BoundSession | null) => void = () => undefined;
+        const { h, watched, lookups, settle } = following(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+        watched[0]?.onChange(false);
+        expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+        expect(h.adapter.isBoundSession(OTHER, null)).toBe(false);
+        expect(lookups).toEqual([BOUND]);
+        finish(RESUMED);
+        await settle();
+        expect(h.adapter.describe().session.reachable).toBe(true);
+      });
+
+      it("changes nothing once closed", async () => {
+        let finish: (found: BoundSession | null) => void = () => undefined;
+        const { h, watched, settle } = following(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+        watched[0]?.onChange(false);
+        h.adapter.close();
+        finish(RESUMED);
+        await settle();
+        expect(h.adapter.session.socketPath).toBe("/tmp/cc-socks/4242.sock");
+        expect(watched).toHaveLength(1);
+        expect(h.logged.filter((e) => e.kind === "session.relocated")).toEqual([]);
+      });
+    });
+
     it("announces the bound session's first hook once", () => {
       const h = harness();
       expect(h.adapter.isBoundSession(OTHER, null)).toBe(false);
