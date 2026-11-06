@@ -21,7 +21,8 @@
  * not the band's. Each mark's words, in the
  * person's terms (`Ready to call`, `Can't call: <what to do>`, `On a call in <session>`, what is
  * wrong with the link to Claude), are revealed on hover; the help button (`ⓘ`, always on the band)
- * lists them all in words, with every warning's reason, since hover is not always available. The one thing drawn in words at rest is the question that would
+ * lists them all in words, with every warning's reason, since hover is not always available. At rest
+ * the band's only words are its name, `Agent Vox`, before the marks, and the question that would
  * hang up another session's call: it decides, so it must be unmistakable. It never says "bridge".
  *
  * The band is a `control` surface of the bridge's surface contract (see ./surface.ts). It has one
@@ -138,6 +139,8 @@ const DROP_REASON_MAX = 500;
 /** Microphone toggle faces: what the press does is the other one. */
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
+/** The name drawn first on the band at rest, so it says whose marks follow. */
+const BAND_NAME = "Agent Vox";
 /** Drawn beside a control whose command waits for the bridge. */
 const PENDING_CUE = "…";
 /**
@@ -1078,6 +1081,7 @@ export const register: Register = (on) => {
     return (
       <Box justifyContent="space-between" width="100%">
         <Box gap={1}>
+          <Text dimColor>{BAND_NAME}</Text>
           {marks}
         </Box>
         <Box gap={1}>

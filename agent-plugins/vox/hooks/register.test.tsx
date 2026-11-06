@@ -382,11 +382,13 @@ const QUESTION = bridge({
 
 for (const surface of SURFACES) {
   for (const [situation, status] of SITUATIONS) {
-    test(`at rest the band is glyphs, no words, and never says "bridge": ${situation} (${surface})`, async ($, on) => {
+    test(`at rest the band is its name and glyphs, no other words, and never says "bridge": ${situation} (${surface})`, async ($, on) => {
       seed(on, status);
       const ui = await $.ui.mount({ ...BAND, surface });
       const tree = await ui.drawn();
-      expect(restText(tree)).not.toMatch(/[A-Za-z]/);
+      // The name comes first, and is the only word the band draws at rest.
+      expect(restText(tree)).toMatch(/^Agent Vox/);
+      expect(restText(tree).replace(/^Agent Vox/, "")).not.toMatch(/[A-Za-z]/);
       expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
       expect(JSON.stringify(tree)).not.toMatch(/127\.0\.0\.1|http/);
       // The help button is always there.
