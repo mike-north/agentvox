@@ -20,8 +20,9 @@
  *    not know it), whether it is still running, and whether its hooks have been heard.
  *  - Following the session. A Claude Code session can outlive its process: `claude --resume`
  *    runs the same session id in a new process with a new inbox socket. When the bound socket
- *    goes away, or a hook arrives from the bound session while it reads unreachable, the session
- *    is looked up again by id; if it runs on, its new socket is adopted and it stays reachable.
+ *    goes away, or a hook arrives from the bound session while its socket is lost or discovery is
+ *    pending, the session is looked up again by id. Recovery evidence survives pending discovery;
+ *    only that same session's new socket can be adopted, and newer positive presence is retained.
  *
  * Not responsible for what any of it means for the call: the delegation router decides that from
  * the events, and the composition root (`server.ts`) owns the HTTP routes and hands their input in.
@@ -154,8 +155,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #stopPresence: () => void;
   /** The lookup in flight that may move the session to a new socket; one at a time. */
   #relocating: Promise<void> | null = null;
-  /** A socket failure heard during lookup must be reconsidered after that lookup settles. */
-  #presenceFailedDuringRelocation = false;
+  /**
+   * Latest evidence from the current socket watch. Published reachability stays optimistic during
+   * discovery, so it cannot also stand for whether that socket has reported a loss or recovery.
+   */
+  #socketReachable = true;
+  /** A bound hook or socket loss heard during lookup requires another lookup after it settles. */
+  #followAgain = false;
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
@@ -292,11 +298,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
       this.#activitySeen = true;
       this.#changed();
-      return true;
     }
-    const matches = session.sessionId === sessionId;
-    // The bound session is talking although its socket is gone: it likely runs in a new process.
-    if (matches && !this.#reachable) this.#followSession();
+    const matches = this.#session.sessionId === sessionId;
+    // A matching hook is newer recovery evidence, even when discovery has not published the loss
+    // yet or this very hook supplied the previously unknown session id.
+    if (matches && (!this.#socketReachable || !this.#reachable || this.#relocating !== null)) this.#followSession();
     if (matches && !this.#activitySeen) {
       this.#activitySeen = true;
       this.#emit({
@@ -470,34 +476,38 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   #onPresence(reachable: boolean): void {
     if (this.#closed) return;
+    this.#socketReachable = reachable;
     if (reachable) {
-      this.#presenceFailedDuringRelocation = false;
+      // The watched socket itself recovered; no queued discovery is needed to find it.
+      this.#followAgain = false;
       this.#setReachable(true);
-    } else if (this.#relocating !== null) {
-      // Presence watches report transitions only. Dropping this failure could leave an adopted
-      // socket marked reachable forever, even though every later probe still finds it gone.
-      this.#presenceFailedDuringRelocation = true;
     } else this.#followSession();
   }
 
   /**
    * Looks the session up again by id and, when it runs in a new process, reaches it there;
-   * otherwise records it unreachable. A lookup already in flight is not repeated.
+   * otherwise records it unreachable unless the watched socket has since recovered. Signals
+   * received during discovery coalesce into one follow-up lookup, never concurrent discovery.
    */
   #followSession(): void {
-    if (this.#closed || this.#relocating !== null) return;
+    if (this.#closed) return;
+    if (this.#relocating !== null) {
+      this.#followAgain = true;
+      return;
+    }
     if (this.#session.sessionId === null || this.#deps.relocate === undefined) {
       this.#setReachable(false);
       return;
     }
     this.#relocating = this.#relocate()
       .then((moved) => {
-        if (!moved) this.#setReachable(false);
+        // A discovery result cannot invalidate a newer positive observation from the watcher.
+        if (!moved && !this.#socketReachable) this.#setReachable(false);
       })
       .finally(() => {
         this.#relocating = null;
-        if (this.#presenceFailedDuringRelocation) {
-          this.#presenceFailedDuringRelocation = false;
+        if (this.#followAgain) {
+          this.#followAgain = false;
           this.#followSession();
         }
       });
@@ -517,6 +527,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.#closed || found?.sessionId !== sessionId || found.socketPath === socketPath) return false;
     this.#stopPresence();
     this.#session = { ...this.#session, socketPath: found.socketPath, token: found.token, interrupt: found.interrupt };
+    // A new watch starts optimistic, just like the initial bind. Its first negative observation
+    // must still survive discovery settlement, because later probes report transitions only.
+    this.#socketReachable = true;
     this.#stopPresence = this.#watchPresence(found.socketPath);
     const { label } = this.#session;
     this.#emit({

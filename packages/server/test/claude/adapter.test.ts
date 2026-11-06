@@ -514,11 +514,11 @@ describe("ClaudeCodeAdapter", () => {
       const RESUMED: BoundSession = { ...SESSION, socketPath: "/tmp/cc-socks/5151.sock", interrupt: { kind: "none" } };
 
       /** A harness whose presence watch is recorded per socket, with `lookUp` as the relocation. */
-      function following(lookUp: (sessionId: string) => Promise<BoundSession | null>) {
+      function following(lookUp: (sessionId: string) => Promise<BoundSession | null>, session: BoundSession = SESSION) {
         const watched: { path: string; onChange: (reachable: boolean) => void; stopped: boolean }[] = [];
         const posted: string[] = [];
         const lookups: string[] = [];
-        const h = harness(SESSION, {
+        const h = harness(session, {
           watchPresence: (path, onChange) => {
             const watch = { path, onChange, stopped: false };
             watched.push(watch);
@@ -589,6 +589,93 @@ describe("ClaudeCodeAdapter", () => {
         expect(h.adapter.describe().session.reachable).toBe(false);
         expect(lookups).toEqual([BOUND, BOUND]);
         expect(watched).toHaveLength(2);
+      });
+
+      it.each([false, true])("preserves matching hooks during a stale lookup (already unreachable: %s)", async (alreadyUnreachable) => {
+        let finish: (found: BoundSession | null) => void = () => undefined;
+        let pending = false;
+        let resumed = false;
+        const { h, watched, lookups, settle } = following(() => {
+          if (resumed) return Promise.resolve(RESUMED);
+          if (!pending) return Promise.resolve(null);
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        });
+        pending = !alreadyUnreachable;
+        watched[0]?.onChange(false);
+        if (alreadyUnreachable) {
+          await settle();
+          expect(h.adapter.describe().session.reachable).toBe(false);
+          pending = true;
+          h.adapter.isBoundSession(BOUND, null);
+        }
+        const beforeHook = lookups.length;
+        resumed = true;
+        expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+        expect(h.adapter.isBoundSession(BOUND, null)).toBe(true);
+        expect(h.adapter.isBoundSession(OTHER, null)).toBe(false);
+        expect(lookups).toHaveLength(beforeHook);
+        finish(null);
+        await settle();
+        await settle();
+
+        expect(lookups).toHaveLength(beforeHook + 1);
+        expect(lookups.every((id) => id === BOUND)).toBe(true);
+        expect(h.adapter.session.socketPath).toBe(RESUMED.socketPath);
+        expect(h.adapter.describe().session.reachable).toBe(true);
+      });
+
+      it("relocates on the first valid hook that supplies the missing bound session ID", async () => {
+        const { h, watched, lookups, settle } = following(() => Promise.resolve(RESUMED), { ...SESSION, sessionId: null });
+        watched[0]?.onChange(false);
+        expect(h.adapter.describe().session.reachable).toBe(false);
+        expect(h.adapter.isBoundSession(OTHER, "/work/agentvox/nested")).toBe(false);
+        expect(lookups).toEqual([]);
+        expect(h.adapter.isBoundSession(BOUND, SESSION.cwd)).toBe(true);
+        await settle();
+
+        expect(lookups).toEqual([BOUND]);
+        expect(h.adapter.session.socketPath).toBe(RESUMED.socketPath);
+        expect(h.adapter.describe().session.reachable).toBe(true);
+      });
+
+      it.each(["null", "error", "unchanged", "other-session"])("preserves newer positive presence when a stale lookup returns %s", async (result) => {
+        let finish: (found: BoundSession | null) => void = () => undefined;
+        let fail: (error: Error) => void = () => undefined;
+        const { h, watched, lookups, settle } = following(() => new Promise((resolve, reject) => {
+          finish = resolve;
+          fail = reject;
+        }));
+        watched[0]?.onChange(false);
+        watched[0]?.onChange(true);
+        if (result === "error") fail(new Error("discovery failed"));
+        else finish(result === "null" ? null : result === "unchanged" ? SESSION : { ...RESUMED, sessionId: OTHER });
+        await settle();
+
+        expect(h.adapter.describe().session.reachable).toBe(true);
+        expect(h.adapter.session.socketPath).toBe(SESSION.socketPath);
+        expect(lookups).toEqual([BOUND]);
+        expect(h.logged.filter((e) => e.kind === "session.reachability")).toEqual([]);
+      });
+
+      it.each(["other-session", "closed"])("does not replay recovery for %s", async (reason) => {
+        let finish: (found: BoundSession | null) => void = () => undefined;
+        const { h, watched, lookups, settle } = following(() => new Promise((resolve) => {
+          finish = resolve;
+        }));
+        watched[0]?.onChange(false);
+        if (reason === "closed") {
+          h.adapter.isBoundSession(BOUND, null);
+          h.adapter.close();
+        } else expect(h.adapter.isBoundSession(OTHER, null)).toBe(false);
+        finish(null);
+        await settle();
+        await settle();
+
+        expect(lookups).toEqual([BOUND]);
+        expect(h.adapter.session.socketPath).toBe(SESSION.socketPath);
+        expect(watched).toHaveLength(1);
       });
 
       it("reads unreachable when the lookup fails", async () => {
