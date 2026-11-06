@@ -392,7 +392,8 @@ for (const [situation, status] of CALL_UP_HERE) {
     seed(on, status);
     const terminal = await $.ui.mount({ ...BAND, surface: "terminal" });
     expect(restText(await terminal.drawn())).toMatch(/^☎ Voice active/);
-    expect((await terminal.find({ type: "Text", text: /Voice active/ }))?.props["dimColor"]).toBe(true);
+    expect((await terminal.find({ type: "Text", text: /Voice active/ }))?.props["color"]).toBe("black");
+    expect((await terminal.find({ type: "Text", text: /Voice active/ }))?.props["dimColor"]).toBeUndefined();
     await terminal.unmount();
     const desktop = await $.ui.mount({ ...BAND, surface: "desktop" });
     expect(restText(await desktop.drawn())).toMatch(/^☎/);
@@ -636,7 +637,7 @@ for (const surface of SURFACES) {
   test(`a live call here is the green phone with the page, mic and hang up, and no warning (${surface})`, async ($, on) => {
     seed(on, bridge({ call: "live" }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
     expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
     expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
     expect(await ui.find({ key: "mute" })).toBeDefined();
@@ -665,13 +666,14 @@ for (const surface of SURFACES) {
   test(`a broken link to Claude is a warning, and "can't tell" its own glyph (${surface})`, async ($, on) => {
     const reseed = seed(on, bridge({ call: "live", health: { text: "Claude's session isn't answering", known: true } }));
     const gone = await $.ui.mount({ ...BAND, surface });
-    expect((await gone.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+    // On the green stripe every mark is black ink; the glyph, not its colour, says what it is.
+    expect((await gone.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("black");
     expect((await gone.find({ type: "Text", text: /isn't answering/ }))?.text).toBe(" Claude's session isn't answering");
     await gone.unmount();
 
     reseed(bridge({ call: "live", health: { text: "Can't tell yet whether Claude is receiving your requests", known: false } }));
     const unsure = await $.ui.mount({ ...BAND, surface });
-    expect((await unsure.find({ type: "Text", text: /^\?$/ }))?.props["color"]).toBe("cyan");
+    expect((await unsure.find({ type: "Text", text: /^\?$/ }))?.props["color"]).toBe("black");
     expect(await unsure.find({ type: "Text", text: /^⚠$/ })).toBeUndefined();
     expect((await unsure.find({ type: "Text", text: /Can't tell/ }))?.text).toBe(" Can't tell yet whether Claude is receiving your requests");
     await unsure.unmount();
@@ -711,7 +713,7 @@ for (const surface of SURFACES) {
     engine.sessionId = "new-id";
     await clock.advance(3000);
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
     await ui.unmount();
     engine.bridge.change({ call: idleState("new-id").call });
     await clock.advance(3000);
@@ -741,7 +743,7 @@ for (const surface of SURFACES) {
     await clock.advance(3000);
     expect(engine.stored("wheelFrame")).toBeNull();
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
     await ui.unmount();
   });

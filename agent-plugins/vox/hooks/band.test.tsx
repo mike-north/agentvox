@@ -48,8 +48,8 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     // The band no longer draws a name.
     expect(await ui.find({ type: "Text", text: /Agent Vox/ })).toBeUndefined();
-    // A call in progress is a green phone, not a word; the band draws no wheel of its own.
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    // A call in progress is a phone (black on the green stripe), not a word; the band draws no wheel of its own.
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
     // Each control is one glyph, and the glyph is its whole label, drawn plain (no brackets).
@@ -110,4 +110,43 @@ for (const surface of SURFACES) {
     expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" On a call here, muted");
     await quiet.unmount();
   });
+}
+
+/** The stripe's documented colour: a green, raw so it reads the same on light and dark themes. */
+const LIVE_GREEN = "rgb(46,160,67)";
+
+const NO_STRIPE_STATES: readonly (readonly [string, VoiceStatus])[] = [
+  ["idle, ready to call", { ...LIVE, call: "none" }],
+  ["no bridge is running", { ...LIVE, reachable: false, boundHere: false, call: "none" }],
+  ["a call is connecting here", { ...LIVE, call: "connecting" }],
+  ["a call is live in another session", { ...LIVE, boundHere: false }],
+  ["the hang-up question is asked", { ...LIVE, boundHere: false, question: { call: "live", label: "other", starting: false, phone: false } }],
+];
+
+for (const surface of SURFACES) {
+  for (const helpOpen of [false, true]) {
+    test(`a call live on this session stripes every band row green with black ink (${surface}, help ${helpOpen ? "open" : "closed"})`, async ($, on) => {
+      on("state.get", (_, e) => ({ value: { value: e.key === "status" ? { ...LIVE, helpOpen } : null, version: 1 } }));
+      const ui = await $.ui.mount({ ...BAND, surface });
+      const rows = (await ui.findAll({ type: "Box" })).filter((box) => box.props["width"] === "100%");
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row.props["backgroundColor"]).toBe(LIVE_GREEN);
+      if (!helpOpen) {
+        // A green phone would vanish on the stripe, so it is drawn black there.
+        expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
+      }
+      await ui.unmount();
+    });
+  }
+
+  for (const [name, status] of NO_STRIPE_STATES) {
+    test(`no stripe is drawn when ${name} (${surface})`, async ($, on) => {
+      on("state.get", (_, e) => ({ value: { value: e.key === "status" ? status : null, version: 1 } }));
+      const ui = await $.ui.mount({ ...BAND, surface });
+      const rows = (await ui.findAll({ type: "Box" })).filter((box) => box.props["width"] === "100%");
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row.props["backgroundColor"]).toBeUndefined();
+      await ui.unmount();
+    });
+  }
 }

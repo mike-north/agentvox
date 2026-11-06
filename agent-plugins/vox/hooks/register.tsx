@@ -143,6 +143,20 @@ const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
 /** The terminal's caption beside the green phone: a call is up on this session. */
 const VOICE_ACTIVE_CAPTION = "Voice active";
+/**
+ * The stripe behind the whole band while a call is live on this session, and only then: every
+ * other state (idle, no bridge, connecting, a call in another session, the question) draws no
+ * background, so the green alone says "you are on a call here". A raw colour, not a theme key or
+ * the ANSI "green", so it reads as green on light and dark themes and does not vary with a
+ * terminal's palette.
+ */
+const LIVE_STRIPE_BACKGROUND = "rgb(46,160,67)";
+/**
+ * The ink for every mark and line drawn on {@link LIVE_STRIPE_BACKGROUND}. The green phone, dim
+ * text and yellow warnings would vanish or blur on that green; black keeps about 6:1 contrast on it
+ * in any theme, and the glyphs, not their colours, tell the marks apart there.
+ */
+const LIVE_STRIPE_INK = "black";
 /** The terminal's Call button label when no call is up anywhere: what pressing it does. */
 const START_CALL_LABEL = "📞 Start call";
 /** Drawn beside a control whose command waits for the bridge. */
@@ -1040,25 +1054,29 @@ export const register: Register = (on) => {
       call: <Button key="call" label={terminal ? START_CALL_LABEL : CALL} plain onPress={call} />,
       "call-here": <Button key="call" label={CALL} plain onPress={call} />,
     };
-    const helpButton = <Button key="help" label={HELP} plain dimColor onPress={toggleHelp} />;
     const view = bandView(s);
+    // Live here: the band is a green stripe, drawn in black ink (see LIVE_STRIPE_BACKGROUND).
+    const liveHere = view.question === null && view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
+    const stripe = liveHere ? { backgroundColor: LIVE_STRIPE_BACKGROUND } : {};
+    const ink = liveHere ? { color: LIVE_STRIPE_INK } : {};
+    const helpButton = <Button key="help" label={HELP} plain {...(liveHere ? {} : { dimColor: true })} onPress={toggleHelp} />;
     if (s.helpOpen) {
       // The help: what everything on the band means, in words, one line each (or one wrapped line
       // where the band has too few rows), so it works without a pointer.
       const lines = view.question === null ? helpLines(view, s) : [view.question, "Yes hangs that call up and calls from here; No changes nothing", `${HELP}  Close this help`];
       const fits = lines.length <= e.props.maxRows;
       return (
-        <Box flexDirection="column" width="100%">
+        <Box flexDirection="column" width="100%" {...stripe}>
           {fits ? (
             lines.map((line, i) => (
-              <Box key={`help-${String(i)}`} justifyContent="space-between" width="100%">
-                <Text>{line}</Text>
+              <Box key={`help-${String(i)}`} justifyContent="space-between" width="100%" {...stripe}>
+                <Text {...ink}>{line}</Text>
                 {i === 0 ? helpButton : null}
               </Box>
             ))
           ) : (
-            <Box justifyContent="space-between" width="100%">
-              <Text>{lines.join(" · ")}</Text>
+            <Box justifyContent="space-between" width="100%" {...stripe}>
+              <Text {...ink}>{lines.join(" · ")}</Text>
               {helpButton}
             </Box>
           )}
@@ -1080,15 +1098,15 @@ export const register: Register = (on) => {
     // Each mark is its glyph at rest; its words show on hover, and the help lists them all.
     const marks = view.marks.map((mark) => (
       <Box key={mark.key}>
-        <Text {...(mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}>{mark.face}</Text>
-        {terminal && mark.key === "state" && mark.face === PHONE && mark.tone === "green" ? <Text dimColor> {VOICE_ACTIVE_CAPTION}</Text> : null}
+        <Text {...(liveHere ? ink : mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}>{mark.face}</Text>
+        {terminal && mark.key === "state" && mark.face === PHONE && mark.tone === "green" ? <Text {...(liveHere ? ink : { dimColor: true })}> {VOICE_ACTIVE_CAPTION}</Text> : null}
         <Box display="none" hover={{ display: "flex" }}>
-          <Text dimColor> {mark.words}</Text>
+          <Text {...(liveHere ? ink : { dimColor: true })}> {mark.words}</Text>
         </Box>
       </Box>
     ));
     return (
-      <Box justifyContent="space-between" width="100%">
+      <Box justifyContent="space-between" width="100%" {...stripe}>
         <Box gap={1}>
           {marks}
         </Box>

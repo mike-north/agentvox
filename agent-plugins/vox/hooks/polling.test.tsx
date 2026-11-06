@@ -118,7 +118,7 @@ for (const surface of SURFACES) {
     await clock.advance(1000);
     expect(status(engine)?.call).toBe("live");
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
+    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
     await ui.unmount();
 
     // The band names the run and revision it holds, so the bridge leaves the state out.
