@@ -30,7 +30,7 @@
  * bridge's side of those facts is the domain {@link BridgeState}, on the laptop and the phone alike.
  *
  * The page's session decisions (start the call or defer to another tab that holds it, hand over
- * on a reload, close once the other tab's call ends, end the call when the bridge restarted, hang
+ * on a reload, close once the other tab's call ends, release a bridge-ended call's media, hang
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
@@ -560,7 +560,6 @@ function followMuteControl(): void {
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
-  if (state.call.dropped !== undefined) showDrop(state.call.dropped);
   renderRemoteLink(state);
   if (facts.voice === "live" && muteControl !== null) {
     muteControl.onConfirmedState(state.muted, rev);
@@ -777,6 +776,19 @@ function carryOut(effect: PageSessionEffect): void {
     case "end-local-call":
       endedByBridgeRestart();
       break;
+    case "end-call":
+      voice.end();
+      break;
+    case "release-call":
+      if (effect.dropped !== null) showDrop(effect.dropped);
+      voice.release();
+      break;
+    case "clear-call-drop":
+      if (facts.dropped !== undefined) {
+        delete facts.dropped;
+        update({ page: "active", endedHow: null, endedDetail: null });
+      }
+      break;
     case "send-hang-up":
       sendHangUp();
       break;
@@ -833,14 +845,14 @@ function followCallBridge(state: VoiceState): void {
   }
   if (callLink !== null) return;
   const link = connect({
-    onState: (bridgeState, rev) => {
+    onState: (bridgeState, rev, run) => {
       if (callLink !== link) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
-      if (bridgeState.call.dropped !== undefined) showDrop(bridgeState.call.dropped);
       if (facts.voice === "live" && muteControl !== null) {
         muteControl.onConfirmedState(bridgeState.muted, rev);
         followMuteControl();
       }
+      decide({ type: "state", run, state: bridgeState });
     },
     onLink: (linkState) => {
       if (callLink !== link) return;

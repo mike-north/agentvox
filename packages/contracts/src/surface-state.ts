@@ -39,10 +39,16 @@ export function callDropReason(reason: string): CallDropReason | null {
   return "unknown";
 }
 
-/** The explanation surfaces give a person, without exposing an unknown service reason. @public */
-export function callDropDetail(reason: CallDropReason): string {
+/** Which existing action can get this surface another call. @public */
+export type CallDropRecovery = "place-call" | "start-here" | "fresh-link";
+
+/** The safe explanation and an action the receiving surface can actually offer. @public */
+export function callDropDetail(reason: CallDropReason, recovery: CallDropRecovery = "place-call"): string {
   const explanation = reason === "connection-lost" ? "The connection was lost." : reason === "expired" ? "The voice session expired." : "The call ended unexpectedly.";
-  return `${explanation} Press Call to start again.`;
+  const action = recovery === "fresh-link"
+    ? "Ask the laptop for a fresh remote link."
+    : recovery === "start-here" ? "Start a new call here." : "Press Call to start again.";
+  return `${explanation} ${action}`;
 }
 
 /** Where a call is: none, being set up, carrying audio, or being torn down. */

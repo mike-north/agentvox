@@ -683,7 +683,7 @@ export class AgentVoxServer {
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     if (this.#live !== null) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
-      await this.#live.close();
+      await this.#closeLive(this.#live);
       this.#live = null;
     }
     const bound = this.boundSession;

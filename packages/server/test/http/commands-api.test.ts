@@ -213,6 +213,23 @@ describe("POST /api/surface/commands", () => {
     expect(state().call.dropped).toBeUndefined();
   });
 
+  it("regression: intentionally replacing a call never publishes a false drop", async () => {
+    const drops: string[] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state }) => {
+      if (state.call.dropped !== undefined) drops.push(state.call.dropped);
+    });
+    try {
+      expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+      // The fake service answers session.close by disconnecting, without session.closed.
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+      expect(drops).toEqual([]);
+      expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("clears a drop when the next call starts", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     sidebands[0]?.drop("expired");

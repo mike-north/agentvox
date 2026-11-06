@@ -555,12 +555,27 @@ describe("deriveCallView requestDelivery", () => {
   });
 });
 
-// A dropped call must remain legible even when the live media has already gone idle.
-it("shows the silent drop from bridge state on laptop and phone", () => {
-  for (const mode of ["local", "remote"] as const) {
-    const view = deriveCallView({ ...LIVE_LOCAL, mode, voice: "idle", bridge: { stream: "open", state: {
-      ...HEALTHY_STATE, call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" },
-    } } });
-    expect(view.screen).toEqual({ kind: "ended", title: "Your call dropped", detail: "The connection was lost. Press Call to start again." });
-  }
+/** A fresh page may report a prior failure without losing its existing Start call action. */
+it("regression: reopening the companion page after a silent drop still offers Start call", () => {
+  const state: BridgeState = { ...HEALTHY_STATE, call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" } };
+  const view = deriveCallView({ ...LIVE_LOCAL, voice: "idle", microphone: "off", bridge: { stream: "open", state } });
+  expect(view.screen).toEqual({ kind: "start", label: "Start call", hint: "Your call dropped. The connection was lost. Start a new call here." });
+});
+
+it("keeps a drop notice for a page whose own call ended", () => {
+  const view = deriveCallView({ ...LIVE_LOCAL, voice: "idle", microphone: "off", page: "ended", dropped: "connection-lost", bridge: null });
+  expect(view.screen).toEqual({ kind: "ended", title: "Your call dropped", detail: "The connection was lost. Press Call to start again." });
+});
+
+it("tells a dropped phone call to obtain a fresh link instead of pressing a missing Call button", () => {
+  const view = deriveCallView({ ...LIVE_LOCAL, mode: "remote", voice: "idle", microphone: "off", page: "ended", dropped: "expired", bridge: null, linkSpent: true });
+  expect(view.screen).toEqual({ kind: "ended", title: "Your call dropped", detail: "The voice session expired. Ask the laptop for a fresh remote link." });
+});
+
+it("keeps call controls visible while media is still live despite a received drop reason", () => {
+  const state: BridgeState = { ...HEALTHY_STATE, call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" } };
+  const view = deriveCallView({ ...LIVE_LOCAL, dropped: "connection-lost", bridge: { stream: "open", state } });
+  expect(view.screen).toEqual({ kind: "call" });
+  expect(view.canMute).toBe(true);
+  expect(view.canEnd).toBe(true);
 });

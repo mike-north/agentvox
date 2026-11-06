@@ -8,7 +8,8 @@
  * was opened from a remote link; either way the API key stays on the laptop), apply the answer,
  * and treat the session as live only once `session.started` arrives. The SDP exchange starts the session,
  * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
- * `session.closed` so pending usage is finalized.
+ * `session.closed` so pending usage is finalized. A bridge-confirmed end releases local media
+ * immediately instead: an independently ended sideband must not leave the microphone live.
  *
  * The class reports through {@link VoiceClientEvents} and has no knowledge of page markup.
  *
@@ -240,8 +241,19 @@ export class VoiceClient {
     this.#armTimer(CLOSE_TIMEOUT_MS, "No final `session.closed` event; usage may be unconfirmed.");
   }
 
+  /**
+   * Releases this device's microphone and speaker after a confirmed bridge ending. The session
+   * is already over there, so waiting for another close handshake would leave hidden media live.
+   * Cleanup closes are intentional and never report another drop.
+   */
+  release(): void {
+    if (this.#state !== "idle") this.#cleanup();
+  }
+
   #listen(channel: RTCDataChannel): void {
     channel.addEventListener("message", (message: MessageEvent<unknown>) => {
+      // A released channel can still have queued messages; they no longer belong to this call.
+      if (channel !== this.#channel) return;
       const event = parseVoiceChannelEvent(message.data);
       if (event === null) return;
       switch (event.type) {

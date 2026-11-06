@@ -285,3 +285,81 @@ describe("PageSession autostart with a placement in the first state", () => {
     expect(session.handle({ type: "state", run: "r1", state: placed })).toEqual([]);
   });
 });
+
+/** Bridge-confirmed endings apply to the device carrying audio, on either transport. */
+describe("PageSession and bridge-confirmed call endings", () => {
+  const dropped: BridgeState = { ...IDLE, call: { ...IDLE.call, dropped: "connection-lost" } };
+
+  for (const remote of [false, true]) {
+    function running(): PageSession {
+      const { session } = harness();
+      session.handle({ type: "loaded", autostart: false, remote, linkSpent: false });
+      session.handle({ type: "local-call", phase: "live" });
+      session.handle({ type: "state", run: "r1", state: LIVE });
+      return session;
+    }
+
+    it(`releases media on a bridge-reported drop before showing an ended page (remote=${String(remote)})`, () => {
+      const session = running();
+      expect(session.handle({ type: "state", run: "r1", state: dropped })).toEqual([
+        { kind: "release-call", dropped: "connection-lost" },
+      ]);
+    });
+
+    it(`marks an intentional ending before a phone data-channel close can look like a drop (remote=${String(remote)})`, () => {
+      const session = running();
+      expect(session.handle({ type: "state", run: "r1", state: { ...LIVE, call: { ...LIVE.call, phase: "ending" } } })).toEqual([
+        { kind: "end-call" },
+      ]);
+    });
+
+    it(`releases an ended call without a drop if its intermediate ending state was not delivered (remote=${String(remote)})`, () => {
+      const session = running();
+      expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([
+        { kind: "release-call", dropped: null },
+      ]);
+    });
+
+    it(`forgets a copied drop when the bridge clears its notice (remote=${String(remote)})`, () => {
+      const session = running();
+      session.handle({ type: "state", run: "r1", state: dropped });
+      session.handle({ type: "local-call", phase: "idle" });
+      expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([{ kind: "clear-call-drop" }]);
+      expect(session.handle({ type: "state", run: "r1", state: IDLE })).toEqual([]);
+    });
+  }
+
+  it("does not treat a fresh local page as the owner of an earlier dropped call", () => {
+    const { session } = localPage(false);
+    expect(session.handle({ type: "state", run: "r1", state: dropped })).toEqual([]);
+  });
+
+  it("does not end a new connecting attempt because an earlier drop is still in state", () => {
+    const { session } = localPage(false);
+    session.handle({ type: "state", run: "r1", state: dropped });
+    session.handle({ type: "local-call", phase: "connecting" });
+    expect(session.handle({ type: "state", run: "r1", state: dropped })).toEqual([]);
+  });
+
+  it("releases an acknowledged call that drops before session.started reaches the page", () => {
+    const { session } = localPage(false);
+    session.handle({ type: "state", run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "connecting" });
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    expect(session.handle({ type: "state", run: "r1", state: dropped })).toEqual([
+      { kind: "release-call", dropped: "connection-lost" },
+    ]);
+  });
+
+  it("starts an explicit placement after clearing the prior drop, without retaining an ended screen", () => {
+    const { session } = localPage(false);
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    session.handle({ type: "state", run: "r1", state: dropped });
+    session.handle({ type: "local-call", phase: "idle" });
+    const placed: BridgeState = { ...IDLE, call: { ...IDLE.call, placement: { id: "next-call", status: "waiting" } } };
+    expect(session.handle({ type: "state", run: "r1", state: placed })).toEqual([
+      { kind: "clear-call-drop" }, START,
+    ]);
+  });
+});

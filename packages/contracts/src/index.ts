@@ -72,6 +72,7 @@ export {
   callDropReason,
   callDropDetail,
   type CallDropReason,
+  type CallDropRecovery,
   VOICE_SETTINGS,
   bridgeStateSchema,
   type BridgeFeatures,
