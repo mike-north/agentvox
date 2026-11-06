@@ -46,8 +46,8 @@ for (const surface of SURFACES) {
       value: { value: e.key === "status" ? LIVE : null, version: 1 },
     }));
     const ui = await $.ui.mount({ ...BAND, surface });
-    // The band names itself first, dim, so its marks read as Agent Vox's.
-    expect((await ui.find({ type: "Text", text: /^Agent Vox$/ }))?.props["dimColor"]).toBe(true);
+    // The band no longer draws a name.
+    expect(await ui.find({ type: "Text", text: /Agent Vox/ })).toBeUndefined();
     // A call in progress is a green phone, not a word; the band draws no wheel of its own.
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();

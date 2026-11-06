@@ -22,8 +22,10 @@
  * person's terms (`Ready to call`, `Can't call: <what to do>`, `On a call in <session>`, what is
  * wrong with the link to Claude), are revealed on hover; the help button (`ⓘ`, always on the band)
  * lists them all in words, with every warning's reason, since hover is not always available. At rest
- * the band's only words are its name, `Agent Vox`, before the marks, and the question that would
- * hang up another session's call: it decides, so it must be unmistakable. It never says "bridge".
+ * the band's only words are the two short captions the terminal draws (`Voice active` beside the
+ * green phone of a call up here, `Start call` in the Call button when no call is up anywhere) and
+ * the question that would hang up another session's call: it decides, so it must be unmistakable.
+ * Other surfaces draw glyphs only. It never says "bridge".
  *
  * The band is a `control` surface of the bridge's surface contract (see ./surface.ts). It has one
  * surface id, made when the module loads, so `/clear` and resume, which change the session id
@@ -139,8 +141,10 @@ const DROP_REASON_MAX = 500;
 /** Microphone toggle faces: what the press does is the other one. */
 const MIC_ON = "🎙";
 const MIC_OFF = "🔇";
-/** The name drawn first on the band at rest, so it says whose marks follow. */
-const BAND_NAME = "Agent Vox";
+/** The terminal's caption beside the green phone: a call is up on this session. */
+const VOICE_ACTIVE_CAPTION = "Voice active";
+/** The terminal's Call button label when no call is up anywhere: what pressing it does. */
+const START_CALL_LABEL = "📞 Start call";
 /** Drawn beside a control whose command waits for the bridge. */
 const PENDING_CUE = "…";
 /**
@@ -1021,6 +1025,8 @@ export const register: Register = (on) => {
       void publish($, link);
     };
 
+    // Only the terminal, where a bare glyph is easiest to misread, adds a short caption.
+    const terminal = e.surface === "terminal";
     const micFace = s.muted ? MIC_OFF : MIC_ON;
     // Each control is one glyph and nothing else: the glyph is its label. Claude Code 2.1.285 and
     // earlier refuse a Button with a label and a child, or a styled child, and then draw no band.
@@ -1031,7 +1037,7 @@ export const register: Register = (on) => {
       page: <Button key="page" label={BROWSER} plain onPress={page} />,
       mute: <Button key="mute" label={s.mutePending ? `${micFace}${PENDING_CUE}` : micFace} plain onPress={toggleMute} />,
       "hang-up": <Button key="hang-up" label={PHONE} plain onPress={hangUp} />,
-      call: <Button key="call" label={CALL} plain onPress={call} />,
+      call: <Button key="call" label={terminal ? START_CALL_LABEL : CALL} plain onPress={call} />,
       "call-here": <Button key="call" label={CALL} plain onPress={call} />,
     };
     const helpButton = <Button key="help" label={HELP} plain dimColor onPress={toggleHelp} />;
@@ -1075,6 +1081,7 @@ export const register: Register = (on) => {
     const marks = view.marks.map((mark) => (
       <Box key={mark.key}>
         <Text {...(mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}>{mark.face}</Text>
+        {terminal && mark.key === "state" && mark.face === PHONE && mark.tone === "green" ? <Text dimColor> {VOICE_ACTIVE_CAPTION}</Text> : null}
         <Box display="none" hover={{ display: "flex" }}>
           <Text dimColor> {mark.words}</Text>
         </Box>
@@ -1083,7 +1090,6 @@ export const register: Register = (on) => {
     return (
       <Box justifyContent="space-between" width="100%">
         <Box gap={1}>
-          <Text dimColor>{BAND_NAME}</Text>
           {marks}
         </Box>
         <Box gap={1}>

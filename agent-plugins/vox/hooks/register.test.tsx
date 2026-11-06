@@ -380,15 +380,68 @@ const QUESTION = bridge({
   question: { label: "other-repo", call: "call-7", starting: false, phone: false },
 });
 
+/** Situations where a call is up on this session: the green phone, and on the terminal `Voice active`. */
+const CALL_UP_HERE = SITUATIONS.filter(([name]) => name.startsWith("live here"));
+/** Situations where Call is offered and no call is up anywhere: on the terminal it reads `Start call`. */
+const CAN_START_CALL = SITUATIONS.filter(([name]) =>
+  ["no bridge", "a press that could not call", "ready", "missing a key", "lapsed here", "remote link waiting"].includes(name),
+);
+
+for (const [situation, status] of CALL_UP_HERE) {
+  test(`the terminal writes "Voice active" right after the green phone of a call here, desktop only the phone: ${situation}`, async ($, on) => {
+    seed(on, status);
+    const terminal = await $.ui.mount({ ...BAND, surface: "terminal" });
+    expect(restText(await terminal.drawn())).toMatch(/^☎ Voice active/);
+    expect((await terminal.find({ type: "Text", text: /Voice active/ }))?.props["dimColor"]).toBe(true);
+    await terminal.unmount();
+    const desktop = await $.ui.mount({ ...BAND, surface: "desktop" });
+    expect(restText(await desktop.drawn())).toMatch(/^☎/);
+    expect(await desktop.find({ type: "Text", text: /Voice active/ })).toBeUndefined();
+    await desktop.unmount();
+  });
+}
+
+for (const [situation, status] of CAN_START_CALL) {
+  test(`the Call button reads "📞 Start call" on the terminal and "📞" on desktop: ${situation}`, async ($, on) => {
+    seed(on, status);
+    const terminal = await $.ui.mount({ ...BAND, surface: "terminal" });
+    const callButton = await terminal.find({ key: "call" });
+    expect(callButton?.props["label"]).toBe("📞 Start call");
+    expect(callButton?.props["plain"]).toBe(true);
+    await terminal.unmount();
+    const desktop = await $.ui.mount({ ...BAND, surface: "desktop" });
+    expect((await desktop.find({ key: "call" }))?.props["label"]).toBe("📞");
+    await desktop.unmount();
+  });
+}
+
+for (const [situation, status] of SITUATIONS.filter(([name]) => !name.startsWith("live here"))) {
+  test(`no call is up here, so there is no "Voice active": ${situation}`, async ($, on) => {
+    seed(on, status);
+    const ui = await $.ui.mount({ ...BAND, surface: "terminal" });
+    expect(restText(await ui.drawn())).not.toMatch(/Voice active/);
+    await ui.unmount();
+  });
+}
+
+test("with a call in another session the Call here button stays a glyph on the terminal", async ($, on) => {
+  seed(on, bridge({ call: "live", boundHere: false, boundLabel: "other-repo" }));
+  const ui = await $.ui.mount({ ...BAND, surface: "terminal" });
+  expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
+  await ui.unmount();
+});
+
 for (const surface of SURFACES) {
   for (const [situation, status] of SITUATIONS) {
-    test(`at rest the band is its name and glyphs, no other words, and never says "bridge": ${situation} (${surface})`, async ($, on) => {
+    test(`at rest the band's only words are the terminal's two captions, and it never says "bridge": ${situation} (${surface})`, async ($, on) => {
       seed(on, status);
       const ui = await $.ui.mount({ ...BAND, surface });
       const tree = await ui.drawn();
-      // The name comes first, and is the only word the band draws at rest.
-      expect(restText(tree)).toMatch(/^Agent Vox/);
-      expect(restText(tree).replace(/^Agent Vox/, "")).not.toMatch(/[A-Za-z]/);
+      // No name, and no words but the terminal's captions: `Voice active` and `Start call`.
+      expect(restText(tree)).not.toMatch(/Agent Vox/);
+      const words = restText(tree).replace(/Voice active|Start call/g, "");
+      expect(words).not.toMatch(/[A-Za-z]/);
+      if (surface === "desktop") expect(restText(tree)).not.toMatch(/[A-Za-z]/);
       expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
       expect(JSON.stringify(tree)).not.toMatch(/127\.0\.0\.1|http/);
       // The help button is always there.
@@ -467,7 +520,7 @@ for (const surface of SURFACES) {
     seed(on, NO_BRIDGE);
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^○$/ }))?.props["dimColor"]).toBe(true);
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe(surface === "terminal" ? "📞 Start call" : "📞");
     expect(await ui.find({ type: "Text", text: /Ready to call/ })).toBeUndefined();
     expect((await ui.find({ type: "Text", text: /isn't running/ }))?.text).toBe(" Agent Vox isn't running; Call starts it");
     await ui.unmount();
@@ -478,7 +531,7 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^●$/ }))?.props["color"]).toBe("green");
     expect((await ui.find({ type: "Text", text: /Ready to call/ }))?.text).toBe(" Ready to call");
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe(surface === "terminal" ? "📞 Start call" : "📞");
     for (const gone of ["page", "mute", "hang-up", "bind-here", "open"]) expect(await ui.find({ key: gone })).toBeUndefined();
     await ui.unmount();
   });
@@ -491,7 +544,7 @@ for (const surface of SURFACES) {
       " Can't call: OPENAI_API_KEY and OPENAI_PROJECT_ID aren't set in .env. Add them, then press Call again.",
     );
     // Pressing Call again is what the words ask for, so Call stays on the band.
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe(surface === "terminal" ? "📞 Start call" : "📞");
     await ui.unmount();
   });
 
@@ -535,7 +588,7 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
     expect((await ui.find({ type: "Text", text: /didn't start/ }))?.text).toBe(" The call didn't start: check the page");
     expect(await ui.find({ key: "page" })).toBeDefined();
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe(surface === "terminal" ? "📞 Start call" : "📞");
     expect(await ui.find({ key: "hang-up" })).toBeUndefined();
     await ui.unmount();
   });
