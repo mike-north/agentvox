@@ -363,3 +363,62 @@ describe("PageSession and bridge-confirmed call endings", () => {
     ]);
   });
 });
+
+/** The media plane may close before the phone can observe the user's successful hang-up. */
+describe("PageSession and a media ending before the next phone poll", () => {
+  function remote(): PageSession {
+    const { session } = harness();
+    session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: false });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", run: "r1", state: LIVE });
+    return session;
+  }
+
+  it("defers the phone's loss classification until after immediate media cleanup", () => {
+    const session = remote();
+    expect(session.handle({ type: "media-dropped", reason: "connection-lost" })).toEqual([]);
+    expect(session.handle({ type: "local-call", phase: "idle" })).toEqual([
+      { kind: "finish-call", fallback: "connection-lost" },
+    ]);
+  });
+
+  it("classifies a final intentional bridge ending as ordinary, with no drop notice", () => {
+    const session = remote();
+    session.handle({ type: "media-dropped", reason: "connection-lost" });
+    session.handle({ type: "local-call", phase: "idle" });
+    expect(session.handle({ type: "final-call-state", state: IDLE, fallback: "connection-lost" })).toEqual([
+      { kind: "clear-call-drop" }, { kind: "close-tab", message: "You can close this tab." },
+    ]);
+  });
+
+  it("uses the final bridge reason for a genuine drop instead of the tentative media reason", () => {
+    const session = remote();
+    const ended: BridgeState = { ...IDLE, call: { ...IDLE.call, dropped: "expired" } };
+    expect(session.handle({ type: "final-call-state", state: ended, fallback: "connection-lost" })).toEqual([
+      { kind: "release-call", dropped: "expired" },
+    ]);
+  });
+
+  it("keeps the genuine media-loss fallback when the bounded final read is unavailable", () => {
+    const session = remote();
+    expect(session.handle({ type: "final-call-state", state: null, fallback: "connection-lost" })).toEqual([
+      { kind: "release-call", dropped: "connection-lost" },
+    ]);
+  });
+
+  it("does not retain a tentative reason into a new explicit media attempt", () => {
+    const session = remote();
+    session.handle({ type: "media-dropped", reason: "connection-lost" });
+    session.handle({ type: "local-call", phase: "connecting" });
+    expect(session.handle({ type: "local-call", phase: "idle" })).toEqual([]);
+  });
+});
+
+
+it("keeps a media-loss fallback when a nonterminal state cannot establish an ending", () => {
+  const { session } = harness();
+  session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: false });
+  expect(session.handle({ type: "final-call-state", state: LIVE, fallback: "connection-lost" })).toEqual([
+    { kind: "release-call", dropped: "connection-lost" },
+  ]);
+});

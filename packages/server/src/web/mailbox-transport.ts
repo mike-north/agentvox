@@ -30,7 +30,7 @@ import {
   type MailboxLink,
 } from "../mailbox/link.js";
 import { MailboxConnection } from "./mailbox-connection.js";
-import { newClientId, type BridgeFollower, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+import { newClientId, type BridgeFollower, type CallBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** Interval between GETs of the answer object. */
 export const ANSWER_POLL_MS = 1000;
@@ -268,7 +268,7 @@ export function mailboxTransport(
     );
     return (await inner)(sdp, cid, signal);
   };
-  const callBridge = (follower: BridgeFollower): BridgeLink => callConnection(link(), follower, fetchFn);
+  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(link(), follower, fetchFn);
   return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
 }
 
@@ -276,7 +276,7 @@ export function mailboxTransport(
  * A {@link MailboxConnection} over routes still being opened. Unreadable routes already fail the
  * exchange, which says so; the connection then reads nothing, and a command settles `failed`.
  */
-function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, fetchFn?: typeof fetch): BridgeLink {
+function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, fetchFn?: typeof fetch): CallBridgeLink {
   let stopped = false;
   const connection = routes.then(
     (opened) => new MailboxConnection({ link: opened, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
@@ -293,6 +293,11 @@ function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, 
       void connection.then((c) => {
         c?.stop();
       });
+    },
+    finish: async () => {
+      const c = await connection;
+      if (stopped || c === null) return null;
+      return c.finish();
     },
     send: async (name, args) => {
       const c = await connection;

@@ -26,7 +26,7 @@ export type { VoiceState } from "./voice-state.js";
 
 /** Callbacks through which the client reports to the page. */
 export interface VoiceClientEvents {
-  /** Unexpected media end, before idle is reported, so a phone can retain its warning. */
+  /** Unexpected media observation before idle; a phone reconciles it with final bridge state. */
   readonly onDropped?: (reason: CallDropReason) => void;
   readonly onState: (state: VoiceState) => void;
   readonly onTranscript: (role: TranscriptRole, delta: string, startMs: number, endMs: number) => void;

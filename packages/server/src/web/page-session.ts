@@ -29,6 +29,9 @@
  *  - A confirmed bridge ending applies to this page only while it carries that call. An ending
  *    phase is intentional; a final idle state releases media immediately, with the drop reason
  *    if one exists. A fresh page keeps its Start call action after someone else's dropped call.
+ *  - A phone's media loss is tentative until a bounded final mailbox read can distinguish a
+ *    requested ending from a drop. Media is released first; unavailable final state keeps the
+ *    genuine-loss fallback, without reconnecting or replaying anything.
  *  - The last bridge drop follows the bridge's notice lifetime. Its removal clears any copied
  *    page notice before a new explicit placement can start another call.
  *  - Leaving the page while its call is up tells the bridge to hang up.
@@ -56,6 +59,10 @@ export type PageSessionInput =
   | { readonly type: "no-state-yet" }
   /** This page's own call changed phase. */
   | { readonly type: "local-call"; readonly phase: LocalCallPhase }
+  /** A media-plane loss is tentative on the phone until its final bridge state can be read. */
+  | { readonly type: "media-dropped"; readonly reason: CallDropReason }
+  /** The bounded final read completed; null means the media fallback remains all we know. */
+  | { readonly type: "final-call-state"; readonly state: BridgeState | null; readonly fallback: CallDropReason }
   /** The page is being left: closed, navigated away from or reloaded. */
   | { readonly type: "pagehide" };
 
@@ -74,6 +81,8 @@ export type PageSessionEffect =
   | { readonly kind: "end-call" }
   /** The bridge already ended this call: stop local media without another close handshake. */
   | { readonly kind: "release-call"; readonly dropped: CallDropReason | null }
+  /** Keep only the call's read-only follower until its bounded final state read completes. */
+  | { readonly kind: "finish-call"; readonly fallback: CallDropReason }
   /** An explicit bridge action cleared the last drop; discard its copied page notice too. */
   | { readonly kind: "clear-call-drop" }
   /** Tell the bridge to hang up this page's call, by a request that outlives the page. */
@@ -96,6 +105,8 @@ export class PageSession {
   #callAcknowledged = false;
   /** Whether the last bridge state carried a drop, including before this page held any call. */
   #bridgeDropped = false;
+  /** A phone media observation that must not outrank a final authenticated bridge ending. */
+  #pendingMediaDrop: CallDropReason | null = null;
   /** The placements this page has started a call for, by id. */
   readonly #placementsTaken = new Set<string>();
 
@@ -117,7 +128,24 @@ export class PageSession {
         this.#localCall = input.phase;
         if (input.phase === "connecting" || input.phase === "idle") this.#callAcknowledged = false;
         if (input.phase === "live") this.#callAcknowledged = true;
+        if (input.phase === "connecting") this.#pendingMediaDrop = null;
+        if (input.phase === "idle" && this.#pendingMediaDrop !== null) {
+          const fallback = this.#pendingMediaDrop;
+          this.#pendingMediaDrop = null;
+          return [{ kind: "finish-call", fallback }];
+        }
         return [];
+      case "media-dropped":
+        if (this.#remote) this.#pendingMediaDrop = input.reason;
+        return [];
+      case "final-call-state": {
+        const final = input.state;
+        const terminal = final !== null && (final.call.phase === "idle" || final.call.phase === "ending");
+        const dropped = terminal ? final.call.dropped ?? null : input.fallback;
+        return dropped === null
+          ? [{ kind: "clear-call-drop" }, { kind: "close-tab", message: "You can close this tab." }]
+          : [{ kind: "release-call", dropped }];
+      }
       case "pagehide":
         return !this.#remote && this.#localCall !== "idle" ? [{ kind: "send-hang-up" }] : [];
     }

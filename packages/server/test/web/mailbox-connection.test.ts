@@ -359,3 +359,125 @@ describe("stating what the phone wants", () => {
     });
   });
 });
+
+/** A media close cannot decide whether a concurrently requested bridge ending was intentional. */
+describe("final state after media closes between phone polls", () => {
+  it("reads the authoritative final idle state immediately, then stops without writing control", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+    const ended: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
+    await h.mailbox.writeState(object(4, [], "r_1", ended));
+    await expect(h.connection.finish()).resolves.toEqual(ended);
+    expect(h.states.map((entry) => entry.rev)).toEqual([3, 4]);
+    const requests = h.mailbox.requests.length;
+    h.clock.advance(2 * STATUS_STALE_MS);
+    await h.connection.settled();
+    expect(h.mailbox.requests).toHaveLength(requests);
+    expect(h.mailbox.requests.every((request) => request.method === "GET")).toBe(true);
+  });
+
+  it("keeps a genuine drop reason from the final authenticated state", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+    const ended: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null, dropped: "expired" } };
+    await h.mailbox.writeState(object(4, [], "r_1", ended));
+    await expect(h.connection.finish()).resolves.toEqual(ended);
+  });
+
+  it("uses a confirmed intentional ending without requiring another service event", async () => {
+    const h = connected();
+    const ending: BridgeState = { ...LIVE, call: { ...LIVE.call, phase: "ending" } };
+    await h.mailbox.writeState(object(4, [], "r_1", ending));
+    h.connection.start();
+    await h.connection.settled();
+    const requests = h.mailbox.requests.length;
+    await expect(h.connection.finish()).resolves.toEqual(ending);
+    expect(h.mailbox.requests).toHaveLength(requests);
+  });
+
+  it("keeps waiting for a delayed final write, with no overlapping polls", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+    const final = h.connection.finish();
+    expect(h.connection.finish()).toBe(final);
+    await h.connection.settled();
+    const ended: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
+    await h.mailbox.writeState(object(4, [], "r_1", ended));
+    await h.poll();
+    await expect(final).resolves.toEqual(ended);
+  });
+
+  it("returns unknown within the existing staleness budget if only stale live state is available", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+    const final = h.connection.finish();
+    await h.connection.settled();
+    h.clock.advance(STATUS_STALE_MS);
+    await expect(final).resolves.toBe(null);
+    const requests = h.mailbox.requests.length;
+    h.clock.advance(2 * STATUS_STALE_MS);
+    await h.connection.settled();
+    expect(h.mailbox.requests).toHaveLength(requests);
+  });
+
+  it("bounds and aborts an unresponsive final GET without waiting for its network promise", async () => {
+    const clock = manualClock();
+    let aborted = false;
+    let gets = 0;
+    const connection = new MailboxConnection({
+      link: LINK, onState: () => undefined, onLink: () => undefined,
+      setTimer: clock.setTimer, now: clock.now,
+      fetchFn: (_url, init) => {
+        gets += 1;
+        init?.signal?.addEventListener("abort", () => { aborted = true; });
+        return new Promise<Response>(() => undefined);
+      },
+    });
+    connection.start();
+    const final = connection.finish();
+    await vi.waitFor(() => { expect(gets).toBe(1); });
+    clock.advance(STATUS_STALE_MS);
+    await expect(final).resolves.toBe(null);
+    expect(aborted).toBe(true);
+    clock.advance(2 * STATUS_STALE_MS);
+    expect(gets).toBe(1);
+  });
+
+  it("does not use an older idle revision as proof of an intentional end", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(5));
+    h.connection.start();
+    await h.connection.settled();
+    await h.mailbox.writeState(object(4, [], "r_1", { ...LIVE, call: { phase: "idle", media: null, placement: null } }));
+    const final = h.connection.finish();
+    await h.connection.settled();
+    h.clock.advance(STATUS_STALE_MS);
+    await expect(final).resolves.toBe(null);
+  });
+
+  it("does not call a different bridge run's idle state an intentional end of this call", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+    await h.mailbox.writeState(object(0, [], "r_2", { ...LIVE, call: { phase: "idle", media: null, placement: null } }));
+    await expect(h.connection.finish()).resolves.toBe(null);
+  });
+
+  it("settles reconciliation if its owner explicitly stops the follower", async () => {
+    const h = connected();
+    h.connection.start();
+    await h.connection.settled();
+    const final = h.connection.finish();
+    h.connection.stop();
+    await expect(final).resolves.toBe(null);
+  });
+});

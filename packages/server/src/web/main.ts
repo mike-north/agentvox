@@ -46,7 +46,7 @@ import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
-import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type Transport } from "./transport.js";
+import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MuteControl } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
@@ -783,6 +783,9 @@ function carryOut(effect: PageSessionEffect): void {
       if (effect.dropped !== null) showDrop(effect.dropped);
       voice.release();
       break;
+    case "finish-call":
+      finishPhoneCall(effect.fallback);
+      break;
     case "clear-call-drop":
       if (facts.dropped !== undefined) {
         delete facts.dropped;
@@ -827,17 +830,46 @@ function spentError(): string {
   return /fresh (one|link)/.test(error) ? error : `${error} ${spent}`;
 }
 
-/** The phone's connection to the bridge for the call it holds; set while one runs. */
-let callLink: BridgeLink | null = null;
+/** The phone call's follower, retained through media and any bounded final-state read. */
+let callLink: CallBridgeLink | null = null;
+/** The call's media is already off; only a bounded final-state read still owns this follower. */
+let finishingCallLink: CallBridgeLink | null = null;
+
+/** Reconciles tentative media loss without keeping its microphone alive or polling indefinitely. */
+function finishPhoneCall(fallback: CallDropReason): void {
+  const link = callLink;
+  if (link === null) {
+    decide({ type: "final-call-state", state: null, fallback });
+    return;
+  }
+  finishingCallLink = link;
+  update({ page: "ended", endedHow: "ended", endedDetail: "Checking why the call ended." });
+  void link.finish().catch(() => null).then((state) => {
+    // A newer explicit attempt or a detached page no longer belongs to this call's final read.
+    if (callLink !== link || finishingCallLink !== link) return;
+    callLink = null;
+    finishingCallLink = null;
+    link.stop();
+    update({ bridge: null });
+    decide({ type: "final-call-state", state, fallback });
+  });
+}
 
 /**
- * Keeps the phone's call connection running exactly while a call is being set up or is up.
- * Outside a call the bridge writes nothing for this phone, so the nodes go back to unknown.
+ * Follows a phone call while media is up, then only for a bounded final read if its media loss
+ * might have raced an intentional ending. After reconciliation the nodes go back to unknown.
  */
 function followCallBridge(state: VoiceState): void {
   const connect = transport.callBridge;
   if (connect === null) return;
+  if (state === "connecting" && finishingCallLink !== null) {
+    const previous = finishingCallLink;
+    callLink = null;
+    finishingCallLink = null;
+    previous.stop();
+  }
   if (state === "idle") {
+    if (callLink !== null && finishingCallLink === callLink) return;
     callLink?.stop();
     callLink = null;
     if (facts.bridge !== null) update({ bridge: null });
@@ -906,7 +938,10 @@ const voice = new VoiceClient(
   remoteAudio,
   {
     onState: onVoiceState,
-    onDropped: showDrop,
+    onDropped: (reason) => {
+      if (isLocal) showDrop(reason);
+      else decide({ type: "media-dropped", reason });
+    },
     onTranscript: (role, delta, startMs, endMs) => {
       renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
     },

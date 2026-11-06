@@ -23,7 +23,7 @@ import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
 import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
-export { newClientId, type BridgeFollower, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
