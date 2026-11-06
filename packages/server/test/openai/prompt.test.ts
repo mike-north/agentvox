@@ -199,8 +199,43 @@ describe("buildInstructions", () => {
   // present, written by hand from the task and the delegation guide ("Do not guess the result
   // while waiting"; report an action complete only once the backend confirms it). They cannot
   // show the model follows them; only a real call can.
+  // Progress is background, not a prompt to speak: no stock status or unprompted narration,
+  // silence when the user asked to hear only the result, and the latest reported step when asked.
+  // These structural checks establish the instructions, not whether the model follows them.
+  describe("progress notes are background", () => {
+    const section = text.slice(text.indexOf("# Progress notes are background"), text.indexOf("# Stop rule"));
+
+    it("has its own section", () => {
+      expect(text).toContain("# Progress notes are background");
+    });
+
+    it("never speaks a progress note unprompted or because one arrived", () => {
+      expect(section).toMatch(/Never speak a progress note unprompted, and never speak because one arrived/);
+      expect(section).toMatch(/Do not announce that work is "in progress"/);
+    });
+
+    it("stays silent until the result when the user asked to be told only when it is done", () => {
+      expect(section).toMatch(/asked to be told only when it is done/);
+      expect(section).toMatch(/stay silent until Claude's result arrives/);
+    });
+
+    it("answers how-is-it-going with the latest actual step, in its own words, as a step", () => {
+      expect(section).toMatch(/asks how it is going, answer with the latest step actually named in the notes, in your own words/);
+      expect(section).toMatch(/as a step and not an outcome/);
+    });
+
+    it("forbids stock status phrases and repeating a status", () => {
+      expect(section).toMatch(/Never use a stock status phrase/);
+      expect(section).toMatch(/never repeat a status you already gave unless the step has changed/);
+    });
+
+    it("no longer tells the model to say it is 'still in progress' when asked", () => {
+      expect(text).not.toMatch(/say it is still in progress/);
+    });
+  });
+
   describe("handing over is not done", () => {
-    const section = text.slice(text.indexOf("# Handing over is not done"), text.indexOf("# Stop rule"));
+    const section = text.slice(text.indexOf("# Handing over is not done"), text.indexOf("# Progress notes are background"));
 
     it("has its own section, separating passing a request on from its outcome", () => {
       expect(text).toContain("# Handing over is not done");
@@ -228,7 +263,6 @@ describe("buildInstructions", () => {
 
     it("treats progress notes as steps and answers \"how is it going\" with the step", () => {
       expect(section).toMatch(/is a step, not the result/);
-      expect(section).toMatch(/still in progress and what step it is on/);
     });
 
     it("lets only Claude's report state an outcome, in Claude's tense and certainty", () => {

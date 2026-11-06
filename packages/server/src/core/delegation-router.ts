@@ -152,6 +152,13 @@ interface PendingPermission {
   readonly cancelTimer: () => void;
 }
 
+/**
+ * Spacing between progress notes. Every note stays in the model's context, so the spacing bounds
+ * how much of it is step-by-step noise. GPT-Live cannot retract an append, so a newer step cannot
+ * replace an older one: a step inside the window is dropped, and the next one outside it becomes
+ * the latest reported step. This spacing does not bound freshness: if no later tool event arrives,
+ * the last reported step can remain older than the window.
+ */
 const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
@@ -207,6 +214,18 @@ const QUEUED_ACK = `The request was handed to Claude Code and is queued behind w
  */
 const TURN_ENDED_AFTER_SAY =
   "Claude finished its turn on this request. What it said is its result; if it asked a question or reported a problem, that is still open.";
+
+/**
+ * The silent note that tells the voice model what Claude just did. It is background state for
+ * answering "how is it going", not a line to say: it carries no status phrase to repeat, and it
+ * says outright that nothing is to be spoken unless asked. The step is named in Claude's past
+ * tense, which reads like an outcome, so the note also says it is a step and the work is unfinished.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-prompting (thinking appends do not request speech)
+ */
+function progressNote(summary: string, userName: string): string {
+  return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${summary}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
+}
 
 /** The ledger transitions recorded as their own event; `undelivered` is recorded with its reason instead. */
 const TRANSITION_EVENTS = {
@@ -928,8 +947,7 @@ export class DelegationRouter {
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
-    // Past tense ("edited the principles file") reads like an outcome; say it is only a step.
-    this.#voiceAbout(target.id, "thinking", `Still working: Claude ${summary}. A step, not the result.`);
+    this.#voiceAbout(target.id, "thinking", progressNote(summary, this.#user().name));
   }
 
   /**

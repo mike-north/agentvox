@@ -237,6 +237,15 @@ function permissionEvent(id: string, decisions: PermissionDecision[]): AgentEven
   return { kind: "permission.requested", id, toolName: "Bash", description: "run `pnpm test`" };
 }
 
+/**
+ * The progress note for a step, written by hand from the requirements: background only, names the
+ * step, marks it a step and not the result, unfinished, and mentioned only if the user (here the
+ * default "the user") asks. No status phrase to repeat.
+ */
+function progressNoteFor(summary: string, who = "the user"): string {
+  return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${summary}. That is a step, not the result, and the work is not finished. Mention it only if ${who} asks how it is going, and then in your own words.`;
+}
+
 function toolUsed(summary: string): AgentEvent {
   return { kind: "tool.used", toolName: "Edit", summary };
 }
@@ -667,9 +676,30 @@ describe("DelegationRouter", () => {
         {
           kind: "thinking",
           delegationId: "d_1",
-          content: "Still working: Claude edited docs/product-principles.md. A step, not the result.",
+          content: progressNoteFor("edited docs/product-principles.md"),
         },
       ]);
+    });
+
+    it("words progress as background state: no 'Still working' lead, a step not a result, only if asked", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed("ran `pnpm test`"));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).not.toMatch(/still working/i);
+      expect(note).not.toMatch(/in progress/i);
+      expect(note).toContain("Claude ran `pnpm test`");
+      expect(note).toMatch(/step, not the result/);
+      expect(note).toMatch(/not finished/);
+      expect(note).toMatch(/nothing to say now/);
+      expect(note).toMatch(/only if the user asks how it is going/);
+    });
+
+    it("sends progress only as silent thinking, never as speakable commentary", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed("edited a.ts"));
+      expect(h.voice.map((v) => v.kind)).toEqual(["thinking"]);
     });
 
     it("does not mark a mid-turn say as the result while the turn is still running", async () => {
@@ -1005,8 +1035,8 @@ describe("DelegationRouter", () => {
     h.nowMs += 5_000;
     h.router.onAgentEvent(toolUsed("ran `pnpm test`"));
     expect(h.voice.map((v) => v.content)).toEqual([
-      "Still working: Claude edited a.ts. A step, not the result.",
-      "Still working: Claude ran `pnpm test`. A step, not the result.",
+      progressNoteFor("edited a.ts"),
+      progressNoteFor("ran `pnpm test`"),
     ]);
   });
 
