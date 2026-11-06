@@ -276,6 +276,8 @@ const sealedTextSchema = z.string().regex(BASE64URL);
  * - `user` is the call's user name when the page knows one (from its sealed caller).
  */
 export const OFFER_SCHEMA = z.object({
+  /** Opts into drop state; older bridges ignore this additive offer field. */
+  callDrop: z.literal(true).optional(),
   attempt: z.number().int().positive(),
   sdp: z.string().min(1),
   clientId: clientIdSchema,

@@ -30,6 +30,7 @@
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed with the
  * key that travels in the link fragment, so the bucket never sees plaintext.
  */
+import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
 import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
@@ -231,6 +232,8 @@ interface PendingMailbox {
  * what the bridge last applied of the phone's desired state.
  */
 interface RemoteCall {
+  /** Whether the phone opted into the drop-state extension in its offer. */
+  readonly callDrop: boolean;
   readonly id: string;
   readonly key: Uint8Array;
   /** The phone's surface identity: every command derived from its desired state is sent as it. */
@@ -415,10 +418,11 @@ export class MailboxService {
    * Starts the call-time objects for the call mailbox `p` just answered, beginning now. Skipped
    * when the call already ended or the service stopped while the answer was being delivered.
    */
-  #startRemote(p: PendingMailbox): void {
+  #startRemote(p: PendingMailbox, callDrop: boolean): void {
     if (this.#stopped || !this.#remoteLive) return;
     this.#endRemote();
     const remote: RemoteCall = {
+      callDrop,
       id: p.id,
       key: p.key,
       surface: { host: "phone", role: "remote-media", id: p.id },
@@ -466,7 +470,10 @@ export class MailboxService {
     try {
       do {
         remote.dirty = false;
-        const body = await sealMailboxState(remote.key, remote.id, { ...this.#opts.state(), acks: remote.acks });
+        const change = this.#opts.state();
+        const body = await sealMailboxState(remote.key, remote.id, {
+          ...change, state: visibleState(change.state, "remote-media", remote.callDrop), acks: remote.acks,
+        });
         if (isSilenced(remote)) return;
         try {
           await this.#opts.store.putObject(statusKey(remote.id), body, "application/octet-stream");
@@ -712,7 +719,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p);
+      this.#startRemote(p, offer.callDrop === true);
     } catch (err) {
       const error = describeError(err);
       this.#emit({

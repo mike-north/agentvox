@@ -289,6 +289,7 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     boundLabel: state.session?.label ?? null,
     boundHere,
     call: callOf(state),
+    ...(state.call.dropped === undefined ? {} : { dropped: state.call.dropped }),
     muted: state.muted,
     pendingTool: state.permission?.toolName ?? null,
     remoteLink: remoteLinkOf(state),
@@ -376,7 +377,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
     let snapshot = null;
     try {
-      const res = await $.http.fetch(snapshotUrl(BAND_SURFACE, cursor));
+      const res = await $.http.fetch(snapshotUrl(BAND_SURFACE, cursor), { headers: { "x-agentvox-call-drop": "1" } });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
       snapshot = null;
@@ -695,6 +696,10 @@ function bandView(s: VoiceStatus): BandView {
       : view([warning(s.callError)], ["call"]);
   }
 
+  if (s.dropped !== undefined) {
+    const detail = s.dropped === "connection-lost" ? "the connection was lost" : s.dropped === "expired" ? "the voice session expired" : "the call ended unexpectedly";
+    return view([warning(`Your call dropped: ${detail}. Press Call to start again.`)], ["call"]);
+  }
   const elsewhere = s.boundLabel ?? "another session";
   if (!s.boundHere && s.call === "live") {
     return view([state(ELSEWHERE_PHONE, "blue", `On a call in ${elsewhere}`)], ["mute", "hang-up", "call-here"]);

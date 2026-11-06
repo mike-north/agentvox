@@ -84,6 +84,8 @@ export interface SurfaceSocketDeps {
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
+  /** Whether this client can validate the call-drop state extension. */
+  readonly dropSignal: boolean;
   /** Who it is, once it said `hello`; null until then. */
   surface: SurfaceIdentity | null;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -120,7 +122,7 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws);
+        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1");
       });
     });
   }
@@ -150,8 +152,8 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket): void {
-    const conn: Connection = { ws, surface: null, helloTimer: null, missedPongs: 0 };
+  #accept(ws: WebSocket, dropSignal: boolean): void {
+    const conn: Connection = { ws, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -256,7 +258,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, conn.dropSignal) };
     this.#send(conn, envelope);
   }
 

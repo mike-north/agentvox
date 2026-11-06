@@ -8,13 +8,15 @@
  * was opened from a remote link; either way the API key stays on the laptop), apply the answer,
  * and treat the session as live only once `session.started` arrives. The SDP exchange starts the session,
  * so `session.start` is never sent. Ending sends `session.close` and keeps media alive until
- * `session.closed` so pending usage is finalized.
+ * `session.closed` so pending usage is finalized. A bridge-confirmed end releases local media
+ * immediately instead: an independently ended sideband must not leave the microphone live.
  *
  * The class reports through {@link VoiceClientEvents} and has no knowledge of page markup.
  *
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
  * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
  */
+import { callDropReason, type CallDropReason } from "@agtvox/contracts";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
@@ -24,6 +26,8 @@ export type { VoiceState } from "./voice-state.js";
 
 /** Callbacks through which the client reports to the page. */
 export interface VoiceClientEvents {
+  /** Unexpected media observation before idle; a phone reconciles it with final bridge state. */
+  readonly onDropped?: (reason: CallDropReason) => void;
   readonly onState: (state: VoiceState) => void;
   readonly onTranscript: (role: TranscriptRole, delta: string, startMs: number, endMs: number) => void;
   /** The server acknowledged that microphone input is now muted (`true`) or live (`false`). */
@@ -127,6 +131,7 @@ export class VoiceClient {
         if (connection !== this.#peer) return;
         switch (connection.connectionState) {
           case "failed":
+            if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
             this.#events.onError("The voice connection failed.");
             this.#cleanup();
             break;
@@ -236,8 +241,19 @@ export class VoiceClient {
     this.#armTimer(CLOSE_TIMEOUT_MS, "No final `session.closed` event; usage may be unconfirmed.");
   }
 
+  /**
+   * Releases this device's microphone and speaker after a confirmed bridge ending. The session
+   * is already over there, so waiting for another close handshake would leave hidden media live.
+   * Cleanup closes are intentional and never report another drop.
+   */
+  release(): void {
+    if (this.#state !== "idle") this.#cleanup();
+  }
+
   #listen(channel: RTCDataChannel): void {
     channel.addEventListener("message", (message: MessageEvent<unknown>) => {
+      // A released channel can still have queued messages; they no longer belong to this call.
+      if (channel !== this.#channel) return;
       const event = parseVoiceChannelEvent(message.data);
       if (event === null) return;
       switch (event.type) {
@@ -245,9 +261,12 @@ export class VoiceClient {
           this.#clearTimer();
           this.#setState("live");
           break;
-        case "session.closed":
+        case "session.closed": {
+          const reason = callDropReason(event.reason ?? "unknown");
+          if (reason !== null && this.#state !== "closing") this.#events.onDropped?.(reason);
           this.#cleanup();
           break;
+        }
         case "session.input_transcript.delta":
           this.#events.onTranscript("user", event.delta, event.start_ms, event.end_ms);
           break;
@@ -267,6 +286,7 @@ export class VoiceClient {
     });
     channel.addEventListener("close", () => {
       if (channel !== this.#channel) return; // already cleaned up (normal close)
+      if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
       this.#events.onError("Disconnected from the voice session.");
       this.#cleanup();
     });

@@ -4,16 +4,21 @@
  * role may read.
  *
  * `remote-media` (the phone) never sees `remoteLink`: a link's fragment is its key, and the phone
- * is not where a person asks for a new link. Every other role sees the whole state.
+ * is not where a person asks for a new link. Call-drop state is sent only to clients that opt
+ * in: older clients validate strict state schemas and would reject an unfamiliar field.
  *
- * It decides visibility only; it does not read, store or send state.
+ * It decides role visibility and compatible state projection only; it does not read, store or send state.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes")
  */
 import type { BridgeState, SurfaceRole } from "@agtvox/contracts";
 
-/** The state as a surface with `role` may see it. */
-export function visibleState(state: BridgeState, role: SurfaceRole): BridgeState {
+/** The state a role may see; drop-aware clients opt in so strict older clients keep their shape. */
+export function visibleState(state: BridgeState, role: SurfaceRole, dropSignal = false): BridgeState {
+  if (!dropSignal && state.call.dropped !== undefined) {
+    const { dropped: _dropped, ...call } = state.call;
+    state = { ...state, call };
+  }
   if (role !== "remote-media") return state;
   const { remoteLink: _remoteLink, ...rest } = state;
   return rest;

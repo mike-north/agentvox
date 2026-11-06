@@ -14,6 +14,7 @@
  * nodes as the laptop page's own connection does; outside a call those nodes read as "unknown"
  * there, never "down".
  */
+import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
 import type { VoiceState } from "./voice-state.js";
 import type { BridgeState } from "@agtvox/contracts";
 
@@ -68,6 +69,8 @@ export interface BridgeFacts {
 
 /** Everything the page knows at one moment. */
 export interface CallFacts {
+  /** This page's last unexpected end, retained after a phone stops following its mailbox. */
+  readonly dropped?: CallDropReason;
   /** "local": served by the bridge. "remote": the phone copy opened from a remote link. */
   readonly mode: "local" | "remote";
   readonly voice: VoiceState;
@@ -240,6 +243,17 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
 
 function screenFor(f: CallFacts): Screen {
   if (f.page === "duplicate") return { kind: "duplicate", canRaise: f.mode === "local" };
+  const dropped = f.bridge?.state?.call.dropped ?? f.dropped;
+  if (dropped !== undefined) {
+    // Media remains controllable until it has actually stopped, regardless of a received notice.
+    if (f.voice !== "idle" && f.page === "ended") return { kind: "call" };
+    if (f.voice === "idle") {
+      if (f.mode === "local" && f.page === "active") {
+        return { kind: "start", label: "Start call", hint: `Your call dropped. ${callDropDetail(dropped, "start-here")}` };
+      }
+      return { kind: "ended", title: "Your call dropped", detail: callDropDetail(dropped, f.mode === "remote" ? "fresh-link" : "place-call") };
+    }
+  }
   if (f.page === "ended") {
     const title = f.endedHow === "moved" ? "Call moved to your phone" : "Call ended";
     return { kind: "ended", title, detail: f.endedDetail ?? "You can close this tab." };

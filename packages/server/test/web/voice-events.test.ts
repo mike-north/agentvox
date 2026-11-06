@@ -37,6 +37,10 @@ describe("parseVoiceChannelEvent", () => {
     expect(parseVoiceChannelEvent(JSON.stringify({ type, event_id: "x" }))).toEqual({ type });
   });
 
+  it("retains a closure reason for a phone to explain its dropped call", () => {
+    expect(parseVoiceChannelEvent('{"type":"session.closed","reason":"connection_lost"}')).toEqual({ type: "session.closed", reason: "connection_lost" });
+  });
+
   it("parses an error event", () => {
     const raw = '{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}';
 

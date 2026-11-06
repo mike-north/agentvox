@@ -20,6 +20,11 @@
  * caller (`MuteControl`) retries. Commands the object cannot say (`remoteLink.mint`,
  * `conversation.end`, …) settle `not-allowed` at once, without touching the network.
  *
+ * When media closes before the next poll, `finish` keeps a read-only follower long enough to
+ * reconcile the independent media-plane observation with the bridge's final ending. It stops
+ * within the existing staleness budget, aborts a stalled status read, and returns null rather than
+ * treating stale/live or unreadable state as an intentional end. It never replays a command.
+ *
  * DOM-free, with `fetch` and timers injected, so its rules are unit tested.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Step 5: the phone on the mailbox transport")
@@ -59,6 +64,13 @@ export interface MailboxConnectionOptions {
   readonly now?: () => number;
 }
 
+/** One bounded attempt to learn why this call ended after its media has already stopped. */
+interface FinalStateRead {
+  readonly run: string | null;
+  readonly resolve: (state: BridgeState | null) => void;
+  cancelDeadline: () => void;
+}
+
 /** A command carried by the desired-state write with `seq`, until an ack covers it. */
 interface PendingStatement {
   readonly name: DesiredStateCommand;
@@ -96,6 +108,14 @@ export class MailboxConnection {
   #cancelPoll: (() => void) | null = null;
   /** The poll in flight (or the last one), so polls never overlap. */
   #polling: Promise<void> = Promise.resolve();
+  /** A requested final read reuses an active poll rather than overlapping it. */
+  #pollInFlight = false;
+  /** Only status GETs are aborted; an already queued user hang-up write still belongs to the call. */
+  readonly #statusAbort = new AbortController();
+  /** The newest authenticated object accepted by this follower's run/revision rules. */
+  #latest: MailboxState | null = null;
+  #finalRead: FinalStateRead | null = null;
+  #finalPromise: Promise<BridgeState | null> | null = null;
   /** Desired-state writes, one at a time in order, so the object ends up holding the newest. */
   #writes: Promise<void> = Promise.resolve();
   #run: string | null = null;
@@ -133,6 +153,33 @@ export class MailboxConnection {
     this.#stopped = true;
     this.#cancelPoll?.();
     this.#cancelPoll = null;
+    this.#statusAbort.abort();
+    const finalRead = this.#finalRead;
+    this.#finalRead = null;
+    finalRead?.cancelDeadline();
+    finalRead?.resolve(null);
+  }
+
+  /**
+   * Reads the bridge's final state after local media ends. An idle state or intentional ending
+   * in the same run is authoritative; stale/live, unreadable or unavailable state is not. The
+   * whole read, including an unresponsive GET, is bounded by the existing status staleness window.
+   * Idempotent, read-only, and stops the follower on either outcome.
+   */
+  finish(): Promise<BridgeState | null> {
+    if (this.#finalPromise !== null) return this.#finalPromise;
+    if (this.#stopped) return Promise.resolve(null);
+    this.#finalPromise = new Promise((resolve) => {
+      const finalRead: FinalStateRead = { run: this.#run, resolve, cancelDeadline: () => undefined };
+      this.#finalRead = finalRead;
+      finalRead.cancelDeadline = this.#setTimer(() => { this.#completeFinal(null); }, STATUS_STALE_MS);
+    });
+    if (!this.#finishFromLatest()) {
+      this.#cancelPoll?.();
+      this.#cancelPoll = null;
+      this.#pollNow();
+    }
+    return this.#finalPromise;
   }
 
   /** Resolves once the poll and the writes in flight have been handled. */
@@ -194,8 +241,11 @@ export class MailboxConnection {
   }
 
   #pollNow(): void {
+    if (this.#stopped || this.#pollInFlight) return;
+    this.#pollInFlight = true;
     this.#polling = this.#polling
       .then(() => this.#tick())
+      .finally(() => { this.#pollInFlight = false; })
       .then(() => {
         if (!this.#stopped) this.#cancelPoll = this.#setTimer(() => {
           this.#cancelPoll = null;
@@ -207,11 +257,13 @@ export class MailboxConnection {
   async #tick(): Promise<void> {
     if (this.#isStopped()) return;
     const { link } = this.#opts;
-    const res = await this.#fetch(link.statusGetUrl, { cache: "no-store" }).catch(() => null);
+    const res = await this.#fetch(link.statusGetUrl, { cache: "no-store", signal: this.#statusAbort.signal }).catch(() => null);
     if (this.#isStopped()) return;
     if (res?.ok === true) {
-      const body = new Uint8Array(await res.arrayBuffer());
-      if (!sameBytes(this.#lastBody, body)) {
+      const bytes = await res.arrayBuffer().catch(() => null);
+      if (this.#isStopped()) return;
+      const body = bytes === null ? null : new Uint8Array(bytes);
+      if (body !== null && !sameBytes(this.#lastBody, body)) {
         const object = await openMailboxState(link.key, link.id, body).catch(() => null);
         if (object !== null && !this.#isStopped()) {
           this.#lastBody = body;
@@ -241,9 +293,35 @@ export class MailboxConnection {
       this.#greeted = true;
       this.#run = object.run;
       this.#rev = object.rev;
+      this.#latest = object;
       this.#opts.onState(object.state, object.rev, object.run);
     }
     this.#settleFrom(object);
+    this.#finishFromLatest();
+  }
+
+  /** A newer run cannot testify about this call; only an accepted terminal state in its run can. */
+  #finishFromLatest(): boolean {
+    const finalRead = this.#finalRead;
+    const object = this.#latest;
+    if (finalRead === null || object === null) return false;
+    if (finalRead.run !== null && finalRead.run !== object.run) {
+      this.#completeFinal(null);
+      return true;
+    }
+    if (object.state.call.phase !== "idle" && object.state.call.phase !== "ending") return false;
+    this.#completeFinal(object.state);
+    return true;
+  }
+
+  /** Settles the bounded read independently of a network operation that may never complete. */
+  #completeFinal(state: BridgeState | null): void {
+    const finalRead = this.#finalRead;
+    if (finalRead === null) return;
+    this.#finalRead = null;
+    finalRead.cancelDeadline();
+    this.stop();
+    finalRead.resolve(state);
   }
 
   /** Settles every pending command that an ack in `object` covers. */

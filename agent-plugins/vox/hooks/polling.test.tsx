@@ -57,6 +57,28 @@ function status(engine: Engine): VoiceStatus | null {
 for (const surface of SURFACES) {
   const start = { cwd: "/repo", surface, isInteractive: true } as const;
 
+  for (const boundTo of [HERE, ELSEWHERE]) {
+    test(`a silent drop warns in every session and Call places a new call (${surface}, ${boundTo})`, async ($, on) => {
+      const clock = mock.clock(on, { now: 1_700_000_000_000 });
+      const engine = standIn(on, HERE, { ...idleState(boundTo), call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" } });
+      await $.session.start(start);
+      await clock.settle();
+      expect(status(engine)?.dropped).toBe("connection-lost");
+      const ui = await $.ui.mount({ ...BAND, surface });
+      expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
+      expect(await ui.find({ type: "Text", text: /^●$/ })).toBeUndefined();
+      await ui.press({ key: "help" });
+      await ui.unmount();
+      const help = await $.ui.mount({ ...BAND, surface });
+      expect((await help.find({ type: "Text", text: /Your call dropped/ }))?.text).toContain("Your call dropped: the connection was lost. Press Call to start again.");
+      await help.press({ key: "help" });
+      await help.unmount();
+      const closed = await $.ui.mount({ ...BAND, surface });
+      await closed.press({ key: "call" });
+      expect(engine.bridge.commands().some((c) => c.command.name === "call.place")).toBe(true);
+    });
+  }
+
   test(`the first poll reads the surface snapshot as one control surface, and no legacy route is used (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(on, HERE, liveState(HERE));

@@ -28,6 +28,7 @@
  *    (`call.place`) is answered, atomically with any bind, with whether a call is up elsewhere;
  *    only their yes ends that call, and a bind to another session is refused while one is up.
  */
+import { callDropReason, type CallDropReason } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -254,6 +255,8 @@ export class AgentVoxServer {
    * clears it.
    */
   #placement: CallPlacement | null = null;
+  /** Last unexpected end; person-driven call actions clear it alongside placements. */
+  #dropped: CallDropReason | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
   #placementTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -323,7 +326,7 @@ export class AgentVoxServer {
             state: () => ({
               run: this.#stateStore.run,
               rev: this.#stateStore.rev,
-              state: visibleState(this.#stateStore.state, "remote-media"),
+              state: visibleState(this.#stateStore.state, "remote-media", true),
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             handOver: () => this.#moveCallToPhone(),
@@ -407,13 +410,14 @@ export class AgentVoxServer {
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
   bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
+    this.#dropped = null;
     // The previous adapter goes first: requests held for its plugin must not reach the new
     // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
     // name a session the new adapter ignores.
     this.#unsubscribeAdapter?.();
     this.#adapter?.close();
     // A placement belongs to the session that placed it.
-    if (this.#adapter?.session.sessionId !== session.sessionId || session.sessionId === null) this.#clearPlacement();
+    if (this.#adapter?.session.sessionId !== session.sessionId || session.sessionId === null) this.#clearCallNotices();
     const adapter = new ClaudeCodeAdapter({
       session,
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
@@ -642,7 +646,7 @@ export class AgentVoxServer {
     this.#muted = false;
     // A page starting a call takes up the placement waiting for one, under its id.
     this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
-    this.#clearPlacement();
+    this.#clearCallNotices();
     this.#publishStatus();
     const started = this.#callSetups.then(() => this.#startVoiceSession(call, setup));
     this.#callSetups = started.catch(() => undefined);
@@ -679,7 +683,7 @@ export class AgentVoxServer {
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     if (this.#live !== null) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
-      await this.#live.close();
+      await this.#closeLive(this.#live);
       this.#live = null;
     }
     const bound = this.boundSession;
@@ -768,6 +772,8 @@ export class AgentVoxServer {
     const ended = (why: string) => {
       if (this.#live !== live) return;
       this.#live = null;
+      // A requested close (hang-up, replacement or phone handoff) is never a dropped call.
+      this.#dropped = this.#closing > 0 ? null : callDropReason(why);
       this.#delegation.onVoiceEnded();
       this.#mailbox?.noteCallEnded();
       this.#emit({
@@ -831,7 +837,7 @@ export class AgentVoxServer {
   }
 
   async close(): Promise<void> {
-    this.#clearPlacement();
+    this.#clearCallNotices();
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
     this.#adapter?.close();
@@ -901,6 +907,7 @@ export class AgentVoxServer {
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
       placement: this.#placement,
+      ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),
@@ -962,8 +969,9 @@ export class AgentVoxServer {
     return phase === "connecting" || phase === "live" || this.#placement?.status === "waiting";
   }
 
-  /** Ends any placement, waiting or lapsed, and its timer. Publishing is the caller's. */
-  #clearPlacement(): void {
+  /** Clears the call notices (waiting/lapsed placement and last drop) on an explicit call action. */
+  #clearCallNotices(): void {
+    this.#dropped = null;
     if (this.#placementTimer !== null) clearTimeout(this.#placementTimer);
     this.#placementTimer = null;
     this.#placement = null;
@@ -971,7 +979,7 @@ export class AgentVoxServer {
 
   /** Places a call for the bound session: it waits for a page, and lapses if none starts it in time. */
   #startPlacement(surfaceId: string): string {
-    this.#clearPlacement();
+    this.#clearCallNotices();
     const id = this.#mintCallId();
     this.#callId = id;
     this.#placement = { id, status: "waiting" };
@@ -1065,8 +1073,8 @@ export class AgentVoxServer {
     if (!idle && surface.role === "media" && owner !== null && owner !== surface.id) {
       throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
     }
-    const hadPlacement = this.#placement !== null;
-    this.#clearPlacement();
+    const hadPlacement = this.#placement !== null || this.#dropped !== null;
+    this.#clearCallNotices();
     if (idle) {
       if (hadPlacement) this.#publishState();
       return;

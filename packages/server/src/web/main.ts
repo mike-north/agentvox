@@ -30,10 +30,11 @@
  * bridge's side of those facts is the domain {@link BridgeState}, on the laptop and the phone alike.
  *
  * The page's session decisions (start the call or defer to another tab that holds it, hand over
- * on a reload, close once the other tab's call ends, end the call when the bridge restarted, hang
+ * on a reload, close once the other tab's call ends, release a bridge-ended call's media, hang
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
+import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
@@ -45,7 +46,7 @@ import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
-import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type Transport } from "./transport.js";
+import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MuteControl } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
@@ -119,7 +120,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: surfaceSocketUrl(location),
+      url: `${surfaceSocketUrl(location)}?callDrop=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -558,13 +559,14 @@ function followMuteControl(): void {
 // ---------- The bridge (local page) ----------
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
+  if (!pageSession.acceptsState(run, rev)) return;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   renderRemoteLink(state);
   if (facts.voice === "live" && muteControl !== null) {
     muteControl.onConfirmedState(state.muted, rev);
     followMuteControl();
   }
-  decide({ type: "state", run, state });
+  decide({ type: "state", run, rev, state });
 }
 
 /** The link to the bridge as the bridge node shows it; reconnecting reads as unreachable. */
@@ -674,12 +676,21 @@ remoteNewButton.addEventListener("click", () => {
 
 // ---------- Page lifecycle: ended, duplicate ----------
 
+/** Keeps unexpected ends on screen so the user can learn what happened before closing the tab. */
+function showDrop(reason: CallDropReason): void {
+  update({ dropped: reason, page: "ended", endedHow: "ended", endedDetail: callDropDetail(reason) });
+}
+
 /**
  * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
  * itself. Browsers only honour that for a tab with no further history (which is what the start
  * command opens) or one a script opened, so the ended notice is left showing as the fallback.
+ * A confirmed ordinary end supersedes a provisional media-loss notice; genuine drops keep
+ * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
+  decide({ type: "confirmed-ending" });
+  delete facts.dropped;
   update({ page: "ended", endedHow: how, endedDetail: detail });
   window.close();
 }
@@ -768,7 +779,26 @@ function carryOut(effect: PageSessionEffect): void {
       closeTab(effect.message);
       break;
     case "end-local-call":
-      endedByBridgeRestart();
+      if (effect.why === "moved-to-phone") {
+        closeTab("You can close this tab.", "moved");
+        voice.release();
+      } else endedByBridgeRestart();
+      break;
+    case "end-call":
+      voice.end();
+      break;
+    case "release-call":
+      if (effect.dropped !== null) showDrop(effect.dropped);
+      voice.release();
+      break;
+    case "finish-call":
+      finishPhoneCall(effect.fallback);
+      break;
+    case "clear-call-drop":
+      if (facts.dropped !== undefined) {
+        delete facts.dropped;
+        update({ page: "active", endedHow: null, endedDetail: null });
+      }
       break;
     case "send-hang-up":
       sendHangUp();
@@ -808,17 +838,46 @@ function spentError(): string {
   return /fresh (one|link)/.test(error) ? error : `${error} ${spent}`;
 }
 
-/** The phone's connection to the bridge for the call it holds; set while one runs. */
-let callLink: BridgeLink | null = null;
+/** The phone call's follower, retained through media and any bounded final-state read. */
+let callLink: CallBridgeLink | null = null;
+/** The call's media is already off; only a bounded final-state read still owns this follower. */
+let finishingCallLink: CallBridgeLink | null = null;
+
+/** Reconciles tentative media loss without keeping its microphone alive or polling indefinitely. */
+function finishPhoneCall(fallback: CallDropReason): void {
+  const link = callLink;
+  if (link === null) {
+    decide({ type: "final-call-state", state: null, fallback });
+    return;
+  }
+  finishingCallLink = link;
+  update({ page: "ended", endedHow: "ended", endedDetail: "Checking why the call ended." });
+  void link.finish().catch(() => null).then((state) => {
+    // A newer explicit attempt or a detached page no longer belongs to this call's final read.
+    if (callLink !== link || finishingCallLink !== link) return;
+    callLink = null;
+    finishingCallLink = null;
+    link.stop();
+    update({ bridge: null });
+    decide({ type: "final-call-state", state, fallback });
+  });
+}
 
 /**
- * Keeps the phone's call connection running exactly while a call is being set up or is up.
- * Outside a call the bridge writes nothing for this phone, so the nodes go back to unknown.
+ * Follows a phone call while media is up, then only for a bounded final read if its media loss
+ * might have raced an intentional ending. After reconciliation the nodes go back to unknown.
  */
 function followCallBridge(state: VoiceState): void {
   const connect = transport.callBridge;
   if (connect === null) return;
+  if (state === "connecting" && finishingCallLink !== null) {
+    const previous = finishingCallLink;
+    callLink = null;
+    finishingCallLink = null;
+    previous.stop();
+  }
   if (state === "idle") {
+    if (callLink !== null && finishingCallLink === callLink) return;
     callLink?.stop();
     callLink = null;
     if (facts.bridge !== null) update({ bridge: null });
@@ -826,13 +885,14 @@ function followCallBridge(state: VoiceState): void {
   }
   if (callLink !== null) return;
   const link = connect({
-    onState: (bridgeState, rev) => {
-      if (callLink !== link) return;
+    onState: (bridgeState, rev, run) => {
+      if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
       if (facts.voice === "live" && muteControl !== null) {
         muteControl.onConfirmedState(bridgeState.muted, rev);
         followMuteControl();
       }
+      decide({ type: "state", run, rev, state: bridgeState });
     },
     onLink: (linkState) => {
       if (callLink !== link) return;
@@ -850,6 +910,10 @@ function onVoiceState(state: VoiceState): void {
   if (facts.voice !== "idle" && state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };
   if (state === "connecting") {
+    delete facts.dropped;
+    patch.page = "active";
+    patch.endedHow = null;
+    patch.endedDetail = null;
     patch.error = null;
   }
   if (state !== "live" && muteControl !== null) {
@@ -882,6 +946,10 @@ const voice = new VoiceClient(
   remoteAudio,
   {
     onState: onVoiceState,
+    onDropped: (reason) => {
+      decide({ type: "media-dropped", reason });
+      if (isLocal) showDrop(reason);
+    },
     onTranscript: (role, delta, startMs, endMs) => {
       renderTranscriptChange(transcript.addDelta(role, delta, startMs, endMs));
     },

@@ -186,10 +186,16 @@ describe("mailboxExchange", () => {
     expect(new Headers(put?.init?.headers).get("content-type")).toBe("application/octet-stream");
     const sealed = new Uint8Array(await new Response(put?.init?.body).arrayBuffer());
     const plaintext = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
-    expect(plaintext).toEqual({ attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: expect.any(String) as string });
+    expect(plaintext).toEqual({ callDrop: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: expect.any(String) as string });
     expect(fromBase64Url(plaintext.replyKey)).toHaveLength(32);
     // The offer must not open under the answer role (AAD binds the role).
     await expect(open(LINK.key, answerAad(LINK.id), sealed)).rejects.toThrow();
+  });
+
+  it("lets an older bridge read a new offer by ignoring its capability field", () => {
+    const olderOffer = OFFER_SCHEMA.omit({ callDrop: true });
+    const parsed = olderOffer.parse({ callDrop: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: toBase64Url(LINK.key) });
+    expect(parsed).toEqual({ attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: toBase64Url(LINK.key) });
   });
 
   it("names the call's user in the sealed offer when the link's page carries a name", async () => {
@@ -197,6 +203,7 @@ describe("mailboxExchange", () => {
     await mailboxExchange(LINK, "Ada", fetchFn)("offer-sdp", "phone-1", live());
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     expect(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed))).toEqual({
+      callDrop: true,
       attempt: 1,
       sdp: "offer-sdp",
       clientId: "phone-1",
@@ -474,7 +481,7 @@ describe("mailboxTransport", () => {
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     // The attempt and its fresh reply key are covered by the exchange's own tests.
-    const { attempt: _attempt, replyKey: _replyKey, ...rest } = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
+    const { callDrop: _callDrop, attempt: _attempt, replyKey: _replyKey, ...rest } = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
     return rest;
   }
 

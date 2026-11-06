@@ -18,7 +18,7 @@ const transcriptDeltaFields = {
 
 const voiceChannelEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("session.started"), session: z.object({ id: z.string() }).optional() }),
-  z.object({ type: z.literal("session.closed") }),
+  z.object({ type: z.literal("session.closed"), reason: z.string().optional() }),
   z.object({ type: z.literal("session.input_transcript.delta"), ...transcriptDeltaFields }),
   z.object({ type: z.literal("session.output_transcript.delta"), ...transcriptDeltaFields }),
   z.object({ type: z.literal("session.input_audio.muted") }),

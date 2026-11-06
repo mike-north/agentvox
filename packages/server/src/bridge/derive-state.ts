@@ -16,6 +16,7 @@
  */
 import type {
   BridgeState,
+  CallDropReason,
   CallMedia,
   CallPhase,
   CallPlacement,
@@ -36,6 +37,8 @@ export interface BridgeStateInput {
   readonly callMedia: CallMedia | null;
   /** A call placed from the bound session that no page has started; null when none. */
   readonly placement: CallPlacement | null;
+  /** Last unexpected call end, retained until an explicit call action. */
+  readonly dropped?: CallDropReason;
   /** The bridge's record of the call's mute, which may outlive the call. */
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
@@ -54,6 +57,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const callUp = input.callPhase === "connecting" || input.callPhase === "live";
   return {
     call: {
+      ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
       phase: input.callPhase,
       media: input.callMedia,
       placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },

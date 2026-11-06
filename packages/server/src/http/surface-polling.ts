@@ -110,14 +110,15 @@ export class SurfacePolling {
 
   /** Mounts `GET` {@link SURFACE_SNAPSHOT_PATH} on `router`, behind its Host and Origin guards. */
   registerSnapshot(router: Router): void {
-    router.on("GET", SURFACE_SNAPSHOT_PATH, (_req, res, ctx) => {
+    router.on("GET", SURFACE_SNAPSHOT_PATH, (req, res, ctx) => {
       const query = pollQuerySchema.safeParse(Object.fromEntries(ctx.url.searchParams));
       if (!query.success) {
         sendJson(res, 400, { error: `invalid poll: ${z.prettifyError(query.error)}` });
         return;
       }
       const { host, role, surfaceId, run, since, seen } = query.data;
-      sendJson(res, 200, this.#snapshot({ host, role, id: surfaceId }, run, since, seen));
+      // Older bridges ignore this header; a query extension would fail their strict poll parser.
+      sendJson(res, 200, this.#snapshot({ host, role, id: surfaceId }, run, since, seen, req.headers["x-agentvox-call-drop"] === "1"));
     });
   }
 
@@ -146,6 +147,7 @@ export class SurfacePolling {
     run: string | undefined,
     since: number | undefined,
     seen: number | undefined,
+    dropSignal: boolean,
   ): PollingSnapshot {
     const store = this.#store;
     const sameRun = run === store.run;
@@ -155,7 +157,7 @@ export class SurfacePolling {
       .map(({ seq, envelope }) => ({ seq, envelope }));
     const base = { run: store.run, rev: store.rev, answers };
     if (sameRun && since === store.rev) return base;
-    return { ...base, state: visibleState(store.state, surface.role) };
+    return { ...base, state: visibleState(store.state, surface.role, dropSignal) };
   }
 
   /** Forgets the surface's answers up to `seen`: the caller has processed them. */

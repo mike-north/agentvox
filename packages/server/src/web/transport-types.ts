@@ -12,6 +12,12 @@ import type { BridgeConnection, LinkState } from "./bridge-connection.js";
  */
 export type BridgeLink = Pick<BridgeConnection, "start" | "stop" | "send">;
 
+/** A call-scoped follower can reconcile a media ending before it abandons its final state. */
+export type CallBridgeLink = BridgeLink & {
+  /** Bounded, read-only final state, or null if unavailable. Stops following on either result. */
+  readonly finish: () => Promise<BridgeState | null>;
+};
+
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
@@ -45,10 +51,10 @@ export interface Transport {
   /**
    * Makes a connection to the bridge for one call, for a page that reaches the bridge only while
    * it holds a call (a remote link's page, through the mailbox): the same {@link BridgeLink}
-   * shape, carrying the bridge's confirmed state and the commands the call can send. Not started
-   * until the page starts it. Null for the local page, which has {@link bridge}.
+   * shape plus a bounded final read, carrying confirmed state and the commands the call can send.
+   * Not started until the page starts it. Null for the local page, which has {@link bridge}.
    */
-  readonly callBridge: ((follower: BridgeFollower) => BridgeLink) | null;
+  readonly callBridge: ((follower: BridgeFollower) => CallBridgeLink) | null;
 }
 
 /** Where a call's connection to the bridge reports what it learns. */

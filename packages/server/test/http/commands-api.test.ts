@@ -34,6 +34,7 @@ import { postJson } from "./helpers.js";
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
   readonly #onClose: (() => void)[] = [];
+  readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
 
@@ -43,12 +44,18 @@ class FakeSideband implements SidebandLike {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
     const l: unknown = listener;
     if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "event") this.#messages.push(l as (event: unknown) => void);
   }
 
   send(event: ConnectClientEvent): void {
     if (this.failMute && event.type === "session.input_audio.mute") throw new Error("sideband is not open");
     this.sent.push(event);
     if (event.type === "session.close") this.close();
+  }
+
+  /** Delivers a service closure without a person asking to hang up. */
+  drop(reason: string): void {
+    for (const listener of this.#messages) listener({ type: "session.closed", reason });
   }
 
   close(): void {
@@ -182,6 +189,75 @@ function mutesSent(sideband: FakeSideband | undefined): number {
 }
 
 describe("POST /api/surface/commands", () => {
+  it("regression: a silent drop stays visible after the bridge returns to idle", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.drop("connection_lost");
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "connection-lost" });
+    expect(events.filter((event) => event.kind === "voice.ended")).toHaveLength(1);
+    await send(BAND, "call.hangUp");
+    expect(state().call.dropped).toBeUndefined();
+  });
+
+  for (const [reason, expected] of [["expired", "expired"], ["future_reason", "unknown"], ["close_requested", null]] as const) {
+    it(`classifies a service closure ${reason} in the user's terms`, async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.drop(reason);
+      expect(state().call.phase).toBe("idle");
+      expect(state().call.dropped ?? null).toBe(expected);
+    });
+  }
+
+  it("a person's hang-up produces no drop warning even if the sideband disconnects", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await send(BAND, "call.hangUp");
+    expect(state().call.dropped).toBeUndefined();
+  });
+
+  it("regression: intentionally replacing a call never publishes a false drop", async () => {
+    const drops: string[] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state }) => {
+      if (state.call.dropped !== undefined) drops.push(state.call.dropped);
+    });
+    try {
+      expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+      // The fake service answers session.close by disconnecting, without session.closed.
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+      expect(drops).toEqual([]);
+      expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("clears a drop when the next call starts", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.drop("expired");
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(state().call.dropped).toBeUndefined();
+  });
+
+  for (const action of ["session.bind", "call.place"] as const) {
+    it(`clears the drop on ${action}`, async () => {
+      resolveBound = (sessionId) => Promise.resolve(boundSessionFor(sessionId));
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.drop("connection_lost");
+      expect(state().call.dropped).toBe("connection-lost");
+      expect((await send(BAND, action, { sessionId: "s-a" })).body).toMatchObject({ type: "ack" });
+      expect(state().call.dropped).toBeUndefined();
+    });
+  }
+
+  it("keeps strict older polling clients compatible and sends drop state only to opted-in clients", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.drop("connection_lost");
+    const url = `${baseUrl}/api/surface/snapshot?host=claude-code&role=control&surfaceId=compat`;
+    const old = await (await fetch(url)).json() as { state: BridgeState };
+    expect(old.state.call).toEqual({ phase: "idle", media: null, placement: null });
+    const current = await (await fetch(url, { headers: { "x-agentvox-call-drop": "1" } })).json() as { state: BridgeState };
+    expect(current.state.call.dropped).toBe("connection-lost");
+  });
+
   it("starts a call: an ack carrying the SDP answer, and the bridge shows the call", async () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);

@@ -2,7 +2,7 @@
  * The companion page's session decisions, apart from the DOM so they can be unit tested: whether
  * a page that just loaded starts its call or defers to another tab that holds it, when a deferring
  * tab takes the call over or closes, when the page's own call must end because the bridge under
- * it restarted, and what leaving the page tells the bridge.
+ * it restarted or ended the call, and what leaving the page tells the bridge.
  *
  * It decides; it does nothing. `main.ts` feeds it what happens ({@link PageSessionInput}) and
  * carries out the {@link PageSessionEffect}s it returns, in order. It owns no timers: the caller
@@ -15,7 +15,8 @@
  *    arrives in time, an autostart goes ahead anyway. A call this page itself started before any
  *    state arrived is its own, not another tab's.
  *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
- *    one-shot link is already spent. Bridge states never reach it.
+ *    one-shot link is already spent. During its call, mailbox state can end its media but never
+ *    starts another call.
  *  - A deferring tab whose other call ends within the handover window is a reload taking over
  *    (the old page's hang-up was still in flight), so it becomes the active tab and autostarts;
  *    after the window, the call simply ended elsewhere and the tab closes.
@@ -25,11 +26,23 @@
  *    a start that failed (a refused microphone) is not retried behind the person's back.
  *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
  *    of this page's call, so a call this page had up ends.
+ *  - A confirmed bridge ending applies to this page only while it carries that call. An ending
+ *    phase is intentional; a final idle state releases media immediately, with the drop reason
+ *    if one exists. A fresh page keeps its Start call action after someone else's dropped call.
+ *  - A phone's media loss is tentative until a bounded final mailbox read can distinguish a
+ *    requested ending from a drop. Media is released first; unavailable final state keeps the
+ *    genuine-loss fallback, without reconnecting or replaying anything.
+ *  - A local media-only loss retains its owned run/revision after media stops. Only a newer
+ *    same-run snapshot can replace it with an ordinary ending or a move to the phone. Fresh
+ *    pages and newer explicit attempts never inherit that ownership. Retired/stale snapshots
+ *    cannot redraw or terminate the newer attempt.
+ *  - The last bridge drop follows the bridge's notice lifetime. Its removal clears any copied
+ *    page notice before a new explicit placement can start another call.
  *  - Leaving the page while its call is up tells the bridge to hang up.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16)
  */
-import type { BridgeState } from "@agtvox/contracts";
+import type { BridgeState, CallDropReason } from "@agtvox/contracts";
 
 /** How long after deferring a tab treats the other call's end as a reload's handover. */
 export const HANDOVER_MS = 3_000;
@@ -44,12 +57,18 @@ export type LocalCallPhase = "idle" | "connecting" | "live";
 export type PageSessionInput =
   /** The page loaded: opened to autostart, from a remote link, with that link already spent. */
   | { readonly type: "loaded"; readonly autostart: boolean; readonly remote: boolean; readonly linkSpent: boolean }
-  /** The bridge's state, from the bridge run `run`. */
-  | { readonly type: "state"; readonly run: string; readonly state: BridgeState }
+  /** A full confirmed snapshot; revisions order state only within its bridge run. */
+  | { readonly type: "state"; readonly run: string; readonly rev: number; readonly state: BridgeState }
   /** The wait for a first state ran out (or the bridge could not be asked). */
   | { readonly type: "no-state-yet" }
   /** This page's own call changed phase. */
   | { readonly type: "local-call"; readonly phase: LocalCallPhase }
+  /** A media-plane loss is tentative on the phone until its final bridge state can be read. */
+  | { readonly type: "media-dropped"; readonly reason: CallDropReason }
+  /** The bounded final read completed; null means the media fallback remains all we know. */
+  | { readonly type: "final-call-state"; readonly state: BridgeState | null; readonly fallback: CallDropReason }
+  /** An authoritative ending was rendered; a later generic snapshot must not downgrade it. */
+  | { readonly type: "confirmed-ending" }
   /** The page is being left: closed, navigated away from or reloaded. */
   | { readonly type: "pagehide" };
 
@@ -63,9 +82,23 @@ export type PageSessionEffect =
   /** The page has no further purpose: show `message` and close the tab. */
   | { readonly kind: "close-tab"; readonly message: string }
   /** End this page's call, which the bridge no longer carries. */
-  | { readonly kind: "end-local-call"; readonly why: "bridge-restarted" }
+  | { readonly kind: "end-local-call"; readonly why: "bridge-restarted" | "moved-to-phone" }
+  /** The bridge is intentionally ending the call: begin the media client's normal close. */
+  | { readonly kind: "end-call" }
+  /** The bridge already ended this call: stop local media without another close handshake. */
+  | { readonly kind: "release-call"; readonly dropped: CallDropReason | null }
+  /** Keep only the call's read-only follower until its bounded final state read completes. */
+  | { readonly kind: "finish-call"; readonly fallback: CallDropReason }
+  /** An explicit bridge action cleared the last drop; discard its copied page notice too. */
+  | { readonly kind: "clear-call-drop" }
   /** Tell the bridge to hang up this page's call, by a request that outlives the page. */
   | { readonly kind: "send-hang-up" };
+
+/** The last bridge state that was known to carry this page's own laptop media attempt. */
+interface OwnedLocalCall {
+  readonly run: string;
+  readonly rev: number;
+}
 
 /** The decision maker for one page load. */
 export class PageSession {
@@ -79,7 +112,20 @@ export class PageSession {
   #duplicateSince: number | null = null;
   /** The bridge run the last state came from; null before the first state. */
   #run: string | null = null;
+  /** Revisions only order snapshots within one bridge run. */
+  #rev = -1;
+  /** A delayed snapshot from a run already left cannot terminate a newer explicit attempt. */
+  readonly #retiredRuns = new Set<string>();
+  #ownedLocalCall: OwnedLocalCall | null = null;
+  /** Retained after local media idle so current bridge state can settle a media-only loss. */
+  #provisionalLocalLoss: OwnedLocalCall | null = null;
   #localCall: LocalCallPhase = "idle";
+  /** This media attempt has reached the bridge, so a bridge ending applies to it. */
+  #callAcknowledged = false;
+  /** Whether the last bridge state carried a drop, including before this page held any call. */
+  #bridgeDropped = false;
+  /** A phone media observation that must not outrank a final authenticated bridge ending. */
+  #pendingMediaDrop: CallDropReason | null = null;
   /** The placements this page has started a call for, by id. */
   readonly #placementsTaken = new Set<string>();
 
@@ -94,11 +140,39 @@ export class PageSession {
       case "loaded":
         return this.#loaded(input.autostart, input.remote, input.linkSpent);
       case "state":
-        return this.#remote ? [] : this.#state(input.run, input.state);
+        return this.#state(input.run, input.rev, input.state);
       case "no-state-yet":
         return this.#noStateYet();
       case "local-call":
         this.#localCall = input.phase;
+        if (input.phase === "connecting" || input.phase === "idle") this.#callAcknowledged = false;
+        if (input.phase === "live") this.#callAcknowledged = true;
+        if (input.phase === "connecting" || input.phase === "idle") this.#ownedLocalCall = null;
+        if (input.phase === "connecting") {
+          this.#pendingMediaDrop = null;
+          this.#provisionalLocalLoss = null;
+        }
+        if (input.phase === "idle" && this.#pendingMediaDrop !== null) {
+          const fallback = this.#pendingMediaDrop;
+          this.#pendingMediaDrop = null;
+          return [{ kind: "finish-call", fallback }];
+        }
+        return [];
+      case "media-dropped":
+        if (this.#remote) this.#pendingMediaDrop = input.reason;
+        else this.#provisionalLocalLoss = this.#ownedLocalCall;
+        return [];
+      case "final-call-state": {
+        const final = input.state;
+        const terminal = final !== null && (final.call.phase === "idle" || final.call.phase === "ending");
+        const dropped = terminal ? final.call.dropped ?? null : input.fallback;
+        return dropped === null
+          ? [{ kind: "clear-call-drop" }, { kind: "close-tab", message: "You can close this tab." }]
+          : [{ kind: "release-call", dropped }];
+      }
+      case "confirmed-ending":
+        this.#ownedLocalCall = null;
+        this.#provisionalLocalLoss = null;
         return [];
       case "pagehide":
         return !this.#remote && this.#localCall !== "idle" ? [{ kind: "send-hang-up" }] : [];
@@ -113,11 +187,57 @@ export class PageSession {
     return linkSpent ? [] : [{ kind: "start-call" }];
   }
 
-  #state(run: string, state: BridgeState): PageSessionEffect[] {
+  /** Whether a snapshot can still speak for the current bridge; callers check before rendering it. */
+  acceptsState(run: string, rev: number): boolean {
+    return !this.#retiredRuns.has(run) && (this.#run !== run || rev > this.#rev);
+  }
+
+  #state(run: string, rev: number, state: BridgeState): PageSessionEffect[] {
+    if (!this.acceptsState(run, rev)) return [];
     const restarted = this.#run !== null && run !== this.#run;
+    if (restarted) {
+      if (this.#run !== null) this.#retiredRuns.add(this.#run);
+      this.#ownedLocalCall = null;
+      // A different process cannot confirm how the previous process's call ended.
+      this.#provisionalLocalLoss = null;
+    }
     this.#run = run;
+    this.#rev = rev;
     if (restarted && this.#localCall !== "idle") return [{ kind: "end-local-call", why: "bridge-restarted" }];
 
+    const clearDrop: PageSessionEffect[] = !restarted && this.#bridgeDropped && state.call.dropped === undefined
+      ? [{ kind: "clear-call-drop" }] : [];
+    this.#bridgeDropped = state.call.dropped !== undefined;
+    const ownMedia = this.#remote ? "phone" : "laptop";
+    if (this.#localCall !== "idle" && state.call.media === ownMedia && (state.call.phase === "connecting" || state.call.phase === "live")) {
+      this.#callAcknowledged = true;
+      if (!this.#remote && state.call.media === "laptop") this.#ownedLocalCall = { run, rev };
+    }
+    const provisional = this.#provisionalLocalLoss;
+    if (provisional !== null && provisional.run === run && rev > provisional.rev) {
+      if (state.call.dropped !== undefined) {
+        this.#provisionalLocalLoss = null;
+        return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
+      }
+      if (state.call.media === "phone" && state.call.phase !== "idle") {
+        this.#provisionalLocalLoss = null;
+        return [...clearDrop, { kind: "end-local-call", why: "moved-to-phone" }];
+      }
+      if ((state.call.phase === "idle" && state.call.placement === null) || state.call.phase === "ending") {
+        this.#provisionalLocalLoss = null;
+        return [...clearDrop, { kind: "close-tab", message: "You can close this tab." }];
+      }
+    }
+    if (this.#localCall !== "idle" && this.#callAcknowledged) {
+      if (state.call.dropped !== undefined) return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
+      if (state.call.phase === "ending") return [...clearDrop, { kind: "end-call" }];
+      if (state.call.phase === "idle" && state.call.placement === null) return [...clearDrop, { kind: "release-call", dropped: null }];
+    }
+    return [...clearDrop, ...(this.#remote ? [] : this.#localState(state))];
+  }
+
+  /** Starting and deferring are local-page decisions; a phone's link already chose its call. */
+  #localState(state: BridgeState): PageSessionEffect[] {
     const otherCallUp = state.call.phase !== "idle";
     const placed = this.#newPlacement(state);
     if (!this.#decided) {
