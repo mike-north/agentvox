@@ -160,22 +160,22 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
       signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
     });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") return failure("the voice bridge did not answer in time");
+    if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
-    return failure(`voice bridge request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (response.status === 404) {
     return failure(
-      `the bridge on port ${String(port)} has no state snapshot route (HTTP 404); it is older than this vox, so restart it with this version`,
+      `Agent Vox on port ${String(port)} has no state snapshot route (HTTP 404); it is older than this vox, so restart it with this version`,
     );
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
-    return failure(`the voice bridge refused the request (HTTP ${String(response.status)}): ${detail}`);
+    return failure(`Agent Vox refused the request (HTTP ${String(response.status)}): ${detail}`);
   }
   const raw: unknown = await response.json().catch(() => null);
   const snapshot = snapshotSchema.safeParse(raw);
-  if (!snapshot.success) return failure("the voice bridge's answer was not a state snapshot");
+  if (!snapshot.success) return failure("Agent Vox's answer was not a state snapshot");
   return { ok: true, snapshot: snapshot.data, raw };
 }
 

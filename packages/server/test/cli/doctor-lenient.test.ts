@@ -237,9 +237,24 @@ describe("doctor still refuses what is not a snapshot", () => {
 
     expect(c.code).toBe(1);
     expect(c.stdout).toBe("");
-    expect(c.stderr).toContain("the voice bridge's answer was not a state snapshot");
+    expect(c.stderr).toContain("Agent Vox's answer was not a state snapshot");
     expect(m.isError).toBe(true);
-    expect(m.text).toContain("the voice bridge's answer was not a state snapshot");
+    expect(m.text).toContain("Agent Vox's answer was not a state snapshot");
+  });
+});
+
+describe("doctor reports rejected requests on both surfaces", () => {
+  it.each([
+    [404, `Agent Vox on port PORT has no state snapshot route (HTTP 404); it is older than this vox, so restart it with this version`],
+    [503, 'Agent Vox refused the request (HTTP 503): {"error":"unavailable"}'],
+  ])("reports HTTP %s as an error with the same recovery advice", async (status, wording) => {
+    snapshot = { status, body: { error: "unavailable" } };
+    const expected = wording.replace("PORT", String(port));
+
+    const { cli: c, mcp: m } = await both();
+
+    expect(c).toEqual({ code: 1, stdout: "", stderr: `vox: ${expected}\n` });
+    expect(m).toEqual({ isError: true, text: expected });
   });
 });
 

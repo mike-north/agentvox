@@ -80,7 +80,7 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "not-bound-session":
-    "Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal.",
+    "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.",
 };
 
 /**
