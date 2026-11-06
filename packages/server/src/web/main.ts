@@ -684,8 +684,11 @@ function showDrop(reason: CallDropReason): void {
  * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
  * itself. Browsers only honour that for a tab with no further history (which is what the start
  * command opens) or one a script opened, so the ended notice is left showing as the fallback.
+ * A confirmed ordinary end supersedes a provisional media-loss notice; genuine drops keep
+ * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
+  delete facts.dropped;
   update({ page: "ended", endedHow: how, endedDetail: detail });
   window.close();
 }
