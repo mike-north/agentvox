@@ -391,3 +391,49 @@ kept readable.
 - **S2.** Transcript JSONL shape for inbox-delivered user messages (confirm the envelope text
   appears verbatim and how a desktop-dropped message looks: absent, or present with a marker).
 - **S3.** Process ancestry of a desktop-app session versus a terminal one, for the host detector.
+
+## Early outcome word diagnostic
+
+`voice.early-outcome-word` is a warning from `router`, with `data: {term}`. The fixed
+vocabulary from [PR #15](https://github.com/mike-north/agentvox/pull/15) is `done`, `noted`,
+`locked in`, `added`, `saved`, and `fixed`. This implements its authorized measurement question;
+it does not change acknowledgements, prompts, routing, consent, permissions or completion.
+
+Each event counts **one occurrence of one term for one eligible request**. `request` is context:
+the voice output has no request or origin-of-word attribution, so the event does not establish
+that the model was discussing that request, or independently invented the words. The existing
+server sink attaches the current `call` and `session`, and the event log adds `run`, timestamp
+and sequence. With multiple eligible requests, one occurrence produces an event for each.
+Deduplicate occurrences across requests only with care: the event does not carry a speech id.
+
+A request's window begins at the ledger's queued transition, before asynchronous delivery, and
+ends at its first **attributed** agent `say`, answered/undelivered transition, or call/conversation
+reset. Queued requests have independent windows. An earlier turn's unattributed `say` does not
+close their windows. A `say` closes only the most recently taken-up request in the current turn,
+matching existing router attribution; it does not answer that request. All terminal paths use
+the ledger transition, including failed posting, refusal, timeout, rebind and session loss.
+Call start/end and conversation reset discard windows and partial tokens; retained work from a
+previous call is not measured in the next one.
+
+Only `session.output_transcript.delta` feeds the observer. Neither raw user speech nor agent
+text is searched. A match ignores case, requires whole tokens (Unicode letters, combining
+marks, numbers and underscores are word constituents), and permits whitespace between `locked`
+and `in`, but not punctuation. Tokens/phrases can span deltas. A token must begin and finish
+inside its request's window. A delimiter confirms it immediately; an unterminated final token
+is confirmed by the router's existing quiet flush. Quiet flush ends phrase continuity. A window
+that closes before confirmation drops that partial candidate. The observer retains only a
+bounded token prefix and request identities, uses no new timer or model call, and produces no
+commands or status changes.
+
+This is lexical measurement, **not a count of false success claims**. “Not done,” quoted words,
+other topics, and model speech relaying an earlier agent result can match. Synonyms, result
+numbers, and other unlisted outcomes are missed. Receipt order, including quiet confirmation,
+is measured; delayed/reordered transcript delivery can differ from actual audio timing. No
+playback is verified. Terms that arrive before a delegation are not retroactively measured.
+
+The event's message is constant and its sole data value is the fixed matched term: no request
+text, reply, transcript excerpt, arbitrary payload or credential is added, even when transcript
+logging is enabled. Existing transcript events keep their existing policy; sink redaction still
+applies to all events and ids. Extra warnings consume local log space and terminal attention,
+scaling with occurrences and eligible requests. Aggregate by request for affected-request counts;
+event totals count request/term occurrences rather than unique utterances or semantic failures.
