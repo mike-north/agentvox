@@ -722,13 +722,31 @@ function extraCells(text: string): number {
 }
 
 /**
- * The band row's size: it spans `bodyColumns` less the toggle's columns, and its right padding
- * absorbs the extra cells the wide glyphs in its right-aligned `labels` are drawn with. A
- * backgrounded row keeps its colour across the padding, so the live stripe fills that width.
+ * The blank cells kept at the band row's right end on the terminal, after the last control, so the
+ * help button does not sit hard against Claude Code's `[-]` toggle. Other surfaces have no toggle
+ * beside the band and get none.
  */
-function bandRowSize(bodyColumns: number, labels: readonly string[]): { width: number; paddingRight: number } {
-  return { width: Math.max(0, bodyColumns - TOGGLE_COLUMNS), paddingRight: labels.reduce((n, l) => n + extraCells(l), 0) };
+const TERMINAL_RIGHT_PADDING = 3;
+
+/**
+ * The band row's size: it spans `bodyColumns` less the toggle's columns, and its right padding
+ * absorbs the extra cells the wide glyphs in its right-aligned `labels` are drawn with, plus the
+ * terminal's trailing blank cells. The padding sits inside the row's width, so the toggle's columns
+ * stay free. A backgrounded row keeps its colour across the padding, so the live stripe fills it.
+ */
+function bandRowSize(bodyColumns: number, labels: readonly string[], terminal: boolean): { width: number; paddingRight: number } {
+  const trailing = terminal ? TERMINAL_RIGHT_PADDING : 0;
+  return { width: Math.max(0, bodyColumns - TOGGLE_COLUMNS), paddingRight: labels.reduce((n, l) => n + extraCells(l), trailing) };
 }
+
+/**
+ * The blank cells kept to the left of each icon control in the band's right-hand group on the
+ * terminal. The terminal draws those emoji two cells wide while layout counts one, so each icon
+ * spills into the cell before it and, on the live green stripe, reads as smeared into its
+ * neighbour. One cell of margin per control (on top of the gap between controls) keeps the glyph
+ * clear; the controls' labels stay the bare glyphs. Other surfaces draw them correctly and get none.
+ */
+const TERMINAL_ICON_MARGIN = 1;
 
 /** What `control` does, in words, for the band's help. */
 function controlWords(control: Control, s: VoiceStatus): string {
@@ -1091,7 +1109,7 @@ export const register: Register = (on) => {
     const view = bandView(s);
     // Live here: the band is a green stripe, drawn in black ink (see LIVE_STRIPE_BACKGROUND).
     const liveHere = view.question === null && view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
-    const rowFor = (labels: readonly string[]) => bandRowSize(e.props.bodyColumns, labels);
+    const rowFor = (labels: readonly string[]) => bandRowSize(e.props.bodyColumns, labels, terminal);
     const stripe = liveHere ? { backgroundColor: LIVE_STRIPE_BACKGROUND } : {};
     const ink = liveHere ? { color: LIVE_STRIPE_INK } : {};
     const helpButton = <Button key="help" label={HELP} plain {...(liveHere ? {} : { dimColor: true })} onPress={toggleHelp} />;
@@ -1146,8 +1164,11 @@ export const register: Register = (on) => {
           {marks}
         </Box>
         <Box gap={1}>
-          {view.controls.map((control) => controls[control])}
-          {helpButton}
+          {[...view.controls.map((control) => [control, controls[control]] as const), ["help", helpButton] as const].map(([key, button]) => (
+            <Box key={`slot-${key}`} marginLeft={terminal ? TERMINAL_ICON_MARGIN : 0}>
+              {button}
+            </Box>
+          ))}
         </Box>
       </Box>
     );
