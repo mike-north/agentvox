@@ -38,6 +38,7 @@ NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voi
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
+NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
 NOT_BOUND="Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal."
 TIMEOUT_SECONDS=5
 # The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
@@ -213,9 +214,10 @@ cmd_say() {
     exit 2
   fi
   post say --data-urlencode "text=${text}"
-  # The bridge answers compact JSON (JSON.stringify), so the outcome is matched as text; any
-  # other body, including one from a bridge that reports no outcome, means the text was sent.
+  # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
+  # any other body keeps the legacy sent result, including an older bridge with no outcome.
   case ${RESPONSE_BODY} in
+    *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
     *) echo "${SENT}" ;;
   esac

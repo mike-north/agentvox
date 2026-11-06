@@ -23,6 +23,8 @@ export interface BridgeExtras {
 
 /** A sideband that accepts everything and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
+  /** The fake transport accepts appends immediately unless a test holds it connecting. */
+  isOpen = true;
   readonly #onClose: (() => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 

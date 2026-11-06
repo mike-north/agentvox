@@ -127,6 +127,8 @@ export interface SidebandEvents {
 
 /** The slice of a sideband WebSocket the session needs; implemented by {@link connectSideband} and test fakes. */
 export interface SidebandLike {
+  /** True only while the transport can send now, without queuing for a future connection. */
+  readonly isOpen: boolean;
   on<K extends keyof SidebandEvents>(
     event: K,
     listener: (...args: SidebandEvents[K]) => void,
@@ -232,6 +234,8 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
   #finished = false;
+  /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
+  #transportErrors = 0;
 
   constructor(init: LiveVoiceSessionInit) {
     super();
@@ -243,6 +247,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       this.#handle(event);
     });
     this.#sideband.on("error", (error) => {
+      this.#transportErrors += 1;
       this.emit("error", { source: "transport", error });
     });
     this.#sideband.on("close", () => {
@@ -288,6 +293,29 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       event_id: eventId,
     });
     return eventId;
+  }
+
+  /**
+   * Hands an append to a live transport now, never the SDK's connecting queue. Closing sessions
+   * cannot accept replies even while their socket is open. Success proves local handoff only:
+   * the API supplies no acknowledgement that the user heard the resulting audio.
+   */
+  trySend(command: VoiceCommand): boolean {
+    if (!this.#canSendAppend()) return false;
+    const errorsBefore = this.#transportErrors;
+    try {
+      this.send(command);
+      // The SDK reports synchronous send failures through its error channel instead of throwing.
+      return this.#transportErrors === errorsBefore && this.#canSendAppend();
+    } catch {
+      // A transport that failed during handoff must not turn a dropped reply into success.
+      return false;
+    }
+  }
+
+  /** Re-read lifecycle and transport after send: synchronous callbacks can have closed either. */
+  #canSendAppend(): boolean {
+    return !this.#finished && this.#closePromise === null && this.#sideband.isOpen;
   }
 
   /** Stops sending the user's microphone audio to the model; the session stays open. */
@@ -403,6 +431,11 @@ class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLi
     ws.on("close", () => {
       this.emit("close");
     });
+  }
+
+  /** WebSocket OPEN: SDK sends in CONNECTING would queue and can be lost before opening. */
+  get isOpen(): boolean {
+    return this.#ws.socket.readyState === 1;
   }
 
   send(event: ConnectClientEvent): void {

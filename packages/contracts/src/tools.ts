@@ -58,12 +58,14 @@ export const sayInputSchema = z.object(sayShape);
 
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
- * (which speaks it when a call is up). `not-bound-session`: the caller is a Claude Code session
+ * through a currently open transport; this is a handoff, not confirmation of audio playout.
+ * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
+ * `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
  * registered.
  */
-export const SAY_OUTCOMES = ["sent", "not-bound-session"] as const;
+export const SAY_OUTCOMES = ["sent", "not-bound-session", "no-live-call"] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
 
 /** Body of the bridge's 200 answer to a `say` call. */
@@ -76,6 +78,7 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
  */
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
+  "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "not-bound-session":
     "Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal.",
 };

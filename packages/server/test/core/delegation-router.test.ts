@@ -579,6 +579,20 @@ describe("DelegationRouter", () => {
     });
   });
 
+  it("say-no-call: dropped text is not recorded as spoken, while Stop still ends the agent turn", async () => {
+    const h = harness({ logTranscript: false });
+    h.router.onInputTranscript(inputDelta("check", 100, 600));
+    await h.router.onDelegation(delegation("d_1", 700));
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+    h.voiceUp = false;
+    h.router.onAgentEvent({ kind: "say", text: "Test reply." });
+    expect(h.events.filter((e) => e.kind === "request.said")).toEqual([]);
+    expect(h.events.some((e) => e.kind === "voice.command.dropped")).toBe(true);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Test reply." });
+    expect(h.router.lastEndedRequest()).toEqual({ id: "d_1", delivery: "answered" });
+    expect(h.events.find((e) => e.kind === "request.turn-ended")).toMatchObject({ data: { summary: "silent" } });
+  });
+
   it("speaks `say` as commentary, then quietly marks it the result instead of the stop-without-summary note", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("list the files", 100, 600));

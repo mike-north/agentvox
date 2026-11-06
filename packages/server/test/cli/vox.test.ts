@@ -238,6 +238,13 @@ describe("vox say", () => {
     expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "All done." }]);
   });
 
+  it("say-no-call: reports that nobody heard the reply, with MCP wording and exit status 0", async () => {
+    sayOutcome = "no-live-call";
+    const expected = "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.";
+    expect(SAY_RESULT_TEXT["no-live-call"]).toBe(expected);
+    expect(await run(["say", "Test reply."])).toEqual({ code: 0, stdout: `${expected}\n`, stderr: "" });
+  });
+
   it("B2: tells Claude, with exit status 0, that a call from a session the bridge is not bound to was not spoken", async () => {
     sayOutcome = "not-bound-session";
 

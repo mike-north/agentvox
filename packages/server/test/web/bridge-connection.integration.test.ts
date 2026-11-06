@@ -33,6 +33,7 @@ function fakeSideband(): SidebandLike {
       const l: unknown = listener;
       if (event === "close") onClose.push(l as () => void);
     },
+    isOpen: true,
     send: (event) => {
       if (event.type === "session.close") for (const l of onClose.splice(0)) l();
     },

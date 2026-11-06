@@ -48,8 +48,9 @@ started, not a repeat of what the user said.
 6. **Ask when blocked, and explain the choice aloud.** If you need a decision, `say` the question
    with the options and why they matter, rather than telling the user to look in the terminal;
    the user may not be looking at it. Then wait.
-7. **If a tool reports that the voice bridge is not running**, carry on in the terminal; do not
-   retry.
+7. **If `say` reports `no-live-call` ("Not spoken: no live call could accept this reply") or
+   that the voice bridge is not running**, give your reply in the terminal. Do not retry `say`
+   or investigate it as a bug: nobody heard the reply, and a later call must not replay it.
 
 ## Examples
 
