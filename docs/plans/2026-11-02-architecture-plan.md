@@ -318,7 +318,8 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
         │                 T21 + T27 ───── 4b ────────────────┤
         └─ 5 (phone on the mailbox) ─┬─ 5a (phone ends the conversation)
                                      └─ 5b (reconnect; after Mike approves its design)
-3a, 3b, 4, 4b, 4c, 5, 5a, 5b ── step 6 ── step 7 ── step 8
+3a, 3b, 4, 4b, 4c, 5, 5a, 5b ─┬─ step 6 (on hold) ─┐
+                              └─ step 7 (Codex)────┴─ step 8
 ```
 
 | Piece | Needs                               | Why                                                                                                                                       |
@@ -330,7 +331,8 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
 | 4c    | 3b and Task 27                      | The nudge goes only to a streaming bound band; until then the band claims on its one-second poll.                                         |
 | 5     | Step 2 (Tasks 9, 15, 16)            | The mailbox transport reuses the dispatcher, `MuteControl` and the follower; it does not touch the band or router.                        |
 | 5a/5b | 5                                   | Both change the objects step 5 defines. 5b also waits for Mike's approval of its design.                                                  |
-| 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.                     |
+| 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | On hold. Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.            |
+| 7     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Codex retains its other prerequisites but no longer waits for step 6's package split.                                                     |
 | 8     | 6, 7                                | It publishes from step 6's boundaries, and step 7 is the second adapter. It also waits for Mike's approval of its design.                 |
 
 | Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                    |
@@ -2879,6 +2881,10 @@ holder write only garbage. The existing AAD roles are unchanged.
   earlier tab's media.
 
 ## Step 6: split the remaining packages
+
+**Status: on hold.** The package split remains future work with the scope and exit criteria
+below preserved. Codex support (step 7) no longer waits on this split; its other prerequisites
+remain as listed under "Dependencies and parallel worktrees".
 
 **Scope.** Along the seams steps 1 to 5 made explicit: `bridge` (state store, dispatcher, router
 rules, event log, HTTP server and transports), `voice-gpt-live` (SDP exchange, sideband, prompt,
