@@ -134,26 +134,26 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
       signal: AbortSignal.timeout(LINK_TIMEOUT_MS),
     });
   } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") return failure("the voice bridge did not answer in time");
+    if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
-    return failure(`voice bridge request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (response.status === 404) {
     return failure(
-      `the bridge on port ${String(port)} has no surface command route (HTTP 404); it is older than this vox, so restart it with this version`,
+      `Agent Vox on port ${String(port)} has no surface command route (HTTP 404); it is older than this vox, so restart it with this version`,
     );
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
-    return failure(`the voice bridge refused the request (HTTP ${String(response.status)}): ${detail}`);
+    return failure(`Agent Vox refused the request (HTTP ${String(response.status)}): ${detail}`);
   }
   const answer = bridgeEnvelopeSchema.safeParse(await response.json().catch(() => null));
-  if (!answer.success) return failure("the voice bridge's answer was not a command answer");
+  if (!answer.success) return failure("Agent Vox's answer was not a command answer");
   const envelope = answer.data;
   if (envelope.type === "rejected") return refusal(envelope.reason, envelope.message);
-  if (envelope.type !== "ack") return failure("the voice bridge's answer was not a command answer");
+  if (envelope.type !== "ack") return failure("Agent Vox's answer was not a command answer");
   const minted = commandResultSchemas["remoteLink.mint"].safeParse(envelope.result);
-  if (!minted.success) return failure("the voice bridge acknowledged the mint without a link");
+  if (!minted.success) return failure("Agent Vox acknowledged the mint without a link");
   const { link, expiresAt } = minted.data;
   return {
     code: 0,
@@ -170,17 +170,17 @@ function refusal(reason: string, message: string): LinkOutcome {
   switch (reason) {
     case "unavailable":
       return failure(
-        "remote links are not configured on this bridge: start it with VOX_MAILBOX_BUCKET and AWS_REGION set (see the phone link guide)",
+        "remote links are not configured in Agent Vox: start it with VOX_MAILBOX_BUCKET and AWS_REGION set (see the phone link guide)",
       );
     case "not-allowed":
       return failure(
-        `this bridge does not let the terminal mint links (${message}); it may be older than this vox, so restart it with this version`,
+        `this Agent Vox instance does not let the terminal mint links (${message}); it may be older than this vox, so restart it with this version`,
       );
     case "not-allowed-now":
       return failure(`no link minted: ${message}`);
     case "failed":
       return failure(`minting the link failed: ${message}`);
     default:
-      return failure(`the voice bridge refused the mint (${reason}): ${message}; it may be older than this vox`);
+      return failure(`Agent Vox refused the mint (${reason}): ${message}; it may be older than this vox`);
   }
 }

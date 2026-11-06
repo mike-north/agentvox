@@ -182,7 +182,7 @@ describe("vox MCP server", () => {
 
     // The same text `vox say` prints for this outcome (MCP/CLI parity).
     expect(result.isError).toBe(false);
-    expect(textOf(result)).toBe(SAY_RESULT_TEXT["not-bound-session"]);
+    expect(textOf(result)).toBe("Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.");
   });
 
   it("treats an accepted call without an outcome (an older bridge) as sent", async () => {
@@ -214,7 +214,7 @@ describe("vox MCP server", () => {
     // Bug: the message named `/voice`, but the plugin's command is `/vox:voice`; it also did not
     // say which port it tried, which matters when VOX_PORT points somewhere else.
     expect(textOf(result)).toBe(
-      `voice bridge is not running on port ${String(port)}; start it with /vox:voice`,
+      `Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
     );
   });
 
@@ -225,7 +225,7 @@ describe("vox MCP server", () => {
     const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("400");
+    expect(textOf(result)).toBe('Agent Vox rejected the call (400): {"error":"nope"}');
   });
 
   /**
@@ -389,7 +389,7 @@ describe("vox MCP server: doctor", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `voice bridge is not running on port ${String(port)}; start it with /vox:voice`,
+      `Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
     );
   });
 
@@ -400,7 +400,7 @@ describe("vox MCP server: doctor", () => {
     const result = await client.callTool({ name: "doctor", arguments: {} });
 
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("the voice bridge's answer was not a state snapshot");
+    expect(textOf(result)).toContain("Agent Vox's answer was not a state snapshot");
     expect(textOf(result)).not.toContain("    at ");
   });
 

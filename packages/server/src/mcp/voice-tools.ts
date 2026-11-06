@@ -74,14 +74,14 @@ export async function callBridge(
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") {
-      return textResult("voice bridge did not respond in time", true);
+      return textResult("Agent Vox did not respond in time", true);
     }
     if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port));
-    return textResult(`voice bridge request failed: ${err instanceof Error ? err.message : String(err)}`, true);
+    return textResult(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`, true);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
-    return textResult(`voice bridge rejected the call (${String(response.status)}): ${detail}`, true);
+    return textResult(`Agent Vox rejected the call (${String(response.status)}): ${detail}`, true);
   }
   return textResult(SAY_RESULT_TEXT[await sayOutcomeOf(response)]);
 }

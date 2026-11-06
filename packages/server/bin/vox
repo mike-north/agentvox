@@ -34,12 +34,12 @@ PORT="${VOX_PORT:-7331}"
 BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 # Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
-NOT_RUNNING="voice bridge is not running on port ${PORT}; start it with /vox:voice"
+NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /vox:voice"
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
 NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
-NOT_BOUND="Not spoken: the voice bridge is bound to another Claude Code session; carry on in the terminal."
+NOT_BOUND="Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal."
 TIMEOUT_SECONDS=5
 # The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
 # sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
@@ -179,8 +179,8 @@ post() {
   case ${rc} in
     0) ;;
     7) echo "${NOT_RUNNING}"; exit 0 ;;
-    28) echo "voice bridge did not respond in time" >&2; exit 1 ;;
-    *) echo "voice bridge request failed (curl exit ${rc})" >&2; exit 1 ;;
+    28) echo "Agent Vox did not respond in time" >&2; exit 1 ;;
+    *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit 1 ;;
   esac
   local status=${out##*$'\n'} body=${out%$'\n'*}
   if [ "${status}" != "200" ]; then
@@ -192,7 +192,7 @@ post() {
         exit 2
         ;;
     esac
-    echo "voice bridge rejected the call (${status}): ${body}" >&2
+    echo "Agent Vox rejected the call (${status}): ${body}" >&2
     exit 1
   fi
   RESPONSE_BODY=${body}

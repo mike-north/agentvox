@@ -23,7 +23,7 @@ export function bridgePortFromEnv(env: NodeJS.ProcessEnv): number {
  * `vox link` reports it as its error.
  */
 export function bridgeNotRunningMessage(port: number): string {
-  return `voice bridge is not running on port ${String(port)}; start it with /vox:voice`;
+  return `Agent Vox is not running on port ${String(port)}; start it with /vox:voice`;
 }
 
 /**

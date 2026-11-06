@@ -21,6 +21,7 @@ import {
   mkdtempSync,
   readFileSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -253,7 +254,7 @@ describe("vox say", () => {
     // The same text the MCP tool returns for this outcome (MCP/CLI parity).
     expect(res).toEqual({
       code: 0,
-      stdout: `${SAY_RESULT_TEXT["not-bound-session"]}\n`,
+      stdout: "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.\n",
       stderr: "",
     });
   });
@@ -280,6 +281,21 @@ describe("vox say", () => {
     expect(events).toEqual([{ kind: "say", sessionId: null, text: "Hi." }]);
   });
 
+  // Curl failures retain their status and diagnostic detail without exposing an internal name.
+  it.each([
+    [28, "Agent Vox did not respond in time"],
+    [6, "Agent Vox request failed (curl exit 6)"],
+  ])("reports curl exit %s as a command failure", async (curlExit, message) => {
+    const bin = mkdtempSync(join(tmpdir(), "agentvox-curl-"));
+    const curl = join(bin, "curl");
+    writeFileSync(curl, `#!/bin/bash\nexit ${String(curlExit)}\n`, { mode: 0o755 });
+
+    const res = await run(["say", "Hi."], { env: { PATH: `${bin}:${NODE_PATH}` } });
+
+    expect(res).toEqual({ code: 1, stdout: "", stderr: `${message}\n` });
+    expect(events).toEqual([]);
+  });
+
   it("reports a rejected call on stderr with exit status 1", async () => {
     await server.close();
     server = await listen(
@@ -292,7 +308,7 @@ describe("vox say", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toBe('voice bridge rejected the call (400): {"error":"text: refused"}\n');
+    expect(res.stderr).toBe('Agent Vox rejected the call (400): {"error":"text: refused"}\n');
   });
 
   /**
@@ -471,7 +487,7 @@ describe("vox say", () => {
       const res = await run(["say", "Hi."], { env: { VOX_PORT: new URL(server.baseUrl).port } });
 
       expect(res.code).toBe(1);
-      expect(res.stderr).toBe('voice bridge rejected the call (400): {"unexpected":"shape"}\n');
+      expect(res.stderr).toBe('Agent Vox rejected the call (400): {"unexpected":"shape"}\n');
     });
   });
 
@@ -482,7 +498,7 @@ describe("vox say", () => {
     // Bug: the message named `/voice` (the plugin's command is `/vox:voice`) and not the port tried.
     expect(res).toEqual({
       code: 0,
-      stdout: `voice bridge is not running on port ${String(port)}; start it with /vox:voice\n`,
+      stdout: `Agent Vox is not running on port ${String(port)}; start it with /vox:voice\n`,
       stderr: "",
     });
     server = await listen(new Router()); // afterEach closes something
@@ -665,7 +681,7 @@ describe("vox link", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toContain("remote links are not configured on this bridge");
+    expect(res.stderr).toContain("remote links are not configured in Agent Vox");
     expect(res.stderr).toContain("VOX_MAILBOX_BUCKET");
     expect(res.stderr).toContain("AWS_REGION");
     expect(res.stderr).not.toContain("bucket-value-not-real");
@@ -684,7 +700,7 @@ describe("vox link", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toContain("this bridge does not let the terminal mint links");
+    expect(res.stderr).toContain("this Agent Vox instance does not let the terminal mint links");
     expect(res.stderr).toContain("A launcher surface may not send remoteLink.mint.");
   });
 
@@ -716,7 +732,7 @@ describe("vox link", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toBe(
-      `vox: voice bridge is not running on port ${String(nobody)}; start it with /vox:voice\n`,
+      `vox: Agent Vox is not running on port ${String(nobody)}; start it with /vox:voice\n`,
     );
   });
 
@@ -726,10 +742,31 @@ describe("vox link", () => {
       const res = await link([], { VOX_PORT: new URL(bare.baseUrl).port });
 
       expect(res.code).toBe(1);
-      expect(res.stderr).toContain("has no surface command route (HTTP 404)");
-      expect(res.stderr).toContain("restart it");
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toBe(
+        `vox: Agent Vox on port ${new URL(bare.baseUrl).port} has no surface command route (HTTP 404); it is older than this vox, so restart it with this version\n`,
+      );
     } finally {
       await bare.close();
+    }
+  });
+
+  it.each([
+    [503, { error: "unavailable" }, 'Agent Vox refused the request (HTTP 503): {"error":"unavailable"}'],
+    [200, {}, "Agent Vox's answer was not a command answer"],
+    [200, { type: "ack", commandId: "mint", rev: 7 }, "Agent Vox acknowledged the mint without a link"],
+    [200, { type: "rejected", commandId: "mint", reason: "unknown-command", message: "unsupported" },
+      "Agent Vox refused the mint (unknown-command): unsupported; it may be older than this vox"],
+  ])("reports a link response at HTTP %s with unchanged failure status", async (status, body, message) => {
+    const fake = await listen(new Router().on("POST", "/api/surface/commands", (_req, res) => {
+      sendJson(res, status, body);
+    }));
+    try {
+      const res = await link([], { VOX_PORT: new URL(fake.baseUrl).port });
+      expect(res).toEqual({ code: 1, stdout: "", stderr: `vox: ${message}\n` });
+      expect(mints).toEqual([]);
+    } finally {
+      await fake.close();
     }
   });
 
@@ -920,7 +957,7 @@ describe("vox doctor", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toMatch(
-      /^vox: voice bridge is not running on port \d+; start it with \/vox:voice\n$/,
+      /^vox: Agent Vox is not running on port \d+; start it with \/vox:voice\n$/,
     );
   });
 
@@ -930,7 +967,7 @@ describe("vox doctor", () => {
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toContain("the voice bridge's answer was not a state snapshot");
+    expect(res.stderr).toContain("Agent Vox's answer was not a state snapshot");
     expect(res.stderr).not.toContain("    at ");
   });
 
@@ -939,7 +976,10 @@ describe("vox doctor", () => {
     const res = await doctor();
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toContain("older than this vox");
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(
+      `vox: Agent Vox on port ${String(port)} has no state snapshot route (HTTP 404); it is older than this vox, so restart it with this version\n`,
+    );
   });
 
   it.each([["--help"], ["-h"]])(
