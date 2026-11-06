@@ -52,7 +52,10 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
-    // Each control is one glyph, and the glyph is its whole label.
+    // Each control is one glyph, and the glyph is its whole label, drawn plain (no brackets).
+    for (const key of ["page", "mute", "hang-up", "help"]) {
+      expect((await ui.find({ key }))?.props["plain"]).toBe(true);
+    }
     expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
     expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();

@@ -1024,15 +1024,17 @@ export const register: Register = (on) => {
     const micFace = s.muted ? MIC_OFF : MIC_ON;
     // Each control is one glyph and nothing else: the glyph is its label. Claude Code 2.1.285 and
     // earlier refuse a Button with a label and a child, or a styled child, and then draw no band.
-    // The help lists each control's words.
+    // They are plain, so the terminal draws the glyph alone rather than `[ glyph ]`, whose brackets
+    // wide glyphs knock out of line; focus and the pointer still invert it. The help lists each
+    // control's words.
     const controls: Record<Control, ReturnType<typeof Button>> = {
-      page: <Button key="page" label={BROWSER} onPress={page} />,
-      mute: <Button key="mute" label={s.mutePending ? `${micFace}${PENDING_CUE}` : micFace} onPress={toggleMute} />,
-      "hang-up": <Button key="hang-up" label={PHONE} onPress={hangUp} />,
-      call: <Button key="call" label={CALL} onPress={call} />,
-      "call-here": <Button key="call" label={CALL} onPress={call} />,
+      page: <Button key="page" label={BROWSER} plain onPress={page} />,
+      mute: <Button key="mute" label={s.mutePending ? `${micFace}${PENDING_CUE}` : micFace} plain onPress={toggleMute} />,
+      "hang-up": <Button key="hang-up" label={PHONE} plain onPress={hangUp} />,
+      call: <Button key="call" label={CALL} plain onPress={call} />,
+      "call-here": <Button key="call" label={CALL} plain onPress={call} />,
     };
-    const helpButton = <Button key="help" label={HELP} dimColor onPress={toggleHelp} />;
+    const helpButton = <Button key="help" label={HELP} plain dimColor onPress={toggleHelp} />;
     const view = bandView(s);
     if (s.helpOpen) {
       // The help: what everything on the band means, in words, one line each (or one wrapped line
