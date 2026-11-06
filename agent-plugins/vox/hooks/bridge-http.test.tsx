@@ -141,3 +141,15 @@ test("when fetches are allowed, no curl is run", async ($, on) => {
   expect(engine.bridge.hits.length).toBeGreaterThan(0);
   expect(new Set(via(engine))).toEqual(new Set(["fetch"]));
 });
+
+/** A reason that merely mentions the switch must not authorize the fallback. */
+test("a different refusal containing the nonessential-traffic reason does not run curl", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.fetchRefusal = `${NONESSENTIAL}; another policy also refused it`;
+  await $.session.start(START);
+  await clock.advance(5000);
+
+  expect(engine.bridge.hits).toEqual([]);
+  expect(status(engine)?.reachable).toBe(false);
+});

@@ -50,7 +50,7 @@ export function createBridgeHttp(): BridgeHttp {
 }
 
 /** The reason Claude Code gives when it refuses a fetch because nonessential traffic is off. */
-const NONESSENTIAL_REFUSAL = "nonessential network traffic is disabled";
+const NONESSENTIAL_REFUSAL = "nonessential network traffic is disabled for this session";
 /**
  * How long `curl` may wait for the bridge. A command is answered on the request, and `page.focus`
  * waits a few seconds for a tab to take focus, so this leaves room for that and no more.
@@ -68,12 +68,21 @@ export function isBridgeUrl(url: string): boolean {
 
 /** Whether `err` is the host refusing a fetch because nonessential traffic is disabled. */
 export function isNonessentialRefusal(err: unknown): boolean {
-  return err instanceof Error && err.message.includes(NONESSENTIAL_REFUSAL);
+  // The engine qualifies a denial with the plugin name; older refusal envelopes use "refused".
+  // Whole-message equality keeps unrelated errors that quote the reason outside this exception.
+  return err instanceof Error && (
+    err.message === `vox: $.http.fetch: ${NONESSENTIAL_REFUSAL}` ||
+    err.message === `$.http.fetch: refused: ${NONESSENTIAL_REFUSAL}`
+  );
 }
 
-/** The `curl` command for `request` of `url`: silent but for errors, the body read from stdin. */
+/**
+ * The bridge request, independent of personal curl settings: `-q` must be first to ignore curlrc
+ * (which could add URLs or follow redirects), and no proxy may carry this loopback-only traffic.
+ * The body stays on stdin rather than in the process arguments.
+ */
 export function curlArgv(url: string, request: BridgeRequest): string[] {
-  const argv = ["curl", "-sS", "--max-time", String(CURL_MAX_SECONDS), "-w", STATUS_MARKER];
+  const argv = ["curl", "-q", "--noproxy", "*", "-sS", "--max-time", String(CURL_MAX_SECONDS), "-w", STATUS_MARKER];
   argv.push("-X", request.method ?? "GET");
   for (const [name, value] of Object.entries(request.headers ?? {})) argv.push("-H", `${name}: ${value}`);
   if (request.body !== undefined) argv.push("--data-binary", "@-");

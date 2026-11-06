@@ -5,10 +5,13 @@
  * reject as `$.http.fetch` would when nothing listens. The engine tests (`bridge-http.test.tsx`)
  * fake `curl`; this is where the real one is exercised.
  *
- * @see https://curl.se/docs/manpage.html (`-sS`, `-X`, `-H`, `--data-binary @-`, `-w %{http_code}`)
+ * @see https://curl.se/docs/manpage.html (`-q`, `--noproxy`, `-sS`, `-X`, `-H`, `--data-binary @-`, `-w %{http_code}`)
  */
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -59,10 +62,10 @@ afterAll(async () => {
  * Runs the command `curlArgv` builds, as `$.process.run` would (asynchronously, so this process's
  * server can answer it), and reads it.
  */
-async function run(url: string, request: Parameters<typeof curlArgv>[1]) {
+async function run(url: string, request: Parameters<typeof curlArgv>[1], env: NodeJS.ProcessEnv = process.env) {
   const [command, ...args] = curlArgv(url, request);
   const init = curlInit(request);
-  const child = spawn(command ?? "curl", args, { timeout: init.timeoutMs });
+  const child = spawn(command ?? "curl", args, { timeout: init.timeoutMs, env });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
@@ -108,6 +111,36 @@ describe("the curl fallback against a real server", () => {
   });
 });
 
+/** Personal curl settings must never turn a bridge request into another destination's request. */
+describe("the fallback's bridge-only transport boundary", () => {
+  it("ignores a curlrc that adds another URL", async () => {
+    const home = await mkdtemp(join(tmpdir(), "vox-curl-config-"));
+    try {
+      await writeFile(join(home, ".curlrc"), `url = "${origin}/unexpected"\n`);
+      seen.length = 0;
+      await run(`${origin}/api/health`, {}, { ...process.env, CURL_HOME: home });
+      expect(seen.map((hit) => hit.path)).toEqual(["/api/health"]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reaches the bridge directly even when an HTTP proxy is configured", async () => {
+    seen.length = 0;
+    await run(`${origin}/api/health`, {}, {
+      ...process.env,
+      http_proxy: origin,
+      HTTP_PROXY: origin,
+      all_proxy: origin,
+      ALL_PROXY: origin,
+      no_proxy: "",
+      NO_PROXY: "",
+    });
+    // A proxy receives an absolute URL; the bridge receives only its own path.
+    expect(seen.map((hit) => hit.path)).toEqual(["/api/health"]);
+  });
+});
+
 describe("readCurlResult", () => {
   it("rejects output with no status line", () => {
     expect(() =>
@@ -134,7 +167,10 @@ describe("when the fallback applies", () => {
     // The text Claude Code 2.1.285 rejects a hooks module's fetch with when the switch is on.
     const refused = new Error("$.http.fetch: refused: nonessential network traffic is disabled for this session");
     expect(isNonessentialRefusal(refused)).toBe(true);
+    expect(isNonessentialRefusal(new Error("vox: $.http.fetch: nonessential network traffic is disabled for this session"))).toBe(true);
     expect(isNonessentialRefusal(new Error("$.http.fetch: refused: blocked by policy"))).toBe(false);
+    expect(isNonessentialRefusal(new Error("proxy: nonessential network traffic is disabled"))).toBe(false);
+    expect(isNonessentialRefusal(new Error(`${refused.message}; another policy also refused it`))).toBe(false);
     expect(isNonessentialRefusal(new Error("connect ECONNREFUSED 127.0.0.1:7331"))).toBe(false);
     expect(isNonessentialRefusal("nonessential network traffic is disabled")).toBe(false);
   });

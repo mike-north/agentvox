@@ -1,6 +1,8 @@
-// The plugin's vitest suite: only the contract pin test, which imports `@agtvox/contracts` and so
-// cannot run under `claude plugin test` (that runner lets a test import only the plugin's own files
-// and `claude-code`). Every other plugin test is a `*.test.ts(x)` the engine's runner runs.
+/**
+ * Node-based contract and transport tests for the plugin. Workspace package imports and real
+ * HTTP listeners and child processes belong here rather than in the hooks engine's sandbox.
+ * The engine runs the separate `*.test.ts(x)` suites against the plugin's actual hooks.
+ */
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
