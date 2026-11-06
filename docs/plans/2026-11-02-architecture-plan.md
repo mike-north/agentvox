@@ -5,7 +5,7 @@
 > checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Carry out the architecture design's "Order of work": steps 1 and 2, step 3a and step 4
-task by task; keep 3b, 4b, 4c and steps 5 to 7 as scoped sections until their turn.
+task by task; keep 3b, 4b, 4c and steps 5 to 8 as scoped sections until their turn.
 
 **Architecture:** One bridge process as today, with explicit seams. Step 1 moves the shared types
 and schemas into a private workspace package, `@agtvox/contracts`, which is bundled into the one
@@ -318,7 +318,7 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
         │                 T21 + T27 ───── 4b ────────────────┤
         └─ 5 (phone on the mailbox) ─┬─ 5a (phone ends the conversation)
                                      └─ 5b (reconnect; after Mike approves its design)
-3a, 3b, 4, 4b, 4c, 5, 5a, 5b ── step 6 ── step 7
+3a, 3b, 4, 4b, 4c, 5, 5a, 5b ── step 6 ── step 7 ── step 8
 ```
 
 | Piece | Needs                               | Why                                                                                                                                       |
@@ -331,6 +331,7 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
 | 5     | Step 2 (Tasks 9, 15, 16)            | The mailbox transport reuses the dispatcher, `MuteControl` and the follower; it does not touch the band or router.                        |
 | 5a/5b | 5                                   | Both change the objects step 5 defines. 5b also waits for Mike's approval of its design.                                                  |
 | 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.                     |
+| 8     | 6, 7                                | It publishes from step 6's boundaries, and step 7 is the second adapter. It also waits for Mike's approval of its design.                 |
 
 | Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                    |
 | ---- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2934,3 +2935,43 @@ orchestration.
 - **Herdr's plugin transport** may be poll-only, which step 3's polling transport covers.
 - **`say` for Codex**: MCP and the `vox say` CLI must both work from a Codex session (parity), and
   `say` must carry a session identity Codex can supply.
+
+## Step 8: a library for agents hosted on an SDK
+
+**Scope.** Publish a library so a program that hosts its own agent on an agent SDK (the Claude
+Agent SDK or Codex's) can put Agent Vox in front of it. The SDK adapter implements the same agent
+contract as `agent-claude-code` and `agent-codex`. Because the host owns the session, delivery,
+permission requests and `say` can be direct calls rather than an inbox socket and hooks. This adds
+an option: the visible terminal session stays the default, and `vox` keeps working unchanged.
+
+It comes after Codex because the `AgentAdapter` port has one implementation until step 7, and a
+second one shows what in it is still shaped around Claude Code. Step 6's publish-ready package
+boundaries are what the library would publish from.
+
+**This section is a scope, not a design.** Like 5b, it waits for a design Mike approves before
+any tasks are written. That design answers:
+
+- **What is published:** which step 6 packages become public, and whether `@agtvox/contracts` is
+  public or bundled into the library's types.
+- **The page:** a browser still holds the microphone and speaker, so the library is an embeddable
+  bridge plus a page, not only an import. How a host with no browser of its own uses it is open.
+- **What the user sees:** an SDK-hosted session has no terminal to watch, which the original design
+  assumed. The design says what stands in for it.
+- **Parity:** an in-process `say` is a third surface beside MCP and `vox say`. It shares their one
+  schema and limits, or the design says why not.
+- **Which SDK comes first.**
+
+**Exit criteria.** The agent conformance suite from step 4 passes for the SDK adapter; a small
+consumer program installs the packed library, runs a spoken request against a fake voice model and
+gets an answer back; an API Extractor report is committed and checked in CI; `vox` behaves as
+before.
+
+**Known risks.**
+
+- **A public API is expensive to change.** On 0.x a break is only a `minor`, but every one becomes
+  work for whoever adopted the library. Keep the first surface small.
+- **The invariants must survive embedding.** The bridge stays on loopback, secrets stay on the
+  host, and consent still comes only from the voice model's trigger phrases: the public API must not
+  give a host a way to approve a permission from raw speech.
+- **The product widens.** The original design chose a real, visible session over an SDK-owned one;
+  documentation and support now cover both.
