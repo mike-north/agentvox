@@ -127,8 +127,8 @@ pnpm, vitest. Monorepo-lite with pnpm workspaces:
      and `postToSession`. Tracks active delegation id ↔ Claude turn. Maps hook events:
      hand-over → `thinking.append` saying the work is not finished and asking for an
      acknowledgment of the hand-over only if none was given (GPT-Live's automatic one usually
-     has); `PostToolUse` → throttled `thinking.append` ("Still working: Claude edited
-     src/foo.ts. A step, not the result.", ≤1 per ~5 s); `Stop` → `thinking.append` that the
+     has); `PostToolUse` → throttled silent `thinking.append` (background: the latest step, "Claude edited
+     src/foo.ts", marked a step and not the result, to be mentioned only if the user asks; ≤1 per ~5 s); `Stop` → `thinking.append` that the
      turn ended: what Claude said is its result, or, if no `say` was called, how its written
      answer begins, to be described only as far as that shows; `say` tool → `commentary.append`;
      `PermissionRequest` → `commentary.append("Claude wants to run X — okay?")` and a pending

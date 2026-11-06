@@ -235,6 +235,35 @@ describe("spoken-request delivery through the assembled bridge", () => {
     expect(inboxLines).toEqual([]);
   });
 
+  // Regression: progress notes made the voice model say "still in progress" every few seconds.
+  // GPT-Live's `session.thinking.append` is the silent channel ("does not directly request
+  // speech"), so this is what the bridge must send for a tool step: that event, never the
+  // speakable commentary, and no event that requests a response.
+  // @see https://developers.openai.com/api/docs/guides/live-delegation
+  it("sends a tool step to the sideband as silent thinking, with no commentary and no response request", async () => {
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_prog", "run the tests");
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    expect((await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: request.text })).status).toBe(200);
+    sideband.sent.length = 0;
+
+    const tool = await postJson(`${baseUrl}/hooks/post-tool-use`, {
+      session_id: SESSION_ID,
+      tool_name: "Bash",
+      tool_input: { command: "pnpm test" },
+    });
+    expect(tool.status).toBe(200);
+
+    const types = sideband.sent.map((event) => event.type);
+    expect(types).toEqual(["session.thinking.append"]);
+    const [note] = sideband.sent;
+    expect(note).toMatchObject({ type: "session.thinking.append", delegation_id: "d_prog" });
+    const content = note !== undefined && "content" in note && typeof note.content === "string" ? note.content : "";
+    expect(content).toContain("ran `pnpm test`");
+    expect(content).not.toMatch(/still working/i);
+    expect(content).toMatch(/step, not the result/);
+  });
+
   it("posts the request to the inbox socket when no plugin is polling, leaving nothing to claim", async () => {
     speakAndDelegate("d_push", "check the build");
 
