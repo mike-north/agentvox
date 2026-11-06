@@ -702,6 +702,33 @@ const REMOTE = "📱";
 const BUSY = "…";
 /** The help button's face: always on the band, it opens the words for everything on it. */
 const HELP = "ⓘ";
+/**
+ * The columns Claude Code keeps at the band's right edge for its own hide toggle (`[-]`, three
+ * cells and the gap before it). The engine's AbovePrompt docs say the person collapses the band
+ * with that toggle but not that `bodyColumns` leaves room for it, and a full-width row ran under
+ * it, clipping the last label and hiding the help button. The band is sized to `bodyColumns` less
+ * this, so nothing it draws sits where the toggle does.
+ */
+const TOGGLE_COLUMNS = 4;
+
+/**
+ * How many extra terminal cells `text` is drawn with beyond the one each character is laid out
+ * as. Emoji-block glyphs (the globe, microphone and receiver) draw two cells wide on terminals
+ * while layout counts one, so a right-aligned group holding them starts that much too far right.
+ * The text-style phones and the help glyph stay one cell.
+ */
+function extraCells(text: string): number {
+  return [...text].filter((c) => (c.codePointAt(0) ?? 0) >= 0x1f000).length;
+}
+
+/**
+ * The band row's size: it spans `bodyColumns` less the toggle's columns, and its right padding
+ * absorbs the extra cells the wide glyphs in its right-aligned `labels` are drawn with. A
+ * backgrounded row keeps its colour across the padding, so the live stripe fills that width.
+ */
+function bandRowSize(bodyColumns: number, labels: readonly string[]): { width: number; paddingRight: number } {
+  return { width: Math.max(0, bodyColumns - TOGGLE_COLUMNS), paddingRight: labels.reduce((n, l) => n + extraCells(l), 0) };
+}
 
 /** What `control` does, in words, for the band's help. */
 function controlWords(control: Control, s: VoiceStatus): string {
@@ -1047,16 +1074,24 @@ export const register: Register = (on) => {
     // They are plain, so the terminal draws the glyph alone rather than `[ glyph ]`, whose brackets
     // wide glyphs knock out of line; focus and the pointer still invert it. The help lists each
     // control's words.
+    const labels: Record<Control, string> = {
+      page: BROWSER,
+      mute: s.mutePending ? `${micFace}${PENDING_CUE}` : micFace,
+      "hang-up": PHONE,
+      call: terminal ? START_CALL_LABEL : CALL,
+      "call-here": CALL,
+    };
     const controls: Record<Control, ReturnType<typeof Button>> = {
-      page: <Button key="page" label={BROWSER} plain onPress={page} />,
-      mute: <Button key="mute" label={s.mutePending ? `${micFace}${PENDING_CUE}` : micFace} plain onPress={toggleMute} />,
-      "hang-up": <Button key="hang-up" label={PHONE} plain onPress={hangUp} />,
-      call: <Button key="call" label={terminal ? START_CALL_LABEL : CALL} plain onPress={call} />,
-      "call-here": <Button key="call" label={CALL} plain onPress={call} />,
+      page: <Button key="page" label={labels.page} plain onPress={page} />,
+      mute: <Button key="mute" label={labels.mute} plain onPress={toggleMute} />,
+      "hang-up": <Button key="hang-up" label={labels["hang-up"]} plain onPress={hangUp} />,
+      call: <Button key="call" label={labels.call} plain onPress={call} />,
+      "call-here": <Button key="call" label={labels["call-here"]} plain onPress={call} />,
     };
     const view = bandView(s);
     // Live here: the band is a green stripe, drawn in black ink (see LIVE_STRIPE_BACKGROUND).
     const liveHere = view.question === null && view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
+    const rowFor = (labels: readonly string[]) => bandRowSize(e.props.bodyColumns, labels);
     const stripe = liveHere ? { backgroundColor: LIVE_STRIPE_BACKGROUND } : {};
     const ink = liveHere ? { color: LIVE_STRIPE_INK } : {};
     const helpButton = <Button key="help" label={HELP} plain {...(liveHere ? {} : { dimColor: true })} onPress={toggleHelp} />;
@@ -1066,7 +1101,7 @@ export const register: Register = (on) => {
       const lines = view.question === null ? helpLines(view, s) : [view.question, "Yes hangs that call up and calls from here; No changes nothing", `${HELP}  Close this help`];
       const fits = lines.length <= e.props.maxRows;
       return (
-        <Box flexDirection="column" width="100%" {...stripe}>
+        <Box flexDirection="column" {...rowFor([])} {...stripe}>
           {fits ? (
             lines.map((line, i) => (
               <Box key={`help-${String(i)}`} justifyContent="space-between" width="100%" {...stripe}>
@@ -1085,7 +1120,7 @@ export const register: Register = (on) => {
     }
     if (view.question !== null) {
       return (
-        <Box justifyContent="space-between" width="100%">
+        <Box justifyContent="space-between" {...rowFor([HELP])}>
           <Text color="yellow">{view.question}</Text>
           <Box gap={1}>
             <Button key="yes" label="Yes" onPress={yes} />
@@ -1106,7 +1141,7 @@ export const register: Register = (on) => {
       </Box>
     ));
     return (
-      <Box justifyContent="space-between" width="100%" {...stripe}>
+      <Box justifyContent="space-between" {...rowFor([...view.controls.map((c) => labels[c]), HELP])} {...stripe}>
         <Box gap={1}>
           {marks}
         </Box>

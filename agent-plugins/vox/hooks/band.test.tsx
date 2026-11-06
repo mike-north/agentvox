@@ -112,6 +112,9 @@ for (const surface of SURFACES) {
   });
 }
 
+/** A band row: the root sized to the columns the toggle leaves (100 less its 4), or a full-width help row inside it. */
+const isBandRow = (box: { props: Record<string, unknown> }): boolean => box.props["width"] === "100%" || box.props["width"] === 96;
+
 /** The stripe's documented colour: a green, raw so it reads the same on light and dark themes. */
 const LIVE_GREEN = "rgb(46,160,67)";
 
@@ -128,7 +131,7 @@ for (const surface of SURFACES) {
     test(`a call live on this session stripes every band row green with black ink (${surface}, help ${helpOpen ? "open" : "closed"})`, async ($, on) => {
       on("state.get", (_, e) => ({ value: { value: e.key === "status" ? { ...LIVE, helpOpen } : null, version: 1 } }));
       const ui = await $.ui.mount({ ...BAND, surface });
-      const rows = (await ui.findAll({ type: "Box" })).filter((box) => box.props["width"] === "100%");
+      const rows = (await ui.findAll({ type: "Box" })).filter(isBandRow);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.props["backgroundColor"]).toBe(LIVE_GREEN);
       if (!helpOpen) {
@@ -143,7 +146,7 @@ for (const surface of SURFACES) {
     test(`no stripe is drawn when ${name} (${surface})`, async ($, on) => {
       on("state.get", (_, e) => ({ value: { value: e.key === "status" ? status : null, version: 1 } }));
       const ui = await $.ui.mount({ ...BAND, surface });
-      const rows = (await ui.findAll({ type: "Box" })).filter((box) => box.props["width"] === "100%");
+      const rows = (await ui.findAll({ type: "Box" })).filter(isBandRow);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row.props["backgroundColor"]).toBeUndefined();
       await ui.unmount();
