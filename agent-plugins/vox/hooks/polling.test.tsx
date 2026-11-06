@@ -232,7 +232,6 @@ for (const surface of SURFACES) {
 
     const before = await $.ui.mount({ ...BAND, surface });
     expect((await before.find({ key: "mute" }))?.props["label"]).toBe("🎙");
-    expect(await before.find({ type: "Text", text: /^…$/ })).toBeUndefined();
     await before.press({ key: "mute" });
     await before.unmount();
 
@@ -256,16 +255,14 @@ for (const surface of SURFACES) {
 
     // Pressed: the old glyph, with the cue.
     const pressed = await $.ui.mount({ ...BAND, surface });
-    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe("🎙");
-    expect(await pressed.find({ type: "Text", text: /^…$/ })).toBeDefined();
+    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe("🎙…");
     await pressed.unmount();
 
     // Acked at a revision the band's state has not reached: still the old glyph, still pending.
     engine.bridge.answer({ type: "ack", commandId, rev: 1 });
     await clock.advance(1000);
     const acked = await $.ui.mount({ ...BAND, surface });
-    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe("🎙");
-    expect(await acked.find({ type: "Text", text: /^…$/ })).toBeDefined();
+    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe("🎙…");
     await acked.unmount();
     // The answer was processed once, so the next poll says so.
     await clock.advance(1000);
@@ -303,7 +300,6 @@ for (const surface of SURFACES) {
     expect(engine.toasts).toEqual(["There is no call to mute."]);
     const after = await $.ui.mount({ ...BAND, surface });
     expect((await after.find({ key: "mute" }))?.props["label"]).toBe("🎙");
-    expect(await after.find({ type: "Text", text: /^…$/ })).toBeUndefined();
     await after.unmount();
   });
 

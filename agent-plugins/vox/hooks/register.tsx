@@ -987,7 +987,6 @@ export const register: Register = (on) => {
     if (idleOffline && !BAND_ALWAYS_SHOWN) return next(e);
 
     const { Box, Text, Button } = $.ui.resolve(e);
-    const cue = <Text dimColor>{PENDING_CUE}</Text>;
     const call = (): void => {
       void placeCall($, link);
     };
@@ -1020,41 +1019,17 @@ export const register: Register = (on) => {
     };
 
     const micFace = s.muted ? MIC_OFF : MIC_ON;
+    // Each control is one glyph and nothing else: the glyph is its label. Claude Code 2.1.285 and
+    // earlier refuse a Button with a label and a child, or a styled child, and then draw no band.
+    // The help lists each control's words.
     const controls: Record<Control, ReturnType<typeof Button>> = {
-      page: (
-        <Button key="page" label="Show page" onPress={page}>
-          {BROWSER}
-        </Button>
-      ),
-      mute: s.mutePending ? (
-        <Button key="mute" label={micFace} onPress={toggleMute}>
-          {micFace}
-          {cue}
-        </Button>
-      ) : (
-        <Button key="mute" label={micFace} onPress={toggleMute} />
-      ),
-      "hang-up": (
-        <Button key="hang-up" label="Hang up" onPress={hangUp}>
-          <Text color="red">{PHONE}</Text>
-        </Button>
-      ),
-      call: (
-        <Button key="call" label="Call" onPress={call}>
-          {CALL}
-        </Button>
-      ),
-      "call-here": (
-        <Button key="call" label="Call here" onPress={call}>
-          {CALL}
-        </Button>
-      ),
+      page: <Button key="page" label={BROWSER} onPress={page} />,
+      mute: <Button key="mute" label={s.mutePending ? `${micFace}${PENDING_CUE}` : micFace} onPress={toggleMute} />,
+      "hang-up": <Button key="hang-up" label={PHONE} onPress={hangUp} />,
+      call: <Button key="call" label={CALL} onPress={call} />,
+      "call-here": <Button key="call" label={CALL} onPress={call} />,
     };
-    const helpButton = (
-      <Button key="help" label={s.helpOpen ? "Close help" : "Help"} onPress={toggleHelp}>
-        <Text dimColor>{HELP}</Text>
-      </Button>
-    );
+    const helpButton = <Button key="help" label={HELP} dimColor onPress={toggleHelp} />;
     const view = bandView(s);
     if (s.helpOpen) {
       // The help: what everything on the band means, in words, one line each (or one wrapped line

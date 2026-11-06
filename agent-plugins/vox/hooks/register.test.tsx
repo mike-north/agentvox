@@ -390,7 +390,7 @@ for (const surface of SURFACES) {
       expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
       expect(JSON.stringify(tree)).not.toMatch(/127\.0\.0\.1|http/);
       // The help button is always there.
-      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("Help");
+      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("ⓘ");
       await ui.unmount();
     });
 
@@ -402,7 +402,7 @@ for (const surface of SURFACES) {
       const closed = shown(tree).rest.map((s) => s.text).join("\n");
       expect(closed).toMatch(/Close this help/);
       expect(JSON.stringify(tree)).not.toMatch(/bridge/i);
-      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("Close help");
+      expect((await ui.find({ key: "help" }))?.props["label"]).toBe("ⓘ");
       await ui.unmount();
     });
   }
@@ -465,7 +465,7 @@ for (const surface of SURFACES) {
     seed(on, NO_BRIDGE);
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^○$/ }))?.props["dimColor"]).toBe(true);
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
     expect(await ui.find({ type: "Text", text: /Ready to call/ })).toBeUndefined();
     expect((await ui.find({ type: "Text", text: /isn't running/ }))?.text).toBe(" Agent Vox isn't running; Call starts it");
     await ui.unmount();
@@ -476,7 +476,7 @@ for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^●$/ }))?.props["color"]).toBe("green");
     expect((await ui.find({ type: "Text", text: /Ready to call/ }))?.text).toBe(" Ready to call");
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
     for (const gone of ["page", "mute", "hang-up", "bind-here", "open"]) expect(await ui.find({ key: gone })).toBeUndefined();
     await ui.unmount();
   });
@@ -489,7 +489,7 @@ for (const surface of SURFACES) {
       " Can't call: OPENAI_API_KEY and OPENAI_PROJECT_ID aren't set in .env. Add them, then press Call again.",
     );
     // Pressing Call again is what the words ask for, so Call stays on the band.
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
     await ui.unmount();
   });
 
@@ -499,8 +499,8 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^☏$/ }))?.props["color"]).toBe("blue");
     expect((await ui.find({ type: "Text", text: /On a call/ }))?.text).toBe(" On a call in other-repo");
     expect(await ui.find({ key: "mute" })).toBeDefined();
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call here");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
     expect(await ui.find({ key: "page" })).toBeUndefined();
     await ui.unmount();
   });
@@ -521,7 +521,7 @@ for (const surface of SURFACES) {
     seed(on, bridge({ call: "placing" }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^☎…$/ }))?.props["color"]).toBe("yellow");
-    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
     expect(await ui.find({ key: "hang-up" })).toBeDefined();
     await ui.unmount();
   });
@@ -533,7 +533,7 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
     expect((await ui.find({ type: "Text", text: /didn't start/ }))?.text).toBe(" The call didn't start: check the page");
     expect(await ui.find({ key: "page" })).toBeDefined();
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("Call");
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞");
     expect(await ui.find({ key: "hang-up" })).toBeUndefined();
     await ui.unmount();
   });
@@ -582,8 +582,8 @@ for (const surface of SURFACES) {
     seed(on, bridge({ call: "live" }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
-    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
     expect(await ui.find({ key: "mute" })).toBeDefined();
     expect(await ui.find({ key: "call" })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /^[⚠?]$/ })).toBeUndefined();

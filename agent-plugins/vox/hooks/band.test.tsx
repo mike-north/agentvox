@@ -50,9 +50,9 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("green");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
-    // The controls are glyphs whose labels name them.
-    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Show page");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
+    // Each control is one glyph, and the glyph is its whole label.
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();
     expect(await ui.find({ type: "Link" })).toBeUndefined();
     await ui.unmount();
