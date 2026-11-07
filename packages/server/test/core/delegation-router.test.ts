@@ -2825,4 +2825,42 @@ describe("honest rejoin background", () => {
     expect(resume(h)).not.toContain("1 turns ended");
   });
 
+  it.each([false, true])("retains fresh terminal-turn endings during a gap (rebind=%s)", (rebind) => {
+    const h = harness();
+    h.router.onVoiceStarted(1000, null);
+    h.router.onVoiceReady();
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    if (rebind) h.router.onSessionBound();
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "must not quote" });
+    const text = resume(h);
+    expect(text).toContain("1 turns ended; 0 requests had their turns end");
+    expect(text).not.toContain("must not quote");
+  });
+
+  it("rebind keeps the gap open for fresh work but discards old facts, outstanding eligibility and say", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onSay("OLD BINDING SAY");
+    h.router.onInputTranscript(inputDelta("old work", 100, 200));
+    await h.router.onDelegation(delegation("old_answered", 300));
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "old_answered" });
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "OLD RESULT" });
+    await h.router.onDelegation(delegation("old_outstanding", 400));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "old_outstanding" });
+    h.router.onSessionBound();
+    expect(h.router.requestsInFlight()).toEqual([]);
+    expect(h.router.lastEndedRequest()).toEqual({ id: "old_outstanding", delivery: "undelivered" });
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "OLD LATE STOP" });
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "NEW UNQUOTABLE RESULT" });
+    const text = resume(h);
+    expect(text).toContain("1 turns ended; 0 requests had their turns end");
+    expect(text).toContain("0 taken-up requests lost tracking");
+    expect(text).not.toMatch(/OLD BINDING SAY|OLD RESULT|OLD LATE STOP|NEW UNQUOTABLE RESULT|still open/);
+  });
+
 });

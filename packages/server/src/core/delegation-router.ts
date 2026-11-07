@@ -582,10 +582,13 @@ export class DelegationRouter {
    * the router knew about the previous binding no longer holds: its busy state and turn are not
    * the new session's, every request in flight there ends undelivered (each one not yet taken up
    * is withdrawn, and the voice model is told about each), and a permission held for it goes to
-   * that session's terminal.
+   * that session's terminal. A disconnected conversation keeps observing the gap in the new
+   * binding, with none of the previous binding's facts or quotation eligibility.
    */
   onSessionBound(): void {
+    const observingGap = this.#gap !== null;
     this.#clearRecap();
+    if (observingGap) this.#gap = { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#sessionBusy = false;
     this.#sessionReachable = true;
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
