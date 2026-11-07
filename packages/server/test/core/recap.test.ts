@@ -1,52 +1,69 @@
 /**
- * Tests for the resume briefing sent to a new voice session. The budget comes from the Live
- * API's 500-token cap on instruction appends.
- *
- * @see https://developers.openai.com/api/docs/guides/live-prompting
- * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md (session continuity addendum)
+ * Resume background must distinguish observed lifecycle facts from task outcomes and only
+ * quote agent results supplied through say. Its bounded context never promises later playback.
+ * @see ../../../../docs/product-principles.md (principles 4 and 6)
  */
 import { describe, expect, it } from "vitest";
-import { RECAP_MAX_CHARS, buildRecap } from "../../src/core/recap.js";
-import type { UserTurn } from "../../src/core/turns.js";
+import { RECAP_MAX_CHARS, buildRecap, type RecapSource } from "../../src/core/recap.js";
 
-function turn(text: string, startMs: number): UserTurn {
-  return { startMs, endMs: startMs + 1000, text };
+/** A complete empty observation, with each test supplying only the facts it establishes. */
+function source(overrides: Partial<RecapSource> = {}): RecapSource {
+  return { turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, ...overrides };
 }
 
 describe("buildRecap", () => {
-  it("returns null when there is nothing to resume", () => {
-    expect(buildRecap({ turns: [], assistantTail: "", activeDelegationId: null })).toBeNull();
+  it("returns null without retained context", () => {
+    expect(buildRecap(source())).toBeNull();
   });
 
-  it("includes open work, the assistant tail and recent user turns", () => {
-    const text = buildRecap({
-      turns: [turn("fix the parser", 1000), turn("and add tests", 5000)],
-      assistantTail: "On it, running the tests now.",
-      activeDelegationId: "item_1",
-    });
-    expect(text).toContain("resuming a conversation");
-    expect(text).toContain("still in progress in the terminal");
-    expect(text).toContain('The last thing you said: "On it, running the tests now."');
-    expect(text).toMatch(/- "fix the parser"\n- "and add tests"$/);
+  it("does not mistake pending requests for an open turn or promise later commentary", () => {
+    const text = buildRecap(source({ waiting: 2, takenUp: 1 }));
+    expect(text).toContain("2 requests await take-up confirmation");
+    expect(text).not.toMatch(/still working|still open|will arrive|in progress/);
   });
 
-  it("frames the recap as silent background behind a plain greeting", () => {
-    const text = buildRecap({ turns: [turn("hello", 0)], assistantTail: "", activeDelegationId: null });
-    expect(text).toMatch(/Do not announce or summarize/);
-    expect(text).toMatch(/brief casual greeting/);
+  it("describes an observed open session turn without attributing queued work to it", () => {
+    const text = buildRecap(source({ openTurn: true, waiting: 1 }));
+    expect(text).toContain("A session turn is still open");
+    expect(text).toContain("1 requests await take-up confirmation");
+    expect(text).not.toMatch(/last request is|will arrive/);
   });
 
-  it("keeps the newest turns when the budget is tight and stays under the cap", () => {
-    const turns = Array.from({ length: 20 }, (_, i) => turn(`request number ${String(i)} ${"x".repeat(200)}`, i * 10_000));
-    const text = buildRecap({ turns, assistantTail: "y".repeat(2000), activeDelegationId: null });
-    expect(text).not.toBeNull();
-    expect(text?.length ?? 0).toBeLessThanOrEqual(RECAP_MAX_CHARS);
-    expect(text).toContain("request number 19");
-    expect(text).not.toContain("request number 0 ");
+  it("makes gap facts available on demand without converting turn endings to success", () => {
+    const text = buildRecap(source({ gap: { turnsEnded: 2, requestsEnded: 3, notTakenUp: 1, trackingLost: 1 } }));
+    expect(text).toContain("During the call gap: 2 turns ended; 3 requests had their turns end");
+    expect(text).toContain("1 requests ended without confirmed take-up; 1 taken-up requests lost tracking");
+    expect(text).toContain("No stored say result from the gap");
+    expect(text).toContain("Turn ending does not establish task success");
+    expect(text).toContain("Do not announce or summarize");
+    expect(text).toContain("when asked");
   });
 
-  it("skips empty turns and collapses whitespace", () => {
-    const text = buildRecap({ turns: [turn("  ", 0), turn("a   b\n c", 1000)], assistantTail: "", activeDelegationId: null });
-    expect(text).toMatch(/- "a b c"$/);
+  it("labels accepted say as agent context, while user speech stays user context", () => {
+    const text = buildRecap(source({
+      sayText: "Parser fixed.", turns: [{ startMs: 0, endMs: 1, text: "fix the parser" }],
+    }));
+    expect(text).toContain('Claude previously supplied to say: "Parser fixed."');
+    expect(text).toContain("User context: fix the parser");
+    expect(text).not.toContain("The last thing you said");
+  });
+
+  it("budgets all sections, prioritizing facts over old speech", () => {
+    const turns = Array.from({ length: 20 }, (_, i) => ({ startMs: i, endMs: i + 1, text: `request ${String(i)} ${"x".repeat(300)}` }));
+    const text = buildRecap(source({ turns, sayText: "y".repeat(5000), openTurn: true,
+      waiting: Number.MAX_SAFE_INTEGER, takenUp: Number.MAX_SAFE_INTEGER, gap: {
+        turnsEnded: Number.MAX_SAFE_INTEGER, requestsEnded: Number.MAX_SAFE_INTEGER,
+        notTakenUp: Number.MAX_SAFE_INTEGER, trackingLost: Number.MAX_SAFE_INTEGER,
+      } }));
+    expect(text?.length).toBeLessThanOrEqual(RECAP_MAX_CHARS);
+    expect(text).toContain("Turn ending does not establish task success");
+    expect(text).toContain("request 19");
+    expect(text).not.toContain("request 0 ");
+    expect(text).toContain("…");
+  });
+
+  it("ignores blank context and normalizes speech whitespace", () => {
+    expect(buildRecap(source({ sayText: "   ", turns: [{ startMs: 0, endMs: 1, text: "  " }] }))).toBeNull();
+    expect(buildRecap(source({ turns: [{ startMs: 0, endMs: 1, text: "a   b\n c" }] }))).toContain("User context: a b c");
   });
 });
