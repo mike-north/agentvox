@@ -241,8 +241,8 @@ for (const surface of SURFACES) {
     expect(places(engine)).toEqual([]);
     const ui = await $.ui.mount({ ...BAND, surface });
     // A warning glyph at rest; the reason on hover and in the help.
-    expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
-    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(` ${reason}`);
+    expect((await ui.find({ type: "Text", text: /^⚠️$/ }))?.props["color"]).toBe("yellow");
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.text).toBe(` ${reason}`);
     expect(await ui.find({ key: "call" })).toBeDefined();
     await ui.unmount();
   });
@@ -268,7 +268,7 @@ for (const surface of SURFACES) {
     await clock.settle();
     answers(engine, { outcome: "placing", call: "call-1" }, true);
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /Can't call/ }))?.text).toBe(
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.text).toBe(
       " Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
     );
     await ui.press({ key: "call" });

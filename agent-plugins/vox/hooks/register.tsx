@@ -14,18 +14,12 @@
  * raises the companion page's tab, or opens the page when no tab holds it; the page starts a
  * placed call by itself.
  *
- * What the band draws is glyphs and colour, not sentences ({@link bandView}): at rest a mark for
- * the state (unchecked, ready, can't call, a call starting or up here, a call in another session,
- * what needs attention during a call, or that the band can't tell) and glyph controls (Call, the
- * page, the mic, hang up). That Claude is working on a request is Claude Code's own turn spinner,
- * not the band's. Each mark's words, in the
- * person's terms (`Ready to call`, `Can't call: <what to do>`, `On a call in <session>`, what is
- * wrong with the link to Claude), are revealed on hover; the help button (`ⓘ`, always on the band)
- * lists them all in words, with every warning's reason, since hover is not always available. At rest
- * the band's only words are the two short captions the terminal draws (`Voice active` beside the
- * green phone of a call up here, `Start call` in the Call button when no call is up anywhere) and
- * the question that would hang up another session's call: it decides, so it must be unmistakable.
- * Other surfaces draw glyphs only. It never says "bridge".
+ * Presentation follows the host: the terminal keeps its green live-call stripe, emoji marks
+ * and short captions; desktop uses a local green call badge, worded state and worded controls.
+ * Every icon uses color emoji presentation; the symbol itself carries its meaning rather than
+ * depending on a text tint. Hover words and the always-available help explain every mark,
+ * including warnings, without requiring a pointer. The question that would hang up another
+ * session's call is always in words, since it decides whether to end that call.
  *
  * The band is a `control` surface of the bridge's surface contract (see ./surface.ts). It has one
  * surface id, made when the module loads, so `/clear` and resume, which change the session id
@@ -77,6 +71,7 @@ import {
   type BridgeRequest,
   type BridgeResponse,
 } from "./bridge-http";
+import { styleCompatibleControl } from "./styled-control";
 import {
   BRIDGE_ORIGIN,
   BRIDGE_PORT,
@@ -139,34 +134,33 @@ const SERVER_LOG = "~/.agentvox/server.log";
 /** The bridge's limit on a dropped request's reason. */
 const DROP_REASON_MAX = 500;
 /** Microphone toggle faces: what the press does is the other one. */
-const MIC_ON = "🎙";
+const MIC_ON = "🎙️";
 const MIC_OFF = "🔇";
 /** The terminal's caption beside the green phone: a call is up on this session. */
 const VOICE_ACTIVE_CAPTION = "Voice active";
 /**
- * The stripe behind the whole band while a call is live on this session, and only then: every
- * other state (idle, no bridge, connecting, a call in another session, the question) draws no
- * background, so the green alone says "you are on a call here". A raw colour, not a theme key or
- * the ANSI "green", so it reads as green on light and dark themes and does not vary with a
- * terminal's palette.
+ * The live-call green: a full terminal stripe or a local desktop badge, only for a call up here.
+ * Every other state gets no live background. A raw color keeps this meaning independent of the
+ * host theme or terminal palette; the surrounding frame still belongs to Claude Code.
  */
 const LIVE_STRIPE_BACKGROUND = "rgb(46,160,67)";
 /**
- * The ink for every mark and line drawn on {@link LIVE_STRIPE_BACKGROUND}. The green phone, dim
- * text and yellow warnings would vanish or blur on that green; black keeps about 6:1 contrast on it
- * in any theme, and the glyphs, not their colours, tell the marks apart there.
+ * Word ink on the live green background. Black keeps about 6:1 contrast in any theme. Emoji
+ * retain their own colors; this ink does not carry or change the emoji's state meaning.
  */
 const LIVE_STRIPE_INK = "black";
 /** The terminal's Call button label when no call is up anywhere: what pressing it does. */
 const START_CALL_LABEL = "📞 Start call";
 /** Drawn beside a control whose command waits for the bridge. */
-const PENDING_CUE = "…";
-/**
- * A call in progress: a telephone, drawn green while listening and red on the hang-up button,
- * as phone apps colour their call and end-call controls. A text glyph, not an emoji, so it takes
- * the colour.
- */
-const PHONE = "☎";
+const PENDING_CUE = "⏳";
+/** A live call here: the green circle carries live state, the receiver identifies a call. */
+const PHONE = "🟢📞";
+/** A call starting here must not borrow the live call's green mark. */
+const STARTING_PHONE = "🟡📞⏳";
+/** An ended placement is no longer live; the accompanying warning explains why. */
+const NO_CALL_PHONE = "⚪📞";
+/** A distinct stop control, never the same face as the live-call status. */
+const HANG_UP = "🛑";
 /** The Show page button's face: a globe, for "the page in the browser". */
 const BROWSER = "🌐";
 /** The Call button's face: a telephone receiver, for "place a call". */
@@ -232,8 +226,22 @@ interface Press {
   helpOpen: boolean;
 }
 
+/**
+ * Observed delivery during one uninterrupted live-call segment. The snapshot has no live call
+ * identity, so reconnecting or crossing an observed call/session boundary takes a fresh baseline.
+ * Already-delivered baseline ids are not evidence of delivery in this call. A baseline queued id
+ * can qualify later if its transition to delivered is observed while the call remains live.
+ */
+interface ReceiptEvidence {
+  readonly sessionId: string | null;
+  readonly deliveries: ReadonlyMap<string, BridgeState["agent"]["requests"][number]["delivery"]>;
+  readonly sent: ReadonlySet<string>;
+}
+
 /** The band's link to the bridge: what it holds, what it has processed, what it waits for. */
 interface BandLink {
+  /** Per-request receipt evidence from this uninterrupted observation of a live call. */
+  receipt: ReceiptEvidence | null;
   /** The last state read, with the run and revision it belongs to; null before the first. */
   held: { readonly run: string; readonly rev: number; readonly state: BridgeState } | null;
   /** The highest answer sequence processed in `held.run`. */
@@ -276,19 +284,50 @@ function callOf(state: BridgeState): VoiceStatus["call"] {
 }
 
 /**
- * What is wrong, or not yet known, about the link between a call and the bound session, from the
- * bridge's presence signals only: whether the session is still there, whether the last request
- * ended without reaching Claude, and whether the session has been heard from at all since it was
- * bound. Null when none of those says anything is amiss.
+ * Folds delivery evidence from consecutive live snapshots. Session-wide activity is sticky and
+ * can belong to unrelated work, so only per-id taken-up/answered delivery confirms receipt.
+ * A call ending and restarting wholly between polls cannot be distinguished by this wire model.
  */
-function healthOf(state: BridgeState): VoiceStatus["health"] {
+function observeReceipt(
+  previous: ReceiptEvidence | null,
+  state: BridgeState,
+): ReceiptEvidence | null {
+  if (state.call.phase !== "live" || state.session === null || !state.session.reachable)
+    return null;
+  const deliveries = new Map(state.agent.requests.map((request) => [request.id, request.delivery]));
+  if (previous === null || previous.sessionId !== state.session.id) {
+    return { sessionId: state.session.id, deliveries, sent: new Set() };
+  }
+  const sent = new Set(previous.sent);
+  for (const request of state.agent.requests) {
+    const before = previous.deliveries.get(request.id);
+    if (request.delivery === "delivered" && (before === undefined || before === "queued"))
+      sent.add(request.id);
+    if (request.delivery === "taken-up" || request.delivery === "answered") sent.delete(request.id);
+  }
+  if (state.agent.lastEnded !== null) sent.delete(state.agent.lastEnded.id);
+  return { sessionId: state.session.id, deliveries, sent };
+}
+
+/**
+ * Known reachability/delivery failures keep their warning. Uncertainty needs a delivery observed
+ * in this live call segment that still lacks per-id receipt confirmation; a call start, queued
+ * request, old delivered baseline or unrelated session activity supplies no such evidence.
+ */
+function healthOf(state: BridgeState, receipt: ReceiptEvidence | null): VoiceStatus["health"] {
   const session = state.session;
   if (session === null) return null;
   if (!session.reachable) return { text: "Claude's session isn't answering", known: true };
   if (state.agent.requests.length === 0 && state.agent.lastEnded?.delivery === "undelivered") {
     return { text: "Claude didn't receive your last request", known: true };
   }
-  if (!session.activitySeen) return { text: "Can't tell yet whether Claude is receiving your requests", known: false };
+  if (
+    state.agent.requests.some(
+      (request) => request.delivery === "delivered" && receipt?.sent.has(request.id),
+    )
+  ) {
+    return { text: "Can't tell yet whether Claude is receiving your requests", known: false };
+  }
   return null;
 }
 
@@ -328,7 +367,7 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     muted: state.muted,
     pendingTool: state.permission?.toolName ?? null,
     remoteLink: remoteLinkOf(state),
-    health: boundHere ? healthOf(state) : null,
+    health: boundHere ? healthOf(state, link.receipt) : null,
     ...press,
   };
 }
@@ -364,7 +403,11 @@ async function fetchBridge(
 }
 
 /** Makes `request` of `url` on the bridge with `curl`; rejects where processes cannot run. */
-async function curlBridge($: EngineInterface, url: string, request: BridgeRequest): Promise<BridgeResponse> {
+async function curlBridge(
+  $: EngineInterface,
+  url: string,
+  request: BridgeRequest,
+): Promise<BridgeResponse> {
   return readCurlResult(await $.process.run(curlArgv(url, request), curlInit(request)));
 }
 
@@ -443,18 +486,22 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
     let snapshot = null;
     try {
-      const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), { headers: { "x-agentvox-call-drop": "1" } });
+      const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
+        headers: { "x-agentvox-call-drop": "1" },
+      });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
       snapshot = null;
     }
     if (snapshot === null) {
       link.reachable = false;
+      link.receipt = null;
       return;
     }
     if (link.held?.run !== snapshot.run) {
       // A new bridge run: nothing the band held or waited for means anything to it.
       link.held = null;
+      link.receipt = null;
       link.seen = 0;
       link.pending.clear();
       link.press.question = null;
@@ -465,8 +512,10 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     if (link.held === null) {
       // The bridge left the state out although the band holds none; ask afresh next time.
       link.reachable = false;
+      link.receipt = null;
       return;
     }
+    link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
     for (const { seq, envelope } of snapshot.answers) {
       if (seq <= link.seen) continue;
@@ -535,7 +584,10 @@ async function pageUrl($: EngineInterface): Promise<string> {
  * call), and only when no tab takes focus is the page opened in the browser. When neither works
  * the band says where the page is. Resolves what happened.
  */
-async function showPage($: EngineInterface, link: BandLink): Promise<"raised" | "opened" | "failed"> {
+async function showPage(
+  $: EngineInterface,
+  link: BandLink,
+): Promise<"raised" | "opened" | "failed"> {
   const answer = await ask($, link, focusPageCommand(crypto.randomUUID()));
   if (answer?.type === "ack" && pageWasFocused(answer.result)) return "raised";
   const url = await pageUrl($);
@@ -655,12 +707,12 @@ function questionText(q: NonNullable<VoiceStatus["question"]>): string {
     : `Hang up the ${call} in ${q.label} and call from here?`;
 }
 
-/** How a mark is coloured: dim when nothing needs attention, else the state's colour. */
+/** Supporting text tone: emoji carry their own state colors independently of host text ink. */
 type Tone = "dim" | "green" | "yellow" | "blue" | "cyan";
 
 /**
- * One glyph of the band's state. At rest only `face` is drawn, in `tone`; `words` say what it
- * means, revealed on hover and listed by the band's help (hover is not always there).
+ * One semantic state mark. `face` is always color emoji; desktop also draws a short caption.
+ * `words` retain the full explanation for hover and help, which does not require a pointer.
  */
 interface Mark {
   readonly key: string;
@@ -674,7 +726,7 @@ type Control = "page" | "mute" | "hang-up" | "call" | "call-here";
 
 /**
  * What the band draws for a status: its marks at the left, its controls at the right, and the
- * question, the one thing always drawn in words, since it decides whether to hang up a call.
+ * question, always drawn in full words because it decides whether to hang up a call.
  */
 interface BandView {
   readonly marks: readonly Mark[];
@@ -682,40 +734,26 @@ interface BandView {
   readonly question: string | null;
 }
 
-/**
- * The band's glyphs. Each state can be told apart by glyph and colour alone:
- *  - `○` dim: no Agent Vox answers, so nothing is checked; `●` green: ready to call (checked).
- *  - `⚠` yellow: something to act on (can't call, the call didn't start, the link to Claude).
- *  - `?` cyan: the band can't tell yet, which is neither healthy nor a warning.
- *  - `☎` green: a call up here; `☎…` yellow: one starting here.
- *  - `☏` blue: a call in another session; `☏…` blue: one starting there.
- *  - `…` dim: a Call press under way. `✋`: Claude waits for a permission answer. `📱`: the remote
- *    link (`📱…` waiting for the phone).
- */
-const READY = "●";
-const UNCHECKED = "○";
-const WARNING = "⚠";
-const UNKNOWN = "?";
-const ELSEWHERE_PHONE = "☏";
+/** Ready, unchecked, warning and uncertain states carry their own color in the emoji. */
+const READY = "🟢";
+const UNCHECKED = "⚪";
+const WARNING = "⚠️";
+const UNKNOWN = "❓";
+/** A call in another session has a blue state mark, distinct from the live call here. */
+const ELSEWHERE_PHONE = "🔵📞";
+/** Permission and remote-device marks describe what needs attention alongside call state. */
 const PERMISSION = "✋";
 const REMOTE = "📱";
-const BUSY = "…";
-/** The help button's face: always on the band, it opens the words for everything on it. */
-const HELP = "ⓘ";
-/**
- * The columns Claude Code keeps at the band's right edge for its own hide toggle (`[-]`, three
- * cells and the gap before it). The engine's AbovePrompt docs say the person collapses the band
- * with that toggle but not that `bodyColumns` leaves room for it, and a full-width row ran under
- * it, clipping the last label and hiding the help button. The band is sized to `bodyColumns` less
- * this, so nothing it draws sits where the toggle does.
- */
-const TOGGLE_COLUMNS = 4;
+/** An hourglass means an action or connection is pending, not agent work. */
+const BUSY = "⏳";
+/** Always available: opens the words for everything on the band, without needing hover. */
+const HELP = "ℹ️";
 
 /**
  * How many extra terminal cells `text` is drawn with beyond the one each character is laid out
  * as. Emoji-block glyphs (the globe, microphone and receiver) draw two cells wide on terminals
  * while layout counts one, so a right-aligned group holding them starts that much too far right.
- * The text-style phones and the help glyph stay one cell.
+ * This is the existing compensation policy, shared by the terminal's emoji controls.
  */
 function extraCells(text: string): number {
   return [...text].filter((c) => (c.codePointAt(0) ?? 0) >= 0x1f000).length;
@@ -723,20 +761,28 @@ function extraCells(text: string): number {
 
 /**
  * The blank cells kept at the band row's right end on the terminal, after the last control, so the
- * help button does not sit hard against Claude Code's `[-]` toggle. Other surfaces have no toggle
- * beside the band and get none.
+ * help button does not sit hard against Claude Code's `[-]` toggle. This is terminal-only
+ * compensation; other hosts use the supplied body without terminal layout adjustments.
  */
 const TERMINAL_RIGHT_PADDING = 3;
 
 /**
- * The band row's size: it spans `bodyColumns` less the toggle's columns, and its right padding
+ * The band row spans the supplied `bodyColumns`; the engine already reserves its toggle. Its right padding
  * absorbs the extra cells the wide glyphs in its right-aligned `labels` are drawn with, plus the
- * terminal's trailing blank cells. The padding sits inside the row's width, so the toggle's columns
- * stay free. A backgrounded row keeps its colour across the padding, so the live stripe fills it.
+ * terminal's trailing blank cells. Padding remains inside that body. A backgrounded row keeps
+ * its color across the padding, so the terminal live stripe fills it.
+ * @see Claude Code 2.1.319 terminal AbovePrompt: bodyColumns is max(0, columns - 5).
  */
-function bandRowSize(bodyColumns: number, labels: readonly string[], terminal: boolean): { width: number; paddingRight: number } {
+function bandRowSize(
+  bodyColumns: number,
+  labels: readonly string[],
+  terminal: boolean,
+): { width: number; paddingRight: number } {
   const trailing = terminal ? TERMINAL_RIGHT_PADDING : 0;
-  return { width: Math.max(0, bodyColumns - TOGGLE_COLUMNS), paddingRight: labels.reduce((n, l) => n + extraCells(l), trailing) };
+  return {
+    width: Math.max(0, bodyColumns),
+    paddingRight: terminal ? labels.reduce((n, l) => n + extraCells(l), trailing) : 0,
+  };
 }
 
 /**
@@ -744,7 +790,7 @@ function bandRowSize(bodyColumns: number, labels: readonly string[], terminal: b
  * terminal. The terminal draws those emoji two cells wide while layout counts one, so each icon
  * spills into the cell before it and, on the live green stripe, reads as smeared into its
  * neighbour. One cell of margin per control (on top of the gap between controls) keeps the glyph
- * clear; the controls' labels stay the bare glyphs. Other surfaces draw them correctly and get none.
+ * clear; the controls' labels stay the bare glyphs. This compensation is confined to the terminal.
  */
 const TERMINAL_ICON_MARGIN = 1;
 
@@ -773,10 +819,35 @@ function controlFace(control: Control, s: VoiceStatus): string {
     case "mute":
       return s.muted ? MIC_OFF : MIC_ON;
     case "hang-up":
-      return PHONE;
+      return HANG_UP;
     case "call":
     case "call-here":
       return CALL;
+  }
+}
+
+/**
+ * Short desktop captions use the existing hover/help vocabulary. Details remain in those full
+ * explanations, so a long failure reason or tool name does not become the default status label.
+ */
+function desktopCaption(mark: Mark, s: VoiceStatus): string {
+  switch (mark.key) {
+    case "why":
+      return s.dropped !== undefined
+        ? "Your call dropped"
+        : s.call === "lapsed"
+          ? "The call didn't start"
+          : "Can't call";
+    case "health":
+      return s.health?.known === false ? "Can't tell yet" : mark.words;
+    case "permission":
+      return "Waiting for your permission";
+    case "remote":
+      return s.remoteLink === "joined" ? "The call is on your phone" : "Waiting for the phone";
+    default:
+      if (mark.face === UNCHECKED) return "Agent Vox isn't running";
+      if (s.call === "placing" && s.boundHere) return "Starting the call";
+      return mark.words;
   }
 }
 
@@ -794,8 +865,17 @@ function helpLines(view: BandView, s: VoiceStatus): string[] {
 
 /** The band's marks and controls for `s`, seen from this session. */
 function bandView(s: VoiceStatus): BandView {
-  const view = (marks: Mark[], controls: Control[] = []): BandView => ({ marks, controls, question: null });
-  const state = (face: string, tone: Tone, words: string): Mark => ({ key: "state", face, tone, words });
+  const view = (marks: Mark[], controls: Control[] = []): BandView => ({
+    marks,
+    controls,
+    question: null,
+  });
+  const state = (face: string, tone: Tone, words: string): Mark => ({
+    key: "state",
+    face,
+    tone,
+    words,
+  });
   const warning = (words: string): Mark => ({ key: "why", face: WARNING, tone: "yellow", words });
 
   if (s.calling === "starting") return view([state(BUSY, "dim", "Starting Agent Vox…")]);
@@ -813,39 +893,84 @@ function bandView(s: VoiceStatus): BandView {
   }
   const elsewhere = s.boundLabel ?? "another session";
   if (!s.boundHere && s.call === "live") {
-    return view([state(ELSEWHERE_PHONE, "blue", `On a call in ${elsewhere}`)], ["mute", "hang-up", "call-here"]);
+    return view(
+      [state(ELSEWHERE_PHONE, "blue", `On a call in ${elsewhere}`)],
+      ["mute", "hang-up", "call-here"],
+    );
   }
   if (!s.boundHere && (s.call === "connecting" || s.call === "placing")) {
-    return view([state(`${ELSEWHERE_PHONE}${BUSY}`, "blue", `A call is starting in ${elsewhere}`)], ["hang-up", "call-here"]);
+    return view(
+      [state(`${ELSEWHERE_PHONE}${BUSY}`, "blue", `A call is starting in ${elsewhere}`)],
+      ["hang-up", "call-here"],
+    );
   }
   if (s.callError !== null) return view([warning(s.callError)], ["call"]);
   const noCallHere = !s.boundHere || s.call === "none" || s.call === "lapsed";
   // Call stays: the bridge reads .env again when it is pressed, so adding the setting is enough.
-  if (s.voiceMissing.length > 0 && noCallHere) return view([warning(missingLine(s.voiceMissing))], ["call"]);
+  if (s.voiceMissing.length > 0 && noCallHere)
+    return view([warning(missingLine(s.voiceMissing))], ["call"]);
   if (!s.boundHere || s.call === "none") {
     if (s.boundHere && s.remoteLink === "pending") {
-      return view([{ key: "remote", face: `${REMOTE}${BUSY}`, tone: "yellow", words: "A remote link is ready, waiting for the phone" }], ["call"]);
+      return view(
+        [
+          {
+            key: "remote",
+            face: `${REMOTE}${BUSY}`,
+            tone: "yellow",
+            words: "A remote link is ready, waiting for the phone",
+          },
+        ],
+        ["call"],
+      );
     }
     return view([state(READY, "green", "Ready to call")], ["call"]);
   }
   if (s.call === "lapsed") {
-    return view([state(PHONE, "yellow", "No call here"), warning("The call didn't start: check the page")], ["page", "call"]);
+    return view(
+      [
+        state(NO_CALL_PHONE, "yellow", "No call here"),
+        warning("The call didn't start: check the page"),
+      ],
+      ["page", "call"],
+    );
   }
-  if (s.call === "placing") return view([state(`${PHONE}${BUSY}`, "yellow", "Starting the call: the page starts it")], ["page", "hang-up"]);
-  if (s.call === "connecting") return view([state(`${PHONE}${BUSY}`, "yellow", "Connecting the call")], ["page", "hang-up"]);
+  if (s.call === "placing")
+    return view(
+      [state(STARTING_PHONE, "yellow", "Starting the call: the page starts it")],
+      ["page", "hang-up"],
+    );
+  if (s.call === "connecting")
+    return view([state(STARTING_PHONE, "yellow", "Connecting the call")], ["page", "hang-up"]);
 
   // A call up here: the green phone, and a mark only for what needs one.
-  const marks: Mark[] = [state(PHONE, "green", s.muted ? "On a call here, muted" : "On a call here")];
+  const marks: Mark[] = [
+    state(PHONE, "green", s.muted ? "On a call here, muted" : "On a call here"),
+  ];
   if (s.pendingTool !== null) {
-    marks.push({ key: "permission", face: PERMISSION, tone: "yellow", words: `Waiting for your permission: ${s.pendingTool}` });
+    marks.push({
+      key: "permission",
+      face: PERMISSION,
+      tone: "yellow",
+      words: `Waiting for your permission: ${s.pendingTool}`,
+    });
   }
   if (s.health !== null) {
-    marks.push(s.health.known ? { ...warning(s.health.text), key: "health" } : { key: "health", face: UNKNOWN, tone: "cyan", words: s.health.text });
+    marks.push(
+      s.health.known
+        ? { ...warning(s.health.text), key: "health" }
+        : { key: "health", face: UNKNOWN, tone: "cyan", words: s.health.text },
+    );
   }
   // A phone opening a link that waits during this call takes the call over; say so.
-  if (s.remoteLink === "joined") marks.push({ key: "remote", face: REMOTE, tone: "dim", words: "The call is on your phone" });
+  if (s.remoteLink === "joined")
+    marks.push({ key: "remote", face: REMOTE, tone: "dim", words: "The call is on your phone" });
   if (s.remoteLink === "pending") {
-    marks.push({ key: "remote", face: `${REMOTE}${BUSY}`, tone: "yellow", words: "A remote link is ready; opening it moves this call to the phone" });
+    marks.push({
+      key: "remote",
+      face: `${REMOTE}${BUSY}`,
+      tone: "yellow",
+      words: "A remote link is ready; opening it moves this call to the phone",
+    });
   }
   return view(marks, ["page", "mute", "hang-up"]);
 }
@@ -925,9 +1050,9 @@ function speakerLabel(who: string | undefined): string {
 /** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
 const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
-
 export const register: Register = (on) => {
   const link: BandLink = {
+    receipt: null,
     held: null,
     seen: 0,
     reachable: null,
@@ -1009,7 +1134,7 @@ export const register: Register = (on) => {
     let claiming = false;
     const claim = async (): Promise<void> => {
       if (claiming) return;
-      const s = await read($, status);
+    const s = await read($, status);
       if (s === null || !s.reachable || !s.boundHere) return;
       claiming = true;
       try {
@@ -1044,7 +1169,9 @@ export const register: Register = (on) => {
       // Never let a failure fall through to the command file, which would spend a model turn.
       return { text: cantCall(err instanceof Error ? err.message : String(err)) };
     }
-  }).catch(() => ({ text: "Can't call: the band hit an error. Try Call on the band above the prompt." }));
+  }).catch(() => ({
+    text: "Can't call: the band hit an error. Try Call on the band above the prompt.",
+  }));
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
@@ -1084,45 +1211,81 @@ export const register: Register = (on) => {
       void publish($, link);
     };
 
-    // Only the terminal, where a bare glyph is easiest to misread, adds a short caption.
     const terminal = e.surface === "terminal";
+    const desktop = e.surface === "desktop";
     const micFace = s.muted ? MIC_OFF : MIC_ON;
-    // Each control is one glyph and nothing else: the glyph is its label. Claude Code 2.1.285 and
-    // earlier refuse a Button with a label and a child, or a styled child, and then draw no band.
-    // They are plain, so the terminal draws the glyph alone rather than `[ glyph ]`, whose brackets
-    // wide glyphs knock out of line; focus and the pointer still invert it. The help lists each
-    // control's words.
+    const muteLabel = desktop ? (s.muted ? "Unmute" : "Mute") : micFace;
     const labels: Record<Control, string> = {
-      page: BROWSER,
-      mute: s.mutePending ? `${micFace}${PENDING_CUE}` : micFace,
-      "hang-up": PHONE,
-      call: terminal ? START_CALL_LABEL : CALL,
-      "call-here": CALL,
+      page: desktop ? "Page" : BROWSER,
+      mute: s.mutePending ? `${muteLabel}${PENDING_CUE}` : muteLabel,
+      "hang-up": desktop ? `${HANG_UP} Hang up` : HANG_UP,
+      call: desktop ? "Call" : terminal ? START_CALL_LABEL : CALL,
+      "call-here": desktop ? "Call here" : CALL,
     };
+    // Terminal icons stay plain. Desktop worded controls use native button chrome; a Text child
+    // supplies red Hang up ink where supported. Older Button constructors reject styled children;
+    // every styled band control uses the shared construction guard to retain its childless form.
+    // @see styleCompatibleControl and the engine's Button schema: Text children replace the label.
+    const buttonStyle = desktop ? {} : { plain: true as const };
     const controls: Record<Control, ReturnType<typeof Button>> = {
-      page: <Button key="page" label={labels.page} plain onPress={page} />,
-      mute: <Button key="mute" label={labels.mute} plain onPress={toggleMute} />,
-      "hang-up": <Button key="hang-up" label={labels["hang-up"]} plain onPress={hangUp} />,
-      call: <Button key="call" label={labels.call} plain onPress={call} />,
-      "call-here": <Button key="call" label={labels["call-here"]} plain onPress={call} />,
+      page: <Button key="page" label={labels.page} {...buttonStyle} onPress={page} />,
+      mute: <Button key="mute" label={labels.mute} {...buttonStyle} onPress={toggleMute} />,
+      "hang-up": desktop ? styleCompatibleControl(
+        "hang-up",
+        () => (
+          <Button key="hang-up" label={labels["hang-up"]} onPress={hangUp}>
+            <Text color="red">{labels["hang-up"]}</Text>
+          </Button>
+        ),
+        () => <Button key="hang-up" label={labels["hang-up"]} onPress={hangUp} />,
+      ) : (
+        <Button key="hang-up" label={labels["hang-up"]} plain onPress={hangUp} />
+      ),
+      call: <Button key="call" label={labels.call} {...buttonStyle} onPress={call} />,
+      "call-here": (
+        <Button key="call" label={labels["call-here"]} {...buttonStyle} onPress={call} />
+      ),
     };
     const view = bandView(s);
-    // Live here: the band is a green stripe, drawn in black ink (see LIVE_STRIPE_BACKGROUND).
-    const liveHere = view.question === null && view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
+    // Only a confirmed call live here gets the terminal stripe or the desktop call badge.
+    const liveHere =
+      view.question === null &&
+      view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
     const rowFor = (labels: readonly string[]) => bandRowSize(e.props.bodyColumns, labels, terminal);
-    const stripe = liveHere ? { backgroundColor: LIVE_STRIPE_BACKGROUND } : {};
-    const ink = liveHere ? { color: LIVE_STRIPE_INK } : {};
-    const helpButton = <Button key="help" label={HELP} plain {...(liveHere ? {} : { dimColor: true })} onPress={toggleHelp} />;
+    const striped = terminal && liveHere;
+    const stripe = striped ? { backgroundColor: LIVE_STRIPE_BACKGROUND } : {};
+    const ink = striped ? { color: LIVE_STRIPE_INK } : {};
+    const helpButton = (
+      <Button
+        key="help"
+        label={HELP}
+        plain
+        {...(striped ? {} : { dimColor: true })}
+        onPress={toggleHelp}
+      />
+    );
     if (s.helpOpen) {
       // The help: what everything on the band means, in words, one line each (or one wrapped line
       // where the band has too few rows), so it works without a pointer.
-      const lines = view.question === null ? helpLines(view, s) : [view.question, "Yes hangs that call up and calls from here; No changes nothing", `${HELP}  Close this help`];
+      const lines =
+        view.question === null
+          ? helpLines(view, s)
+          : [
+              view.question,
+              "Yes hangs that call up and calls from here; No changes nothing",
+              `${HELP}  Close this help`,
+            ];
       const fits = lines.length <= e.props.maxRows;
       return (
-        <Box flexDirection="column" {...rowFor([])} {...stripe}>
+        <Box flexDirection="column" {...rowFor([HELP])} {...stripe}>
           {fits ? (
             lines.map((line, i) => (
-              <Box key={`help-${String(i)}`} justifyContent="space-between" width="100%" {...stripe}>
+              <Box
+                key={`help-${String(i)}`}
+                justifyContent="space-between"
+                width="100%"
+                {...stripe}
+              >
                 <Text {...ink}>{line}</Text>
                 {i === 0 ? helpButton : null}
               </Box>
@@ -1148,23 +1311,52 @@ export const register: Register = (on) => {
         </Box>
       );
     }
-    // Each mark is its glyph at rest; its words show on hover, and the help lists them all.
+    // Desktop words the state immediately; terminal keeps its captions and hover explanations.
+    // A local rounded badge colors only the live-call status, leaving the engine's frame alone.
     const marks = view.marks.map((mark) => (
       <Box key={mark.key}>
-        <Text {...(liveHere ? ink : mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}>{mark.face}</Text>
-        {terminal && mark.key === "state" && mark.face === PHONE && mark.tone === "green" ? <Text {...(liveHere ? ink : { dimColor: true })}> {VOICE_ACTIVE_CAPTION}</Text> : null}
+        {desktop && liveHere && mark.key === "state" ? (
+          <Box
+            key="call-badge"
+            backgroundColor={LIVE_STRIPE_BACKGROUND}
+            borderStyle="round"
+            borderColor={LIVE_STRIPE_BACKGROUND}
+            paddingX={1}
+          >
+            <Text color="green">{mark.face}</Text>
+            <Text color="black">{s.muted ? "On a call · muted" : "On a call"}</Text>
+          </Box>
+        ) : null}
+        {!(desktop && liveHere && mark.key === "state") ? (
+          <Text
+            {...(striped ? ink : mark.tone === "dim" ? { dimColor: true } : { color: mark.tone })}
+          >
+            {mark.face}
+          </Text>
+        ) : null}
+        {desktop && !(liveHere && mark.key === "state") ? (
+          <Text> {desktopCaption(mark, s)}</Text>
+        ) : null}
+        {terminal && mark.key === "state" && mark.face === PHONE && mark.tone === "green" ? (
+          <Text {...ink}> {VOICE_ACTIVE_CAPTION}</Text>
+        ) : null}
         <Box display="none" hover={{ display: "flex" }}>
-          <Text {...(liveHere ? ink : { dimColor: true })}> {mark.words}</Text>
+          <Text {...(striped ? ink : { dimColor: true })}> {mark.words}</Text>
         </Box>
       </Box>
     ));
     return (
-      <Box justifyContent="space-between" {...rowFor([...view.controls.map((c) => labels[c]), HELP])} {...stripe}>
+      <Box
+        justifyContent="space-between"
+        {...rowFor([...view.controls.map((c) => labels[c]), HELP])}
+        {...stripe}
+      >
+        <Box gap={1}>{marks}</Box>
         <Box gap={1}>
-          {marks}
-        </Box>
-        <Box gap={1}>
-          {[...view.controls.map((control) => [control, controls[control]] as const), ["help", helpButton] as const].map(([key, button]) => (
+          {[
+            ...view.controls.map((control) => [control, controls[control]] as const),
+            ["help", helpButton] as const,
+          ].map(([key, button]) => (
             <Box key={`slot-${key}`} marginLeft={terminal ? TERMINAL_ICON_MARGIN : 0}>
               {button}
             </Box>

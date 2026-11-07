@@ -65,8 +65,8 @@ for (const surface of SURFACES) {
       await clock.settle();
       expect(status(engine)?.dropped).toBe("connection-lost");
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect((await ui.find({ type: "Text", text: /^⚠$/ }))?.props["color"]).toBe("yellow");
-      expect(await ui.find({ type: "Text", text: /^●$/ })).toBeUndefined();
+      expect((await ui.find({ type: "Text", text: /^⚠️$/ }))?.props["color"]).toBe("yellow");
+      expect(await ui.find({ type: "Text", text: /^🟢$/ })).toBeUndefined();
       await ui.press({ key: "help" });
       await ui.unmount();
       const help = await $.ui.mount({ ...BAND, surface });
@@ -118,7 +118,7 @@ for (const surface of SURFACES) {
     await clock.advance(1000);
     expect(status(engine)?.call).toBe("live");
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
+    expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe(surface === "terminal" ? "black" : "green");
     await ui.unmount();
 
     // The band names the run and revision it holds, so the bridge leaves the state out.
@@ -231,7 +231,7 @@ for (const surface of SURFACES) {
     await clock.settle();
 
     const before = await $.ui.mount({ ...BAND, surface });
-    expect((await before.find({ key: "mute" }))?.props["label"]).toBe("🎙");
+    expect((await before.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️" : "Mute");
     await before.press({ key: "mute" });
     await before.unmount();
 
@@ -255,14 +255,14 @@ for (const surface of SURFACES) {
 
     // Pressed: the old glyph, with the cue.
     const pressed = await $.ui.mount({ ...BAND, surface });
-    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe("🎙…");
+    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️⏳" : "Mute⏳");
     await pressed.unmount();
 
     // Acked at a revision the band's state has not reached: still the old glyph, still pending.
     engine.bridge.answer({ type: "ack", commandId, rev: 1 });
     await clock.advance(1000);
     const acked = await $.ui.mount({ ...BAND, surface });
-    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe("🎙…");
+    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️⏳" : "Mute⏳");
     await acked.unmount();
     // The answer was processed once, so the next poll says so.
     await clock.advance(1000);
@@ -271,9 +271,9 @@ for (const surface of SURFACES) {
     engine.bridge.change({ muted: true });
     await clock.advance(1000);
     const confirmed = await $.ui.mount({ ...BAND, surface });
-    expect((await confirmed.find({ key: "mute" }))?.props["label"]).toBe("🔇");
+    expect((await confirmed.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🔇" : "Unmute");
     expect(await confirmed.find({ type: "Text", text: /^…$/ })).toBeUndefined();
-    expect((await confirmed.find({ type: "Text", text: /muted/ }))?.text).toBe(" On a call here, muted");
+    expect((await confirmed.find({ type: "Text", text: /muted/ }))?.text).toBe(surface === "terminal" ? " On a call here, muted" : "On a call · muted");
     await confirmed.unmount();
     expect(new Set(engine.bridge.commands().map((c) => c.command.id))).toEqual(
       new Set([commandId]),
@@ -299,7 +299,7 @@ for (const surface of SURFACES) {
     await clock.advance(1000);
     expect(engine.toasts).toEqual(["There is no call to mute."]);
     const after = await $.ui.mount({ ...BAND, surface });
-    expect((await after.find({ key: "mute" }))?.props["label"]).toBe("🎙");
+    expect((await after.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️" : "Mute");
     await after.unmount();
   });
 
@@ -504,7 +504,7 @@ for (const surface of SURFACES) {
       expect(status(engine)?.reachable).toBe(false);
       // Drawn as no bridge at all: nothing from the answer, and no claim that it can call.
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect((await ui.find({ type: "Text", text: /^○$/ }))?.props["dimColor"]).toBe(true);
+      expect((await ui.find({ type: "Text", text: /^⚪$/ }))?.props["dimColor"]).toBe(true);
       expect(await ui.find({ type: "Text", text: /^[●☎]$/ })).toBeUndefined();
       expect(await ui.find({ key: "mute" })).toBeUndefined();
       await ui.unmount();
