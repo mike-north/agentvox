@@ -71,6 +71,7 @@ import {
   type BridgeRequest,
   type BridgeResponse,
 } from "./bridge-http";
+import { styleCompatibleControl } from "./styled-control";
 import {
   BRIDGE_ORIGIN,
   BRIDGE_PORT,
@@ -1217,21 +1218,26 @@ export const register: Register = (on) => {
     const labels: Record<Control, string> = {
       page: desktop ? "Page" : BROWSER,
       mute: s.mutePending ? `${muteLabel}${PENDING_CUE}` : muteLabel,
-      "hang-up": desktop ? "Hang up" : HANG_UP,
+      "hang-up": desktop ? `${HANG_UP} Hang up` : HANG_UP,
       call: desktop ? "Call" : terminal ? START_CALL_LABEL : CALL,
       "call-here": desktop ? "Call here" : CALL,
     };
     // Terminal icons stay plain. Desktop worded controls use native button chrome; a Text child
-    // supplies red Hang up ink because Button itself has no color prop in Claude Code 2.1.319.
-    // @see the installed engine's Button schema: Text children replace the label when supported.
+    // supplies red Hang up ink where supported. Older Button constructors reject styled children;
+    // every styled band control uses the shared construction guard to retain its childless form.
+    // @see styleCompatibleControl and the engine's Button schema: Text children replace the label.
     const buttonStyle = desktop ? {} : { plain: true as const };
     const controls: Record<Control, ReturnType<typeof Button>> = {
       page: <Button key="page" label={labels.page} {...buttonStyle} onPress={page} />,
       mute: <Button key="mute" label={labels.mute} {...buttonStyle} onPress={toggleMute} />,
-      "hang-up": desktop ? (
-        <Button key="hang-up" label={labels["hang-up"]} onPress={hangUp}>
-          <Text color="red">Hang up</Text>
-        </Button>
+      "hang-up": desktop ? styleCompatibleControl(
+        "hang-up",
+        () => (
+          <Button key="hang-up" label={labels["hang-up"]} onPress={hangUp}>
+            <Text color="red">{labels["hang-up"]}</Text>
+          </Button>
+        ),
+        () => <Button key="hang-up" label={labels["hang-up"]} onPress={hangUp} />,
       ) : (
         <Button key="hang-up" label={labels["hang-up"]} plain onPress={hangUp} />
       ),

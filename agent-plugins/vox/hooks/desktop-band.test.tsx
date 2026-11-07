@@ -66,9 +66,9 @@ for (const muted of [false, true]) {
     }
     expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Page");
     expect((await ui.find({ key: "mute" }))?.props["label"]).toBe(muted ? "Unmute" : "Mute");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("Hang up");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("🛑 Hang up");
     // Button has no color prop. Its supported Text child supplies the label's red ink.
-    expect((await ui.find({ type: "Text", text: /^Hang up$/ }))?.props["color"]).toBe("red");
+    expect((await ui.find({ type: "Text", text: /^🛑 Hang up$/ }))?.props["color"]).toBe("red");
     expect((await ui.find({ key: "help" }))?.props["label"]).toBe("ℹ️");
     expect(await ui.find({ type: "Text", text: /Voice active/ })).toBeUndefined();
     await ui.unmount();

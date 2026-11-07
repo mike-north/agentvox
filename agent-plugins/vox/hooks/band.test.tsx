@@ -57,7 +57,7 @@ for (const surface of SURFACES) {
       expect((await ui.find({ key }))?.props["plain"]).toBe(surface === "terminal" || key === "help" ? true : undefined);
     }
     expect((await ui.find({ key: "page" }))?.props["label"]).toBe(surface === "terminal" ? "🌐" : "Page");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "terminal" ? "🛑" : "Hang up");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "terminal" ? "🛑" : "🛑 Hang up");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();
     expect(await ui.find({ type: "Link" })).toBeUndefined();
     await ui.unmount();

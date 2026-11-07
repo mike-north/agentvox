@@ -557,7 +557,7 @@ for (const surface of SURFACES) {
     expect((await ui.find({ type: "Text", text: /^🔵📞$/ }))?.props["color"]).toBe("blue");
     expect((await ui.find({ type: "Text", text: /On a call/ }))?.text).toBe(" On a call in other-repo");
     expect(await ui.find({ key: "mute" })).toBeDefined();
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "desktop" ? "Hang up" : "🛑");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "desktop" ? "🛑 Hang up" : "🛑");
     expect((await ui.find({ key: "call" }))?.props["label"]).toBe(surface === "desktop" ? "Call here" : "📞");
     expect(await ui.find({ key: "page" })).toBeUndefined();
     await ui.unmount();
@@ -640,7 +640,7 @@ for (const surface of SURFACES) {
     seed(on, bridge({ call: "live" }));
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe(surface === "desktop" ? "green" : "black");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "desktop" ? "Hang up" : "🛑");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "desktop" ? "🛑 Hang up" : "🛑");
     expect((await ui.find({ key: "page" }))?.props["label"]).toBe(surface === "desktop" ? "Page" : "🌐");
     expect(await ui.find({ key: "mute" })).toBeDefined();
     expect(await ui.find({ key: "call" })).toBeUndefined();
