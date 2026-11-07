@@ -1,7 +1,8 @@
 # Calls without a screen
 
-Status: proposal for the maintainer to approve. Not scheduled: the Daily driver milestone comes
-first. No code changes accompany this document.
+Status: draft for Mike to read and approve. Mike settled the eight choices recorded below on
+2026-11-07; that acceptance does not approve the whole document for implementation. The Daily driver
+milestone comes first. No code changes accompany this document.
 
 ## Why
 
@@ -17,17 +18,19 @@ not about security, and the product works well in both modes.
 
 Today the product assumes a screen almost everywhere it has to choose. This document describes what
 a good call without one is like, how the system would know which situation it is in, what changes
-for Claude and for the voice model, how decisions by ear stay safe, what can ship first, and what
-only the maintainer can decide.
+for Claude and for the voice model, how decisions by ear stay safe, what can ship first, and the
+eight choices Mike has settled.
 
 ## How to read this
 
-Every proposal is tagged with where it comes from:
+Proposals and accepted direction are distinguished by where they come from:
 
 - **[P1]** … **[P13]**: follows from that product principle.
 - **[M2]**: follows from the Nothing to look at milestone.
 - **[Framing]**: from the maintainer's framing above.
-- **[Call]**: my own judgement. These are the parts to push back on.
+- **[Call]**: a design recommendation, still proposed unless a decision below explicitly accepts it.
+- **[Decided N]**: Mike's accepted choice on 2026-11-07, recorded in decision N at the end. These
+  choices govern this draft; they do not approve its other proposals or authorize implementation.
 - **[Unverified]**: reasoning about how a real call behaves. This was written without a bridge,
   microphone or API key, so nothing about live audio, the voice model's compliance or a phone on a
   real network was tried.
@@ -39,23 +42,26 @@ desk used as a headset is screen mode.
 
 ## Where the product assumes a screen today
 
-Found by reading the code at `main` (d94e64c). Paths are relative to the server package unless they
-say otherwise.
+The original inventory came from reading `main` at d94e64c. Gap 10 and its consequences below
+are updated against `main` at 4058437: the truthful `say` outcome shipped in
+[PR #19](https://github.com/mike-north/agentvox/pull/19) (1e18d03), while gap 11 remains in
+`src/core/recap.ts`. The other rows retain the original analysis; they are not a new live-call
+audit. Paths are relative to the server package unless they say otherwise.
 
-| #   | Where                                                                                                 | What it assumes                                                                                                                                                                                                                                                                                                                                                               | Effect when the user cannot see                                                                                                                                                                                                                                                                                                       |
-| --- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Request envelope, `src/claude/envelope.ts` (`REPLY_LINE`)                                             | "Code, paths, lists and long output stay in the terminal."                                                                                                                                                                                                                                                                                                                    | Claude puts the substance where the user cannot reach it and speaks a pointer to it.                                                                                                                                                                                                                                                  |
-| 2   | Voice instructions, `src/openai/prompt.ts`                                                            | "Keep every spoken turn short; the screen and the terminal carry the detail." Claude Code is described as showing "anything long or visual … in the terminal". Long output is summarised and "the detail is on screen or in the terminal".                                                                                                                                    | The voice model tells the user to look somewhere they cannot.                                                                                                                                                                                                                                                                         |
-| 3   | `voice-etiquette` skill (plugin directory, `skills/voice-etiquette/SKILL.md`), rules 3 and 4          | Visual material goes in the terminal; `say` points at it ("the diagram is in the terminal"). Rule 6 already says the user "may not be looking".                                                                                                                                                                                                                               | Same as 1. Rule 6 is the one place that already allows for no screen, and only for questions Claude asks.                                                                                                                                                                                                                             |
-| 4   | Nothing                                                                                               | No signal anywhere tells Claude or the voice model whether the user can see. The bridge knows which path a call came in on (`media` for the laptop page, `remote-media` for the phone, `src/server.ts`) but uses it only to word log lines.                                                                                                                                   | Neither side can adapt even if it wanted to.                                                                                                                                                                                                                                                                                          |
-| 5   | Permission ask, `src/core/delegation-router.ts` and `permissionInstructions` in `prompt.ts`           | The voice model is given a one-line description (`describeToolRequest` in `src/claude/hooks-receiver.ts`: "run `<command>`" cut to a summary length, "edit src/foo.ts" with nothing about the change) and told not to read commands out. Claude itself is blocked inside the permission hook while the question is asked, so it cannot explain either.                        | The user is asked to approve something they can only half hear. "What exactly is the change?" has no answer.                                                                                                                                                                                                                          |
-| 6   | Every way a held permission ends without a spoken verdict, in `delegation-router.ts`                  | After 60 seconds, when a second permission arrives while one is held, when one arrives while no call is up, when the call ends, or on a terminal permission notice, the permission is released to Claude Code's own dialog and the voice model says "the permission prompt is now shown in Claude's terminal" or "Claude is waiting for a permission answer in the terminal." | A dead end. Claude Code waits at a dialog nobody can see until the user is back at the desk; the work stalls for the rest of the walk.                                                                                                                                                                                                |
-| 7   | Turn end without a `say`, `delegation-router.ts`                                                      | "The full answer is in the terminal. It begins: …"                                                                                                                                                                                                                                                                                                                            | The voice model can offer only the first 300 characters of an answer it was told lives on screen.                                                                                                                                                                                                                                     |
-| 8   | Dropped call, phone path, `docs/phone-link.md` and the mailbox design                                 | A phone link carries one call and is minted only on the laptop (`vox link` or the page's button). After a drop the phone page disables Start and asks the user to "ask the laptop for a fresh link".                                                                                                                                                                          | Away from the laptop, a dropped phone call cannot be rejoined at all.                                                                                                                                                                                                                                                                 |
-| 9   | Dropped call, results, `delegation-router.ts` (`onVoiceEnded`, `#outlivedCall`)                       | When a call ends, its requests in flight are marked as outliving it and "nothing more about them is spoken, in this call or the next": no acknowledgement, no progress, no "finished without a spoken summary", no "it did not reach Claude".                                                                                                                                 | After a drop and rejoin, the user may never hear how the request they made just before the drop ended.                                                                                                                                                                                                                                |
-| 10  | Dropped call, `say`, `src/claude/adapter.ts` and `say` outcomes in the contracts package (`tools.ts`) | A `say` from the bound session answers "Sent to the voice agent." whether or not a call is up; with no call, the router drops it (`voice offline; dropped`) and keeps nothing.                                                                                                                                                                                                | Claude believes it told the user something it did not. A result Claude speaks during a drop is lost. This also bears on [P4].                                                                                                                                                                                                         |
-| 11  | Rejoin briefing, `src/core/recap.ts`                                                                  | The new voice session is told "work from the last request is still in progress; its result will arrive as commentary", and not to announce anything.                                                                                                                                                                                                                          | Because of 9 and 10, the promised result arrives only if Claude calls `say` after the new call is up; a turn that ends without one, or a request that turns out undelivered, is never mentioned. Work that finished during the gap is not in the briefing at all, so the user is greeted as if nothing happened. Also a [P4] problem. |
-| 12  | Voice instructions are fixed for the call, `buildInstructions` in `prompt.ts`                         | The Live API does not allow changing a session's instructions after it starts; later changes are appends, each under 500 tokens.                                                                                                                                                                                                                                              | Not a bug, but a constraint: anything mode-specific that can change mid-call must be an append, and the base instructions must not contradict it.                                                                                                                                                                                     |
+| #   | Where                                                                                        | What it assumes                                                                                                                                                                                                                                                                                                                                                               | Effect when the user cannot see                                                                                                                                                                                      |
+| --- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Request envelope, `src/claude/envelope.ts` (`REPLY_LINE`)                                    | "Code, paths, lists and long output stay in the terminal."                                                                                                                                                                                                                                                                                                                    | Claude puts the substance where the user cannot reach it and speaks a pointer to it.                                                                                                                                 |
+| 2   | Voice instructions, `src/openai/prompt.ts`                                                   | "Keep every spoken turn short; the screen and the terminal carry the detail." Claude Code is described as showing "anything long or visual … in the terminal". Long output is summarised and "the detail is on screen or in the terminal".                                                                                                                                    | The voice model tells the user to look somewhere they cannot.                                                                                                                                                        |
+| 3   | `voice-etiquette` skill (plugin directory, `skills/voice-etiquette/SKILL.md`), rules 3 and 4 | Visual material goes in the terminal; `say` points at it ("the diagram is in the terminal"). Rule 6 already says the user "may not be looking".                                                                                                                                                                                                                               | Same as 1. Rule 6 is the one place that already allows for no screen, and only for questions Claude asks.                                                                                                            |
+| 4   | Nothing                                                                                      | No signal anywhere tells Claude or the voice model whether the user can see. The bridge knows which path a call came in on (`media` for the laptop page, `remote-media` for the phone, `src/server.ts`) but uses it only to word log lines.                                                                                                                                   | Neither side can adapt even if it wanted to.                                                                                                                                                                         |
+| 5   | Permission ask, `src/core/delegation-router.ts` and `permissionInstructions` in `prompt.ts`  | The voice model is given a one-line description (`describeToolRequest` in `src/claude/hooks-receiver.ts`: "run `<command>`" cut to a summary length, "edit src/foo.ts" with nothing about the change) and told not to read commands out. Claude itself is blocked inside the permission hook while the question is asked, so it cannot explain either.                        | The user is asked to approve something they can only half hear. "What exactly is the change?" has no answer.                                                                                                         |
+| 6   | Every way a held permission ends without a spoken verdict, in `delegation-router.ts`         | After 60 seconds, when a second permission arrives while one is held, when one arrives while no call is up, when the call ends, or on a terminal permission notice, the permission is released to Claude Code's own dialog and the voice model says "the permission prompt is now shown in Claude's terminal" or "Claude is waiting for a permission answer in the terminal." | A dead end. Claude Code waits at a dialog nobody can see until the user is back at the desk; the work stalls for the rest of the walk.                                                                               |
+| 7   | Turn end without a `say`, `delegation-router.ts`                                             | "The full answer is in the terminal. It begins: …"                                                                                                                                                                                                                                                                                                                            | The voice model can offer only the first 300 characters of an answer it was told lives on screen.                                                                                                                    |
+| 8   | Dropped call, phone path, `docs/phone-link.md` and the mailbox design                        | A phone link carries one call and is minted only on the laptop (`vox link` or the page's button). After a drop the phone page disables Start and asks the user to "ask the laptop for a fresh link".                                                                                                                                                                          | Away from the laptop, a dropped phone call cannot be rejoined at all.                                                                                                                                                |
+| 9   | Dropped call, results, `delegation-router.ts` (`onVoiceEnded`, `#outlivedCall`)              | When a call ends, its requests in flight are marked as outliving it and "nothing more about them is spoken, in this call or the next": no acknowledgement, no progress, no "finished without a spoken summary", no "it did not reach Claude".                                                                                                                                 | After a drop and rejoin, the user may never hear how the request they made just before the drop ended.                                                                                                               |
+| 10  | Dropped call, `say`, `src/claude/adapter.ts` and contracts `tools.ts`                        | **Fixed:** a refused live handoff returns `no-live-call` on MCP and CLI: "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal." `sent` means a transport handoff, not confirmed audio playout.                                                                                                                                  | Claude is told to answer in the terminal. This does not retain or queue the reply for the next call; the catch-up record remains proposed.                                                                           |
+| 11  | Rejoin briefing, `src/core/recap.ts`                                                         | Still promises "work from the last request is still in progress; its result will arrive as commentary", and asks the voice model not to announce anything.                                                                                                                                                                                                                    | Gap 10's fix makes `say` honest but does not fix this promise. Work completed during the gap is not included, and outlived-call suppression (gap 9) means a result is not guaranteed to arrive. Also a [P4] problem. |
+| 12  | Voice instructions are fixed for the call, `buildInstructions` in `prompt.ts`                | The Live API does not allow changing a session's instructions after it starts; later changes are appends, each under 500 tokens.                                                                                                                                                                                                                                              | Not a bug, but a constraint: anything mode-specific that can change mid-call must be an append, and the base instructions must not contradict it.                                                                    |
 
 ## 1. What a good no-screen call is like
 
@@ -140,7 +146,8 @@ in Claude's terminal", which is a dead end on a walk.
 
 The ask says what, where and whether it can be undone. The user can ask about it, and the voice
 model can answer from a fuller description the bridge gives it (see section 4). If nobody answers,
-the work does not freeze at an invisible dialog (section 4, "When nobody answers").
+the permission goes to the terminal dialog in either mode **[Decided 3]**. The work may wait until
+the user can answer there; describing aloud does not change the permission policy.
 
 ### A dropped connection
 
@@ -153,14 +160,17 @@ the voice model would greet them as if nothing happened and wait for a result th
 
 **Target [M2][P4]:**
 
-> _(the user taps the rejoin button, or reopens the page)_
+> _(within the short rejoin window, the user taps Rejoin on the phone page)_
 >
-> **Voice:** Back. While you were gone I finished the retry change and the tests pass. I'm waiting
-> on your OK to push it.
+> **Voice:** Back. While you were gone I finished the retry change and the tests pass. The push
+> is waiting for a permission answer in the terminal.
 
 Three things make that possible, all developed in section 5: a way to rejoin without the laptop,
 a record of what happened while no call was up, and a catch-up spoken first when the user is
-without a screen.
+without a screen **[Decided 5, 6]**. The example assumes Claude supplied the completion and test
+facts through `say`, and the bridge knows the permission fell through to the terminal; it does not
+promise that a new call takes that permission back. At the desk the catch-up is not announced, but
+"what happened while I was gone?" asks for it in either mode.
 
 ## 2. How the system knows which mode it is in
 
@@ -169,15 +179,15 @@ without a screen.
 The two errors are not symmetrical. **[Call]**, from [P1] and [P3]:
 
 - **Assuming a screen when there is none** fails the user: results point at a terminal they cannot
-  see, a permission ends in a dialog they cannot reach, and the work stalls until they are home.
-  The user cannot fix it from where they are, except by guessing what to ask.
+  see, and the user must guess what to ask. The separate permission policy deliberately leaves
+  unanswered permissions at the terminal in both modes; a correct mode does not remove that wait.
 - **Assuming no screen when there is one** wastes time: replies carry facts the user could have
   read, and permission asks are wordier. It is irritating, against [P3], but recoverable in one
   sentence ("I can see the screen").
 
-So when the evidence is unclear, leaning towards describing aloud is the safer error. That fits
-[P5]'s "defaults that lean conservative", although which default to ship is the maintainer's call
-(decision 1).
+Describing aloud is the cheaper error in this analysis. Mike accepted path-based defaults
+**[Decided 1]**: phone-link calls start in no-screen mode, laptop-page calls in screen mode. The
+user corrects the guess by saying so; release 4 adds that switch and visible controls together.
 
 ### Options
 
@@ -189,17 +199,26 @@ So when the evidence is unclear, leaning towards describing aloud is the safer e
 | D. Always describe aloud       | No mode at all: every call behaves as no-screen.                                                                                                                                  | At the desk, every reply is longer than it needs to be, every call, against [P3]. Simplest to build and never strands anyone.                                                                                                                                                                                                       |
 | E. Path, then the user (A + B) | The path sets the starting mode; the user can change it at any time by saying so; the voice model confirms each change aloud in a few words; the page and the band show the mode. | Inherits A's expensive error on the laptop path until the user speaks up. Less than A, because one sentence fixes it and the voice model is told the mode can change.                                                                                                                                                               |
 
-**Recommendation [Call]: E**, with C left out for now. C's signals are wrong in the commonest
-desk case (page hidden, terminal watched), and a wrong automatic switch is worse than none,
-because the user did not ask for it and may not notice it. Recent terminal typing might later be a
-useful hint for switching back to screen mode only, which is the cheap direction; that is worth
-revisiting once E has been used.
+**Accepted direction [Decided 1, 2]: E, extended with a current-mode toggle on both the band
+(desktop app and terminal) and the call's web page.** Spoken changes are confirmed aloud. The
+spoken switch and both visible controls ship together in release 4. There is no automatic
+switching. C remains a rejected option: page visibility is wrong when the terminal is watched
+behind a hidden page, and a switch the user did not request may go unnoticed. The original
+recommendation to start with spoken-only switching is superseded by Mike's request for both
+visible controls.
+
+For example, a phone call starts in no-screen mode. In release 4, "I can see the screen" switches
+it to screen mode with an aloud confirmation, and the band (desktop or terminal) and page show
+screen mode. A user can also change it with either toggle. Hiding the page or pausing typing does
+not change it. This is an expected-behaviour example, not evidence of voice-model reliability.
 
 ### Where the mode lives [Call]
 
 - The bridge holds the mode for the current call: one value, set when the call starts from the
   path, changed by the user. It is part of the bridge's state, so the page and the band can show it
-  and `vox doctor` reports it.
+  and `vox doctor` reports it. In release 4, the band on both desktop and terminal and the call's
+  web page each show the current mode and let the user change it; these are user controls, not
+  presence detectors **[Decided 2]**.
 - The voice model learns it from its instructions at call start and from an append when it changes
   (gap 12 rules out anything else).
 - Claude learns it from a line in each spoken request's envelope. Claude does not set or query the
@@ -220,7 +239,7 @@ revisiting once E has been used.
 | Request envelope   | As today, plus a line: the user can see the session. | A line saying the user cannot see a screen: describe aloud whatever they need to understand and decide; never answer with only a pointer to the terminal; still write the full detail in the terminal for later.                                                                                                      |
 | `voice-etiquette`  | As today.                                            | A no-screen section: lead with the outcome; say counts before items ("three files", "two failing tests"); name things as words, not paths or identifiers; describe a diff by intent and effect, layered as in section 1; describe a diagram's shape in words; end with what the user can ask next when there is more. |
 | Voice instructions | As today.                                            | The base instructions stop saying the screen carries the detail; they say the user may or may not be able to see the terminal and that they will be told which. The mode append says: do not refer the user to the screen; offer to go deeper; ask for the decision in words; read numbers and names naturally.       |
-| Permission asks    | As today.                                            | Fuller description, consequences stated, and no dead end (section 4).                                                                                                                                                                                                                                                 |
+| Permission asks    | As today.                                            | Fuller description and consequences stated (section 4). Unanswered permissions go to the terminal dialog, as in screen mode [Decided 3].                                                                                                                                                                              |
 | Turn end, no `say` | As today.                                            | The voice model is not told "the full answer is in the terminal"; it is told Claude finished without a spoken summary and to offer to ask Claude for one, which is a new spoken request.                                                                                                                              |
 
 The envelope's closing line is, by its own module comment, free to change without a plugin release:
@@ -275,12 +294,14 @@ Away from the desk, more speech around the call is not meant for it: a passer-by
 to a neighbour or a dog, wind noise. Today's safeguards still apply: the voice model approves only
 after a clear answer to the question it just asked, and keeps asking when the answer is unclear.
 How often a stray "yes" from someone nearby would be taken as an answer is unknown until it is
-tried on a real walk. Options if it proves a problem, for decision 4:
+tried on a real walk. **[Decided 4]: keep today's consent behaviour for now, and revisit it in
+[issue #27](https://github.com/mike-north/agentvox/issues/27).** That settles the current choice,
+not the empirical question. The options retained for that later review are:
 
 - **Keep today's behaviour** (the user answers in their own words; the voice model speaks the
   codeword phrase).
 - **The user says the codeword.** The voice model asks "say 'harbor' to approve" and speaks the
-  approval phrase only after hearing it. Bystanders do not know the word. It is still the voice
+  approval phrase only after hearing it. Requiring the word could reduce stray approvals; that needs real-call verification. It is still the voice
   model's phrase the bridge acts on, so the invariant holds. Costs a little friction on every
   approval.
 - **Read-back for actions that cannot be undone:** "To confirm: push and replace the branch?" then
@@ -292,9 +313,9 @@ own design, and the phrases are not what makes no-screen calls hard.
 
 ### When nobody answers [M2]
 
-Every path that ends a held permission today ends in Claude Code's terminal dialog (gap 6). In
-screen mode that is right. In no-screen mode it stalls the work until the user is home. Options,
-for decision 3:
+Every path that ends a held permission today ends in Claude Code's terminal dialog (gap 6). This
+remains the policy in both modes, accepting that no-screen work can stall until the user is home.
+The alternatives considered for decision 3 were:
 
 - **a. Today's behaviour:** the dialog decides. Nothing runs without consent, but the session waits,
   possibly for hours, and the voice model can only say so.
@@ -307,12 +328,17 @@ for decision 3:
   which sits against "the bridge never blocks Claude Code". Whether Claude Code allows a much
   longer hook timeout is **[Unverified]**.
 
-**Recommendation [Call]: b in no-screen mode, a in screen mode.** It is the conservative choice
-(nothing runs unapproved) that also keeps the session moving.
+**Accepted direction [Decided 3]: a in both modes.** Mike chose to leave the terminal dialog in
+charge because denying could teach the terminal agent that it should not do the thing, rather
+than merely telling it that the user did not answer. The original recommendation was b in
+no-screen mode to keep the work moving; that recommendation is superseded. Its rationale and
+costs above explain the alternative, not the accepted policy.
 
-Two related paths would change with it: a second permission while one is held could wait its turn
-rather than fall through to the terminal; and a permission that arrives while no call is up (a
-drop) would follow the same no-screen rule and be raised again in the catch-up.
+This preserves the same fallback when a second permission arrives while one is held, when no
+call is up, or when a call ends. No new permission queue, mode-specific denial or extended hold is
+proposed. A catch-up can state that permission is waiting at the terminal; it does not approve it
+or move the answer back into the call. The accepted cost is that work may wait until the user can
+reach the terminal.
 
 ## 5. Surviving a dropped connection [M2]
 
@@ -320,7 +346,8 @@ drop) would follow the same no-screen rule and be raised again in the catch-up.
 
 A phone link carries one call and only the laptop can mint one (gap 8). That was a deliberate
 security choice in the mailbox design: its anti-goals include "a link that works for more than one
-call", and long-lived device pairing is an explicit non-goal of that cut. Options, for decision 6:
+call", and long-lived device pairing is an explicit non-goal of that cut. The alternatives
+considered for decision 6 were:
 
 - **a. No rejoin away from the laptop.** As today. The milestone's "surviving a dropped connection"
   then covers only the laptop page.
@@ -332,9 +359,13 @@ call", and long-lived device pairing is an explicit non-goal of that cut. Option
 - **c. Device pairing.** A phone paired once with the laptop can start calls at will. The most
   convenient; the largest security design, and the one the mailbox design deferred.
 
-**Recommendation [Call]: b**, with a window measured in minutes, because it keeps "one link, one
-call" and the laptop's minting role, and covers the commonest drop: a short loss of signal. [P7]
-bears on this; c should wait for its own design.
+**Accepted direction [Decided 6]: b**, with a single-use link valid for a window measured in
+minutes after the drop, gated on its own security review. This covers a short loss of signal
+while preserving the laptop's minting role. Today the link carries trust, not the phone itself;
+lasting device trust would be pairing. Option c waits for a later design. The proposed sealed
+answer and link-chain mechanism above is still subject to that review, not approved merely by
+accepting the short-window choice. The exact window remains to be specified in that review. [P7]
+requires the security trade-off to be explicit.
 
 **[Unverified]:** whether a phone switching between Wi-Fi and cellular recovers on its own. The page
 treats WebRTC "disconnected" as unstable and waits, and "failed" as the end of the call; an ICE
@@ -349,15 +380,23 @@ restart is not attempted. A rejoin covers what recovery does not.
   permission waiting for an answer. Only texts Claude passed to `say` are quoted; everything else is
   the bridge's own facts, so "Only `say` text is spoken" holds.
 - **The rejoin briefing uses it.** In no-screen mode the voice model is told to open with a short
-  catch-up ("While you were gone I finished … I'm waiting on your OK to …"). In screen mode it is
-  told the facts but not asked to announce them, as today, since the user can read the terminal.
-  Which of these to do, and in which mode, is decision 5.
+  catch-up ("While you were gone I finished … Permission is waiting in the terminal …"). In screen
+  mode it is told the facts but not asked to announce them, as today, since the user can read the terminal.
+  **[Decided 5]:** the user can also ask for the catch-up in either mode, including at the desk.
+  Automatic catch-up is for no-screen rejoin only; the on-demand path is available in both.
 - **The briefing stops promising a result that may not come** (gap 11): it says what is known, and
   "still working" only while a turn is in fact open.
-- **`say` tells Claude when no call is up** (gap 10): a new outcome alongside "Sent to the voice
-  agent", such as "No call is up; held for when the user is back." On both the MCP tool and
-  `vox say`, from the one shared schema. This one also serves screen mode and the Daily driver
-  milestone's "knowing you can trust what you hear".
+- **`say` already tells Claude when no live call accepts it** (fixed gap 10): `no-live-call` tells
+  it nobody heard the reply and to put it in the terminal, on both MCP and CLI from the shared
+  contract. This is shipped behaviour, not release 2 work, and does not promise storage or later
+  playback. The no-call record above remains a separate proposal, with no storage or replay
+  design specified here.
+
+**[Decided 8]:** the honesty fixes belong with Daily driver. Gap 10 has shipped; gap 11's briefing
+fix remains next. It must state known facts, say "still working" only while a turn is open, keep
+screen-mode rejoin quiet, and make known completion facts available when asked. It must not claim
+the proposed no-call record or no-screen mode already exists. This draft revises intent only; it
+does not implement that fix.
 
 ### While the line is unstable [Unverified]
 
@@ -371,16 +410,18 @@ audio locally while WebRTC is reconnecting needs trying on a phone.
 Each release is usable on its own, and each makes no-screen calls better without making screen
 calls worse. The order is my recommendation; the maintainer sets priority.
 
-| Release                       | What it is                                                                                                                                                                                                                              | What a user gets                                                                                                   | Costs and risks                                                                                                                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1. Phone calls describe aloud | The bridge sets no-screen mode for phone-link calls (option A). The envelope gets the mode line, the voice instructions and the turn-end message stop pointing at the screen for those calls, and the skill gets its no-screen section. | On the phone, results are described in words instead of "it's in the terminal"; diffs can be heard in layers.      | Phone-at-the-desk calls get longer replies. The laptop path is unchanged, so the kitchen-with-headset case is still wrong until release 4. Prompt changes need trying on real calls. |
-| 2. Honest about a drop        | The `say` outcome for no call; the record of what happened with no call up; the briefing that stops promising and, in no-screen mode, opens with a catch-up.                                                                            | After a drop and a new call, the user hears what finished and what is waiting. Claude knows when it was not heard. | A small contract change to `say` on both agent surfaces. A catch-up adds a few seconds to the start of a resumed call.                                                               |
-| 3. Permissions by ear         | The spoken description built from the tool input; "can it be undone"; no dead end in no-screen mode (decision 3); a second permission waits its turn in no-screen mode.                                                                 | Approvals the user understands, and a walk where a permission does not freeze the work.                            | Denying on no answer changes what Claude does in that case; it may work around a step. Longer permission asks.                                                                       |
-| 4. Say where you are          | The spoken mode switch both ways (option E), shown on the page and the band and reported by `vox doctor`.                                                                                                                               | Laptop-page calls away from the desk work too; phone-at-the-desk calls can be shortened.                           | Two more exact phrases for the voice model. A mode the user forgot they set.                                                                                                         |
-| 5. Rejoin from the phone      | Depends on decision 6. With option b, the rejoin link and a Rejoin button on the phone page.                                                                                                                                            | A dropped phone call can be rejoined anywhere within a few minutes.                                                | Changes the mailbox security model; needs its own security review and an update to the mailbox design and `docs/phone-link.md`.                                                      |
+| Release                       | What it is                                                                                                                                                                                                                                                               | What a user gets                                                                                                                 | Costs and risks                                                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Phone calls describe aloud | The bridge sets no-screen mode for phone-link calls (option A). The envelope gets the mode line, the voice instructions and the turn-end message stop pointing at the screen for those calls, and the skill gets its no-screen section.                                  | On the phone, results are described in words instead of "it's in the terminal"; diffs can be heard in layers.                    | Phone-at-the-desk calls get longer replies. The laptop path is unchanged, so the kitchen-with-headset case is still wrong until release 4. Prompt changes need trying on real calls. |
+| 2. Honest about a drop        | The proposed record of what happened with no call up; a factual briefing with automatic catch-up on no-screen rejoin and on-demand catch-up in either mode. Excludes the already-shipped `say` outcome; the gap 11 honesty fix belongs with Daily driver [Decided 5, 8]. | After a drop and a new call, the user can hear what is known to have finished and what is waiting; at the desk, they ask for it. | The record remains proposed and needs design before implementation. Automatic catch-up adds seconds to no-screen rejoin; no replay guarantee comes from `no-live-call`.              |
+| 3. Permissions by ear         | The spoken description built from tool input and "can it be undone" when known. Today's spoken consent stays, with review in issue #27; unanswered permissions still go to the terminal dialog in both modes [Decided 3, 4].                                             | Approvals the user can understand by ear.                                                                                        | Longer permission asks. Work can still wait at the terminal until the user returns; no denial or second-permission queue is added.                                                   |
+| 4. Say where you are          | Spoken switching both ways, confirmed aloud, plus a toggle showing the current mode on both the band (desktop app and terminal) and the call's web page, shipping together; no automatic switching [Decided 2]. `vox doctor` reports the mode.                           | Laptop-page calls away from the desk work too; phone-at-the-desk calls can be shortened by speech or a visible control.          | Two exact phrases for the voice model and controls on each surface. A mode the user forgot they set.                                                                                 |
+| 5. Rejoin from the phone      | A single-use rejoin link valid for minutes after the drop and a Rejoin button, gated on a separate security review [Decided 6]. Device pairing is a later design.                                                                                                        | A dropped phone call can be rejoined away from the laptop within the short window.                                               | A chain of links increases the value of leaked page state; the mailbox design and `docs/phone-link.md` need review and revision before this ships.                                   |
 
-Release 2's `say` outcome and the briefing fix are useful in screen mode too, and small. They could
-ride with the Daily driver work if the maintainer wants (decision 8).
+**[Decided 8]:** the small honesty fixes ride with Daily driver, ahead of this milestone. The
+truthful `say` outcome is already shipped. Gap 11's rejoin briefing is still next, with screen
+mode's quiet automatic behaviour preserved and facts available on request. Release 2 is not a
+reason to postpone that fix, nor authority to build its broader no-call record now.
 
 ### An option, not a commitment: presenting something
 
@@ -399,7 +440,8 @@ design. What it would touch, so the cost is visible:
   Holding the mode as one value the bridge owns, rather than a yes/no flag spread through prompts,
   leaves room for it.
 
-**Recommendation [Call]:** not now; revisit after releases 1 to 3 show what is still hard by ear.
+**Accepted direction [Decided 7]:** later; revisit after releases 1 to 3 show what is still hard
+by ear. The presenting surface and any third mode remain outside this design's delivery scope.
 
 ## Preferences: a dependency, not part of this design
 
@@ -419,16 +461,18 @@ later preferences easy; it adds nothing a user can configure.
   codeword" option keeps the bridge acting only on the model's phrase.
 - **Only `say` text is spoken.** Kept: the catch-up quotes only `say` texts and the bridge's own
   facts. The unspoken-briefing option (section 3) would touch it and is not proposed.
-- **MCP and CLI have parity.** The new `say` outcome lands on the MCP tool and `vox say` together,
-  from the shared schema, with tests on both, and `bin/vox`'s copy of the result strings changes
-  with them. The mode adds no agent capability: Claude reads it in the envelope. A presenting tool
-  would need both surfaces.
-- **The bridge never blocks Claude Code.** Recommendation b for unanswered permissions moves towards
-  it (Claude is unblocked sooner); option c (holding longer) moves against it.
+- **MCP and CLI have parity.** The shipped `no-live-call` outcome already has the same result on
+  the MCP tool and `vox say`, from the shared schema and pinned result strings. This design adds
+  no new `say` outcome. The mode adds no agent capability: Claude reads it in the envelope. A
+  presenting tool would need both surfaces.
+- **The bridge never blocks Claude Code.** The accepted permission policy releases unanswered
+  holds to the existing terminal dialog in both modes [Decided 3]; the bridge does not extend its
+  hold. Claude may still wait at its own dialog. Denial and longer holds are not chosen.
 - **Loopback only** and **Secrets stay on the laptop.** Unchanged by releases 1 to 4. The rejoin
-  link (release 5) carries another single-use key to the phone through the sealed answer; no secret
-  reaches the bucket or the page. It changes the mailbox design's "one link, one call" anti-goal
-  into a chain of single-use links, which is a design discussion in its own right.
+  link (release 5) would carry another single-use link key to the phone through the sealed answer;
+  OpenAI and AWS credentials must stay on the laptop. The phone's new link key and a chain of
+  single-use calls change the mailbox design's trust boundary, so separate security review remains
+  a delivery gate [Decided 6].
 - Hooks in every session, MCP-or-CLI setup choice, 0.x, no hardcoded versions: unaffected.
 
 ## Open questions
@@ -446,7 +490,12 @@ All **[Unverified]**; each needs a real call to settle.
 6. Is "can it be undone" derivable from the tool input reliably enough to say aloud, or should the
    ask leave it out more often than this document assumes?
 
-## Decisions for the maintainer
+## Eight settled choices; document approval still pending
+
+Mike settled these choices on 2026-11-07. Their accepted scope and superseded recommendations are
+recorded here so review does not depend on a private decision log. Options remain as rationale and
+history, not a new request to choose. The document stays draft until Mike reads and approves it;
+these choices do not authorize implementation or settle the empirical questions above.
 
 1. **Starting mode for each call path.**
    - a. Phone means no screen, laptop page means screen. A phone at the desk gets longer replies; a
@@ -456,8 +505,9 @@ All **[Unverified]**; each needs a real call to settle.
    - c. Always start in screen mode. Today's experience at the desk; the phone stays broken until
      the user speaks up.
 
-   **Recommend a.** It is right for the commonest use of each path, and the expensive error has a
-   one-sentence fix.
+   **Decided 1: a.** Mike accepted this as the right default. Phone-link calls start no-screen;
+   laptop-page calls start screen. The user corrects it by saying so (with release 4's switching).
+   It fits the common use of each path while retaining the wrong-guess costs described above.
 
 2. **How the mode changes during a call.**
    - a. Spoken only, confirmed aloud. Works by ear; the user must remember.
@@ -465,7 +515,11 @@ All **[Unverified]**; each needs a real call to settle.
    - c. Also automatic signals (page visibility, terminal typing). Less to remember; wrong in the
      commonest desk case, and switches the user did not ask for.
 
-   **Recommend a for release 4**, b if desk users ask for it; not c.
+   **Decided 2: b, extended.** Mike requested a toggle on both the band (desktop app and terminal)
+   and the call's web page, showing the current mode as well as changing it. Spoken changes are
+   confirmed aloud. The spoken switch and both visible controls ship together in release 4;
+   automatic switching is excluded. This supersedes the recommendation for spoken-only switching
+   first and a page control only if requested later.
 
 3. **An unanswered permission when the user has no screen.**
    - a. The terminal dialog decides (today). Safe; the work stalls until the user is home.
@@ -473,15 +527,21 @@ All **[Unverified]**; each needs a real call to settle.
      may route around the step.
    - c. Hold longer and keep asking. Fewer re-asks; blocks Claude longer and needs a plugin release.
 
-   **Recommend b in no-screen mode, a in screen mode.**
+   **Decided 3: a in both modes.** Mike rejected the recommendation for b in no-screen mode:
+   denying could teach the terminal agent not to do the thing, rather than communicating a timeout.
+   Leave the terminal dialog in charge, accepting that work can wait until the user can reach it.
+   This also preserves fallback for a second permission, no call, and a call ending.
 
 4. **How strong spoken consent must be away from the desk.**
    - a. As today: the user answers in their words, the voice model speaks the codeword phrase.
-   - b. The user must say the codeword. Bystanders cannot approve; a little friction every time.
+   - b. The user must say the codeword. May reduce stray approvals; a little friction every time,
+     with reliability unverified.
    - c. a, plus a read-back for actions the bridge knows cannot be undone.
 
-   **Recommend a for release 3**, and decide on b or c once real outdoor calls show whether stray
-   approvals happen.
+   **Decided 4: a for now**, with a revisit tracked in
+   [issue #27](https://github.com/mike-north/agentvox/issues/27), as Mike requested. Keep today's
+   user answer and voice-model codeword phrase; stronger consent is deferred, not dismissed.
+   Real outdoor calls are still needed to assess stray approvals.
 
 5. **The catch-up after a drop.**
    - a. Spoken automatically on rejoin in no-screen mode only; in screen mode the voice knows but
@@ -489,7 +549,10 @@ All **[Unverified]**; each needs a real call to settle.
    - b. Spoken automatically in both modes. Simplest rule; desk users hear what they could read.
    - c. Only when the user asks. Quietest; a user who does not think to ask misses it.
 
-   **Recommend a.**
+   **Decided 5: a, plus on demand in either mode.** Mike chose automatic catch-up away from
+   the screen and the ability to ask for it, including at the desk. Screen-mode rejoin stays quiet;
+   asking for the catch-up draws on the known facts. This extends the original automatic-only
+   recommendation without turning every desk rejoin into an announcement.
 
 6. **Rejoining from the phone without the laptop.**
    - a. Not supported. Simplest and most secure; a dropped walk call is over.
@@ -497,18 +560,28 @@ All **[Unverified]**; each needs a real call to settle.
      short drops; a chain of links instead of one.
    - c. Device pairing. Rejoin any time; a large security design.
 
-   **Recommend b**, after its own security review.
+   **Decided 6: b**, a single-use rejoin link with a minutes-long window after the drop, gated
+   on its own security review. Mike chose the short-window link for now. Trust currently belongs
+   to the link, not to the device; pairing is deferred to its own later design. The exact window
+   and security mechanism are not settled by this choice.
 
 7. **A presenting surface (the whiteboard redesign).**
    - a. Not now. Revisit after releases 1 to 3.
    - b. Write its design next to this one. Earlier glanceable output on the phone; competes with
      this milestone for attention.
 
-   **Recommend a.**
+   **Decided 7: a.** Mike chose "Later": revisit after releases 1 to 3. No presenting surface,
+   third mode or parallel presenting design is commissioned here.
 
-8. **Whether the small honesty fixes ride with Daily driver.** The `say` outcome for "no call up"
-   and the briefing that stops promising a result serve both milestones.
+8. **Whether the small honesty fixes ride with Daily driver.** The truthful `say` outcome and
+   the briefing that stops promising a result serve both milestones. The outcome already shipped;
+   only gap 11's briefing fix remains next.
    - a. Ship them with Daily driver work. Users get them sooner; this milestone starts smaller.
-   - b. Keep them in release 2 here. Cleaner milestone boundaries.
+   - b. Keep them in release 2 here (the original alternative, before gap 10 shipped). Cleaner
+     milestone boundaries, but no longer a way to schedule the shipped outcome.
 
-   **Recommend a.**
+   **Decided 8: a.** Mike chose to fix the honesty gaps with Daily driver. The shipped
+   `no-live-call` outcome is removed from release 2's future work. Gap 11 must stop promising a
+   result, state only known facts and "still working" only for an open turn, stay quiet at the
+   desk unless asked, and include known completion facts. The proposed no-call record is not
+   designed or authorized for implementation by this decision.
