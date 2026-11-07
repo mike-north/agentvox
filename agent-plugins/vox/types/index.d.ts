@@ -1,8 +1,10 @@
 /**
  * What the band draws: the bridge's state as the band's last poll of the surface snapshot read it,
  * seen from this session, plus what this band's own presses are waiting for. Every value but the
- * press fields (`mutePending`, `calling`, `question`, `callError`, `helpOpen`) is the bridge's
- * confirmed state; a press never changes one.
+ * press fields (`mutePending`, `calling`, `question`, `callError`, `helpOpen`) comes from observed
+ * bridge state. Receipt health conservatively interprets delivery across the band's uninterrupted
+ * observation of a live call; it does not infer receipt from session-wide activity. A press never
+ * changes confirmed call or request state.
  */
 export interface VoiceStatus {
   /** Last unexpected call end, visible in every session until the next call action. */
@@ -38,7 +40,9 @@ export interface VoiceStatus {
   remoteLink: "none" | "pending" | "joined";
   /**
    * What is wrong, or not yet known, about the link between the call and Claude, in the user's
-   * words, for a call on this session; null when the bridge's checks found nothing.
+   * words, for a call on this session. Unknown receipt requires delivery observed in the current
+   * uninterrupted live-call segment without per-id confirmation. Null means no warning can be
+   * justified by the available evidence, not proof that Claude received any request.
    */
   health: { text: string; known: boolean } | null;
   /**

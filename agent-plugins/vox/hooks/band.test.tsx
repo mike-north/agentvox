@@ -49,15 +49,15 @@ for (const surface of SURFACES) {
     // The band no longer draws a name.
     expect(await ui.find({ type: "Text", text: /Agent Vox/ })).toBeUndefined();
     // A call in progress is a phone (black on the green stripe), not a word; the band draws no wheel of its own.
-    expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
+    expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe(surface === "terminal" ? "black" : "green");
     expect(await ui.find({ type: "Text", text: /listening/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /[◥◢◣◤]/ })).toBeUndefined();
     // Each control is one glyph, and the glyph is its whole label, drawn plain (no brackets).
     for (const key of ["page", "mute", "hang-up", "help"]) {
-      expect((await ui.find({ key }))?.props["plain"]).toBe(true);
+      expect((await ui.find({ key }))?.props["plain"]).toBe(surface === "terminal" || key === "help" ? true : undefined);
     }
-    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("🌐");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("☎");
+    expect((await ui.find({ key: "page" }))?.props["label"]).toBe(surface === "terminal" ? "🌐" : "Page");
+    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(surface === "terminal" ? "🛑" : "Hang up");
     expect(await ui.find({ type: "Text", text: /127\.0\.0\.1|http/ })).toBeUndefined();
     expect(await ui.find({ type: "Link" })).toBeUndefined();
     await ui.unmount();
@@ -89,7 +89,7 @@ for (const surface of SURFACES) {
       return { value: { status: 200, ok: true, headers: {}, text: '{"ok":true}' } };
     });
     const live = await $.ui.mount({ ...BAND, surface });
-    expect((await live.find({ key: "mute" }))?.props["label"]).toBe("🎙");
+    expect((await live.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️" : "Mute");
     await live.press({ key: "mute" });
     expect(posted).toMatchObject([
       {
@@ -106,14 +106,14 @@ for (const surface of SURFACES) {
     muted = true;
     written.clear();
     const quiet = await $.ui.mount({ ...BAND, surface });
-    expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe("🔇");
-    expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(" On a call here, muted");
+    expect((await quiet.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🔇" : "Unmute");
+    expect((await quiet.find({ type: "Text", text: /muted/ }))?.text).toBe(surface === "terminal" ? " On a call here, muted" : "On a call · muted");
     await quiet.unmount();
   });
 }
 
-/** A band row: the root sized to the columns the toggle leaves (100 less its 4), or a full-width help row inside it. */
-const isBandRow = (box: { props: Record<string, unknown> }): boolean => box.props["width"] === "100%" || box.props["width"] === 96;
+/** A band row: the root sized to the columns the toggle leaves (the engine's usable 100), or a full-width help row inside it. */
+const isBandRow = (box: { props: Record<string, unknown> }): boolean => box.props["width"] === "100%" || box.props["width"] === 100;
 
 /** The stripe's documented colour: a green, raw so it reads the same on light and dark themes. */
 const LIVE_GREEN = "rgb(46,160,67)";
@@ -128,15 +128,15 @@ const NO_STRIPE_STATES: readonly (readonly [string, VoiceStatus])[] = [
 
 for (const surface of SURFACES) {
   for (const helpOpen of [false, true]) {
-    test(`a call live on this session stripes every band row green with black ink (${surface}, help ${helpOpen ? "open" : "closed"})`, async ($, on) => {
+    test(`a call live on this session uses a terminal stripe and a desktop badge (${surface}, help ${helpOpen ? "open" : "closed"})`, async ($, on) => {
       on("state.get", (_, e) => ({ value: { value: e.key === "status" ? { ...LIVE, helpOpen } : null, version: 1 } }));
       const ui = await $.ui.mount({ ...BAND, surface });
       const rows = (await ui.findAll({ type: "Box" })).filter(isBandRow);
       expect(rows.length).toBeGreaterThan(0);
-      for (const row of rows) expect(row.props["backgroundColor"]).toBe(LIVE_GREEN);
+      for (const row of rows) expect(row.props["backgroundColor"]).toBe(surface === "terminal" ? LIVE_GREEN : undefined);
       if (!helpOpen) {
         // A green phone would vanish on the stripe, so it is drawn black there.
-        expect((await ui.find({ type: "Text", text: /^☎$/ }))?.props["color"]).toBe("black");
+        expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe(surface === "terminal" ? "black" : "green");
       }
       await ui.unmount();
     });
