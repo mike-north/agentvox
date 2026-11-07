@@ -326,8 +326,8 @@ describe("DelegationRouter", () => {
     await flushMicrotasks();
     const recap = h.voice.at(-1);
     expect(recap).toMatchObject({ kind: "instructions" });
-    expect(recap?.content).toContain('- "fix the parser"');
-    expect(recap?.content).toContain('The last thing you said: "On it."');
+    expect(recap?.content).toContain("User context: fix the parser");
+    expect(recap?.content).not.toContain("On it.");
     expect(recap?.content).toMatch(/Do not announce or summarize/);
     expect(h.posted).toHaveLength(1); // only the delegation; nothing posted to Claude on resume
   });
@@ -2652,4 +2652,177 @@ describe("early outcome word diagnostics", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+/** Rejoin uses only bridge observations, isolated by conversation and binding lifetimes. */
+describe("honest rejoin background", () => {
+  /** A request and a call gap with deterministic lifecycle signals, never a real call. */
+  async function gapWithRequest(takenUp = true): Promise<Harness> {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onInputTranscript(inputDelta("fix parser", 100, 200));
+    await h.router.onDelegation(delegation("gap_a", 300));
+    if (takenUp) h.router.onAgentEvent({ kind: "turn.started", requestId: "gap_a" });
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    return h;
+  }
+
+  /** The instructions alone are the evidence, never a commentary append or a model response. */
+  function resume(h: Harness): string {
+    h.voiceUp = true;
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.voice.length = 0;
+    h.router.onVoiceReady();
+    expect(h.voice.every((v) => v.kind === "instructions")).toBe(true);
+    return h.voice.map((v) => v.content).join("\n");
+  }
+
+  it("queued or delivered alone cannot mean still working", async () => {
+    const h = await gapWithRequest(false);
+    expect(resume(h)).toContain("1 requests await take-up confirmation");
+    expect(h.voice[0]?.content).not.toMatch(/still open|in progress|will arrive/);
+  });
+
+  it("an open turn is known even without an associated spoken request", () => {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onVoiceEnded();
+    expect(resume(h)).toContain("A session turn is still open");
+  });
+
+  it("includes gap endings, never Stop, tool, voice or rejected say text", async () => {
+    const h = await gapWithRequest();
+    h.router.onSay("OFFLINE RESULT");
+    h.router.onOutputTranscript(outputDelta("VOICE RESULT", 500, 600));
+    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "TOOL RESULT" });
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "STOP RESULT" });
+    const text = resume(h);
+    expect(text).toContain("1 turns ended; 1 requests had their turns end");
+    expect(text).toContain("No stored say result from the gap");
+    expect(text).not.toMatch(/OFFLINE RESULT|VOICE RESULT|TOOL RESULT|STOP RESULT|will arrive/);
+  });
+
+  it("counts turns separately from requests and includes terminal-only turns", async () => {
+    const h = await gapWithRequest();
+    h.router.onInputTranscript(inputDelta("also lint", 400, 500));
+    await h.router.onDelegation(delegation("gap_b", 600));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "gap_b" });
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "waiting" });
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "unquoted" });
+    expect(resume(h)).toContain("2 turns ended; 2 requests had their turns end");
+  });
+
+  it("retains failed instruction handoffs, consumes only once, and does not repeat old gap facts", async () => {
+    const h = await gapWithRequest();
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "done" });
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onVoiceReady(); // voice is down: rejected instructions
+    h.voiceUp = true;
+    h.voice.length = 0;
+    h.router.onVoiceReady();
+    expect(h.voice[0]?.content).toContain("1 turns ended");
+    h.router.onVoiceReady();
+    expect(h.voice).toHaveLength(1);
+    h.router.onVoiceEnded();
+    expect(resume(h)).not.toContain("1 turns ended");
+  });
+
+  it("quotes accepted say as earlier context, never proof it was heard or a gap result", () => {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onSay("Accepted words");
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    h.router.onSay("Rejected words");
+    const text = resume(h);
+    expect(text).toContain('Claude previously supplied to say: "Accepted words"');
+    expect(text).not.toMatch(/Rejected words|you said|you heard/);
+  });
+
+  it.each(["end", "rebind"])("%s clears facts and quote eligibility without clearing delivery tracking", async (boundary) => {
+    const h = await gapWithRequest();
+    h.voiceUp = true;
+    h.router.onSay("Old accepted say");
+    h.voiceUp = false;
+    if (boundary === "end") h.router.endConversation();
+    else h.router.onSessionBound();
+    h.router.onVoiceEnded();
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "old stop" });
+    const text = resume(h);
+    expect(text).not.toMatch(/Old accepted say|1 turns ended|still open|1 requests had/);
+    h.router.onVoiceEnded();
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "waiting" });
+    expect(resume(h)).toContain("1 turns ended; 0 requests had their turns end");
+  });
+
+  it("a pre-clear outstanding turn cannot leak into a new conversation", async () => {
+    const h = await gapWithRequest();
+    h.router.endConversation();
+    expect(resume(h)).toBe("");
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "old" });
+    expect(resume(h)).not.toContain("1 turns ended");
+  });
+
+  it("distinguishes lost take-up confirmation from lost tracking after take-up", async () => {
+    const h = await gapWithRequest();
+    goneAway(h);
+    const text = resume(h);
+    expect(text).toContain("1 taken-up requests lost tracking");
+    expect(text).not.toContain("1 requests ended without confirmed take-up");
+    const waiting = await gapWithRequest(false);
+    goneAway(waiting);
+    expect(resume(waiting)).toContain("1 requests ended without confirmed take-up");
+  });
+  it("a pre-clear queued request taken up after rejoin cannot repopulate the new scope", async () => {
+    const h = await gapWithRequest(false);
+    h.router.endConversation();
+    resume(h);
+    h.router.onVoiceEnded();
+    h.voiceUp = false;
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "gap_a" });
+    expect(resume(h)).not.toContain("still open");
+    h.router.onVoiceEnded();
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "old" });
+    expect(resume(h)).not.toContain("1 turns ended");
+  });
+
+  it("a queued handover behind unrelated open work stays pending, including when its post fails", async () => {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onInputTranscript(inputDelta("new request", 100, 200));
+    h.duringHandOver = () => {
+      h.router.onVoiceEnded();
+      const text = resume(h);
+      expect(text).toContain("A session turn is still open");
+      expect(text).toContain("1 requests await take-up confirmation");
+      expect(text).not.toContain("last request is");
+    };
+    await h.router.onDelegation(delegation("queued", 300));
+    h.router.onVoiceEnded();
+    h.postShouldFail = true;
+    await h.router.onDelegation(delegation("failed", 400));
+    expect(resume(h)).toContain("1 requests ended without confirmed take-up");
+  });
+
+  it("empty ready consumes the boundary: repeated ready must not rebrief live-call work as a gap", () => {
+    const h = harness();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onVoiceEnded();
+    expect(resume(h)).toBe("");
+    h.router.onSay("Live-call words");
+    h.router.onVoiceReady();
+    expect(h.voice.filter((v) => v.kind === "instructions")).toHaveLength(0);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "waiting" });
+    h.router.onVoiceEnded();
+    expect(resume(h)).not.toContain("1 turns ended");
+  });
+
 });

@@ -53,7 +53,7 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
-import { buildRecap } from "./recap.js";
+import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, detectTrigger } from "./triggers.js";
@@ -271,6 +271,18 @@ export class DelegationRouter {
   #turnCount = 0;
   /** The turn running in the session, as its start and end signals report it; null between turns. */
   #openTurn: number | null = null;
+  /** Eligibility is separate from delivery: clearing context must not stop outstanding work. */
+  readonly #recapRequests = new Set<string>();
+  /** Whether new work belongs to a retained conversation, false between clearing and a new call. */
+  #recapActive = true;
+  /** An old turn cannot repopulate context after a conversation or binding boundary. */
+  #recapTurn = false;
+  /** Latest accepted say in eligible context, independent of delegation's echo filtering. */
+  #recapSay: string | null = null;
+  /** Latest gap's numeric facts only; rejected say text is never retained here. */
+  #gap: { -readonly [K in keyof GapFacts]: GapFacts[K] } | null = null;
+  /** Each voice session is briefed once; only a failed nonempty handoff leaves facts unconsumed. */
+  #recapSent = false;
   /** Whether Claude spoke (`say`) for one of the open turn's requests. */
   #saidInTurn = false;
   /**
@@ -437,6 +449,7 @@ export class DelegationRouter {
     // GPT-Live delegates each id once; a repeat is not tracked twice.
     if (this.#known(id)) return;
     const behind = this.#ledger.inFlight().length > 0;
+    if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);
     const startedAt = this.#now();
@@ -493,6 +506,8 @@ export class DelegationRouter {
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
+    this.#recapActive = true;
+    this.#recapSent = false;
   }
 
   /**
@@ -502,13 +517,24 @@ export class DelegationRouter {
    * the context into whatever the user says next.
    */
   onVoiceReady(): void {
+    if (this.#recapSent) return;
+    const requests = this.#ledger.inFlight().filter((r) => this.#recapRequests.has(r.id));
     const recap = buildRecap({
       turns: this.#assembler.turns(),
-      assistantTail: this.#assembler.recentAssistantText(400),
-      activeDelegationId: this.#activeProjection(),
+      sayText: this.#recapSay,
+      openTurn: this.#openTurn !== null && this.#recapTurn,
+      waiting: requests.filter((r) => r.state !== "taken-up").length,
+      takenUp: requests.filter((r) => r.state === "taken-up").length,
+      gap: this.#gap,
     });
-    if (recap === null) return;
-    this.#voice({ kind: "instructions", delegationId: this.#keyFor(this.#activeProjection()), content: recap });
+    if (recap === null) {
+      this.#recapSent = true;
+      this.#gap = null;
+      return;
+    }
+    if (!this.#voice({ kind: "instructions", delegationId: null, content: recap })) return;
+    this.#recapSent = true;
+    this.#gap = null;
     this.#emit({
       level: "info",
       kind: "conversation.resumed",
@@ -523,10 +549,11 @@ export class DelegationRouter {
    * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter. A permission held
    * for a voice verdict goes to the terminal, since nobody is left to say the phrase. The requests
    * in flight stay tracked until the agent finishes them: hanging up leaves Claude working, and
-   * the user spoke them before they hung up. Nothing more about them is spoken, in this call or
-   * the next.
+   * the user spoke them before they hung up. Their progress appends stay suppressed; a new call
+   * can receive numeric lifecycle facts as silent background for catch-up when asked.
    */
   onVoiceEnded(): void {
+    if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = null;
@@ -558,6 +585,7 @@ export class DelegationRouter {
    * that session's terminal.
    */
   onSessionBound(): void {
+    this.#clearRecap();
     this.#sessionBusy = false;
     this.#sessionReachable = true;
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
@@ -620,6 +648,16 @@ export class DelegationRouter {
     this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
     this.#spokenSays.length = 0;
+    this.#clearRecap();
+    this.#recapActive = false;
+  }
+
+  /** Forget recap provenance only; request tracking and transcript assembly have their own owners. */
+  #clearRecap(): void {
+    this.#recapRequests.clear();
+    this.#recapTurn = false;
+    this.#recapSay = null;
+    this.#gap = null;
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -661,7 +699,7 @@ export class DelegationRouter {
       case "turn.started":
         // A start signal while a turn is open joins it: a prompt queued mid-turn may be folded in.
         this.#sessionBusy = true;
-        this.#openTurnIfNone();
+        this.#openTurnIfNone(event.requestId === null ? this.#recapActive : this.#recapRequests.has(event.requestId));
         this.#emit({
           level: "info",
           kind: "session.prompt-submitted",
@@ -674,7 +712,7 @@ export class DelegationRouter {
       case "request.taken-up":
         // The plugin reports once the prompt is submitted, so the turn has begun.
         this.#sessionBusy = true;
-        this.#openTurnIfNone();
+        this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
         this.#onRequestReceived(event.requestId, "plugin");
         return;
       case "request.dropped":
@@ -694,6 +732,13 @@ export class DelegationRouter {
 
   /** Records a ledger transition as its event, timed from the handover, and republishes status. */
   #onTransition(record: RequestRecord, transition: RequestTransition): void {
+    if (transition.state === "answered" || transition.state === "undelivered") {
+      if (this.#recapRequests.delete(record.id) && this.#gap !== null) {
+        if (transition.state === "answered") this.#gap.requestsEnded += 1;
+        else if (record.turn === null) this.#gap.notTakenUp += 1;
+        else this.#gap.trackingLost += 1;
+      }
+    }
     if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
     if (transition.state === "answered" || transition.state === "undelivered") this.#earlyOutcomeWords.end(record.id);
     this.#statusChanged();
@@ -738,18 +783,19 @@ export class DelegationRouter {
   }
 
   /**
-   * The one request a recap or a stop concerns: the request in scope ({@link requestInScope}),
+   * The one request the current status or a stop concerns: the request in scope ({@link requestInScope}),
    * else the oldest in flight, else null.
    */
   #activeProjection(): string | null {
     return this.#attributionTarget()?.id ?? this.#ledger.inFlight()[0]?.id ?? null;
   }
 
-  /** Opens the next turn unless one is open; returns the open turn's number. */
-  #openTurnIfNone(): number {
+  /** Opens the next observed turn, retaining whether it belongs to the current recap scope. */
+  #openTurnIfNone(recapEligible = this.#recapActive): number {
     if (this.#openTurn === null) {
       this.#turnCount += 1;
       this.#openTurn = this.#turnCount;
+      this.#recapTurn = recapEligible;
       this.#saidInTurn = false;
     }
     return this.#openTurn;
@@ -758,6 +804,7 @@ export class DelegationRouter {
   /** Forgets the open turn without answering anything: its requests are being ended otherwise. */
   #forgetTurn(): void {
     this.#openTurn = null;
+    this.#recapTurn = false;
     this.#saidInTurn = false;
   }
 
@@ -771,6 +818,7 @@ export class DelegationRouter {
   #closeTurn(finalText: string | null): number {
     const turn = this.#openTurn;
     const said = this.#saidInTurn;
+    if (turn !== null && this.#recapTurn && this.#gap !== null) this.#gap.turnsEnded += 1;
     this.#forgetTurn();
     if (turn === null) return 0;
     const records = this.#ledger.openForTurn(turn);
@@ -871,7 +919,8 @@ export class DelegationRouter {
     }
     const sinceHandoverMs = this.#msSinceHandover(record);
     this.#ledger.clearWindow(requestId);
-    this.#ledger.takenUp(requestId, this.#openTurnIfNone());
+    this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
+    if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
     this.#emit({
       level: "info",
       kind: "request.entered",
@@ -988,6 +1037,7 @@ export class DelegationRouter {
       ids: target !== null ? { request: target.id } : waiting !== undefined ? { request: waiting.id } : {},
       data: { chars: text.length, earlierTurn },
     });
+    if (this.#recapActive && (this.#openTurn === null || this.#recapTurn)) this.#recapSay = text;
     this.#spokenSays.push(text);
     if (this.#spokenSays.length > REMEMBERED_SAYS) this.#spokenSays.shift();
     this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });

@@ -1,70 +1,73 @@
 /**
- * Briefing for a voice session that is resuming an earlier conversation.
- *
- * Every GPT-Live session starts knowing only its fixed instructions, while the bridge retains
- * the recent transcript and the delegation in flight. This module turns that
- * retained state into one instructions append so the new session can carry on instead of
- * greeting the user as a stranger. It is pure: the router decides when to send it.
- *
- * Budget: the Live API caps an append at 500 tokens, so the recap is held under
- * {@link RECAP_MAX_CHARS} (about 350 tokens of prose) by trimming oldest speech first.
+ * Pure, bounded background for a resumed voice session. The router owns provenance and
+ * lifecycle; this formatter describes its observations without inferring task success or
+ * promising speech delivery. Only accepted say inputs supply agent-result quotations.
  */
 import type { UserTurn } from "./turns.js";
 
-/** Upper bound on the recap text, chosen to stay well inside the 500-token append limit. */
+/** Character ceiling for the single background append, leaving room under the API token cap. */
 export const RECAP_MAX_CHARS = 1400;
 
-/** Most recent user turns included, newest kept when the budget is tight. */
-const MAX_TURNS = 6;
-/** Characters of the assistant's last words included. */
-const ASSISTANT_TAIL_CHARS = 300;
-
-/** What the bridge still knows when a new voice session starts. */
-export interface RecapSource {
-  /** Retained user turns, oldest first. */
-  readonly turns: readonly UserTurn[];
-  /** Tail of what the voice said before the previous session ended. */
-  readonly assistantTail: string;
-  /** Delegation still being worked on in the terminal, if any. */
-  readonly activeDelegationId: string | null;
+/** Numeric observations during one call gap, not a task record or a store of missed speech. */
+export interface GapFacts {
+  readonly turnsEnded: number;
+  readonly requestsEnded: number;
+  readonly notTakenUp: number;
+  readonly trackingLost: number;
 }
 
+/** Current-conversation observations; eligibility and gap consumption belong to the router. */
+export interface RecapSource {
+  /** User speech is conversational context, never evidence of an agent result. */
+  readonly turns: readonly UserTurn[];
+  /** A session turn is observed open; pending delivery alone cannot establish this. */
+  readonly openTurn: boolean;
+  /** Requests still awaiting confirmation that the session took them up. */
+  readonly waiting: number;
+  /** Taken-up requests still tracked, without assuming they remain in an open turn. */
+  readonly takenUp: number;
+  /** Earlier accepted say input; acceptance establishes neither playback nor that it was heard. */
+  readonly sayText: string | null;
+  /** Endings during the latest gap, absent once successfully handed to the resumed voice. */
+  readonly gap: GapFacts | null;
+}
+
+/** Compact context remains visibly partial when it cannot fit in the background budget. */
 function clip(text: string, max: number): string {
   const tidy = text.replace(/\s+/g, " ").trim();
   return tidy.length <= max ? tidy : `${tidy.slice(0, max - 1).trimEnd()}…`;
 }
 
-/**
- * The instructions append for a resumed session, or null when there is nothing to resume (a
- * first session, or one after "End conversation").
- */
+/** Silent background, or null when there are no eligible facts or conversational context. */
 export function buildRecap(source: RecapSource): string | null {
-  const turns = source.turns.filter((t) => t.text !== "").slice(-MAX_TURNS);
-  const tail = clip(source.assistantTail, ASSISTANT_TAIL_CHARS);
-  if (turns.length === 0 && tail === "" && source.activeDelegationId === null) {
-    return null;
-  }
+  const turns = source.turns.map((t) => clip(t.text, 240)).filter(Boolean).slice(-6);
+  const say = clip(source.sayText ?? "", 240);
+  const gap = source.gap;
+  const hasEndings = gap !== null && Object.values(gap).some((count) => count > 0);
+  if (turns.length === 0 && say === "" && !source.openTurn && source.waiting === 0 && source.takenUp === 0 && !hasEndings) return null;
 
-  const head =
-    "Background only: you are resuming a conversation that was interrupted (the call dropped or was hung up). " +
-    "Do not announce or summarize any of this. Open with a brief casual greeting, then wait; " +
-    "use this context only once the user starts talking, as if you simply remember it.";
-  const parts: string[] = [];
-  if (source.activeDelegationId !== null) {
-    parts.push("Work from the last request is still in progress in the terminal; its result will arrive as commentary.");
+  const parts = [
+    "Background only: resuming an interrupted conversation. Do not announce or summarize this. " +
+    "Open with a brief casual greeting, then wait. Use these facts when asked; context is partial, not a complete history.",
+    "Turn ending does not establish task success. Never promise later commentary or playback.",
+  ];
+  if (source.openTurn) parts.push("A session turn is still open; queued requests need not belong to it.");
+  if (source.waiting > 0) parts.push(`${String(source.waiting)} requests await take-up confirmation.`);
+  if (source.takenUp > 0) parts.push(`${String(source.takenUp)} taken-up requests remain tracked.`);
+  if (hasEndings) {
+    parts.push(
+      `During the call gap: ${String(gap.turnsEnded)} turns ended; ${String(gap.requestsEnded)} requests had their turns end; ` +
+      `${String(gap.notTakenUp)} requests ended without confirmed take-up; ${String(gap.trackingLost)} taken-up requests lost tracking.`,
+    );
   }
-  if (tail !== "") parts.push(`The last thing you said: "${tail}"`);
-
-  const fixed = [head, ...parts].join("\n");
-  let budget = RECAP_MAX_CHARS - fixed.length - "\nThe user said recently:\n".length;
-  const lines: string[] = [];
-  // Newest turns matter most, so fill the budget from the end and keep whatever fits.
-  for (const turn of [...turns].reverse()) {
-    const line = `- "${clip(turn.text, 280)}"`;
-    if (line.length + 1 > budget) break;
-    lines.unshift(line);
-    budget -= line.length + 1;
+  if (gap !== null) parts.push("No stored say result from the gap; do not invent the outcome.");
+  // Reserve the newest user context before earlier say context; neither may displace the facts.
+  const newest = turns.pop();
+  if (newest !== undefined) parts.push(`User context: ${newest}`);
+  if (say !== "") parts.push(`Claude previously supplied to say: "${say}"`);
+  for (const turn of turns.reverse()) {
+    const line = `Earlier user context: ${turn}`;
+    if (parts.join("\n").length + 1 + line.length <= RECAP_MAX_CHARS) parts.push(line);
   }
-  const speech = lines.length > 0 ? `\nThe user said recently:\n${lines.join("\n")}` : "";
-  return `${fixed}${speech}`;
+  return parts.join("\n");
 }
