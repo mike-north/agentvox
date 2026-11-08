@@ -137,7 +137,9 @@ for (const surface of ["terminal", "desktop"] as const) {
         ...(form === "question"
           ? { question: { call: "other-call", label: "other", starting: false, phone: false } }
           : {}),
-        ...(form === "error" ? { callError: "Can't call: denied" } : {}),
+        ...(form === "error"
+          ? { callError: "Can't call: denied", dropped: "connection-lost" }
+          : {}),
       });
       const ui = await $.ui.mount({ ...BAND, surface });
       // findAll returns actual rendered document order, including nested boxes. Assert semantic
@@ -151,7 +153,21 @@ for (const surface of ["terminal", "desktop"] as const) {
         expect(keys.indexOf("open-link")).toBeGreaterThan(main);
         expect(help).toBeGreaterThan(keys.indexOf("open-link"));
       }
-      if (form === "error") expect(keys.indexOf("error-0")).toBeGreaterThan(help);
+      if (form === "error") {
+        const helpIndices = keys.flatMap((key, index) => (key?.startsWith("help-") ? [index] : []));
+        const errorIndices = keys.flatMap((key, index) =>
+          key?.startsWith("error-") ? [index] : [],
+        );
+        // Errors belong below the entire explanation. Multiple help rows make an error inserted
+        // between explanations distinguishable from one correctly placed at the band's bottom.
+        expect(helpIndices.length).toBeGreaterThan(1);
+        expect(errorIndices.length).toBeGreaterThan(0);
+        for (const errorIndex of errorIndices) {
+          for (const helpIndex of helpIndices) {
+            expect(errorIndex).toBeGreaterThan(helpIndex);
+          }
+        }
+      }
       await ui.unmount();
     });
   }
