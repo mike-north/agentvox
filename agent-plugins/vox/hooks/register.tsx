@@ -164,8 +164,10 @@ const PHONE = "🟢📞";
 const BUSY = SPINNER_FRAMES[0];
 /** A distinct stop control, never the same face as the live-call status. */
 const HANG_UP = "🛑";
-/** The control, at the start of the phone-link line, that cancels an unconsumed link. */
+/** The phone-row cancellation affordance; its handler reports the unavailable capability. */
 const CANCEL_LINK = "❌";
+/** Explain the visible placeholder without promising that it revokes the mailbox key. */
+const CANCEL_LINK_HELP = `${CANCEL_LINK}  Cancellation isn't built yet; this control only reports that limitation`;
 /** The go-to-voice control's face on every surface: a speaking head, for "take me to the voice
  * conversation". */
 const GO_TO_VOICE = "🗣️";
@@ -347,6 +349,7 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
   const names = [...link.pending.values()].map((p) => p.command.name);
   const press = {
     mutePending: names.includes("call.setMuted"),
+    hangUpPending: names.includes("call.hangUp"),
     calling: link.press.calling,
     question: link.press.question,
     callError: link.press.callError,
@@ -704,7 +707,9 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
  */
 function isCurrent(s: VoiceStatus): boolean {
   const written: Partial<Record<keyof VoiceStatus, unknown>> = s;
-  return typeof written.call === "string" && typeof written.helpOpen === "boolean";
+  return typeof written.call === "string" &&
+    typeof written.helpOpen === "boolean" &&
+    typeof written.hangUpPending === "boolean";
 }
 
 /**
@@ -750,8 +755,8 @@ function questionHelp(q: VoiceStatus["question"]): string[] {
 type Tone = "dim" | "faded" | "green" | "cyan";
 
 /**
- * One semantic state mark. `face` combines color emoji with a braille spinner while something
- * is under way; desktop also draws a short caption.
+ * One semantic mark for call state or the separate phone row. `face` combines color emoji with a
+ * braille spinner while something is under way; desktop also draws a short caption.
  * `words` retain the full explanation for help (which needs no pointer) and, where no caption
  * is drawn, for hover.
  */
@@ -781,6 +786,8 @@ interface BandView {
   readonly question: string | null;
   /** What is wrong that the person can act on, one per line in red at the band's bottom. */
   readonly errors: readonly string[];
+  /** An unconsumed phone link has its own row independently of the call phase or question. */
+  readonly phoneLink: Mark | null;
 }
 
 /** Unchecked, warning and uncertain states carry their own color in the emoji. */
@@ -894,13 +901,13 @@ function desktopCaption(mark: Mark, s: VoiceStatus): string {
 }
 
 /**
- * The band's help: one line per thing on the band's status row now, its glyph and what it means,
+ * The band's help: one line per visible control, its glyph and what pressing it actually does,
  * then the help button itself. Errors need no line: their rows already say it in full. Where the
- * row already says a mark in words (the desktop's state, and any caption that is the mark's full
- * words), the help does not say it again.
+ * row already says a mark in words (the desktop's state/phone row, or a caption with the full
+ * explanation), the help does not say it again.
  */
 function helpLines(view: BandView, s: VoiceStatus, desktop: boolean): string[] {
-  const unsaid = view.marks.filter(
+  const unsaid = [...view.marks, ...(!desktop && view.phoneLink !== null ? [view.phoneLink] : [])].filter(
     (mark) => !(desktop && (mark.key === "state" || desktopCaption(mark, s) === mark.words)),
   );
   return [
@@ -911,6 +918,7 @@ function helpLines(view: BandView, s: VoiceStatus, desktop: boolean): string[] {
     }),
     ...view.lead.map((control) => `${controlFace(control, s)}  ${controlWords(control, s)}`),
     ...view.controls.map((control) => `${controlFace(control, s)}  ${controlWords(control, s)}`),
+    ...(view.phoneLink === null ? [] : [CANCEL_LINK_HELP]),
     `${HELP}  Hide this help`,
   ];
 }
@@ -921,7 +929,20 @@ function helpLines(view: BandView, s: VoiceStatus, desktop: boolean): string[] {
  * the call is and offers what can be done.
  */
 function bandView(s: VoiceStatus): BandView {
-  return { ...stateView(s), errors: bandErrors(s) };
+  return {
+    ...stateView(s),
+    errors: bandErrors(s),
+    // A live mailbox key outlasts call setup, lapse and session switches. Its presentation is
+    // composed separately so no call-state branch can silently hide the unconsumed link.
+    phoneLink: s.reachable && s.remoteLink === "pending"
+      ? {
+          key: "remote",
+          face: `${REMOTE}${BUSY}`,
+          tone: "dim",
+          words: "A remote link is ready, waiting for the phone",
+        }
+      : null,
+  };
 }
 
 /**
@@ -946,8 +967,8 @@ function bandErrors(s: VoiceStatus): string[] {
 }
 
 /** Where the call is, seen from this session, and the controls that apply there. */
-function stateView(s: VoiceStatus): Omit<BandView, "errors"> {
-  const view = (marks: Mark[], controls: Control[] = []): Omit<BandView, "errors"> => ({
+function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
+  const view = (marks: Mark[], controls: Control[] = []): Omit<BandView, "errors" | "phoneLink"> => ({
     marks,
     controls,
     lead: [],
@@ -980,19 +1001,6 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors"> {
     };
   }
   if (!s.boundHere || s.call === "none") {
-    if (s.boundHere && s.remoteLink === "pending") {
-      return view(
-        [
-          {
-            key: "remote",
-            face: `${REMOTE}${BUSY}`,
-            tone: "dim",
-            words: "A remote link is ready, waiting for the phone",
-          },
-        ],
-        ["call"],
-      );
-    }
     // Ready is assumed: the band shows no state, only the way to begin a call.
     return { ...view([]), lead: ["begin"] };
   }
@@ -1029,14 +1037,6 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors"> {
   // A phone opening a link that waits during this call takes the call over; say so.
   if (s.remoteLink === "joined")
     marks.push({ key: "remote", face: REMOTE, tone: "dim", words: "The call is on your phone" });
-  if (s.remoteLink === "pending") {
-    marks.push({
-      key: "remote",
-      face: `${REMOTE}${BUSY}`,
-      tone: "dim",
-      words: "A remote link is ready; opening it moves this call to the phone",
-    });
-  }
   return view(marks, ["voice", "mute", "hang-up"]);
 }
 
@@ -1241,9 +1241,19 @@ export const register: Register = (on) => {
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);
-    if (e.props.hasSurvey || s === null || !isCurrent(s)) return next(e);
+    if (e.props.hasSurvey || s === null || !isCurrent(s)) {
+      // Passing through to host chrome hides every animated row. Its interval must not keep
+      // writing frames in the background; a later visible render starts a fresh period.
+      link.spinner?.cancel();
+      link.spinner = null;
+      return next(e);
+    }
     const idleOffline = !s.reachable && s.calling === null && s.callError === null;
-    if (idleOffline && !BAND_ALWAYS_SHOWN) return next(e);
+    if (idleOffline && !BAND_ALWAYS_SHOWN) {
+      link.spinner?.cancel();
+      link.spinner = null;
+      return next(e);
+    }
 
     const { Box, Text, Button } = $.ui.resolve(e);
     const call = (): void => {
@@ -1281,7 +1291,7 @@ export const register: Register = (on) => {
     const desktop = e.surface === "desktop";
     // Something under way turns the spinner; the clock stops as soon as nothing is.
     const settled = bandView(s);
-    const turning = settled.marks.some((m) => m.face.includes(BUSY));
+    const turning = settled.phoneLink !== null || settled.marks.some((m) => m.face.includes(BUSY));
     if (turning && link.spinner === null) {
       link.spinner = $.clock.every(SPINNER_MS, () => {
         void update($, spinnerStep, (step) => step + 1);
@@ -1294,6 +1304,9 @@ export const register: Register = (on) => {
     const view: BandView = {
       ...settled,
       marks: settled.marks.map((m) => ({ ...m, face: m.face.replace(BUSY, frame) })),
+      phoneLink: settled.phoneLink === null
+        ? null
+        : { ...settled.phoneLink, face: settled.phoneLink.face.replace(BUSY, frame) },
     };
     const muteLabel = s.muted ? MIC_OFF : MIC_ON;
     const labels: Record<Control, string> = {
@@ -1307,7 +1320,8 @@ export const register: Register = (on) => {
     // Controls are borderless, so the band blends into the background; a toggle is bordered while on.
     // The desktop app ignores color and styled children inside a Button, so each carries only its
     // label. Mute is on while the microphone is muted; while the bridge has yet to confirm a press it
-    // is drawn dim and keeps showing the confirmed state until then.
+    // is drawn dim and keeps showing the confirmed state until then. Hang up uses the same
+    // acknowledgement/revision boundary for its pending cue without predicting that the call ended.
     const controls: Record<Control, ReturnType<typeof Button>> = {
       voice: <Button key="voice" label={labels.voice} plain onPress={goToVoice} />,
       mute: (
@@ -1320,7 +1334,15 @@ export const register: Register = (on) => {
           onPress={toggleMute}
         />
       ),
-      "hang-up": <Button key="hang-up" label={labels["hang-up"]} plain onPress={hangUp} />,
+      "hang-up": (
+        <Button
+          key="hang-up"
+          label={labels["hang-up"]}
+          plain
+          {...(s.hangUpPending ? { dimColor: true } : {})}
+          onPress={hangUp}
+        />
+      ),
       call: <Button key="call" label={labels.call} plain onPress={call} />,
       "call-here": <Button key="call" label={labels["call-here"]} plain onPress={call} />,
       begin: <Button key="call" label={labels.begin} plain onPress={call} />,
@@ -1341,13 +1363,27 @@ export const register: Register = (on) => {
     // words, one line each, so it works without a pointer), then any errors in red at the very
     // bottom. Where the band has too few rows left, the help lines join into one.
     // A band that only offers to begin a call explains itself, so it offers no help.
-    const helpOffered = !(view.marks.length === 0 && view.lead.length > 0 && view.controls.length === 0);
+    const helpOffered = view.phoneLink !== null ||
+      !(view.marks.length === 0 && view.lead.length > 0 && view.controls.length === 0);
     const errorRows = view.errors.map((error, i) => (
       <Box key={`error-${String(i)}`} {...rowFor([])}>
         <Text color="red">{error}</Text>
       </Box>
     ));
-    const withHelp = (main: readonly ReturnType<typeof Box>[]): ReturnType<typeof Box> => {
+    // This control currently reports the accepted placeholder limitation. Help must describe
+    // what pressing it actually does rather than promise that the mailbox key is revoked.
+    const cancelLink = (): void => {
+      $.ui.toast("Cancelling a phone link isn't built yet");
+    };
+    const phoneRow = view.phoneLink === null ? null : (
+      <Box key="open-link" gap={1} {...rowFor([CANCEL_LINK])}>
+        <Button key="cancel-link" label={CANCEL_LINK} plain onPress={cancelLink} />
+        <Text dimColor>{view.phoneLink.face}</Text>
+        <Text> Phone link open: whoever opens it takes this call</Text>
+      </Box>
+    );
+    const withHelp = (primary: readonly ReturnType<typeof Box>[]): ReturnType<typeof Box> => {
+      const main = phoneRow === null ? primary : [...primary, phoneRow];
       if (!s.helpOpen || !helpOffered) {
         const rows = [...main, ...errorRows];
         return rows.length === 1 && rows[0] !== undefined ? rows[0] : <Box flexDirection="column">{rows}</Box>;
@@ -1355,7 +1391,11 @@ export const register: Register = (on) => {
       const lines =
         view.question === null
           ? helpLines(view, s, desktop)
-          : [...questionHelp(s.question), `${HELP}  Hide this help`];
+          : [
+              ...questionHelp(s.question),
+              ...(view.phoneLink === null ? [] : [CANCEL_LINK_HELP]),
+              `${HELP}  Hide this help`,
+            ];
       const fits = main.length + lines.length + errorRows.length <= e.props.maxRows;
       const shown = fits ? lines : [lines.join(" · ")];
       return (
@@ -1395,13 +1435,8 @@ export const register: Register = (on) => {
     // Desktop words the state immediately; terminal keeps its captions and hover explanations.
     // A live call here reads as bold green words, which carry the live state on their own, with Hang
     // up just before them: the control that ends the call sits next to the words that say it is up.
-    // An unconsumed phone link is a live key to this call, so it gets a line of its own with a way to
-    // cancel it, rather than a mark in the status row.
-    const openLink = s.remoteLink === "pending" ? view.marks.find((m) => m.key === "remote") : undefined;
-    const rowMarks = openLink === undefined ? view.marks : view.marks.filter((m) => m !== openLink);
-    const cancelLink = (): void => {
-      $.ui.toast("Cancelling a phone link isn't built yet");
-    };
+    // An unconsumed phone link is a live key to this call, so its own row and control compose with
+    // every call phase rather than being a mark owned by the status row.
     // Hang up leads the row from the moment a call here is under way, before the spinner and the
     // words, so it holds still while the spinner comes and goes and the words change length from
     // "Starting the call…" through "Connecting…" to "On a call".
@@ -1409,7 +1444,7 @@ export const register: Register = (on) => {
     const rowControls = hangUpBesideState
       ? view.controls.filter((c) => c !== "hang-up")
       : view.controls;
-    const marks = rowMarks.map((mark) => (
+    const marks = view.marks.map((mark) => (
       <Box key={mark.key}>
         {hangUpBesideState && mark.key === "state" ? (
           <Box marginRight={1}>{controls["hang-up"]}</Box>
@@ -1468,15 +1503,6 @@ export const register: Register = (on) => {
         </Box>
       </Box>
     );
-    if (openLink === undefined) return withHelp([statusRow]);
-    return withHelp([
-      statusRow,
-      <Box key="open-link" gap={1} {...rowFor([CANCEL_LINK])}>
-        <Button key="cancel-link" label={CANCEL_LINK} plain onPress={cancelLink} />
-        {/* Keep the animated mark with the waiting link it describes, outside the call-status row. */}
-        <Text dimColor>{openLink.face}</Text>
-        <Text> Phone link open: whoever opens it takes this call</Text>
-      </Box>,
-    ]);
+    return withHelp([statusRow]);
   });
 };

@@ -18,6 +18,7 @@ const IDLE: VoiceStatus = {
   call: "none",
   muted: false,
   mutePending: false,
+  hangUpPending: false,
   pendingTool: null,
   remoteLink: "none",
   health: null,

@@ -1,7 +1,7 @@
 /**
  * What the band draws: the bridge's state as the band's last poll of the surface snapshot read it,
  * seen from this session, plus what this band's own presses are waiting for. Every value but the
- * press fields (`mutePending`, `calling`, `question`, `callError`, `helpOpen`) comes from observed
+ * press fields (`mutePending`, `hangUpPending`, `calling`, `question`, `callError`, `helpOpen`) comes from observed
  * bridge state. Receipt health conservatively interprets delivery across the band's uninterrupted
  * observation of a live call; it does not infer receipt from session-wide activity. A press never
  * changes confirmed call or request state.
@@ -30,6 +30,8 @@ export interface VoiceStatus {
   muted: boolean;
   /** Whether a mute press of this band waits for its ack and the state that reflects it. */
   mutePending: boolean;
+  /** Whether this band's Hang up waits for its own acknowledgement and matching state revision. */
+  hangUpPending: boolean;
   /** Tool awaiting a permission answer, if any. */
   pendingTool: string | null;
   /**
