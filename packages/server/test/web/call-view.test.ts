@@ -258,6 +258,20 @@ describe("deriveCallView pipeline nodes", () => {
     });
   });
 
+  // Regression (review of the quiet-start change): the plugin can report a request taken up
+  // without any hook, so with broken hooks the page would say "connected" and "Claude is
+  // working" forever.
+  it("warns when the session took up a request and still no hook has come", () => {
+    const takenUp: BridgeState = {
+      ...withSession({ activitySeen: false }),
+      agent: { requests: [{ id: "r-1", delivery: "taken-up" }], lastEnded: null },
+    };
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: takenUp } }, "session")).toMatchObject({
+      state: "warning",
+      description: "Claude session: agentvox, never heard from",
+    });
+  });
+
   it("does not blame a session already heard from for an undelivered request", () => {
     const heard: BridgeState = { ...HEALTHY_STATE, agent: { requests: [], lastEnded: { id: "r-1", delivery: "undelivered" } } };
     expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: heard } }, "session").state).toBe("on");

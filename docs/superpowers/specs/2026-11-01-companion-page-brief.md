@@ -25,10 +25,11 @@ phone copy has no link back to the bridge; it knows only what the WebRTC data ch
    - voice model (WebRTC peer connected, session started)
    - laptop bridge (only known on the local page: event stream alive; on the phone this node
      reads as "unknown" rather than "down")
-   - Claude session (bound and reachable; local page only, same caveat). Hooks fire only when
-     Claude does something, so none arriving at the start of a call is normal and reads as on;
-     it warns only once a spoken request failed to reach a session that has never been heard
-     from.
+   - Claude session (bound and reachable; local page only, same caveat). It warns at once when
+     the session is no longer reachable. Hooks fire only when Claude does something, so none
+     arriving at the start of a call is normal and reads as on; the missing-hooks warning comes
+     only once the session has taken up a spoken request, or a request ended undelivered, and
+     still no hook has been heard from it.
      Each node is an icon with a state (off, connecting, on, warning). No text beside it; a hover
      or long-press reveals a one-line explanation. A broken link between two nodes is the
      diagnosis, so the links between nodes should read as clearly as the nodes.

@@ -208,11 +208,18 @@ function sessionNode(f: CallFacts): PipelineNode {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
   }
   // Hooks fire only when Claude acts, so silence before any request is expected, not a fault. It
-  // becomes evidence once a request failed to reach a session that was never heard from.
-  if (!session.activitySeen && state.agent.lastEnded?.delivery === "undelivered") {
+  // becomes evidence once Claude has a request and still no hook has come: a request taken up
+  // (the plugin can report that without any hook, and without hooks it would read as "working"
+  // forever), or one that ended undelivered.
+  if (!session.activitySeen && (heldWithoutHooks(state) || state.agent.lastEnded?.delivery === "undelivered")) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, never heard from` };
   }
   return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
+}
+
+/** Whether the session has taken up a spoken request: Claude is acting on it, so hooks should fire. */
+function heldWithoutHooks(state: BridgeState): boolean {
+  return state.agent.requests.some((r) => r.delivery === "taken-up");
 }
 
 /**
