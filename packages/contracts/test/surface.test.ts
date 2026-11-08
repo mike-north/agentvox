@@ -125,13 +125,14 @@ describe("surfaceEnvelopeSchema", () => {
 });
 
 describe("commandArgsSchemas and commandResultSchemas", () => {
-  it("cover exactly the eight commands", () => {
+  it("cover exactly the nine commands", () => {
     const names: CommandName[] = [
       "call.start",
       "call.setMuted",
       "call.hangUp",
       "conversation.end",
       "remoteLink.mint",
+      "remoteLink.cancel",
       "page.focus",
       "session.bind",
       "call.place",
@@ -145,8 +146,19 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
     expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
     expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
     expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();
+    expectTypeOf<CommandArgs<"remoteLink.cancel">>().toEqualTypeOf<{ id: string }>();
+    expectTypeOf<CommandResult<"remoteLink.cancel">>().toEqualTypeOf<undefined>();
     expectTypeOf<CommandResult<"remoteLink.mint">>().toEqualTypeOf<{ id: string; link: string; expiresAt: string }>();
     expectTypeOf<CommandResult<"page.focus">>().toEqualTypeOf<{ focused: boolean }>();
+  });
+
+  it("cancellation accepts only a public pending ID and has no secret-bearing result", () => {
+    expect(commandArgsSchemas["remoteLink.cancel"].parse({ id: "mailbox-a" })).toEqual({ id: "mailbox-a" });
+    for (const args of [{}, { id: "" }, { id: 1 }, { id: "a", key: "secret" }, { id: "a", link: "url" }]) {
+      expect(commandArgsSchemas["remoteLink.cancel"].safeParse(args).success).toBe(false);
+    }
+    expect(commandResultSchemas["remoteLink.cancel"].safeParse(undefined).success).toBe(true);
+    expect(commandResultSchemas["remoteLink.cancel"].safeParse({ link: "secret" }).success).toBe(false);
   });
 
   it("rejects call.setMuted with a muted that is not a boolean", () => {
