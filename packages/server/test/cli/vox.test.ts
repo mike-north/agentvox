@@ -20,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -205,6 +206,8 @@ interface RunOptions {
   readonly env?: Record<string, string>;
   /** Which `vox` to run; defaults to the script in this package. */
   readonly command?: string;
+  /** Bounds startup-only probes and reaps their whole process group if shell redirection stalls. */
+  readonly timeoutMs?: number;
 }
 
 /** Runs the script asynchronously (the bridge lives in this process) with an optional stdin. */
@@ -212,6 +215,7 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
   return new Promise((resolve, reject) => {
     const child = spawn(opts.command ?? SCRIPT, args, {
       cwd: SERVER_ROOT,
+      detached: opts.timeoutMs !== undefined,
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
         VOX_PORT: String(port),
@@ -219,13 +223,24 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
         ...opts.env,
       },
     });
+    let timedOut = false;
+    const deadline = opts.timeoutMs === undefined ? undefined : setTimeout(() => {
+      timedOut = true;
+      // A heredoc may block in a fork before exec; killing only the dispatcher leaves that child alive.
+      if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+    }, opts.timeoutMs);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
     child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
-    child.on("error", reject);
+    child.on("error", (error) => {
+      clearTimeout(deadline);
+      reject(error);
+    });
     child.on("close", (code) => {
-      resolve({ code, stdout, stderr });
+      clearTimeout(deadline);
+      if (timedOut) reject(new Error("vox help/usage stalled before exit"));
+      else resolve({ code, stdout, stderr });
     });
     child.stdin.end(opts.input ?? "");
   });
@@ -557,6 +572,64 @@ describe("vox say", () => {
     expect(res.stderr).toContain(`vox: ${SAY_EMPTY_MESSAGE}\n`);
     expect(res.stderr).toContain("vox say -- <text...>");
     expect(res.stderr).not.toContain("vox start [options]");
+  });
+});
+
+/**
+ * Help must be local output: no bridge, Node, stdin transport or external cat is needed.
+ * Bash can deadlock while preloading a heredoc into a pipe smaller than its build-time capacity.
+ * Cat refusal and a DEBUG trap rejecting heredoc commands guard the transport boundary on CI,
+ * including builtin read heredocs, even when native pipes have ample room.
+ * @see https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-016
+ */
+describe.each(["inherited Bash", "without cat", "/bin/bash without cat", "without heredoc transport"])("vox help/usage: %s", (mode) => {
+  it.each([
+    { args: ["--help"], code: 0, heading: "  vox say <text...>" },
+    { args: ["-h"], code: 0, heading: "  vox say <text...>" },
+    { args: ["help"], code: 0, heading: "  vox say <text...>" },
+    { args: ["say", "--help"], code: 0, heading: "  vox say -- <text...>" },
+    { args: ["say", "-h"], code: 0, heading: "  vox say -- <text...>" },
+    { args: ["mcp", "--help"], code: 0, heading: "  claude mcp add -s user vox -- vox mcp" },
+    { args: ["mcp", "-h"], code: 0, heading: "  claude mcp add -s user vox -- vox mcp" },
+    { args: [], code: 2, heading: "vox: missing command" },
+    { args: ["shout"], code: 2, heading: "vox: unknown command: shout" },
+    { args: ["say", "--loud"], code: 2, heading: "vox: say: unknown option --loud" },
+    { args: ["say"], code: 2, heading: "vox: say needs the text to speak" },
+    { args: ["say", "   "], code: 2, heading: "vox: say needs the text to speak" },
+  ])("$args prints complete usage and exits $code without sending anything", async ({ args, code, heading }) => {
+    const bin = mkdtempSync(join(tmpdir(), "agentvox-help-"));
+    try {
+      // Keep the real shebang and selected Bash; make external help delivery fail on every platform.
+      writeFileSync(join(bin, "cat"), "#!/bin/bash\nprintf '%s\\n' 'help invoked external cat' >&2\nexit 97\n", { mode: 0o755 });
+      if (mode === "/bin/bash without cat") symlinkSync("/bin/bash", join(bin, "bash"));
+      // DEBUG runs before redirection; functrace carries it into usage functions. This forbids
+      // heredoc transport itself, rather than assuming every future heredoc would invoke cat.
+      const guard = join(bin, "guard.bash");
+      writeFileSync(guard, `set -T
+trap 'case $BASH_COMMAND in *"<<"*) printf "%s\\n" "help attempted heredoc transport" >&2; exit 97 ;; esac' DEBUG
+`);
+      const inherited = process.env["PATH"] ?? "/usr/bin:/bin";
+      const result = await run(args, {
+        env: {
+          PATH: mode === "inherited Bash" ? inherited : `${bin}:${inherited}`,
+          ...(mode === "without heredoc transport" ? { BASH_ENV: guard } : {}),
+        },
+        timeoutMs: 1000,
+      });
+      expect(result.code).toBe(code);
+      const output = code === 0 ? result.stdout : result.stderr;
+      expect(code === 0 ? result.stderr : result.stdout).toBe("");
+      expect(output).toContain(heading);
+      expect(output).toContain("Usage:\n");
+      expect(output.endsWith("Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)\n")).toBe(true);
+      expect(output).not.toContain("help invoked external cat");
+      expect(output).not.toContain("help attempted heredoc transport");
+      expect(events).toEqual([]);
+      expect(snapshotQueries).toEqual([]);
+      expect(mints).toEqual([]);
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
 
