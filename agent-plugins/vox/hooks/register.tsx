@@ -1,6 +1,6 @@
 /**
- * Agent Vox status band: a one-line bar above the prompt with the one Call action, and what a
- * call is doing once there is one.
+ * Agent Vox status band above the prompt: the one Call action and call state, with explanatory
+ * help and actionable errors below the status row.
  *
  * Call (and `/vox:voice`, which runs the same path, {@link placeCall}) is the only way a session
  * comes to be voiced. With no bridge running it starts one bound to this session (the plugin's
@@ -15,10 +15,11 @@
  * placed call by itself.
  *
  * Presentation follows the host: the terminal keeps its green live-call stripe, emoji marks
- * and short captions; desktop uses a local green call badge, worded state and worded controls.
+ * and short captions; desktop uses bold green call words, worded state and borderless emoji controls.
  * Every icon uses color emoji presentation; the symbol itself carries its meaning rather than
- * depending on a text tint. Hover words and the always-available help explain every mark,
- * including warnings, without requiring a pointer. The question that would hang up another
+ * depending on a text tint. Terminal hover words and help explain marks, including warnings,
+ * without requiring a pointer; Ready needs no help because its sole action explains itself.
+ * The question that would hang up another
  * session's call is always in words, since it decides whether to end that call.
  *
  * The band is a `control` surface of the bridge's surface contract (see ./surface.ts). It has one
@@ -142,7 +143,7 @@ const MIC_OFF = "🔇";
 /** The terminal's caption beside the green phone: a call is up on this session. */
 const VOICE_ACTIVE_CAPTION = "Voice active";
 /**
- * The live-call green: a full terminal stripe or a local desktop badge, only for a call up here.
+ * The live-call green: a full terminal stripe or bold desktop call words, only for a call up here.
  * Every other state gets no live background. A raw color keeps this meaning independent of the
  * host theme or terminal palette; the surrounding frame still belongs to Claude Code.
  */
@@ -746,17 +747,19 @@ function questionHelp(q: VoiceStatus["question"]): string[] {
  * Supporting text tone: emoji carry their own state colors independently of host text ink.
  * `faded` draws the whole mark, face and caption, dim: a state that belongs to another session.
  */
-type Tone = "dim" | "faded" | "green" | "yellow" | "cyan";
+type Tone = "dim" | "faded" | "green" | "cyan";
 
 /**
- * One semantic state mark. `face` is always color emoji; desktop also draws a short caption.
+ * One semantic state mark. `face` combines color emoji with a braille spinner while something
+ * is under way; desktop also draws a short caption.
  * `words` retain the full explanation for help (which needs no pointer) and, where no caption
  * is drawn, for hover.
  */
 interface Mark {
   readonly key: string;
   readonly face: string;
-  readonly tone: Tone;
+  /** Omitted for normal ink; attention emoji carry their own warning color. */
+  readonly tone?: Tone;
   readonly words: string;
 }
 
@@ -1013,14 +1016,13 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors"> {
     marks.push({
       key: "permission",
       face: PERMISSION,
-      tone: "yellow",
       words: `Waiting for your permission: ${s.pendingTool}`,
     });
   }
   if (s.health !== null) {
     marks.push(
       s.health.known
-        ? { key: "health", face: WARNING, tone: "yellow", words: s.health.text }
+        ? { key: "health", face: WARNING, words: s.health.text }
         : { key: "health", face: UNKNOWN, tone: "cyan", words: s.health.text },
     );
   }
@@ -1323,7 +1325,7 @@ export const register: Register = (on) => {
       "call-here": <Button key="call" label={labels["call-here"]} plain onPress={call} />,
       begin: <Button key="call" label={labels.begin} plain onPress={call} />,
     };
-    // Only a confirmed call live here gets the terminal stripe or the desktop call badge.
+    // Only a confirmed call live here gets the terminal stripe or bold green desktop words.
     const liveHere =
       view.question === null &&
       view.marks.some((m) => m.key === "state" && m.face === PHONE && m.tone === "green");
@@ -1423,7 +1425,7 @@ export const register: Register = (on) => {
               ? ink
               : mark.tone === "dim" || mark.tone === "faded"
                 ? { dimColor: true }
-                : { color: mark.tone })}
+                : mark.tone === undefined ? {} : { color: mark.tone })}
           >
             {mark.face}
           </Text>
@@ -1471,7 +1473,9 @@ export const register: Register = (on) => {
       statusRow,
       <Box key="open-link" gap={1} {...rowFor([CANCEL_LINK])}>
         <Button key="cancel-link" label={CANCEL_LINK} plain onPress={cancelLink} />
-        <Text>{REMOTE} Phone link open: whoever opens it takes this call</Text>
+        {/* Keep the animated mark with the waiting link it describes, outside the call-status row. */}
+        <Text dimColor>{openLink.face}</Text>
+        <Text> Phone link open: whoever opens it takes this call</Text>
       </Box>,
     ]);
   });

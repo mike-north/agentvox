@@ -487,7 +487,7 @@ for (const surface of SURFACES) {
     await clock.settle();
     const ready = await $.ui.mount({ ...BAND, surface });
     expect((await ready.find({ type: "Text", text: /Phone link open/ }))?.text).toBe(
-      "📱 Phone link open: whoever opens it takes this call",
+      " Phone link open: whoever opens it takes this call",
     );
     await ready.unmount();
 
