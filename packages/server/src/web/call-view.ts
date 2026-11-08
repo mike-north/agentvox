@@ -200,15 +200,17 @@ function sessionNode(f: CallFacts): PipelineNode {
   if (f.bridge.stream !== "open" || state === null) {
     return { ...base, state: "unknown", description: "Claude session: unknown while your laptop is unreachable" };
   }
-  // The node shows only whether the session is connected: bound, still running, and heard from
-  // through its hooks. Whether Claude is working is the thinking wheel's job.
+  // The node shows only whether the session is connected: bound and still running. Whether Claude
+  // is working is the thinking wheel's job.
   const session = state.session;
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
   if (!session.reachable) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
   }
-  if (!session.activitySeen) {
-    return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
+  // Hooks fire only when Claude acts, so silence before any request is expected, not a fault. It
+  // becomes evidence once a request failed to reach a session that was never heard from.
+  if (!session.activitySeen && state.agent.lastEnded?.delivery === "undelivered") {
+    return { ...base, state: "warning", description: `Claude session: ${session.label}, never heard from` };
   }
   return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
 }

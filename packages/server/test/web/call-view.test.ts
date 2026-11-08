@@ -231,9 +231,36 @@ describe("deriveCallView pipeline nodes", () => {
     expect(node(lost, "session").state).toBe("unknown");
   });
 
-  it("warns on the session until its hooks have been seen", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
-    expect(node(noHooks, "session")).toMatchObject({ state: "warning", description: "Claude session: agentvox, no hooks seen yet" });
+  // Regression: a call's first seconds showed a red "no hooks seen yet" fault, though hooks fire
+  // only when Claude acts and none can have arrived before anything was asked.
+  it("reads a reachable session as connected before any hook, while nothing has been asked", () => {
+    const fresh: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
+    expect(node(fresh, "session")).toMatchObject({ state: "on", description: "Claude session: agentvox, connected" });
+    expect(deriveCallView(fresh).status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("stays connected before any hook while a request is still on its way", () => {
+    const sending: BridgeState = {
+      ...withSession({ activitySeen: false }),
+      agent: { requests: [{ id: "r-1", delivery: "delivered" }], lastEnded: null },
+    };
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: sending } }, "session").state).toBe("on");
+  });
+
+  it("warns once a request failed to reach a session that was never heard from", () => {
+    const unheard: BridgeState = {
+      ...withSession({ activitySeen: false }),
+      agent: { requests: [], lastEnded: { id: "r-1", delivery: "undelivered" } },
+    };
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: unheard } }, "session")).toMatchObject({
+      state: "warning",
+      description: "Claude session: agentvox, never heard from",
+    });
+  });
+
+  it("does not blame a session already heard from for an undelivered request", () => {
+    const heard: BridgeState = { ...HEALTHY_STATE, agent: { requests: [], lastEnded: { id: "r-1", delivery: "undelivered" } } };
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: heard } }, "session").state).toBe("on");
   });
 
   it("warns that the session is disconnected once it is no longer reachable", () => {
@@ -252,7 +279,7 @@ describe("deriveCallView pipeline nodes", () => {
     expect(deriveCallView(gone).status).toEqual({ text: "Claude session: agentvox, disconnected", tone: "problem" });
   });
 
-  it("says disconnected rather than no hooks seen when a session that never reported in has gone", () => {
+  it("says disconnected rather than never heard from when a session that never reported in has gone", () => {
     const gone: CallFacts = {
       ...LIVE_LOCAL,
       bridge: { stream: "open", state: withSession({ reachable: false, activitySeen: false }) },
@@ -295,7 +322,7 @@ describe("deriveCallView pipeline health", () => {
     expect(deriveCallView(IDLE_LOCAL).healthy).toBe(false);
     expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "lost", state: HEALTHY_STATE } }).healthy).toBe(false);
     expect(
-      deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } }).healthy,
+      deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ reachable: false }) } }).healthy,
     ).toBe(false);
     expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).healthy).toBe(false);
   });
@@ -352,8 +379,8 @@ describe("linkBetween", () => {
   });
 
   it("joins each adjacent pair in the derived view", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
-    expect(deriveCallView(noHooks).links).toEqual(["solid", "solid", "broken"]);
+    const gone: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ reachable: false }) } };
+    expect(deriveCallView(gone).links).toEqual(["solid", "solid", "broken"]);
   });
 });
 
@@ -381,9 +408,9 @@ describe("deriveCallView visualiser and status", () => {
   });
 
   it("surfaces a failing node's description as a problem", () => {
-    const noHooks: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ activitySeen: false }) } };
-    expect(deriveCallView(noHooks).status).toEqual({
-      text: "Claude session: agentvox, no hooks seen yet",
+    const gone: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ reachable: false }) } };
+    expect(deriveCallView(gone).status).toEqual({
+      text: "Claude session: agentvox, disconnected",
       tone: "problem",
     });
   });
