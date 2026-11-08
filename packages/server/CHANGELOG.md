@@ -1,5 +1,25 @@
 # agentvox
 
+## 0.4.0
+
+### Minor Changes
+
+- [#37](https://github.com/mike-north/agentvox/pull/37) [`65dd1be`](https://github.com/mike-north/agentvox/commit/65dd1be8231c5b20e8f2fab96e259814e5ddf187) Thanks [@mike-north](https://github.com/mike-north)! - Cancel an unused phone link from its own band row: **Cancel link** on desktop and ❌ in the terminal. The phone sees a sealed cancellation notice and asks for a fresh link. If storage fails, the link remains disabled locally and the band reports that the phone could not be told.
+
+### Patch Changes
+
+- [#33](https://github.com/mike-north/agentvox/pull/33) [`ebbc045`](https://github.com/mike-north/agentvox/commit/ebbc045179a3526610aba8577aad9c108aa9cbcc) Thanks [@mike-north](https://github.com/mike-north)! - The call page shows the active microphone and the browser-reported output device, updating as devices change. Output routes the browser cannot identify read “System default”; device names stay on the page.
+
+- [#35](https://github.com/mike-north/agentvox/pull/35) [`37c59c4`](https://github.com/mike-north/agentvox/commit/37c59c433e9ea0ff92b5523c709ab8fe1e185500) Thanks [@mike-north](https://github.com/mike-north)! - The companion page no longer flags the Claude session as a problem at the start of a call. Hooks
+  fire only when Claude does something, so none arriving before you have asked anything is normal:
+  the session now reads as connected. The page still warns at once when the session can no longer be
+  reached, and warns that it has never been heard from once it has taken up a spoken request, or a
+  request failed to reach it, with no hook ever arriving.
+
+- [#31](https://github.com/mike-north/agentvox/pull/31) [`18a9914`](https://github.com/mike-north/agentvox/commit/18a9914f129ad7211cb653d6c6f775317d2ef0eb) Thanks [@mike-north](https://github.com/mike-north)! - Keep CLI help and usage errors responsive when macOS reduces pipe capacity under Bash. Help uses Bash's built-in output without changing its text or requiring a shell configuration change.
+
+- [#32](https://github.com/mike-north/agentvox/pull/32) [`73ef06a`](https://github.com/mike-north/agentvox/commit/73ef06ab4748928dc1d4a710b4f3421cc38cf5a8) Thanks [@mike-north](https://github.com/mike-north)! - Keep the compiled package version in CLI, MCP and bridge health reports when a checkout's manifest changes without rebuilding. Health and both doctor surfaces report when the bridge build and its adjacent source package have different versions.
+
 ## 0.3.1
 
 ### Patch Changes
