@@ -295,15 +295,20 @@ export type MailboxOffer = z.infer<typeof OFFER_SCHEMA>;
  * offer's `clientId`) and how: `accepted` holds the claimant-answer layer ({@link
  * CLAIMANT_ANSWER_SCHEMA}) sealed under the offer's reply key, as base64url; `refused: "busy"`
  * means another phone already holds the bridge's call. A phone that finds an answer addressed to
- * another `clientId` knows another phone took the link.
+ * another `clientId` knows another phone took the link. `{ cancelled: true }` instead retires
+ * the whole mailbox, independent of recipient and attempt; it never contains SDP.
  */
-export const ANSWER_SCHEMA = z.object({
-  attempt: z.number().int().positive(),
-  to: clientIdSchema,
-  outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.literal("busy") })]),
-});
+export const ANSWER_SCHEMA = z.union([
+  // A mailbox-wide terminal disposition, authenticated before claimant/attempt selection.
+  z.strictObject({ cancelled: z.literal(true) }),
+  z.strictObject({
+    attempt: z.number().int().positive(),
+    to: clientIdSchema,
+    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.literal("busy") })]),
+  }),
+]);
 
-/** The bridge's answer to one offer, as the phone reads it. */
+/** A claimant-bound answer or a mailbox-wide cancellation, as the phone reads it. */
 export type MailboxAnswer = z.infer<typeof ANSWER_SCHEMA>;
 
 /**

@@ -101,12 +101,25 @@ stays out of the session's transcript. The phone page tries the link once: after
 it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
 for a fresh link.
 
-The terminal bar shows `remote link ready` (even before any call is live) until a phone takes the
-link and `remote page joined` once one has. A link minted before a local call started shows as
-`remote link pending (busy until this call ends)`, since a phone opening it then is told the
-laptop is busy. A pending link cannot be cancelled; it simply expires, so while only a link is
-pending the bar offers no **Disconnect**. On the local page the link is shown as text to copy,
-not as a link to follow, so a stray click cannot use it up.
+An unused phone link has its own line in both desktop and terminal bands: **Phone link open:
+whoever opens it takes this call**. It remains visible while you have a laptop call, while idle,
+and after you close the QR window. Closing that window only hides the QR code. Use **Cancel link**
+on desktop, or **❌** in the terminal (explained in Help), to disable the displayed link. Cancellation
+does not end a call. Once a phone consumes the link, the pending line disappears and the existing
+phone-call mark remains; a consumed link cannot be cancelled or used again. Expired links also
+leave no cancel action. On the local page the link is text to copy, so a stray click cannot use it up.
+
+The bridge disables the link locally before publishing a sealed cancellation notice in the existing
+answer slot. A newly opening phone or one already connecting reads that notice on its next answer
+poll, stops connecting, releases its media and asks for a fresh link. The existing single-use Start
+restriction remains. The phone may capture its microphone and upload an offer before reading the
+notice; cancellation does not add a preflight check. A late offer can still reach storage until its
+signed URL expires, but the bridge will never accept it after retirement.
+
+If storage rejects the notice, the link stays disabled locally and the command fails with a message
+that the phone could not be told. There is no notification retry or pending-notification control.
+A phone that cannot read a notice keeps the existing bounded network/no-answer behavior. Successful
+publication means storage accepted the sealed notice; it does not prove that a phone has read it.
 
 The phone page only sees what the call's data channel carries (the live transcript and the call's
 own state); it shows no session, permission or hooks chips, and cannot use the hook,

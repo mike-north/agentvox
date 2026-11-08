@@ -3,6 +3,14 @@
 Replaces the hosted relay (`packages/relay`, `voice-claude --relay`) with a design that has no
 server-side code of ours anywhere on the public internet.
 
+Explicit cancellation of an unconsumed link follows
+[Cancelling an open phone link](2026-11-08-phone-link-cancellation-design.md). It supersedes the
+original pending-link behavior here: a control band targets the public mailbox ID, retires local
+acceptance before storage work, and publishes a strict sealed `{ "cancelled": true }` terminal
+answer in the existing answer slot. Phone answer polls bypass caches and recognize this mailbox-wide
+outcome before recipient/attempt selection. No IAM action or agent capability is added. A failed
+notice write leaves the link retired and fails the command honestly; it does not schedule retries.
+
 ## Intent
 
 A phone (or any second device) should be able to join a voice call to the laptop's Claude Code
@@ -182,7 +190,9 @@ gone.
 AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
 Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
 `"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status` or `control`,
-so an offer cannot be replayed as an answer or across mailboxes. The inner layer of an accepted
+so an offer cannot be replayed as an answer or across mailboxes. The answer slot may instead
+contain the strict mailbox-wide cancellation variant `{ "cancelled": true }`, sealed with the same
+link key and answer AAD. This variant carries no SDP or claimant fields. The inner layer of an accepted
 answer is sealed under the offer's reply key with AAD `"<mailbox id>/claimant-answer/<attempt>"`,
 so it cannot be moved to another mailbox or replayed as another attempt's. Plaintext is UTF-8 JSON;
 a sealed layer inside another is carried as base64url text.

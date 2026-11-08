@@ -55,7 +55,7 @@ import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
-import { MailboxBusyError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
+import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventCatalogue, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
@@ -1166,6 +1166,17 @@ export class AgentVoxServer {
       "conversation.end": () => {
         this.#delegation.endConversation();
         return Promise.resolve(undefined);
+      },
+      "remoteLink.cancel": async (_surface, { id }) => {
+        const mailbox = this.#mailbox;
+        if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+        try {
+          await mailbox.cancel(id);
+        } catch (err) {
+          if (err instanceof MailboxNotPendingError) throw new CommandRefusal("not-allowed-now", err.message);
+          throw err;
+        }
+        return undefined;
       },
       "remoteLink.mint": async (_surface, { user }) => {
         const mailbox = this.#mailbox;

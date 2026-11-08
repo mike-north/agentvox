@@ -8,8 +8,10 @@
  * the OpenAI session itself (via `answerOffer`) and drops the sealed answer back, addressed to the
  * offer's `clientId` and attempt, with the SDP sealed under the reply key only that offer carried;
  * a phone that finds another phone already on the call gets a sealed busy refusal. Each mailbox
- * answers one attempt (`ATTEMPTS_PER_LINK`); the poll stops once it has answered, or one poll
- * interval after its URLs expire (so an offer uploaded in the URLs' last second is still read).
+ * answers one attempt (`ATTEMPTS_PER_LINK`); explicit ID-targeted cancellation retires an
+ * unconsumed link synchronously and writes a sealed mailbox-wide terminal answer. Failed notice
+ * publication never restores acceptance and is reported to the control surface. The offer
+ * poll stops once it has answered or been cancelled, or one poll interval after its URLs expire (so an offer uploaded in the URLs' last second is still read).
  *
  * While a call it answered is up, the mailbox is the phone's surface transport, over the two
  * call-time objects of `call-objects.ts`. The service rewrites the bridge's sealed
@@ -178,6 +180,14 @@ export class MailboxBusyError extends Error {
   constructor() {
     super("A phone already holds the call; cannot mint a mailbox link");
     this.name = "MailboxBusyError";
+  }
+}
+
+/** Cancellation no longer applies once a link expired, was replaced, or consumed its one offer. */
+export class MailboxNotPendingError extends Error {
+  constructor() {
+    super("This phone link is no longer pending.");
+    this.name = "MailboxNotPendingError";
   }
 }
 
@@ -372,6 +382,25 @@ export class MailboxService {
     this.#pending = pending;
     this.#changed();
     return { id, link, expiresAt };
+  }
+
+  /**
+   * Retires exactly the displayed, unconsumed link before any await. Late offer reads and
+   * decryptions cannot claim it, and notice publication never changes a newer link's authority.
+   * A failed notice still leaves the link disabled locally; storage is attempted only once.
+   */
+  async cancel(id: string): Promise<void> {
+    const pending = this.#pending;
+    if (pending?.id !== id || pending.closed || this.#now() >= Date.parse(pending.expiresAt)) {
+      throw new MailboxNotPendingError();
+    }
+    this.#close(pending);
+    try {
+      await this.#putAnswer(pending, { cancelled: true });
+    } catch {
+      // Storage failure cannot reverse retirement or silently claim remote notification.
+      throw new Error("The link is disabled locally, but the phone could not be told. Ask for a fresh link.");
+    }
   }
 
   /**

@@ -59,7 +59,9 @@ active", and the Call controls are `📞 Start call` (nothing up anywhere) or `�
 
 Marks that can join a live call here: ✋ waiting for your permission, ⚠️ or ❓ call health,
 📱 the call is on your phone, 📱⣾ a phone link waits. A phone link waiting gets its own line with
-❌ to cancel it.
+**Cancel link** on desktop and ❌ in the terminal to cancel it. The control retires only the
+link displayed when it was rendered. A consumed or expired link has no cancel action, and closing
+the QR window does not cancel a link.
 
 While a press waits on the bridge (mute, for example) the control is drawn dim; its face does not
 change until the bridge confirms.

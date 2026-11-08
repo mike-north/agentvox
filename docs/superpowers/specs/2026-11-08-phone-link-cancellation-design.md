@@ -2,10 +2,8 @@
 
 ## Standing and scope
 
-This is a proposed engineering design for the maintainer's 2026-11-08 decision. The product
-outcomes and E9 storage-failure treatment below are decided; the protocol is proposed for review. No
-implementation is included. Implementation follows the `band-phone-call-look` styling change
-on main, so two changes do not compete for the band's layout.
+This is the implementation contract for the maintainer's E8, E9 and E12 decisions. It follows
+the merged `band-phone-call-look` styling change on main and retains its layout and controls.
 
 The governing model is [Phone link through an S3 mailbox](../../phone-link.md) and
 [Remote pages through an S3 mailbox](2026-11-01-mailbox-remote-design.md), especially the
@@ -43,11 +41,12 @@ DeleteObject permission. Deleting an offer would neither revoke its still-valid 
 tell the phone why no answer arrives. Stopping the laptop poll alone also provides no cancelled
 outcome to a phone.
 
-## Proposed operation and concurrency contract
+## Operation and concurrency contract
 
-Add `remoteLink.cancel` to the shared command schemas and the bridge's control-role allowlist.
-Its argument names the **mailbox ID displayed by the band**, not a key, signed URL or an implicit
-"whatever link is current" target. Normal command deduplication applies. There is no new route,
+`remoteLink.cancel` is added to the shared command schemas and the bridge's control-role allowlist.
+Its strict `{ id }` argument names the **mailbox ID displayed by the band**, not a key, signed URL or an implicit
+"whatever link is current" target. The rendered control captures that ID, so even an old mounted control cannot target a later remint.
+Normal command deduplication, polling acknowledgements and revision reconciliation apply. There is no new route,
 CLI subcommand or agent tool.
 
 The mailbox service atomically compares that ID with the still-pending mailbox and retires it
@@ -62,16 +61,16 @@ decides a cancellation-versus-offer race:
 - A stale button for link A cannot cancel link B after a new mint. A repeated command cannot
   revive or repoll A, create another call or affect a replacement link.
 
-No new long-lived revoked-link database is proposed. A restarted bridge does not restore pending
+No long-lived revoked-link database is needed. A restarted bridge does not restore pending
 mailbox authority today. The bucket's ordinary lifecycle removes leftover objects.
 
-## Proposed sealed cancellation outcome
+## Sealed cancellation outcome
 
 After local retirement, write an authenticated cancellation tombstone to the existing answer
-slot using the link key and the existing mailbox-specific answer AAD. A proposed strict plaintext
+slot using the link key and the existing mailbox-specific answer AAD. The strict plaintext
 variant is `{ "cancelled": true }`. It is a mailbox-wide terminal disposition, not an SDP answer,
-so it is independent of client ID, attempt and claimant reply key. The exact discriminant may
-follow the existing schema's conventions during implementation.
+so it is independent of client ID, attempt and claimant reply key. The variant accepts no additional fields; ordinary claimant answers also reject unknown fields
+so a mixed cancellation/claimant object cannot be mistaken for either terminal disposition.
 
 The phone validates this variant before ordinary recipient/attempt matching and rejects with a
 dedicated cancelled-link error. It releases temporary media, keeps the existing single-use Start
@@ -108,7 +107,8 @@ request. There is no pending-notification row, retry control or automatic retry 
 This leaves a phone unable to read a cancellation notice during a storage outage; its existing
 bounded exchange reports a network/no-answer failure. The accepted trade-off prioritizes making
 the link unable to take a call over delivering its phone notice, with the failed command stating
-the gap honestly. No additional shared notification lifecycle is introduced.
+the gap honestly. No additional shared notification lifecycle is introduced. The existing rejected-command toast
+shows the failure even after shared state removes the pending-link row.
 
 ## Band integration and preserved behavior
 
@@ -118,7 +118,7 @@ command result/state mechanism. Both surfaces keep the first line's call/session
 the phone-link line is additional and disappears on consumption, expiry or successful cancellation.
 Its presence does not depend on whether a laptop call is currently up.
 
-Integrate only after the styling branch merges, preserving its actual layout and the supported
+Preserve the merged styling layout and the supported
 old-engine plain-control fallback. Keep existing terminal spacing protections. Do not choose an
 emoji or remove controls to satisfy an invented total-width constraint.
 

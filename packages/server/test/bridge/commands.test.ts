@@ -41,11 +41,13 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "call.hangUp": 0,
     "conversation.end": 0,
     "remoteLink.mint": 0,
+    "remoteLink.cancel": 0,
     "page.focus": 0,
     "session.bind": 0,
     "call.place": 0,
   };
   const base: CommandHandlers = {
+    "remoteLink.cancel": () => Promise.resolve(undefined),
     "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
     "call.setMuted": () => Promise.resolve(undefined),
     "call.hangUp": () => Promise.resolve(undefined),
@@ -58,6 +60,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
   };
   const merged = { ...base, ...overrides };
   const handlers: CommandHandlers = {
+    "remoteLink.cancel": (s, a) => {
+      calls["remoteLink.cancel"] += 1;
+      return merged["remoteLink.cancel"](s, a);
+    },
     "call.start": (s, a) => {
       calls["call.start"] += 1;
       return merged["call.start"](s, a);
@@ -121,7 +127,7 @@ describe("SURFACE_ALLOW_LIST", () => {
     );
     // The band places a call from its session; session.bind stays only for older bands.
     expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(
-      ["call.hangUp", "call.place", "call.setMuted", "page.focus", "session.bind"].sort(),
+      ["call.hangUp", "call.place", "call.setMuted", "page.focus", "session.bind", "remoteLink.cancel"].sort(),
     );
     // `vox link` mints from the terminal as a launcher; the band and the phone still may not.
     expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(
@@ -465,5 +471,33 @@ describe("CommandDispatcher", () => {
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain("secret-sdp");
     expect(serialized).not.toContain("secret-extra");
+  });
+});
+
+/** E8 cancellation is an ID-targeted control action, with ordinary deduplication and revision ack. */
+describe("remoteLink.cancel", () => {
+  it("dispatches the displayed public ID once and acknowledges the applied revision", async () => {
+    const ids: string[] = [];
+    const { handlers } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers: { ...handlers, "remoteLink.cancel": (_s, args) => {
+      ids.push(args.id); return Promise.resolve(undefined);
+    } }, currentRev: () => 17 });
+    const command = { id: "cancel-1", name: "remoteLink.cancel", args: { id: "mailbox-a" } };
+    const first = await dispatcher.dispatch(BAND, command, "stored");
+    expect(first).toEqual({ type: "ack", commandId: "cancel-1", rev: 17 });
+    expect(await dispatcher.dispatch(BAND, command, "stored")).toEqual(first);
+    expect(ids).toEqual(["mailbox-a"]);
+  });
+  it.each([PAGE, LAUNCHER, { host: "phone", role: "remote-media", id: "phone" } as const])("refuses other roles: %j", async (surface) => {
+    const { handlers } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
+    expect(await dispatcher.dispatch(surface, { id: "c", name: "remoteLink.cancel", args: { id: "a" } }, "connection"))
+      .toMatchObject({ type: "rejected", reason: "not-allowed" });
+  });
+  it.each([{}, { id: "" }, { id: 5 }, { id: "a", key: "secret" }, { id: "a", link: "url" }])("rejects invalid or secret-bearing arguments %j", async (args) => {
+    const { handlers } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
+    expect(await dispatcher.dispatch(BAND, { id: "c", name: "remoteLink.cancel", args }, "connection"))
+      .toMatchObject({ type: "rejected", reason: "invalid-args" });
   });
 });

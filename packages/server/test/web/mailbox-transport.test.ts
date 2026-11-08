@@ -603,3 +603,42 @@ describe("mailboxTransport", () => {
   });
 });
 
+
+/** A cancellation is mailbox-wide and authenticated, never a claimant-bound SDP answer. */
+describe("cancelled mailbox", () => {
+  it("reports cancellation on the first fresh answer read and remains single-use", async () => {
+    const f = scriptedFetch(200, [() => sealedAnswer({ cancelled: true })]);
+    const exchange = mailboxExchange(LINK, null, f.fetchFn);
+    await expect(exchange("offer", "phone", live())).rejects.toThrow(/cancelled.*fresh link/i);
+    expect(f.calls.filter(c => c.init?.method !== "PUT")).toHaveLength(1);
+    expect(f.calls.at(-1)?.init?.cache).toBe("no-store");
+    await expect(exchange("offer", "phone", live())).rejects.toBeInstanceOf(LinkSpentError);
+    expect(f.calls).toHaveLength(2);
+  });
+
+  it("notices cancellation while already polling an earlier attempt's answer", async () => {
+    const f = scriptedFetch(200, [
+      () => sealedAnswer({ attempt: 2, to: "phone", outcome: { refused: "busy" } }),
+      () => sealedAnswer({ cancelled: true }),
+    ]);
+    const result = mailboxExchange(LINK, null, f.fetchFn)("offer", "phone", live()).catch((e: unknown) => e);
+    await vi.waitFor(() => { expect(f.calls).toHaveLength(2); });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await result).toHaveProperty("message", expect.stringMatching(/cancelled.*fresh link/i));
+    expect(f.calls.filter(c => c.init?.method !== "PUT").every(c => c.init?.cache === "no-store")).toBe(true);
+  });
+
+  it.each([{ cancelled: false }, { cancelled: true, sdp: "secret" }, { cancelled: true, to: "other" }, { cancelled: "true" }, { cancelled: true, attempt: 1, to: "phone", outcome: { refused: "busy" } }])(
+    "rejects malformed cancellation %j", async (value) => {
+      const f = scriptedFetch(200, [() => sealedAnswer(value)]);
+      await expect(mailboxExchange(LINK, null, f.fetchFn)("offer", "phone", live())).rejects.toBeInstanceOf(AnswerUnreadableError);
+    });
+
+  it.each(["wrong-key", "wrong-aad", "plaintext"])("rejects an unauthenticated cancellation: %s", async (kind) => {
+    const bytes = kind === "plaintext" ? new TextEncoder().encode('{"cancelled":true}')
+      : await seal(kind === "wrong-key" ? new Uint8Array(32).fill(8) : LINK.key,
+        kind === "wrong-aad" ? answerAad("another-mailbox") : answerAad(LINK.id), '{"cancelled":true}');
+    const f = scriptedFetch(200, [() => Promise.resolve(new Response(bytes.slice()))]);
+    await expect(mailboxExchange(LINK, null, f.fetchFn)("offer", "phone", live())).rejects.toBeInstanceOf(AnswerUnreadableError);
+  });
+});

@@ -324,6 +324,7 @@ describe("the answer queue's bound", () => {
       "call.setMuted": none,
       "call.hangUp": none,
       "conversation.end": none,
+      "remoteLink.cancel": () => Promise.resolve(undefined),
       "remoteLink.mint": () => Promise.resolve({ id: "m", link: "https://b.example/p", expiresAt: "2026-11-02T19:16:13.412Z" }),
       "page.focus": () => Promise.resolve({ focused: true }),
       "session.bind": none,

@@ -176,7 +176,7 @@ async function outerAnswer(fake: FakeStore, link: LinkTicket): Promise<unknown> 
 /** The SDP inside an accepted answer, opened with the offer's reply key as only its phone can. */
 async function acceptedSdp(fake: FakeStore, link: LinkTicket, attempt = 1, replyKey = REPLY_KEY): Promise<unknown> {
   const answer = ANSWER_SCHEMA.parse(await outerAnswer(fake, link));
-  if (!("accepted" in answer.outcome)) throw new Error("answer was not accepted");
+  if ("cancelled" in answer || !("accepted" in answer.outcome)) throw new Error("answer was not accepted");
   return JSON.parse(await open(replyKey, claimantAnswerAad(link.id, attempt), fromBase64Url(answer.outcome.accepted)));
 }
 
@@ -195,6 +195,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const service of services.splice(0)) service.stop();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -369,7 +370,7 @@ describe("MailboxService polling", () => {
       expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
     const outer = ANSWER_SCHEMA.parse(await outerAnswer(h.fake, link));
-    if (!("accepted" in outer.outcome)) throw new Error("answer was not accepted");
+    if ("cancelled" in outer || !("accepted" in outer.outcome)) throw new Error("answer was not accepted");
     const inner = fromBase64Url(outer.outcome.accepted);
     // Every holder of the link has its key; none but the offer's sender has the reply key.
     await expect(open(link.key, claimantAnswerAad(link.id, 1), inner)).rejects.toThrow();
@@ -1037,5 +1038,148 @@ describe("MailboxService desired state from the phone", () => {
     for (const secret of ["secret-offer-sdp", toBase64Url(link.key), toBase64Url(REPLY_KEY), minted.link]) {
       expect(logged).not.toContain(secret);
     }
+  });
+});
+
+/** A storage or crypto operation held until the race's other participant has retired/consumed. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** Cancellation retires acceptance before storage, independently of notice delivery (E8/E9). */
+describe("MailboxService.cancel", () => {
+  it("retires synchronously and seals a mailbox-wide terminal notice without accepting a later offer", async () => {
+    const h = harness();
+    h.call.live = "laptop";
+    const minted = await h.service.mint();
+    const ticket = linkOf(minted.link);
+    const cancelling = h.service.cancel(minted.id);
+    expect(h.service.status().pending).toBeNull();
+    await cancelling;
+    expect(await outerAnswer(h.fake, ticket)).toEqual({ cancelled: true });
+    await putOffer(h.fake, ticket, offerJson({ sdp: "offer", clientId: "phone" }));
+    await tick();
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.abortCall).not.toHaveBeenCalled();
+    expect(await outerAnswer(h.fake, ticket)).toEqual({ cancelled: true });
+    await expect(h.service.cancel(minted.id)).rejects.toThrow(/no longer pending/i);
+  });
+
+  it("discards an offer GET completed after cancellation", async () => {
+    const fake = fakeStore();
+    const read = deferred<Uint8Array | null>();
+    const entered = vi.fn();
+    const h = harness({ fake, store: { ...fake.store, getObject: () => { entered(); return read.promise; } } });
+    const minted = await h.service.mint();
+    const ticket = linkOf(minted.link);
+    await putOffer(fake, ticket, offerJson({ sdp: "offer", clientId: "phone" }));
+    await tick();
+    expect(entered).toHaveBeenCalledOnce();
+    await h.service.cancel(minted.id);
+    // Keep this GET race independent of WebCrypto's worker scheduling. The decryption race
+    // below exercises real cryptography; here a wrongly admitted read completes immediately.
+    const decrypt = vi.spyOn(crypto.subtle, "decrypt").mockResolvedValueOnce(
+      new TextEncoder().encode(offerJson({ sdp: "offer", clientId: "phone" })).buffer,
+    );
+    read.resolve(fake.objects.get(`calls/${minted.id}/offer`) ?? null);
+    await tick();
+    decrypt.mockRestore();
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.abortCall).not.toHaveBeenCalled();
+    expect(await outerAnswer(fake, ticket)).toEqual({ cancelled: true });
+  });
+
+  it("discards decryption completed after cancellation", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    const ticket = linkOf(minted.link);
+    await putOffer(h.fake, ticket, offerJson({ sdp: "offer", clientId: "phone" }));
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    const gate = deferred<ArrayBuffer>();
+    const entered = deferred<undefined>();
+    const spy = vi.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(async (...args) => {
+      const plain = await decrypt(...args);
+      entered.resolve(undefined);
+      await gate.promise;
+      return plain;
+    });
+    await tick();
+    await entered.promise;
+    await h.service.cancel(minted.id);
+    gate.resolve(new ArrayBuffer(0));
+    await tick();
+    spy.mockRestore();
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.abortCall).not.toHaveBeenCalled();
+    expect(await outerAnswer(h.fake, ticket)).toEqual({ cancelled: true });
+  });
+
+  it("refuses after consumption without overwriting the answer or ending the call", async () => {
+    const h = harness();
+    const minted = await h.service.mint();
+    const ticket = linkOf(minted.link);
+    const creating = deferred<string>();
+    h.answerOffer.mockReturnValueOnce(creating.promise);
+    await putOffer(h.fake, ticket, offerJson({ sdp: "offer", clientId: "phone" }));
+    await tick();
+    await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
+    await expect(h.service.cancel(minted.id)).rejects.toThrow(/no longer pending/i);
+    creating.resolve("accepted-sdp");
+    await vi.waitFor(() => { expect(h.fake.objects.has(`calls/${minted.id}/answer`)).toBe(true); });
+    expect(await acceptedSdp(h.fake, ticket)).toEqual({ sdp: "accepted-sdp" });
+    expect(h.service.status().remoteLive).toBe(true);
+    expect(h.abortCall).not.toHaveBeenCalled();
+  });
+
+  it("never clears a replacement link when an older cancellation finishes", async () => {
+    const fake = fakeStore();
+    const writing = deferred<undefined>();
+    const h = harness({ fake, store: { ...fake.store, putObject: (key, body, type) => {
+      if (key.endsWith("/answer")) return writing.promise.then(() => fake.store.putObject(key, body, type));
+      return fake.store.putObject(key, body, type);
+    } } });
+    const a = await h.service.mint();
+    const cancelling = h.service.cancel(a.id);
+    const b = await h.service.mint();
+    writing.resolve(undefined);
+    await cancelling;
+    await expect(h.service.cancel(a.id)).rejects.toThrow(/no longer pending/i);
+    expect(h.service.status().pending?.id).toBe(b.id);
+    await putOffer(fake, linkOf(b.link), offerJson({ sdp: "offer-b", clientId: "phone" }));
+    await tick();
+    await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
+    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "offer-b", clientId: "phone", userName: null });
+  });
+
+  it("fails honestly on PUT failure but never restores local authority or retries notification", async () => {
+    const fake = fakeStore();
+    const put = vi.fn<MailboxStore["putObject"]>((key, body, type) => key.endsWith("/answer")
+      ? Promise.reject(new Error("storage unavailable")) : fake.store.putObject(key, body, type));
+    const h = harness({ fake, store: { ...fake.store, putObject: put } });
+    const minted = await h.service.mint();
+    await expect(h.service.cancel(minted.id)).rejects.toThrow(/disabled locally.*phone could not be told/i);
+    expect(h.service.status().pending).toBeNull();
+    await putOffer(fake, linkOf(minted.link), offerJson({ sdp: "offer", clientId: "phone" }));
+    await tick();
+    await expect(h.service.cancel(minted.id)).rejects.toThrow(/no longer pending/i);
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(put.mock.calls.filter(([key]) => key.endsWith("/answer"))).toHaveLength(1);
+  });
+
+  it("refuses missing, stale and expired IDs without changing the current link", async () => {
+    const h = harness();
+    await expect(h.service.cancel("missing")).rejects.toThrow(/no longer pending/i);
+    const a = await h.service.mint();
+    const b = await h.service.mint();
+    await expect(h.service.cancel(a.id)).rejects.toThrow(/no longer pending/i);
+    expect(h.service.status().pending?.id).toBe(b.id);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    await expect(h.service.cancel(b.id)).rejects.toThrow(/no longer pending/i);
+    expect(h.fake.objects.has(`calls/${b.id}/answer`)).toBe(false);
   });
 });

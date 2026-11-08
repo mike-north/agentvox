@@ -38,6 +38,7 @@ import {
   answeredCommand,
   focusPageCommand,
   hangUpCommand,
+  cancelLinkCommand,
   matches,
   parseAnswer,
   parsePlaceCallResult,
@@ -192,6 +193,7 @@ describe("the band's surface mirror", () => {
       setMutedCommand("c-1", true),
       hangUpCommand("c-2"),
       focusPageCommand("c-3"),
+      cancelLinkCommand("c-5", "mailbox-a"),
     ];
     expect(built.map((command) => command.name)).toEqual([...BAND_COMMAND_NAMES]);
     for (const command of [...built, placeCallCommand("c-4", "s-1", "call-3")]) {

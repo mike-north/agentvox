@@ -138,6 +138,7 @@ function fakeCommandHandlers(): CommandHandlers {
     "call.setMuted": none,
     "call.hangUp": none,
     "conversation.end": none,
+    "remoteLink.cancel": () => Promise.resolve(undefined),
     "remoteLink.mint": (surface, args) => {
       mints.push({ surface, args });
       return mintHandler();
