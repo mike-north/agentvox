@@ -1,13 +1,13 @@
 /**
- * The same synthetic band/control outcomes run on supported old and current engines. A style
- * compatibility decision must preserve the whole band, its help, and the existing command
- * callbacks. Desktop Hang up carries its distinct emoji in styled and childless forms.
+ * Borderless controls retain their command callbacks across call states and surfaces. Help
+ * augments the live band rather than replacing it; ready offers only the action to begin.
  *
- * @see the accepted E5 repair decision (2026-11-07); Claude Code 2.1.285 and 2.1.319.
+ * @see ../../../docs/superpowers/specs/2026-11-08-voice-band-states.md
  */
 import { expect, test } from "claude-code/testing";
 
 import type { VoiceStatus } from "../types";
+import { bandClock } from "./testing/band-fixture";
 
 /** Confirmed live-call state with no bridge transport or session access. */
 const LIVE: VoiceStatus = {
@@ -18,6 +18,7 @@ const LIVE: VoiceStatus = {
   call: "live",
   muted: false,
   mutePending: false,
+  hangUpPending: false,
   pendingTool: null,
   remoteLink: "none",
   health: null,
@@ -48,6 +49,7 @@ for (const surface of ["desktop", "terminal"] as const) {
     ["live elsewhere", { ...LIVE, boundHere: false, boundLabel: "other" }],
   ] as const) {
     test(`${surface} ${name} retains band, distinct Hang up and its command`, async ($, on) => {
+      bandClock(on);
       on("state.get", (_, e) => ({
         value: { value: e.key === "status" ? status : null, version: 1 },
       }));
@@ -58,11 +60,9 @@ for (const surface of ["desktop", "terminal"] as const) {
       });
       const ui = await $.ui.mount({ ...BAND, surface });
       expect(await ui.find({ key: "help" })).toBeDefined();
-      expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe(
-        surface === "desktop" ? "🛑 Hang up" : "🛑",
-      );
+      expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("🛑");
       if (status.call === "live") expect(await ui.find({ key: "mute" })).toBeDefined();
-      if (status.boundHere) expect(await ui.find({ key: "page" })).toBeDefined();
+      if (status.boundHere) expect(await ui.find({ key: "voice" })).toBeDefined();
       else expect(await ui.find({ key: "call" })).toBeDefined();
       await ui.press({ key: "hang-up" });
       expect(commands).toMatchObject([{ command: { name: "call.hangUp" }, answer: "poll" }]);
@@ -85,18 +85,19 @@ for (const surface of ["desktop", "terminal"] as const) {
       },
     ],
   ] as const) {
-    test(`${surface} ${name} keeps help when styled controls are constructed but not shown`, async ($, on) => {
+    test(`${surface} ${name} keeps the applicable controls`, async ($, on) => {
+      bandClock(on);
       on("state.get", (_, e) => ({
         value: { value: e.key === "status" ? status : null, version: 1 },
       }));
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect(await ui.find({ key: "help" })).toBeDefined();
-      expect(await ui.find({ key: "hang-up" })).toBeUndefined();
+      expect(Boolean(await ui.find({ key: "help" }))).toBe(name !== "idle");
+      expect(Boolean(await ui.find({ key: "hang-up" }))).toBe(name === "help");
       if (name === "idle" || name === "not running")
         expect(await ui.find({ key: "call" })).toBeDefined();
       if (name === "confirmation") {
-        expect(await ui.find({ key: "yes" })).toBeDefined();
-        expect(await ui.find({ key: "no" })).toBeDefined();
+        expect(await ui.find({ key: "confirm" })).toBeDefined();
+        expect(await ui.find({ key: "cancel" })).toBeDefined();
       }
       await ui.unmount();
     });

@@ -1,97 +1,14 @@
 /**
- * Desktop and terminal presentation follow the accepted band decision: desktop has a compact
- * green call badge and worded controls; terminal keeps its live stripe. Glyphs use color emoji
- * on both surfaces, with receipt uncertainty based only on observed request delivery.
- *
- * @see the accepted 2026-11-07 band decision (2026-11-07 band decision and addenda 2 and 4)
- * @see ../../../docs/product-principles.md (4: truthful state; 6: deliberate presentation)
+ * Receipt health depends on observed per-request delivery across call/session boundaries.
+ * Desktop marks carry words without hover; terminal retains hover explanations. Synthetic
+ * presentation tests do not claim to verify native paint or real bridge delivery.
+ * @see ../../../docs/superpowers/specs/2026-11-08-voice-band-states.md
  */
 import { expect, mock, test } from "claude-code/testing";
 
 import type { VoiceStatus } from "../types";
+import { BAND, LIVE, seedBand } from "./testing/band-fixture";
 import { liveState, standIn } from "./testing/fake-bridge";
-
-/** A confirmed live call without warnings; presentation tests never contact a real bridge. */
-const LIVE: VoiceStatus = {
-  reachable: true,
-  voiceMissing: [],
-  boundLabel: "agentvox",
-  boundHere: true,
-  call: "live",
-  muted: false,
-  mutePending: false,
-  pendingTool: null,
-  remoteLink: "none",
-  health: null,
-  calling: null,
-  question: null,
-  callError: null,
-  helpOpen: false,
-};
-/** The engine supplies the usable band body, already excluding its own right-edge toggle. */
-const BAND = {
-  plugin: "vox",
-  component: "AbovePrompt",
-  props: {
-    hasSurvey: false,
-    isWorking: false,
-    maxRows: 4,
-    bodyColumns: 100,
-    scroll: { offset: 0, bodyRows: 4 },
-    view: {},
-  },
-} as const;
-/** The accepted green is independent of the host theme. */
-const GREEN = "rgb(46,160,67)";
-
-for (const muted of [false, true]) {
-  test(`desktop has a local green badge and worded controls (muted ${String(muted)})`, async ($, on) => {
-    on("state.get", (_, e) => ({
-      value: { value: e.key === "status" ? { ...LIVE, muted } : null, version: 1 },
-    }));
-    const ui = await $.ui.mount({ ...BAND, surface: "desktop" });
-    expect(
-      (await ui.find({ type: "Text", text: muted ? /^On a call · muted$/ : /^On a call$/ }))?.props[
-        "color"
-      ],
-    ).toBe("black");
-    const badge = await ui.find({ key: "call-badge" });
-    expect(badge?.props["backgroundColor"]).toBe(GREEN);
-    expect(badge?.props["borderStyle"]).toBe("round");
-    expect((await ui.find({ type: "Box", text: /On a call/ }))?.props["width"]).toBe(100);
-    for (const row of (await ui.findAll({ type: "Box" })).filter(
-      (box) => box.props["width"] === 100 || box.props["width"] === "100%",
-    )) {
-      expect(row.props["backgroundColor"]).toBeUndefined();
-    }
-    expect((await ui.find({ key: "page" }))?.props["label"]).toBe("Page");
-    expect((await ui.find({ key: "mute" }))?.props["label"]).toBe(muted ? "Unmute" : "Mute");
-    expect((await ui.find({ key: "hang-up" }))?.props["label"]).toBe("🛑 Hang up");
-    // Button has no color prop. Its supported Text child supplies the label's red ink.
-    expect((await ui.find({ type: "Text", text: /^🛑 Hang up$/ }))?.props["color"]).toBe("red");
-    expect((await ui.find({ key: "help" }))?.props["label"]).toBe("ℹ️");
-    expect(await ui.find({ type: "Text", text: /Voice active/ })).toBeUndefined();
-    await ui.unmount();
-  });
-}
-
-for (const [name, state, words] of [
-  ["ready", { ...LIVE, call: "none" }, "Ready to call"],
-  ["connecting", { ...LIVE, call: "connecting" }, "Connecting the call"],
-  ["elsewhere", { ...LIVE, boundHere: false, boundLabel: "other-repo" }, "On a call in other-repo"],
-] as const) {
-  test(`desktop words its ${name} state without a live badge or stripe`, async ($, on) => {
-    on("state.get", (_, e) => ({
-      value: { value: e.key === "status" ? state : null, version: 1 },
-    }));
-    const ui = await $.ui.mount({ ...BAND, surface: "desktop" });
-    expect(await ui.find({ type: "Text", text: words })).toBeDefined();
-    expect(await ui.find({ key: "call-badge" })).toBeUndefined();
-    for (const box of await ui.findAll({ type: "Box" }))
-      expect(box.props["backgroundColor"]).toBeUndefined();
-    await ui.unmount();
-  });
-}
 
 for (const surface of ["terminal", "desktop"] as const) {
   test(`receipt uncertainty follows observed delivery, never a call start or unrelated session activity (${surface})`, async ($, on) => {
@@ -246,36 +163,32 @@ for (const surface of ["terminal", "desktop"] as const) {
   }
 }
 
-for (const [name, status, caption, detail] of [
-  [
-    "can't call",
-    { ...LIVE, call: "none", callError: "Can't call: cannot find Agent Vox. Install it." },
-    " Can't call",
-    "Can't call: cannot find Agent Vox. Install it.",
-  ],
-  [
-    "permission",
-    { ...LIVE, pendingTool: "Bash" },
-    " Waiting for your permission",
-    "Waiting for your permission: Bash",
-  ],
-  [
-    "uncertain receipt",
-    {
+for (const surface of ["terminal", "desktop"] as const) {
+  test(`marks reveal full explanations only on terminal hover (${surface})`, async ($, on) => {
+    seedBand(on, {
       ...LIVE,
+      pendingTool: "Bash",
       health: { text: "Can't tell yet whether Claude is receiving your requests", known: false },
-    },
-    " Can't tell yet",
-    "Can't tell yet whether Claude is receiving your requests",
-  ],
-] as const) {
-  test(`desktop uses a short ${name} caption and retains the full explanation on hover`, async ($, on) => {
-    on("state.get", (_, e) => ({
-      value: { value: e.key === "status" ? status : null, version: 1 },
-    }));
-    const ui = await $.ui.mount({ ...BAND, surface: "desktop" });
-    expect(await ui.find({ type: "Text", text: new RegExp(`^${caption}$`) })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: ` ${detail}` })).toBeDefined();
+    });
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const hidden = (await ui.findAll({ type: "Box" })).filter(
+      (box) => box.props["display"] === "none",
+    );
+    expect(hidden.length).toBe(surface === "desktop" ? 0 : 3);
+    if (surface === "desktop") {
+      expect(await ui.find({ type: "Text", text: " Waiting for your permission" })).toBeDefined();
+      expect(await ui.find({ type: "Text", text: " Can't tell yet" })).toBeDefined();
+    } else {
+      expect(
+        await ui.find({ type: "Text", text: " Waiting for your permission: Bash" }),
+      ).toBeDefined();
+      expect(
+        await ui.find({
+          type: "Text",
+          text: " Can't tell yet whether Claude is receiving your requests",
+        }),
+      ).toBeDefined();
+    }
     await ui.unmount();
   });
 }

@@ -60,18 +60,23 @@ for (const surface of SURFACES) {
   for (const boundTo of [HERE, ELSEWHERE]) {
     test(`a silent drop warns in every session and Call places a new call (${surface}, ${boundTo})`, async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
-      const engine = standIn(on, HERE, { ...idleState(boundTo), call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" } });
+      const engine = standIn(on, HERE, {
+        ...idleState(boundTo),
+        call: { phase: "idle", media: null, placement: null, dropped: "connection-lost" },
+      });
       await $.session.start(start);
       await clock.settle();
       expect(status(engine)?.dropped).toBe("connection-lost");
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect((await ui.find({ type: "Text", text: /^⚠️$/ }))?.props["color"]).toBe("yellow");
+      expect((await ui.find({ type: "Text", text: /Your call dropped:/ }))?.props["color"]).toBe(
+        "red",
+      );
       expect(await ui.find({ type: "Text", text: /^🟢$/ })).toBeUndefined();
-      await ui.press({ key: "help" });
       await ui.unmount();
       const help = await $.ui.mount({ ...BAND, surface });
-      expect((await help.find({ type: "Text", text: /Your call dropped/ }))?.text).toContain("Your call dropped: the connection was lost. Press Call to start again.");
-      await help.press({ key: "help" });
+      expect((await help.find({ type: "Text", text: /Your call dropped/ }))?.text).toContain(
+        "Your call dropped: the connection was lost. Press Call to start again.",
+      );
       await help.unmount();
       const closed = await $.ui.mount({ ...BAND, surface });
       await closed.press({ key: "call" });
@@ -94,7 +99,7 @@ for (const surface of SURFACES) {
 
     const ui = await $.ui.mount({ ...BAND, surface });
     await ui.press({ key: "mute" });
-    await ui.press({ key: "page" });
+    await ui.press({ key: "voice" });
     await ui.press({ key: "hang-up" });
     await ui.unmount();
     await clock.advance(3000);
@@ -118,7 +123,9 @@ for (const surface of SURFACES) {
     await clock.advance(1000);
     expect(status(engine)?.call).toBe("live");
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe(surface === "terminal" ? "black" : "green");
+    if (surface === "terminal")
+      expect((await ui.find({ type: "Text", text: /^🟢📞$/ }))?.props["color"]).toBe("black");
+    else expect((await ui.find({ type: "Text", text: "On a call" }))?.props["bold"]).toBe(true);
     await ui.unmount();
 
     // The band names the run and revision it holds, so the bridge leaves the state out.
@@ -188,7 +195,10 @@ for (const surface of SURFACES) {
   // Other sessions get a fresher view of a call, so their band says "On a call in …" soon.
   for (const [shape, call] of [
     ["up", { phase: "live", media: "laptop", placement: null }],
-    ["placed and waiting for its page", { phase: "idle", media: null, placement: { id: "call-1", status: "waiting" } }],
+    [
+      "placed and waiting for its page",
+      { phase: "idle", media: null, placement: { id: "call-1", status: "waiting" } },
+    ],
   ] as const) {
     test(`a band polls every two seconds while a call is ${shape} in another session (${surface})`, async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -231,7 +241,7 @@ for (const surface of SURFACES) {
     await clock.settle();
 
     const before = await $.ui.mount({ ...BAND, surface });
-    expect((await before.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️" : "Mute");
+    expect((await before.find({ key: "mute" }))?.props["label"]).toBe("🎙️");
     await before.press({ key: "mute" });
     await before.unmount();
 
@@ -255,14 +265,16 @@ for (const surface of SURFACES) {
 
     // Pressed: the old glyph, with the cue.
     const pressed = await $.ui.mount({ ...BAND, surface });
-    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️⏳" : "Mute⏳");
+    expect((await pressed.find({ key: "mute" }))?.props["label"]).toBe("🎙️");
+    expect((await pressed.find({ key: "mute" }))?.props["dimColor"]).toBe(true);
     await pressed.unmount();
 
     // Acked at a revision the band's state has not reached: still the old glyph, still pending.
     engine.bridge.answer({ type: "ack", commandId, rev: 1 });
     await clock.advance(1000);
     const acked = await $.ui.mount({ ...BAND, surface });
-    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️⏳" : "Mute⏳");
+    expect((await acked.find({ key: "mute" }))?.props["label"]).toBe("🎙️");
+    expect((await acked.find({ key: "mute" }))?.props["dimColor"]).toBe(true);
     await acked.unmount();
     // The answer was processed once, so the next poll says so.
     await clock.advance(1000);
@@ -271,9 +283,12 @@ for (const surface of SURFACES) {
     engine.bridge.change({ muted: true });
     await clock.advance(1000);
     const confirmed = await $.ui.mount({ ...BAND, surface });
-    expect((await confirmed.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🔇" : "Unmute");
+    expect((await confirmed.find({ key: "mute" }))?.props["label"]).toBe("🔇");
+    expect((await confirmed.find({ key: "mute" }))?.props["dimColor"]).toBeUndefined();
     expect(await confirmed.find({ type: "Text", text: /^…$/ })).toBeUndefined();
-    expect((await confirmed.find({ type: "Text", text: /muted/ }))?.text).toBe(surface === "terminal" ? " On a call here, muted" : "On a call · muted");
+    expect((await confirmed.find({ type: "Text", text: /muted/ }))?.text).toBe(
+      surface === "terminal" ? " On a call here, muted" : "On a call · muted",
+    );
     await confirmed.unmount();
     expect(new Set(engine.bridge.commands().map((c) => c.command.id))).toEqual(
       new Set([commandId]),
@@ -299,7 +314,7 @@ for (const surface of SURFACES) {
     await clock.advance(1000);
     expect(engine.toasts).toEqual(["There is no call to mute."]);
     const after = await $.ui.mount({ ...BAND, surface });
-    expect((await after.find({ key: "mute" }))?.props["label"]).toBe(surface === "terminal" ? "🎙️" : "Mute");
+    expect((await after.find({ key: "mute" }))?.props["label"]).toBe("🎙️");
     await after.unmount();
   });
 
@@ -372,10 +387,15 @@ for (const surface of SURFACES) {
     });
 
     const first = await $.ui.mount({ ...BAND, surface });
-    await first.press({ key: "page" });
+    await first.press({ key: "voice" });
     await first.unmount();
     const [focused] = engine.bridge.commands();
-    expect(focused?.command).toEqual({ type: "command", id: focused?.command.id, name: "page.focus", args: {} });
+    expect(focused?.command).toEqual({
+      type: "command",
+      id: focused?.command.id,
+      name: "page.focus",
+      args: {},
+    });
     // Answered on the request: what the press does next depends on it.
     expect(focused?.answer).toBeUndefined();
     expect(engine.processes).toEqual([]);
@@ -387,7 +407,7 @@ for (const surface of SURFACES) {
       result: { focused: false },
     });
     const second = await $.ui.mount({ ...BAND, surface });
-    await second.press({ key: "page" });
+    await second.press({ key: "voice" });
     await second.unmount();
     expect(engine.processes).toEqual([["open", PAGE]]);
   });
@@ -399,7 +419,7 @@ for (const surface of SURFACES) {
     await $.session.start(start);
     await clock.settle();
     const ui = await $.ui.mount({ ...BAND, surface });
-    await ui.press({ key: "page" });
+    await ui.press({ key: "voice" });
     await ui.unmount();
     expect(engine.processes).toEqual([["open", `${PAGE}?user=Ada%20Lovelace`]]);
   });
@@ -411,7 +431,7 @@ for (const surface of SURFACES) {
     await clock.settle();
     engine.bridge.refuseCommands = true;
     const ui = await $.ui.mount({ ...BAND, surface });
-    await ui.press({ key: "page" });
+    await ui.press({ key: "voice" });
     await ui.unmount();
     expect(engine.toasts).toEqual([`Open ${PAGE} in your browser once Agent Vox is running`]);
     expect(engine.processes).toEqual([]);
@@ -432,7 +452,7 @@ for (const surface of SURFACES) {
     engine.bridge.refuseCommands = true;
     const ui = await $.ui.mount({ ...BAND, surface });
     await ui.press({ key: "mute" });
-    await ui.press({ key: "page" });
+    await ui.press({ key: "voice" });
     await ui.unmount();
     expect(status(engine)?.mutePending).toBe(true);
 
@@ -445,11 +465,17 @@ for (const surface of SURFACES) {
 
   test(`a phone-owned call reads as the remote page joined (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
-    standIn(on, HERE, liveState(HERE, { call: { phase: "live", media: "phone", placement: null } }));
+    standIn(
+      on,
+      HERE,
+      liveState(HERE, { call: { phase: "live", media: "phone", placement: null } }),
+    );
     await $.session.start(start);
     await clock.settle();
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: /on your phone/ }))?.text).toBe(" The call is on your phone");
+    expect((await ui.find({ type: "Text", text: /on your phone/ }))?.text).toBe(
+      " The call is on your phone",
+    );
     await ui.unmount();
   });
 
@@ -460,8 +486,8 @@ for (const surface of SURFACES) {
     await $.session.start(start);
     await clock.settle();
     const ready = await $.ui.mount({ ...BAND, surface });
-    expect((await ready.find({ type: "Text", text: /remote link/ }))?.text).toBe(
-      " A remote link is ready, waiting for the phone",
+    expect((await ready.find({ type: "Text", text: /Phone link open/ }))?.text).toBe(
+      " Phone link open: whoever opens it takes this call",
     );
     await ready.unmount();
 
@@ -522,5 +548,26 @@ for (const surface of SURFACES) {
     expect(engine.bridge.otherPaths()).toEqual([]);
     expect(engine.toasts).toEqual([]);
     expect(status(engine)?.reachable).toBe(false);
+  });
+}
+
+for (const surface of SURFACES) {
+  test(`help presses retain the live band's controls and toggle the stored open state (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    const closed = await $.ui.mount({ ...BAND, surface });
+    await closed.press({ key: "help" });
+    await closed.unmount();
+    expect(status(engine)?.helpOpen).toBe(true);
+    const open = await $.ui.mount({ ...BAND, surface });
+    expect(await open.find({ key: "hang-up" })).toBeDefined();
+    expect((await open.find({ key: "help" }))?.props["plain"]).toBeUndefined();
+    expect(await open.find({ type: "Text", text: /Hide this help/ })).toBeDefined();
+    await open.press({ key: "help" });
+    await open.unmount();
+    expect(status(engine)?.helpOpen).toBe(false);
+    expect(engine.bridge.commands()).toEqual([]);
   });
 }
