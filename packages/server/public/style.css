@@ -933,3 +933,13 @@ body.sheet-open .request-status {
     animation: none;
   }
 }
+
+/* Browser device labels may be long; keep the private call detail small and phone-safe. */
+.audio-devices {
+  margin: 0;
+  max-width: 100%;
+  font: 400 12px/18px var(--font-mono);
+  color: var(--ink-2);
+  text-align: center;
+  overflow-wrap: anywhere;
+}

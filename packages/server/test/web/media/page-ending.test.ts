@@ -115,7 +115,14 @@ function bootPage(): {
     setRemoteDescription(): Promise<void> { return Promise.resolve(); }
     close(): void { return; }
   }
-  const track = { stop: () => undefined, enabled: true };
+  /** Permission-granted browser media includes event semantics as well as stoppable tracks. */
+  function microphone(): EventTarget & { getTracks(): EventTarget[]; getAudioTracks(): EventTarget[] } {
+    const track = Object.assign(new EventTarget(), {
+      stop: () => undefined, enabled: true, label: "Synthetic page microphone", readyState: "live",
+      getSettings: () => ({ deviceId: "synthetic-page-microphone" }),
+    });
+    return Object.assign(new EventTarget(), { getTracks: () => [track], getAudioTracks: () => [track] });
+  }
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
     module, crypto, URL, URLSearchParams, AbortController, DOMException,
@@ -136,7 +143,7 @@ function bootPage(): {
     },
     location: { hash: "", search: "", pathname: "/", protocol: "http:", host: "127.0.0.1:54321" },
     localStorage: { getItem: () => null, setItem: () => undefined },
-    navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [track], getAudioTracks: () => [track] }) } },
+    navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone()) } },
     requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout: () => undefined,
     console: { warn: () => undefined },
     fetch: () => Promise.reject(new Error("a page lifecycle test must not open the network")),
@@ -304,4 +311,15 @@ it("does not let a different bridge run erase a genuine ended-call warning", asy
   h.page.onBridgeState(IDLE, 1, "new-run");
   expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
   expect(h.page.view.screen).toMatchObject({ detail: "The voice session expired. Press Call to start again." });
+});
+
+it("shows browser-local device names through the real page entry and erases them on release", async () => {
+  const h = await openCall();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(h.elements.get("audio-devices")?.hidden).toBe(false);
+  expect(h.elements.get("audio-devices")?.textContent).toBe("🎙 Synthetic page microphone · 🔈 System default");
+  h.page.voice.release();
+  expect(h.elements.get("audio-devices")?.hidden).toBe(true);
+  expect(h.elements.get("audio-devices")?.textContent).toBe("");
 });
