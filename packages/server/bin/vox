@@ -49,9 +49,12 @@ SAY_EMPTY="say needs the text to speak"
 # the start of sayTooManyTokensMessage in @agtvox/contracts `say-tokens.ts` (the UAT pins it).
 TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to take in one reply'
 
+# Help is literal local output, independent of stdin, temporary files and external programs.
+# Use builtin printf: Bash may preload a heredoc into a pipe before its reader exists, which can
+# deadlock when macOS shrinks pipe capacity below Bash's build-time estimate.
+# See https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-016.
 usage() {
-  cat <<'USAGE'
-Usage:
+  printf '%s\n' 'Usage:
   vox say <text...>          speak up to six sentences (text from stdin when omitted)
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
@@ -61,15 +64,14 @@ Usage:
   vox --version              print the version
 
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
-`vox doctor --help` or `vox mcp --help` for a subcommand's details.
+`vox doctor --help` or `vox mcp --help` for a subcommand'\''s details.
 
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
-USAGE
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
+# The say-only contract explains stdin, validation and delivery outcomes without contacting the bridge.
 say_usage() {
-  cat <<'USAGE'
-Usage:
+  printf '%s\n' 'Usage:
   vox say <text...>          speak up to six sentences through the voice call
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
@@ -92,13 +94,12 @@ on in the terminal); 1 when the bridge rejected the text for another reason or d
 for a usage error, including empty or over-long text, which is checked before anything is sent,
 and text too long for the voice model, which the bridge refuses.
 
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
-USAGE
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
+# Registration help is available without starting Node or the stdio MCP server.
 mcp_usage() {
-  cat <<'USAGE'
-Usage:
+  printf '%s\n' 'Usage:
   vox mcp                    run the stdio MCP server that gives Claude the `say` tool
 
 Claude Code starts this server itself; you register it once:
@@ -109,8 +110,7 @@ For a bridge on another port, pass the port to the server:
 The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
 for approval. The tool takes the same text, with the same 900-character limit, as `vox say`.
 
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)
-USAGE
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
 usage_error() {
