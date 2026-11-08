@@ -9,7 +9,7 @@ import { defineConfig } from "@ai-plugin-marketplace/core";
  * `package.json`; `description` becomes the plugin's entry in the generated marketplace registry.
  */
 export default defineConfig({
-  version: "0.3.0",
+  version: "0.3.1",
   targets: ["claude"],
   description: "Voice front door for a running Claude Code session",
 });

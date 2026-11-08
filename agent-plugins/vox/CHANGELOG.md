@@ -1,5 +1,11 @@
 # @agtvox/plugin
 
+## 0.3.1
+
+### Patch Changes
+
+- [#28](https://github.com/mike-north/agentvox/pull/28) [`00c6bd5`](https://github.com/mike-north/agentvox/commit/00c6bd5366b4fb4fdc07a7e07043f550b1aa2c46) Thanks [@mike-north](https://github.com/mike-north)! - The desktop voice band shows a green call badge and worded controls, while the terminal keeps its live stripe. Both use color emoji, keep help accessible, and show receipt uncertainty only for delivery observed during the current call. On older supported Claude Code engines, styled controls retain a childless form so the band remains available; desktop Hang up always carries its distinct stop emoji.
+
 ## 0.3.0
 
 ### Minor Changes
