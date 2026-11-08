@@ -200,17 +200,26 @@ function sessionNode(f: CallFacts): PipelineNode {
   if (f.bridge.stream !== "open" || state === null) {
     return { ...base, state: "unknown", description: "Claude session: unknown while your laptop is unreachable" };
   }
-  // The node shows only whether the session is connected: bound, still running, and heard from
-  // through its hooks. Whether Claude is working is the thinking wheel's job.
+  // The node shows only whether the session is connected: bound and still running. Whether Claude
+  // is working is the thinking wheel's job.
   const session = state.session;
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
   if (!session.reachable) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
   }
-  if (!session.activitySeen) {
-    return { ...base, state: "warning", description: `Claude session: ${session.label}, no hooks seen yet` };
+  // Hooks fire only when Claude acts, so silence before any request is expected, not a fault. It
+  // becomes evidence once Claude has a request and still no hook has come: a request taken up
+  // (the plugin can report that without any hook, and without hooks it would read as "working"
+  // forever), or one that ended undelivered.
+  if (!session.activitySeen && (heldWithoutHooks(state) || state.agent.lastEnded?.delivery === "undelivered")) {
+    return { ...base, state: "warning", description: `Claude session: ${session.label}, never heard from` };
   }
   return { ...base, state: "on", description: `Claude session: ${session.label}, connected` };
+}
+
+/** Whether the session has taken up a spoken request: Claude is acting on it, so hooks should fire. */
+function heldWithoutHooks(state: BridgeState): boolean {
+  return state.agent.requests.some((r) => r.delivery === "taken-up");
 }
 
 /**
