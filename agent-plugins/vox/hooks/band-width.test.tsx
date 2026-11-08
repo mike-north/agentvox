@@ -3,7 +3,7 @@
  * body while retaining its existing terminal spacing protection for the help control.
  *
  * @see Claude Code 2.1.319 AbovePrompt: bodyColumns = max(0, columns - 5).
- * @see the accepted 2026-11-07 band decision (2026-11-07 item 6 and Addendum 4)
+ * @see ../../../docs/superpowers/specs/2026-11-08-voice-band-states.md
  */
 import { expect, test } from "claude-code/testing";
 
@@ -30,7 +30,7 @@ const IDLE: VoiceStatus = {
 const STATES: readonly VoiceStatus[] = [
   IDLE,
   { ...IDLE, boundHere: true, call: "live" },
-  { ...IDLE, helpOpen: true },
+  { ...IDLE, boundHere: true, call: "live", helpOpen: true },
   { ...IDLE, question: { label: "other", call: "call-1", starting: false, phone: false } },
 ];
 
@@ -54,19 +54,20 @@ for (const surface of ["terminal", "desktop"] as const) {
             view: {},
           },
         });
-        const tree = await ui.drawn();
-        expect(tree).toMatchObject({ type: "Box", props: { width: bodyColumns } });
-        expect(await ui.find({ key: "help" })).toBeDefined();
+        const statusRow = await ui.find({ key: "status" });
+        const questionRow = await ui.find({ key: "question" });
+        expect((statusRow ?? questionRow)?.props["width"]).toBe(bodyColumns);
+        expect(Boolean(await ui.find({ key: "help" }))).toBe(index !== 0);
         const buttons = await ui.findAll({ type: "Button" });
         // Existing terminal compensation is intentionally unchanged; desktop has no compensation.
-        // Idle: receiver plus three blanks. Live: page, mic and stop plus three blanks.
-        // Help/question: only the info emoji, which the existing compensation does not count.
-        const terminalPadding = [4, 6, 3, 3][index];
-        expect(tree).toMatchObject({
-          props: { paddingRight: surface === "terminal" ? terminalPadding : 0 },
-        });
+        // Ready has no trailing controls. Live/help retain the voice, mic and stop faces.
+        // The question has only the info face in its row compensation.
+        const terminalPadding = [3, 6, 6, 3][index];
+        expect((statusRow ?? questionRow)?.props["paddingRight"]).toBe(
+          surface === "terminal" ? terminalPadding : 0,
+        );
         const slots = await ui.findAll({ type: "Box" });
-        if (index < 2)
+        if (index === 1 && surface === "terminal")
           expect(
             slots.filter((box) => box.props["marginLeft"] === (surface === "terminal" ? 1 : 0))
               .length,
