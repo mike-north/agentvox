@@ -66,6 +66,8 @@ declare module "claude-code" {
   interface PluginState {
     vox: {
       status: VoiceStatus | null;
+      /** How many frames the band's spinner has advanced; it moves only while something is under way. */
+      spinnerStep: number;
     };
   }
 }
