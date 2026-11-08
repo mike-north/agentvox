@@ -30,10 +30,10 @@
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { readPackageVersion } from "./package-version.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { loadDotEnv, rereadVoiceSettings, voiceSettingsFrom } from "./env-file.js";
 import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "./observability/event-log.js";
@@ -49,17 +49,6 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
 const PACKAGE_ROOT = resolve(HERE, "..");
 
-function readVersion(): string {
-  try {
-    const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8")) as {
-      version?: unknown;
-    };
-    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-
 /** How either command picks its Claude Code session; shared by both help pages. */
 const SESSION_SELECTION_HELP = `Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
@@ -72,7 +61,7 @@ const SESSION_SELECTION_HELP = `Session selection (one of):
 `;
 
 /** `vox start --help` (and `vox --help` from the Node side): the bridge and its options. */
-const START_HELP = `Agent Vox ${readVersion()}
+const START_HELP = `Agent Vox ${readPackageVersion()}
 
 Usage:
   vox start [options]                 start the bridge and open the companion page
@@ -102,7 +91,7 @@ Options:
  * `vox probe --help`. Probe is a real write into someone's session, so the page says so plainly,
  * along with what it needs, what it prints and how it exits.
  */
-const PROBE_HELP = `Agent Vox ${readVersion()}
+const PROBE_HELP = `Agent Vox ${readPackageVersion()}
 
 Usage:
   vox probe [session options] <text>
@@ -317,7 +306,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const port = await server.listen();
   // Bound right after listening: no request is served before this continuation runs, and the
   // log opens with the bridge starting rather than with the session it binds.
-  const version = readVersion();
+  const version = readPackageVersion();
   events.emit({
     level: "info",
     src: "cli",
@@ -428,7 +417,7 @@ async function main(): Promise<void> {
   }
   const parsed = parseCli(argv);
   if (parsed === "version") {
-    process.stdout.write(`${readVersion()}\n`);
+    process.stdout.write(`${readPackageVersion()}\n`);
     return;
   }
   if ("help" in parsed) {

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readPackageVersion, versionFromNearestPackage } from "../src/package-version.js";
+import { readPackageIdentity, readPackageVersion, versionFromNearestPackage } from "../src/package-version.js";
 
 function tempTree(files: Readonly<Record<string, unknown>>, dirs: readonly string[]): string {
   const root = mkdtempSync(join(tmpdir(), "agentvox-version-"));
@@ -47,6 +47,10 @@ describe("versionFromNearestPackage", () => {
 });
 
 describe("readPackageVersion", () => {
+  it("source execution reports a manifest version without fabricating build mismatch metadata", () => {
+    expect(readPackageIdentity()).toEqual({ version: readPackageVersion() });
+  });
+
   it("reports this package's package.json version from source", async () => {
     const { default: pkg } = (await import("../package.json", { with: { type: "json" } })) as { default: { version: string } };
 

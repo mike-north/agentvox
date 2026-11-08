@@ -12,6 +12,9 @@
 // `dist/chunks/`, so `--help` and `--version` load none of them. Without it esbuild would inline
 // them into `cli.js`.
 //
+// The release identity belongs to the compiled code, not a manifest that a checkout update may
+// replace later. Both entry points and every split chunk share this package.json-derived stamp.
+//
 // Source maps carry no `sourcesContent`, as tsc's maps never did: the package ships no `src/`,
 // and the maps' only job is line numbers in stack traces.
 //
@@ -24,6 +27,7 @@ import { build } from "esbuild";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const outdir = join(root, "dist");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+if (typeof pkg.version !== "string" || pkg.version.length === 0) throw new Error("agentvox package.json needs a version");
 const external = Object.keys(pkg.dependencies ?? {}).flatMap((name) => [name, `${name}/*`]);
 const entries = { cli: "src/cli.ts", "mcp/voice-tools": "src/mcp/voice-tools.ts" };
 
@@ -34,6 +38,7 @@ await build({
   absWorkingDir: root,
   entryPoints: Object.values(entries),
   platform: "node",
+  define: { __AGENTVOX_BUILD_VERSION__: JSON.stringify(pkg.version) },
   format: "esm",
   target: "node24",
   bundle: true,

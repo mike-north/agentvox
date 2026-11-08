@@ -1,11 +1,11 @@
 /**
- * The running package's version, sourced from `package.json` so every surface that reports a
- * version (HTTP health, MCP handshake) reflects the real release and cannot drift from it.
+ * Identifies the code executing in this process. Bundles carry the package version captured at
+ * build time; source execution reads its nearest agentvox manifest. Updating a checkout must
+ * never relabel an already-built artifact as code it does not contain.
  *
- * The code that asks may sit at different depths below `package.json`: `src/` under tsx and
- * vitest, `dist/` or `dist/mcp/` in the bundled entry points, `dist/chunks/` in a split chunk. So
- * the version comes from the nearest `package.json` named `agentvox`, found by walking up, never
- * from a fixed relative path.
+ * The adjacent manifest is separate diagnostic evidence: a differing version can explain a
+ * stale build, while a missing manifest cannot establish a mismatch. Source/manifest equality
+ * does not prove equal commits or equal page assets.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,12 +17,20 @@ const PACKAGE_NAME = "agentvox";
 /** How many parent directories the walk climbs above its start; `dist/chunks/` needs two. */
 const MAX_LEVELS_UP = 4;
 
-let cachedVersion: string | undefined;
+/** Replaced with a package.json-derived string by the Node build; absent in source execution. */
+declare const __AGENTVOX_BUILD_VERSION__: string;
+
+/** Immutable artifact identity, or undefined when executing TypeScript directly. */
+const buildVersion =
+  typeof __AGENTVOX_BUILD_VERSION__ === "undefined" ? undefined : __AGENTVOX_BUILD_VERSION__;
 
 /** The `name` and `version` fields of the `package.json` in `dir`, or null if there is none to read. */
 function readManifest(dir: string): { name: unknown; version: unknown } | null {
   try {
-    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown; version?: unknown };
+    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+      name?: unknown;
+      version?: unknown;
+    };
     return { name: pkg.name, version: pkg.version };
   } catch {
     return null;
@@ -45,8 +53,27 @@ export function versionFromNearestPackage(startDir: string, name: string): strin
   return null;
 }
 
-/** Version from `package.json`, or `"0.0.0"` if it cannot be read. */
+/** Executing artifact's build version, or the source manifest's version when no artifact exists. */
 export function readPackageVersion(): string {
-  cachedVersion ??= versionFromNearestPackage(dirname(fileURLToPath(import.meta.url)), PACKAGE_NAME) ?? "0.0.0";
-  return cachedVersion;
+  return buildVersion ?? sourceVersion() ?? "0.0.0";
+}
+
+/** The adjacent package's current version, without caching away changes made during a run. */
+function sourceVersion(): string | null {
+  return versionFromNearestPackage(dirname(fileURLToPath(import.meta.url)), PACKAGE_NAME);
+}
+
+/**
+ * The executing version plus evidence of a different source package, only when one is readable.
+ * Source execution has no compiled artifact to become stale and therefore reports no mismatch.
+ */
+export function readPackageIdentity(): {
+  readonly version: string;
+  readonly sourceVersion?: string;
+} {
+  const version = readPackageVersion();
+  const source = sourceVersion();
+  return buildVersion !== undefined && source !== null && source !== version
+    ? { version, sourceVersion: source }
+    : { version };
 }

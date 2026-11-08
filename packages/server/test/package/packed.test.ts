@@ -13,8 +13,10 @@
  * @see https://docs.npmjs.com/cli/v11/configuring-npm/package-json#dependencies
  * @see https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle#initialization
  */
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,17 +93,22 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
   describe(`the packed agentvox tarball (${mode})`, () => {
     let full: string;
     let lean: string;
+    let stale: string;
     let manifest: PackedManifest;
     let dependencies: string[];
 
     beforeAll(async () => {
-      const dirs = await packAndExtract(["full", "lean"]);
+      const dirs = await packAndExtract(["full", "lean", "stale"]);
       full = dirs["full"] ?? "";
       lean = dirs["lean"] ?? "";
+      stale = dirs["stale"] ?? "";
       manifest = JSON.parse(readFileSync(join(full, "package.json"), "utf8")) as PackedManifest;
       dependencies = Object.keys(manifest.dependencies ?? {});
       linkDependencies(full, dependencies);
       linkDependencies(lean, ["zod"]);
+      linkDependencies(stale, dependencies);
+      // Updating a checkout's manifest must not relabel code built from the previous release.
+      writeFileSync(join(stale, "package.json"), JSON.stringify({ ...manifest, version: "0.99.0" }));
     }, PACK_TIMEOUT_MS);
 
     it("declares the dependencies its packaging mode promises", () => {
@@ -135,6 +142,136 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
       } finally {
         await client.close();
+      }
+    });
+
+    it("keeps the compiled CLI version after the source manifest changes", async () => {
+      const { stdout } = await run(process.execPath, [join(stale, "dist", "cli.js"), "--version"], {
+        env: { PATH: NODE_PATH },
+      });
+      expect(stdout).toBe(`${manifest.version}\n`);
+    });
+
+    it("keeps the compiled MCP handshake version after the source manifest changes", async () => {
+      const client = new Client(
+        { name: "stale-identity-host", version: "0.0.0" },
+        { capabilities: {} },
+      );
+      try {
+        await client.connect(
+          new StdioClientTransport({
+            command: process.execPath,
+            args: [join(stale, "dist/mcp/voice-tools.js")],
+            cwd: stale,
+            env: { PATH: NODE_PATH },
+            stderr: "pipe",
+          }),
+        );
+        expect(client.getServerVersion()).toEqual({ name: "vox", version: manifest.version });
+      } finally {
+        await client.close();
+      }
+    });
+
+    it("keeps MCP identity immutable and reports a stale build through health and both doctors", async () => {
+      // Reserve an OS-chosen port; the packed CLI does not accept port zero. No live bridge is contacted.
+      const reservation = createServer();
+      reservation.listen(0, "127.0.0.1");
+      await once(reservation, "listening");
+      const address = reservation.address();
+      if (address === null || typeof address === "string") throw new Error("No reserved TCP port");
+      const port = address.port;
+      await new Promise<void>((resolve) => reservation.close(() => { resolve(); }));
+      const env = {
+        PATH: NODE_PATH,
+        HOME: stale,
+        VOX_PORT: String(port),
+        VOX_EVENTS_DIR: join(stale, "events"),
+      };
+      const bridge = spawn(
+        process.execPath,
+        [
+          join(stale, "dist/cli.js"),
+          "start",
+          "--port",
+          String(port),
+          "--no-open",
+          "--socket",
+          join(stale, "fake.sock"),
+        ],
+        { cwd: stale, env },
+      );
+      const client = new Client(
+        { name: "stale-build-host", version: "0.0.0" },
+        { capabilities: {} },
+      );
+      try {
+        await new Promise<void>((resolve, reject) => {
+          bridge.once("error", reject);
+          bridge.once("exit", () => { reject(new Error("Packed bridge exited before listening")); });
+          bridge.stdout.on("data", (data: Buffer) => {
+            if (data.toString().includes("listening at")) resolve();
+          });
+        });
+        const health = await fetch(`http://127.0.0.1:${String(port)}/api/health`);
+        expect(await health.json()).toEqual({
+          ok: true,
+          version: manifest.version,
+          sourceVersion: "0.99.0",
+        });
+        await client.connect(
+          new StdioClientTransport({
+            command: process.execPath,
+            args: [join(stale, "dist/mcp/voice-tools.js")],
+            cwd: stale,
+            env,
+            stderr: "pipe",
+          }),
+        );
+        expect(client.getServerVersion()).toEqual({ name: "vox", version: manifest.version });
+        const cli = await run(process.execPath, [join(stale, "dist/cli.js"), "doctor"], {
+          cwd: stale,
+          env,
+        });
+        const mcp = await client.callTool({ name: "doctor", arguments: {} });
+        expect(mcp.isError).not.toBe(true);
+        const text = (mcp.content as { type: string; text: string }[])
+          .map((item) => item.text)
+          .join("\n");
+        expect(cli.stdout).toBe(`${text}\n`);
+        expect(text).toContain(
+          `Note: the bridge build is ${manifest.version}, but its source package is 0.99.0; rebuild and restart to run the source version`,
+        );
+        // The process stays alive across updates: identity is compiled, metadata is a fresh read.
+        const healthUrl = `http://127.0.0.1:${String(port)}/api/health`;
+        writeFileSync(join(stale, "package.json"), JSON.stringify(manifest));
+        expect(await (await fetch(healthUrl)).json()).toEqual({
+          ok: true,
+          version: manifest.version,
+        });
+        writeFileSync(
+          join(stale, "package.json"),
+          JSON.stringify({ ...manifest, version: "0.98.0" }),
+        );
+        expect(await (await fetch(healthUrl)).json()).toEqual({
+          ok: true,
+          version: manifest.version,
+          sourceVersion: "0.98.0",
+        });
+        writeFileSync(join(stale, "package.json"), "invalid manifest");
+        expect(await (await fetch(healthUrl)).json()).toEqual({
+          ok: true,
+          version: manifest.version,
+        });
+      } finally {
+        writeFileSync(
+          join(stale, "package.json"),
+          JSON.stringify({ ...manifest, version: "0.99.0" }),
+        );
+        await client.close();
+        const closed = once(bridge, "exit");
+        bridge.kill("SIGTERM");
+        await closed;
       }
     });
 

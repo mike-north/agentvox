@@ -128,6 +128,29 @@ function head(version: string): string {
 }
 
 describe("doctor reading a newer bridge's snapshot", () => {
+  it.each([THIS_VOX, null, 42, ""])(
+    "does not fabricate a mismatch from equal or invalid source metadata (%s)",
+    async (sourceVersion) => {
+      health = { status: 200, body: { ok: true, version: THIS_VOX, sourceVersion } };
+      const reports = await both();
+      expect(reports.cli.code).toBe(0);
+      expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+      expect(reports.mcp.text).not.toContain("source package");
+      expect(reports.mcp.text).toContain(`Version: ${THIS_VOX}`);
+    },
+  );
+
+  it("explains a bridge source/build mismatch identically on both agent surfaces", async () => {
+    health = { status: 200, body: { ok: true, version: THIS_VOX, sourceVersion: "0.99.0" } };
+    const reports = await both();
+    expect(reports.cli.code).toBe(0);
+    expect(reports.mcp.isError).toBe(false);
+    expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+    expect(reports.mcp.text).toContain(
+      `Note: the bridge build is ${THIS_VOX}, but its source package is 0.99.0; rebuild and restart to run the source version`,
+    );
+  });
+
   // Bug: a snapshot whose state had a field this vox did not know was reported as "not a state
   // snapshot", so doctor failed against exactly the bridges it is most needed for.
   it("reports a snapshot with an unknown state field from a newer bridge, and says the bridge is newer", async () => {

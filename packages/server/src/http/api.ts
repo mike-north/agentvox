@@ -21,7 +21,7 @@
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import { sayShape, type SayOutcome } from "@agtvox/contracts";
-import { readPackageVersion } from "../package-version.js";
+import { readPackageIdentity } from "../package-version.js";
 import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";
 import type { ClaudeEvent } from "../claude/events.js";
 
@@ -109,7 +109,7 @@ export function registerLocalPost(
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
-    sendJson(res, 200, { ok: true, version: readPackageVersion() });
+    sendJson(res, 200, { ok: true, ...readPackageIdentity() });
   });
 
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
