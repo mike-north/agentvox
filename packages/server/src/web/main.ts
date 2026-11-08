@@ -37,6 +37,7 @@
 import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
+import { CallAudioDevices } from "./call-audio-devices.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { RemoteLinkControl } from "./remote-link-control.js";
 import { nextSeek } from "./seek.js";
@@ -89,6 +90,8 @@ const noticeTitle = requireElement("notice-title", HTMLElement);
 const noticeDetail = requireElement("notice-detail", HTMLElement);
 const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
+/** Private hardware identity belongs only to this page and its current call media. */
+const audioDevices = new CallAudioDevices(requireElement("audio-devices", HTMLElement), remoteAudio, navigator.mediaDevices);
 
 const nodeButtons = new Map<NodeId, HTMLButtonElement>();
 for (const el of pipeline.querySelectorAll<HTMLButtonElement>("button.node")) {
@@ -904,6 +907,7 @@ function followCallBridge(state: VoiceState): void {
 }
 
 function onVoiceState(state: VoiceState): void {
+  audioDevices.setActive(state === "live" || state === "closing");
   decide({ type: "local-call", phase: localCallPhase(state) });
   followCallBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
@@ -970,6 +974,7 @@ const voice = new VoiceClient(
     },
     onStreams: (microphone, output) => {
       meter.attach(microphone, output);
+      audioDevices.attach(microphone);
     },
     onAudioBlocked: (needsAudioTap) => {
       update({ needsAudioTap });
@@ -1037,6 +1042,7 @@ bridge?.start();
 // uses `keepalive` to outlive the page. The bridge also notices a vanished socket on its own, so
 // a crashed tab is covered too.
 window.addEventListener("pagehide", () => {
+  audioDevices.setActive(false);
   decide({ type: "pagehide" });
 });
 
