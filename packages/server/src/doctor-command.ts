@@ -20,6 +20,9 @@
  * and no version difference changes the exit status. Only an answer that is not a snapshot at
  * all (no `run`, `rev` or a state of the known shape) is refused.
  *
+ * A differing sourceVersion in health is evidence that the bridge build and its adjacent
+ * manifest disagree; both agent surfaces share the same advisory rebuild/restart note.
+ *
  * Exit status of `vox doctor`: 0 for a valid snapshot; 1 when no bridge answers or its answer is
  * not a snapshot; 2 for a usage error, as for `vox link`.
  *
@@ -141,10 +144,10 @@ function failure(message: string): { readonly ok: false; readonly message: strin
  * The report has no trailing newline; `vox doctor` adds one.
  */
 export async function inspectBridge(port: number, fetchImpl: typeof fetch = fetch): Promise<InspectOutcome> {
-  const [polled, bridgeVersion] = await Promise.all([pollSnapshot(port, fetchImpl), readBridgeVersion(port, fetchImpl)]);
+  const [polled, bridgeIdentity] = await Promise.all([pollSnapshot(port, fetchImpl), readBridgeIdentity(port, fetchImpl)]);
   if (!polled.ok) return polled;
   const { snapshot, raw } = polled;
-  return { ok: true, report: formatReport(port, snapshot, bridgeVersion, unknownFieldNames(raw)) };
+  return { ok: true, report: formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw)) };
 }
 
 type Polled =
@@ -179,18 +182,24 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
   return { ok: true, snapshot: snapshot.data, raw };
 }
 
-/** What `/api/health` answers: only its version matters here. */
-const healthSchema = z.looseObject({ version: z.string().min(1) });
+/** Executing build identity and optional evidence that its adjacent source package differs. */
+const healthSchema = z.looseObject({
+  version: z.string().min(1),
+  sourceVersion: z.string().min(1).optional().catch(undefined),
+});
 
-/** The bridge's version from `/api/health`, or null when it cannot be read for any reason. */
-async function readBridgeVersion(port: number, fetchImpl: typeof fetch): Promise<string | null> {
+/** Only validated diagnostic metadata is carried into the shared agent-facing report. */
+type BridgeIdentity = z.output<typeof healthSchema>;
+
+/** The bridge's build/source identity, or null when health cannot be read for any reason. */
+async function readBridgeIdentity(port: number, fetchImpl: typeof fetch): Promise<BridgeIdentity | null> {
   try {
     const response = await fetchImpl(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, {
       signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
     });
     if (!response.ok) return null;
     const health = healthSchema.safeParse(await response.json());
-    return health.success ? health.data.version : null;
+    return health.success ? health.data : null;
   } catch {
     return null;
   }
@@ -237,8 +246,9 @@ function unknownFieldNames(raw: unknown): string[] {
 }
 
 /** The report's lines, one field each, in a fixed order, then any notes. */
-function formatReport(port: number, { run, rev, state }: Snapshot, bridgeVersion: string | null, unknown: readonly string[]): string {
+function formatReport(port: number, { run, rev, state }: Snapshot, bridgeIdentity: BridgeIdentity | null, unknown: readonly string[]): string {
   const thisVersion = readPackageVersion();
+  const bridgeVersion = bridgeIdentity?.version ?? null;
   const lines = [
     `Agent Vox bridge on port ${String(port)}`,
     `Run: ${run}, revision ${String(rev)}`,
@@ -249,6 +259,11 @@ function formatReport(port: number, { run, rev, state }: Snapshot, bridgeVersion
     `Permission: ${state.permission === null ? "none pending" : `pending for ${state.permission.toolName}`}`,
     `Remote links: ${state.features.remoteLinks ? "configured" : "not configured"}`,
   ];
+  if (bridgeIdentity?.sourceVersion !== undefined && bridgeIdentity.sourceVersion !== bridgeVersion) {
+    lines.push(
+      `Note: the bridge build is ${bridgeIdentity.version}, but its source package is ${bridgeIdentity.sourceVersion}; rebuild and restart to run the source version`,
+    );
+  }
   if (bridgeVersion !== null && isNewer(bridgeVersion, thisVersion)) {
     lines.push(
       `Note: the bridge is ${bridgeVersion}, newer than this vox (${thisVersion}); update vox to see everything it reports`,
