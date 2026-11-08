@@ -12,6 +12,8 @@ import { beforeAll, expect, it, vi } from "vitest";
 import type { BridgeState, SurfaceEventBody } from "@agtvox/contracts";
 import type { CallFacts, CallView } from "../../../src/web/call-view.js";
 import type { VoiceClient } from "../../../src/web/voice-client.js";
+import { seal } from "../../../src/mailbox/crypto.js";
+import { answerAad, encodeLink, sealRoutes } from "../../../src/mailbox/link.js";
 
 /** Read-only test exports appended to the real page entry by the bundler. */
 interface Page {
@@ -23,14 +25,14 @@ interface Page {
 }
 
 /** Only the DOM behavior used by the page is represented; close is deliberately not simulated. */
-class Element {
+class Element extends EventTarget {
   readonly dataset: Record<string, string> = {};
   readonly style = { setProperty: () => undefined };
   readonly children: Element[] = [];
   readonly classList = { add: () => undefined, remove: () => undefined, toggle: () => undefined, contains: () => false };
   hidden = false;
+  disabled = false;
   textContent = "";
-  addEventListener(): void { return; }
   setAttribute(): void { return; }
   removeAttribute(): void { return; }
   toggleAttribute(): void { return; }
@@ -67,7 +69,12 @@ beforeAll(async () => {
           contents: `/** The page's socket edge: answers SDP locally and opens no connection. */
             export class BridgeConnection {
               start() {} stop() {}
-              send(name) { return Promise.resolve({ ok: true, rev: 1, result: name === "call.start" ? { sdpAnswer: "v=0 answer" } : undefined }); }
+              send(name, args) {
+                globalThis.pageCommands.push({ name, args });
+                const result = name === "call.start" ? { sdpAnswer: "v=0 answer" }
+                  : name === "remoteLink.mint" ? { id: "qr-link", link: "https://fake.s3/page#m=key", expiresAt: "2099-01-01T00:00:00.000Z" } : undefined;
+                return Promise.resolve({ ok: true, rev: 1, result });
+              }
             }`, loader: "js",
         }));
         builder.onLoad({ filter: /\/web\/audio-meter\.ts$/ }, () => ({
@@ -94,12 +101,18 @@ const LIVE: BridgeState = {
 const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
 
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
-function bootPage(): {
+function bootPage(mailbox?: { readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch }): {
+  commands: { name: string; args: unknown }[];
+  stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
   page: Page; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
 } {
   const elements = new Map<string, Element>();
   const close = vi.fn();
+  const commands: { name: string; args: unknown }[] = [];
   const channels: Channel[] = [];
+  const stopTrack = vi.fn();
+  const applySdp = vi.fn();
+  const closePeer = vi.fn();
   /** A negotiated browser peer whose media never leaves the test. */
   class Peer extends EventTarget {
     readonly iceGatheringState = "complete";
@@ -112,25 +125,27 @@ function bootPage(): {
     }
     createOffer(): Promise<object> { return Promise.resolve({}); }
     setLocalDescription(): Promise<void> { return Promise.resolve(); }
-    setRemoteDescription(): Promise<void> { return Promise.resolve(); }
-    close(): void { return; }
+    setRemoteDescription(): Promise<void> { applySdp(); return Promise.resolve(); }
+    close(): void { closePeer(); }
   }
   /** Permission-granted browser media includes event semantics as well as stoppable tracks. */
   function microphone(): EventTarget & { getTracks(): EventTarget[]; getAudioTracks(): EventTarget[] } {
     const track = Object.assign(new EventTarget(), {
-      stop: () => undefined, enabled: true, label: "Synthetic page microphone", readyState: "live",
+      stop: stopTrack, enabled: true, label: "Synthetic page microphone", readyState: "live",
       getSettings: () => ({ deviceId: "synthetic-page-microphone" }),
     });
     return Object.assign(new EventTarget(), { getTracks: () => [track], getAudioTracks: () => [track] });
   }
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
-    module, crypto, URL, URLSearchParams, AbortController, DOMException,
+    module, pageCommands: commands, crypto, URL, URLSearchParams, AbortController, DOMException,
+    TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
+    history: { replaceState: () => undefined },
     HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
     document: {
       body: new Element(), documentElement: new Element(), title: "",
-      querySelector: () => null, createElement: () => new Element(), addEventListener: () => undefined,
+      querySelector: (selector: string) => mailbox !== undefined && selector.includes("voice-mailbox-routes") ? { content: mailbox.routes } : null, createElement: () => new Element(), addEventListener: () => undefined,
       getElementById: (id: string) => {
         let element = elements.get(id);
         if (element === undefined) { element = new Element(); elements.set(id, element); }
@@ -141,16 +156,16 @@ function bootPage(): {
       close, addEventListener: () => undefined,
       matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
     },
-    location: { hash: "", search: "", pathname: "/", protocol: "http:", host: "127.0.0.1:54321" },
+    location: { hash: mailbox?.fragment ?? "", search: "", pathname: "/", protocol: mailbox === undefined ? "http:" : "https:", host: mailbox === undefined ? "127.0.0.1:54321" : "fake.s3" },
     localStorage: { getItem: () => null, setItem: () => undefined },
     navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone()) } },
-    requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout: () => undefined,
+    requestAnimationFrame: () => 0, setTimeout: mailbox === undefined ? () => 0 : setTimeout, clearTimeout,
     console: { warn: () => undefined },
-    fetch: () => Promise.reject(new Error("a page lifecycle test must not open the network")),
+    fetch: mailbox?.fetchFn ?? (() => Promise.reject(new Error("a page lifecycle test must not open the network"))),
   });
   const page = module.exports as Page;
   return {
-    page, elements, close,
+    page, elements, close, commands, stopTrack, applySdp, closePeer,
     latestChannel: () => {
       const channel = channels.at(-1);
       if (channel === undefined) throw new Error("media channel was not created");
@@ -322,4 +337,57 @@ it("shows browser-local device names through the real page entry and erases them
   h.page.voice.release();
   expect(h.elements.get("audio-devices")?.hidden).toBe(true);
   expect(h.elements.get("audio-devices")?.textContent).toBe("");
+});
+
+
+it.each(["before opening", "while polling"] as const)("a sealed cancellation %s releases real page media and removes Start", async (when) => {
+  const ticket = { v: 3, id: "cancellation-mailbox", key: new Uint8Array(32).fill(7) } as const;
+  const routes = await sealRoutes(ticket, { offerPutUrl: "https://fake.s3/offer", answerGetUrl: "https://fake.s3/answer", statusGetUrl: "https://fake.s3/status", controlPutUrl: "https://fake.s3/control" });
+  const cancelled = await seal(ticket.key, answerAad(ticket.id), '{"cancelled":true}');
+  let noticeAvailable = when === "before opening";
+  const answerReads: RequestInit[] = [];
+  const fetchFn: typeof fetch = (_url, init) => {
+    if (init?.method === "PUT") return Promise.resolve(new Response(null));
+    const url = _url instanceof Request ? _url.url : _url.toString();
+    if (url !== "https://fake.s3/answer") return Promise.resolve(new Response(null, { status: 403 }));
+    answerReads.push(init ?? {});
+    return Promise.resolve(noticeAvailable ? new Response(cancelled.slice()) : new Response(null, { status: 403 }));
+  };
+  const h = bootPage({ fragment: new URL(encodeLink("https://fake.s3/page", ticket)).hash, routes, fetchFn });
+  if (!noticeAvailable) {
+    await vi.waitFor(() => { expect(answerReads).toHaveLength(1); });
+    expect(h.page.voice.state).toBe("connecting");
+    expect(h.stopTrack).not.toHaveBeenCalled();
+    noticeAvailable = true;
+  }
+  await vi.waitFor(() => { expect(h.page.voice.state).toBe("idle"); }, { timeout: 2000 });
+  expect(h.stopTrack).toHaveBeenCalledOnce();
+  expect(h.closePeer).toHaveBeenCalledOnce();
+  expect(h.applySdp).not.toHaveBeenCalled();
+  expect(h.page.facts.linkSpent).toBe(true);
+  expect(h.page.view.screen.kind).toBe("ended");
+  expect(h.page.view.screen).toHaveProperty("detail", expect.stringMatching(/cancelled.*fresh link/i));
+  expect(h.elements.get("start")?.hidden).toBe(true);
+  expect(answerReads.every(init => init.cache === "no-store")).toBe(true);
+});
+
+
+it("closing and reopening the real QR card leaves the pending link available without a cancellation command", async () => {
+  const h = bootPage();
+  const pending = { id: "qr-link", expiresAt: "2099-01-01T00:00:00.000Z" };
+  h.page.onBridgeState({ ...IDLE, remoteLink: pending, features: { ...IDLE.features, remoteLinks: true } }, 1, "run");
+  const card = h.elements.get("remote");
+  const toggle = h.elements.get("remote-toggle");
+  if (card === undefined || toggle === undefined) throw new Error("Missing QR card controls");
+  card.hidden = true;
+  toggle.dispatchEvent(new Event("click"));
+  await vi.waitFor(() => { expect(h.elements.get("remote-copy")?.disabled).toBe(false); });
+  expect(card.hidden).toBe(false);
+  toggle.dispatchEvent(new Event("click"));
+  expect(card.hidden).toBe(true);
+  expect(h.page.facts.bridge?.state?.remoteLink).toEqual(pending);
+  toggle.dispatchEvent(new Event("click"));
+  await Promise.resolve();
+  expect(card.hidden).toBe(false);
+  expect(h.commands.map(c => c.name)).toEqual(["remoteLink.mint"]);
 });

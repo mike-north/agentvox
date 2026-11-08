@@ -80,6 +80,7 @@ import {
   BRIDGE_PORT,
   SURFACE_COMMANDS_URL,
   answeredCommand,
+  cancelLinkCommand,
   focusPageCommand,
   hangUpCommand,
   pageWasFocused,
@@ -164,10 +165,10 @@ const PHONE = "🟢📞";
 const BUSY = SPINNER_FRAMES[0];
 /** A distinct stop control, never the same face as the live-call status. */
 const HANG_UP = "🛑";
-/** The phone-row cancellation affordance; its handler reports the unavailable capability. */
+/** The terminal face for retiring an unconsumed link, distinct from ending a call. */
 const CANCEL_LINK = "❌";
-/** Explain the visible placeholder without promising that it revokes the mailbox key. */
-const CANCEL_LINK_HELP = `${CANCEL_LINK}  Cancellation isn't built yet; this control only reports that limitation`;
+/** Help makes the terminal face explicit; closing a QR window does not retire a link. */
+const CANCEL_LINK_HELP = `${CANCEL_LINK}  Cancel link: prevent this phone link from taking the call`;
 /** The go-to-voice control's face on every surface: a speaking head, for "take me to the voice
  * conversation". */
 const GO_TO_VOICE = "🗣️";
@@ -1370,14 +1371,26 @@ export const register: Register = (on) => {
         <Text color="red">{error}</Text>
       </Box>
     ));
-    // This control currently reports the accepted placeholder limitation. Help must describe
-    // what pressing it actually does rather than promise that the mailbox key is revoked.
+    // Capture the displayed ID rather than read a newer link when a stale press arrives.
+    const pendingLinkId = link.held?.state.remoteLink?.id;
     const cancelLink = (): void => {
-      $.ui.toast("Cancelling a phone link isn't built yet");
+      if (pendingLinkId !== undefined) {
+        void send($, link, cancelLinkCommand(crypto.randomUUID(), pendingLinkId));
+      }
     };
+    const cancelLabel = terminal ? CANCEL_LINK : "Cancel link";
+    const cancellingLink = [...link.pending.values()].some(
+      ({ command }) => command.name === "remoteLink.cancel" && command.args.id === pendingLinkId,
+    );
     const phoneRow = view.phoneLink === null ? null : (
-      <Box key="open-link" gap={1} {...rowFor([CANCEL_LINK])}>
-        <Button key="cancel-link" label={CANCEL_LINK} plain onPress={cancelLink} />
+      <Box key="open-link" gap={1} {...rowFor([cancelLabel])}>
+        <Button
+          key="cancel-link"
+          label={cancelLabel}
+          plain
+          {...(cancellingLink ? { dimColor: true } : {})}
+          onPress={cancelLink}
+        />
         <Text dimColor>{view.phoneLink.face}</Text>
         <Text> Phone link open: whoever opens it takes this call</Text>
       </Box>

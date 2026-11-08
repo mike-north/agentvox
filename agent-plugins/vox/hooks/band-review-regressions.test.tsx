@@ -87,7 +87,7 @@ for (const surface of ["terminal", "desktop"] as const) {
         seedBand(on, { ...LIVE, boundHere, call, remoteLink: "pending" });
         const ui = await $.ui.mount({ ...BAND, surface });
         expect((await ui.find({ key: "open-link" }))?.text).toContain("📱⣾");
-        expect((await ui.find({ key: "cancel-link" }))?.props["label"]).toBe("❌");
+        expect((await ui.find({ key: "cancel-link" }))?.props["label"]).toBe(surface === "desktop" ? "Cancel link" : "❌");
         expect(await ui.find({ key: "status" })).toBeDefined();
         if (call === "placing" || call === "connecting" || call === "live") {
           expect(await ui.find({ key: "hang-up" })).toBeDefined();
@@ -215,7 +215,7 @@ for (const surface of ["terminal", "desktop"] as const) {
         .map((box) => box.text)
         .join("\n");
       expect(help).toContain("❌");
-      expect(help).toContain("Cancellation isn't built yet");
+      expect(help).toContain("Cancel link: prevent this phone link from taking the call");
       expect(help).not.toContain("⣾");
       if (surface === "desktop") expect(help).not.toContain("A remote link is ready");
       else expect(help).toContain("A remote link is ready");
@@ -240,7 +240,7 @@ for (const surface of ["terminal", "desktop"] as const) {
       .map((box) => box.text)
       .join("\n");
     expect(help).toContain("❌");
-    expect(help).toContain("Cancellation isn't built yet");
+    expect(help).toContain("Cancel link: prevent this phone link from taking the call");
     await ui.unmount();
   });
 }

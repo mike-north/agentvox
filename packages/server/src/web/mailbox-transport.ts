@@ -14,7 +14,9 @@
  * call the transport's call connection (`mailbox-connection.ts`) follows the bridge's sealed state
  * and states the phone's own mute and hang-up back. The `user` in the offer is the call's user
  * name sealed into the page copy when the link was minted (see `CALLER_META_NAME`), so the phone's
- * call addresses the same person as the laptop page that minted it.
+ * call addresses the same person as the laptop page that minted it. A strict sealed cancellation
+ * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
+ * so an already-polling phone can observe this terminal disposition promptly.
  */
 import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
@@ -42,6 +44,14 @@ export class LinkExpiredError extends Error {
   constructor() {
     super("This link has expired; ask the laptop for a fresh one.");
     this.name = "LinkExpiredError";
+  }
+}
+
+/** The laptop retired this mailbox; another attempt cannot restore its authority. */
+export class LinkCancelledError extends Error {
+  constructor() {
+    super("This link was cancelled; ask the laptop for a fresh link.");
+    this.name = "LinkCancelledError";
   }
 }
 
@@ -193,6 +203,7 @@ export function mailboxExchange(
         wait.signal.throwIfAborted();
         if (res?.ok === true) {
           const answer = await readAnswer(link, new Uint8Array(await res.arrayBuffer()));
+          if ("cancelled" in answer) throw new LinkCancelledError();
           if (answer.to !== clientId) throw new LinkTakenError();
           if (answer.attempt === attempt) {
             if ("refused" in answer.outcome) throw new LaptopBusyError();

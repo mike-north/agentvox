@@ -174,11 +174,17 @@ export interface PollCursor {
 }
 
 /** The commands the band sends; each is in the bridge's allow list for `control`. */
-export const BAND_COMMAND_NAMES = ["call.place", "call.setMuted", "call.hangUp", "page.focus"] as const;
+export const BAND_COMMAND_NAMES = ["call.place", "call.setMuted", "call.hangUp", "page.focus", "remoteLink.cancel"] as const;
 export type BandCommandName = (typeof BAND_COMMAND_NAMES)[number];
 
 /** A `command` envelope from the band. `id` is unique per surface; a repeated id is the same command. */
 export type BandCommand =
+  | {
+      readonly type: "command";
+      readonly id: string;
+      readonly name: "remoteLink.cancel";
+      readonly args: { readonly id: string };
+    }
   | {
       readonly type: "command";
       readonly id: string;
@@ -204,6 +210,11 @@ export type BandCommand =
       readonly args: Record<string, never>;
     }
   ;
+
+/** Retire only the displayed public mailbox ID; stale controls cannot affect a replacement. */
+export function cancelLinkCommand(id: string, mailboxId: string): BandCommand {
+  return { type: "command", id, name: "remoteLink.cancel", args: { id: mailboxId } };
+}
 
 /** Ask the bridge to set the call's mute. */
 export function setMutedCommand(id: string, muted: boolean): BandCommand {

@@ -23,11 +23,11 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
 
 /**
  * The commands each role may send:
- *  - `media` (holds the mic on this machine) may send every command but `call.place`: a page
+ *  - `media` (holds the mic on this machine) may send every command but `call.place` and `remoteLink.cancel`: a page
  *    starts the call a session placed, it does not place one;
  *  - `remote-media` (holds the mic through the mailbox) may mute, hang up and end the
  *    conversation, but not mint links, focus the laptop's page or choose the session;
- *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, and place a call
+ *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, cancel an unconsumed link by ID, and place a call
  *    from its session (`call.place`, the band's Call); it keeps `session.bind` only for bands
  *    older than `call.place`;
  *  - `launcher` (a one-shot command-line caller) may hang up, bring the page forward, bind the
@@ -48,7 +48,7 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
     "session.bind",
   ],
   "remote-media": ["call.setMuted", "call.hangUp", "conversation.end"],
-  control: ["call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
+  control: ["remoteLink.cancel", "call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
   launcher: ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"],
 };
 

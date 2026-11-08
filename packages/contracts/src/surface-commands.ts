@@ -54,6 +54,8 @@ export const commandArgsSchemas = {
   "call.setMuted": z.strictObject({ muted: z.boolean() }),
   "call.hangUp": z.strictObject({}),
   "conversation.end": z.strictObject({}),
+  /** Retires only the displayed pending mailbox; no link secret is accepted. */
+  "remoteLink.cancel": z.strictObject({ id: z.string().min(1).max(128) }),
   "remoteLink.mint": z.strictObject({ user: userNameSchema.exactOptional() }),
   "page.focus": z.strictObject({}),
   "session.bind": z.strictObject({ sessionId: sessionIdSchema }),
@@ -66,6 +68,7 @@ export const commandResultSchemas = {
   "call.setMuted": z.undefined(),
   "call.hangUp": z.undefined(),
   "conversation.end": z.undefined(),
+  "remoteLink.cancel": z.undefined(),
   "remoteLink.mint": z.strictObject({ id: z.string(), link: z.string(), expiresAt: z.string() }),
   "page.focus": z.strictObject({ focused: z.boolean() }),
   "session.bind": z.undefined(),

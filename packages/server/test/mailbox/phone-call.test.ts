@@ -57,11 +57,11 @@ afterEach(async () => {
 });
 
 /** Mints a link as the launcher, over the bridge's command route. */
-async function mint(): Promise<string> {
+async function mint(commandId = "mint-1"): Promise<string> {
   const res = await fetch(`${baseUrl}/api/surface/commands`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ surface: LAUNCHER, command: { type: "command", id: "mint-1", name: "remoteLink.mint", args: {} } }),
+    body: JSON.stringify({ surface: LAUNCHER, command: { type: "command", id: commandId, name: "remoteLink.mint", args: {} } }),
   });
   const body = (await res.json()) as { type: string; result: { link: string } };
   if (body.type !== "ack") throw new Error(`mint refused: ${JSON.stringify(body)}`);
@@ -207,4 +207,77 @@ describe("a phone's call through the mailbox", () => {
     }
     expect(fromBase64Url(offer.replyKey)).toHaveLength(32);
   });
+});
+
+/** The real command route, service, ciphertext store and phone exchange share one revocation. */
+describe("mint / cancel / open", () => {
+  it("gives a newly opening phone an explicit cancelled outcome and deduplicates the command", async () => {
+    const link = await mint();
+    const id = server.stateStore.state.remoteLink?.id;
+    expect(id).toBeTypeOf("string");
+    const command = { surface: { host: "claude-code", role: "control", id: "band" },
+      command: { type: "command", id: "cancel-a", name: "remoteLink.cancel", args: { id } } };
+    const cancel = async (): Promise<unknown> => {
+      const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command) });
+      return response.json();
+    };
+    const answer = await cancel();
+    expect(answer).toMatchObject({ type: "ack", commandId: "cancel-a", rev: server.stateStore.rev });
+    expect(server.stateStore.state.remoteLink).toBeNull();
+    expect(await cancel()).toEqual(answer);
+    const phone = await openOnPhone(fake, link);
+    await expect(phone.exchange(PHONE_SDP, "phone")).rejects.toThrow(/cancelled.*fresh link/i);
+    expect(server.stateStore.state.call.phase).toBe("idle");
+    expect(JSON.stringify(events)).not.toContain(new URL(link).hash.slice(1));
+  });
+});
+
+it("fails the real cancellation command honestly when storage rejects its notice, with authority still retired", async () => {
+  const link = await mint();
+  const id = server.stateStore.state.remoteLink?.id;
+  const put = vi.spyOn(fake.store, "putObject").mockRejectedValueOnce(new Error("bucket unavailable"));
+  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-outage", name: "remoteLink.cancel", args: { id } } }) });
+  const answer: unknown = await res.json();
+  expect(answer).toMatchObject({ type: "rejected", reason: "failed" });
+  expect(answer).toHaveProperty("message", expect.stringMatching(/disabled locally.*phone could not be told/i));
+  expect(server.stateStore.state.remoteLink).toBeNull();
+  const phone = await openOnPhone(fake, link);
+  // A late upload still works at the storage layer but cannot create a call on the laptop.
+  await expect(phone.exchange(PHONE_SDP, "late-phone")).rejects.toThrow(/did not answer/i);
+  expect(server.stateStore.state.call.phase).toBe("idle");
+  expect(put.mock.calls.filter(([key]) => key.endsWith("/answer"))).toHaveLength(1);
+  put.mockRestore();
+});
+
+
+it("refuses a consumed-link cancellation through real dispatch without touching the accepted phone call", async () => {
+  const { phone, followed } = await phoneOnCall();
+  const key = `calls/${phone.link.id}/answer`;
+  const accepted = fake.objects.get(key);
+  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-consumed", name: "remoteLink.cancel", args: { id: phone.link.id } } }) });
+  expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+  expect(server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  expect(followed.states.at(-1)?.state.call.phase).toBe("live");
+  expect(fake.objects.get(key)).toEqual(accepted);
+});
+
+it("a replayed cancellation for A cannot retire a later real minted B", async () => {
+  await mint();
+  const id = server.stateStore.state.remoteLink?.id;
+  const command = { surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-a", name: "remoteLink.cancel", args: { id } } };
+  const cancel = async (): Promise<unknown> => {
+    const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command) });
+    return response.json();
+  };
+  const ack = await cancel();
+  expect(ack).toMatchObject({ type: "ack" });
+  const b = await mint("mint-b");
+  const pendingB = server.stateStore.state.remoteLink;
+  expect(pendingB?.id).not.toBe(id);
+  expect(await cancel()).toEqual(ack);
+  expect(server.stateStore.state.remoteLink).toEqual(pendingB);
+  const phone = await openOnPhone(fake, b);
+  expect(await phone.exchange(PHONE_SDP, "phone-b")).toBe(FAKE_SDP_ANSWER);
 });
