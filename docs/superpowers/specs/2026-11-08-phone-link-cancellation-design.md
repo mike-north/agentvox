@@ -3,7 +3,7 @@
 ## Standing and scope
 
 This is a proposed engineering design for the maintainer's 2026-11-08 decision. The product
-outcomes below are decided; the protocol and failure treatment are proposals for review. No
+outcomes and E9 storage-failure treatment below are decided; the protocol is proposed for review. No
 implementation is included. Implementation follows the `band-phone-call-look` styling change
 on main, so two changes do not compete for the band's layout.
 
@@ -84,24 +84,31 @@ cannot overwrite the answer slot. The local retirement rule prevents the bridge 
 the tombstone with an accepted answer. S3 reads of the answer must not reuse a cached pre-terminal
 response; the fake transport and HTTP-request tests must cover the cache policy explicitly.
 
+AWS documents [presigned URLs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html)
+as reusable until expiry, with a PUT replacing the object at its signed key. Revocation therefore
+belongs in the bridge's local acceptance boundary, rather than in an assumption that the phone's
+upload URL has stopped working. S3's [consistency model](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel)
+provides atomic writes to one key and fresh reads after an acknowledged PUT, but no transaction
+across offer and answer keys. The service must prevent competing terminal writers itself; browser
+caching is a separate concern. These guarantees do not promise notice delivery during an outage.
+
 A phone that opens a cancelled link may initially obtain microphone permission and upload an
 offer under the existing flow, then read the tombstone on its first answer poll. Avoiding that
 capture entirely would require a separate preflight design; it is not an implicit change here.
 Expired or unavailable signed URLs retain their existing explicit expiry/network outcomes.
 
-## Storage-failure question for product direction
+## Decided storage-failure treatment (E9, 2026-11-08)
 
-Cancellation cannot guarantee delivery of a phone notice when storage is unavailable. The
-recommended fail-closed treatment is to retain local retirement even if tombstone publication
-fails, return a failed command explaining that the link is disabled locally but the phone could
-not be notified, and never claim a completed remote notification. Do not restore acceptance of
-the link just because the notice upload failed. No automatic retry policy is proposed.
+Cancellation cannot guarantee delivery of a phone notice when storage is unavailable. E9 accepts
+fail-closed local retirement even if tombstone publication fails: return a failed command
+explaining that the link is disabled locally but the phone could not be notified, and never
+claim a completed remote notification. Do not restore acceptance of the link after a cancellation
+request. There is no pending-notification row, retry control or automatic retry policy.
 
 This leaves a phone unable to read a cancellation notice during a storage outage; its existing
-bounded exchange reports a network/no-answer failure. Product direction should confirm that
-partial-failure presentation before implementation, or request an explicit persistent
-"notification pending" state and retry affordance. The latter expands the band's state and
-control lifecycle and must be designed deliberately.
+bounded exchange reports a network/no-answer failure. The accepted trade-off prioritizes making
+the link unable to take a call over delivering its phone notice, with the failed command stating
+the gap honestly. No additional shared notification lifecycle is introduced.
 
 ## Band integration and preserved behavior
 
@@ -137,7 +144,7 @@ emoji or remove controls to satisfy an invented total-width constraint.
 7. Exercise the complete mint/cancel/open path across shared command dispatch, fake S3 and the
    real phone transport. No actual bucket, credentials, microphone or bridge on 7331 is used.
 
-Before readiness, promote this design and the approved failure decision into the same reviewed
+Before readiness, carry this design and the accepted failure decision in the same reviewed
 revision as the implementation, update the user guide/mailbox design, add the appropriate 0.x
 changesets, and run build/check/test plus separate Codex adversarial review. The PR must explain
 how the sealed tombstone enforces revocation without extra IAM permissions, and distinguish local
