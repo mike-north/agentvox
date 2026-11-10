@@ -103,7 +103,7 @@ describe("agentEventSchema", () => {
     ["turn.started", { kind: "turn.started", requestId: "r-1" }],
     ["turn.started (typed prompt)", { kind: "turn.started", requestId: null }],
     ["turn.finished", { kind: "turn.finished", finalText: "Done." }],
-    ["tool.used", { kind: "tool.used", toolName: "Bash", summary: "ran the tests" }],
+    ["tool.used", { kind: "tool.used", toolName: "Bash", summary: "ran the tests", bySubagent: false }],
     ["permission.requested", { kind: "permission.requested", id: "p-1", toolName: "Bash", description: "rm -rf build" }],
     ["permission.withdrawn", { kind: "permission.withdrawn", id: "p-1" }],
     ["agent.idle", { kind: "agent.idle", reason: "idle_prompt" }],

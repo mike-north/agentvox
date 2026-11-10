@@ -75,6 +75,7 @@ import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type Trigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import {
+  HANDOVER_NOTE_PHRASES,
   MAX_ACTION_DESCRIPTION_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
@@ -302,14 +303,22 @@ const NOT_DONE_YET =
   "It is not finished. If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added. Claude's result will arrive as commentary.";
 
 /** What the voice model is told once a request is handed over to an idle session with nothing ahead of it. */
-const HANDED_OVER_ACK = `The request was handed to Claude Code, which is now working on it in the terminal. ${NOT_DONE_YET}`;
+const HANDED_OVER_ACK = `The request was handed to Claude Code, which is ${HANDOVER_NOTE_PHRASES.working}. ${NOT_DONE_YET}`;
 
 /**
  * What the voice model is told once a request is handed over behind work already in progress: a
  * spoken request still in flight, or a turn the session is running for anything else. It is what
  * the model answers from when asked whether its words went through at once.
  */
-const QUEUED_ACK = `The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. ${NOT_DONE_YET}`;
+const QUEUED_ACK = `The request was handed to Claude Code and is ${HANDOVER_NOTE_PHRASES.queued}. ${NOT_DONE_YET}`;
+
+/**
+ * What the voice model is told when a request it was told is queued is taken up: it no longer
+ * waits. Silent context, like a progress note, so nothing is said unprompted; without it the
+ * queued note would stay the latest word on a request that is running, and the model would keep
+ * saying it waits.
+ */
+const STARTED_NOTE = `Background only, nothing to say now. The request that was queued is no longer waiting: Claude Code ${HANDOVER_NOTE_PHRASES.started}. It is not finished. Mention this only if asked whether it went through or how it is going.`;
 
 /**
  * What the voice model is told when the turn that took a request up ends after Claude spoke: what
@@ -397,6 +406,11 @@ export class DelegationRouter {
    * the voice session that delegated them is gone. Cleared as each one ends.
    */
   readonly #outlivedCall = new Set<string>();
+  /**
+   * In-flight requests the voice model was told are queued and that have not been taken up yet:
+   * each one is owed the started note when it is. Cleared as each one starts or ends.
+   */
+  readonly #toldQueued = new Set<string>();
   /**
    * The newest `say` texts handed to the voice model, oldest first (at most
    * {@link REMEMBERED_SAYS}): what the voice may re-speak, which a spoken request leaves out.
@@ -609,8 +623,11 @@ export class DelegationRouter {
       });
       // False when the session already took it up during the hand-over, or it has ended.
       this.#ledger.delivered(id);
-      if (this.#inFlight(id) === null) return;
-      this.#voiceAbout(id, "thinking", behind ? QUEUED_ACK : HANDED_OVER_ACK);
+      const record = this.#inFlight(id);
+      if (record === null) return;
+      // Taken up during the hand-over (the turn ahead of it ended meanwhile): it is not waiting.
+      const queued = behind && record.state !== "taken-up";
+      if (this.#voiceAbout(id, "thinking", queued ? QUEUED_ACK : HANDED_OVER_ACK) && queued) this.#toldQueued.add(id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.#emit({
@@ -819,7 +836,8 @@ export class DelegationRouter {
     this.#lastSessionActivityAt = this.#now();
     switch (event.kind) {
       case "tool.used":
-        this.#sessionBusy = true;
+        // A subagent's tool shows the subagent at work; a background one outlives the turn.
+        if (!event.bySubagent) this.#sessionBusy = true;
         this.#onToolUsed(event.summary);
         return;
       case "turn.finished":
@@ -885,7 +903,10 @@ export class DelegationRouter {
       }
     }
     if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
-    if (transition.state === "answered" || transition.state === "undelivered") this.#earlyOutcomeWords.end(record.id);
+    if (transition.state === "answered" || transition.state === "undelivered") {
+      this.#earlyOutcomeWords.end(record.id);
+      this.#toldQueued.delete(record.id);
+    }
     this.#statusChanged();
     if (transition.state === "undelivered") return; // recorded by #undeliver, with its reason
     const durMs = transition.at - record.handedOverAt;
@@ -1078,6 +1099,7 @@ export class DelegationRouter {
     this.#ledger.clearWindow(requestId);
     this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
     if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
+    if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", STARTED_NOTE);
     this.#emit({
       level: "info",
       kind: "request.entered",

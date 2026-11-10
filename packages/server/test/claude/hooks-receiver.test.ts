@@ -132,8 +132,26 @@ describe("PostToolUse", () => {
         toolName: "Edit",
         summary: "edited core/turns.ts",
         callKey: toolCallKey("Edit", { file_path: "/Users/m/proj/src/core/turns.ts", old_string: "a", new_string: "b" }),
+        bySubagent: false,
       },
     ]);
+  });
+
+  // Claude Code adds `agent_id` (and `agent_type`) to a tool hook that fires inside a subagent.
+  it("marks a tool a subagent ran, from the payload's agent_id", async () => {
+    const res = await post("/hooks/post-tool-use", {
+      ...COMMON,
+      session_id: BOUND,
+      hook_event_name: "PostToolUse",
+      agent_id: "agent-abc123",
+      agent_type: "Explore",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+      tool_response: { stdout: "" },
+      tool_use_id: "toolu_02",
+    });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([expect.objectContaining({ kind: "tool_used", toolName: "Bash", bySubagent: true })]);
   });
 
   it("ignores a payload without tool_name", async () => {

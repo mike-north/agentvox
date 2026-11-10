@@ -421,6 +421,8 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
         toolName,
         summary: summarizeToolUse(toolName, p["tool_input"]),
         callKey: toolCallKey(toolName, p["tool_input"]),
+        // Claude Code adds `agent_id` to a tool hook that fires inside a subagent or teammate.
+        bySubagent: str(p, "agent_id") !== null,
       };
     }),
     policy,
