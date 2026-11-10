@@ -7,7 +7,10 @@
  *
  * Runs the real `claude` CLI headlessly against a copy of the plugin whose hook URLs point at a
  * port nothing listens on (never the bridge's own port), and reads the engine's own hook
- * lifecycle events. The headless stream's `hook_response` with `outcome: "error"` is the same
+ * lifecycle events. It needs no credentials and makes no model call or network call beyond
+ * loopback: the CLI runs in a throwaway config directory with no sign-in, the environment is
+ * stripped of Anthropic and Claude Code settings, and the prompt hook answers before the turn
+ * would reach a model (which, unsigned, it cannot). The headless stream's `hook_response` with `outcome: "error"` is the same
  * result the interactive UI renders as "<event> hook error". The run stops at the first prompt
  * hook's answer, before any model turn.
  *
@@ -15,7 +18,7 @@
  *   or timeout is a non-blocking error)
  */
 import { spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -43,21 +46,38 @@ interface HookResponse {
   readonly output?: string;
 }
 
+/**
+ * The CLI's environment for the run: the caller's, minus every Anthropic and Claude Code
+ * variable (keys, config directory, proxies to a model), plus an empty config directory so no
+ * sign-in, user setting or other plugin is read, and no nonessential network traffic.
+ */
+function isolatedEnv(configDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!name.startsWith("ANTHROPIC_") && !name.startsWith("CLAUDE")) env[name] = value;
+  }
+  return {
+    ...env,
+    CLAUDE_CONFIG_DIR: configDir,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+  };
+}
+
 /** Runs one headless prompt and returns the first prompt hook's response, then stops the run. */
-function firstPromptHookResponse(cwd: string, pluginDir: string): Promise<HookResponse> {
+function firstPromptHookResponse(cwd: string, pluginDir: string, configDir: string): Promise<HookResponse> {
   return new Promise((resolveResponse, reject) => {
     const child = spawn(
       "claude",
       [
         "-p", "hi",
-        "--model", "haiku",
         "--setting-sources", "",
         "--plugin-dir", pluginDir,
         "--output-format", "stream-json",
         "--verbose",
         "--include-hook-events",
       ],
-      { cwd, stdio: ["ignore", "pipe", "ignore"] },
+      { cwd, env: isolatedEnv(configDir), stdio: ["ignore", "pipe", "ignore"] },
     );
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -105,7 +125,9 @@ describe("plugin hooks with no bridge running", () => {
     const port = String(await unusedPort());
     writeFileSync(hooksPath, readFileSync(hooksPath, "utf8").replaceAll(`:${BRIDGE_PORT}/`, `:${port}/`));
 
-    const response = await firstPromptHookResponse(root, copy);
+    const configDir = join(root, "config");
+    mkdirSync(configDir);
+    const response = await firstPromptHookResponse(root, copy, configDir);
 
     expect(response.outcome).not.toBe("error");
     expect(response.output ?? "").not.toMatch(/ECONNREFUSED/);
