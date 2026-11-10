@@ -2,6 +2,8 @@
  * The phone's connection to the bridge during a remote call, through the mailbox: the same shape
  * as the laptop page's {@link BridgeConnection} (`start`, `stop`, `send`, confirmed state, link
  * health), over the two sealed call-time objects instead of a socket (see `mailbox/call-objects.ts`).
+ * It runs on the call's own channel ({@link CallRoutes}), which only the phone whose offer the
+ * bridge accepted received, inside its claimant answer; nothing in the link reaches it.
  *
  * It follows confirmed state exactly as the socket does: it polls the bridge's sealed
  * `{ run, rev, state, acks }`; the first state always counts and after that only a newer `rev`;
@@ -39,7 +41,7 @@ import {
   type DesiredStateCommand,
   type MailboxState,
 } from "../mailbox/call-objects.js";
-import type { MailboxLink } from "../mailbox/link.js";
+import type { CallRoutes } from "../mailbox/link.js";
 import type { CommandOutcome, LinkState } from "./bridge-connection.js";
 
 /** Interval between GETs of the bridge's object. */
@@ -52,7 +54,8 @@ export const STATUS_POLL_MS = 3000;
 export const STATUS_STALE_MS = 15_000;
 
 export interface MailboxConnectionOptions {
-  readonly link: MailboxLink;
+  /** The accepted call's channel: its call-time URLs and the call key that seals both objects. */
+  readonly call: CallRoutes;
   /** A confirmed state to render: the first, then each newer revision or a new run. */
   readonly onState: (state: BridgeState, rev: number, run: string) => void;
   /** The link changed; called only on a change. */
@@ -216,11 +219,11 @@ export class MailboxConnection {
   }
 
   async #write(desired: DesiredState): Promise<void> {
-    const { link } = this.#opts;
+    const { call } = this.#opts;
     let landed = false;
     try {
-      const body = await sealDesiredState(link.key, link.id, desired);
-      const res = await this.#fetch(link.controlPutUrl, {
+      const body = await sealDesiredState(call.callKey, call.id, desired);
+      const res = await this.#fetch(call.controlPutUrl, {
         method: "PUT",
         headers: { "content-type": "application/octet-stream" },
         body: body.slice(),
@@ -256,15 +259,15 @@ export class MailboxConnection {
 
   async #tick(): Promise<void> {
     if (this.#isStopped()) return;
-    const { link } = this.#opts;
-    const res = await this.#fetch(link.statusGetUrl, { cache: "no-store", signal: this.#statusAbort.signal }).catch(() => null);
+    const { call } = this.#opts;
+    const res = await this.#fetch(call.statusGetUrl, { cache: "no-store", signal: this.#statusAbort.signal }).catch(() => null);
     if (this.#isStopped()) return;
     if (res?.ok === true) {
       const bytes = await res.arrayBuffer().catch(() => null);
       if (this.#isStopped()) return;
       const body = bytes === null ? null : new Uint8Array(bytes);
       if (body !== null && !sameBytes(this.#lastBody, body)) {
-        const object = await openMailboxState(link.key, link.id, body).catch(() => null);
+        const object = await openMailboxState(call.callKey, call.id, body).catch(() => null);
         if (object !== null && !this.#isStopped()) {
           this.#lastBody = body;
           this.#changedAt = this.#now();

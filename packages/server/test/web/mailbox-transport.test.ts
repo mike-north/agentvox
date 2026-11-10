@@ -1,7 +1,9 @@
 /**
  * The phone side of the mailbox exchange: the sealed offer PUT, the answer poll, and the three
  * failures the spec words for the user (expired link, no answer within a minute, laptop busy).
- * Expected values come from the spec, not from running the implementation.
+ * Expected values come from the spec, not from running the implementation. During the call the
+ * page reaches the bridge only through the channel its accepted answer carried, never through
+ * anything in the page copy, which every holder of the link can open.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md (Answer, failure wording)
  */
@@ -17,6 +19,7 @@ import {
   sealCaller,
   sealClaimantAnswer,
   sealRoutes,
+  type CallRoutes,
   type MailboxLink,
 } from "../../src/mailbox/link.js";
 import type { LinkState } from "../../src/web/bridge-connection.js";
@@ -36,14 +39,23 @@ import {
 } from "../../src/web/mailbox-transport.js";
 
 const LINK: MailboxLink = {
-  v: 3,
+  v: 4,
   id: "mailbox-1",
   key: new Uint8Array(32).fill(9),
   offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
   answerGetUrl: "https://bucket.example/calls/m1/answer?sig=get",
+};
+
+/** The channel the laptop's accepted answer gives the phone that offered: its own key and URLs. */
+const CALL: CallRoutes = {
+  id: LINK.id,
+  callKey: new Uint8Array(32).fill(6),
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
   controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
 };
+
+/** {@link CALL} as the claimant answer carries it. */
+const CHANNEL = { key: toBase64Url(CALL.callKey), status: CALL.statusGetUrl, control: CALL.controlPutUrl };
 
 interface Call {
   readonly url: string;
@@ -106,7 +118,7 @@ function accepted(sdp: string, address: { to?: string; attempt?: number } = {}) 
   return async (_init: RequestInit | undefined, calls: readonly Call[]): Promise<Response> => {
     const offer = await sentOffer(calls);
     const attempt = address.attempt ?? offer.attempt;
-    const inner = await sealClaimantAnswer(fromBase64Url(offer.replyKey), LINK.id, attempt, { sdp });
+    const inner = await sealClaimantAnswer(fromBase64Url(offer.replyKey), LINK.id, attempt, { sdp, call: CHANNEL });
     return sealedAnswer({ attempt, to: address.to ?? offer.clientId, outcome: { accepted: inner } });
   };
 }
@@ -178,7 +190,7 @@ describe("error wording", () => {
 describe("mailboxExchange", () => {
   it("PUTs the offer sealed for the offer role, as octet-stream, to the offer URL", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
-    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
+    await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer", call: CALL });
 
     const put = calls[0];
     expect(put?.url).toBe(LINK.offerPutUrl);
@@ -237,7 +249,7 @@ describe("mailboxExchange", () => {
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
 
-    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(result).resolves.toEqual({ sdp: "answer", call: CALL });
     const gets = calls.slice(1);
     expect(gets).toHaveLength(3);
     for (const get of gets) {
@@ -284,14 +296,14 @@ describe("mailboxExchange", () => {
       });
       await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS / 10);
     }
-    await expect(result).resolves.toEqual({ sdp: "answer" });
+    await expect(result).resolves.toEqual({ sdp: "answer", call: CALL });
     expect(calls.filter((c) => c.init?.method !== "PUT")).toHaveLength(2);
   });
 
   it("rejects an accepted answer whose inner layer was sealed under the link key, not the reply key", async () => {
     const forged = async (_init: RequestInit | undefined, calls: readonly Call[]): Promise<Response> => {
       const offer = await sentOffer(calls);
-      const inner = await sealClaimantAnswer(LINK.key, LINK.id, 1, { sdp: "forged" });
+      const inner = await sealClaimantAnswer(LINK.key, LINK.id, 1, { sdp: "forged", call: CHANNEL });
       return sealedAnswer({ attempt: 1, to: offer.clientId, outcome: { accepted: inner } });
     };
     const { fetchFn } = scriptedFetch(200, [forged]);
@@ -442,7 +454,7 @@ describe("mailboxExchange one-shot link", () => {
   it("stays spent after a completed call too", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     const exchange = mailboxExchange(LINK, null, fetchFn);
-    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
+    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer", call: CALL });
     await expect(exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkSpentError);
     expect(calls).toHaveLength(2);
   });
@@ -454,7 +466,7 @@ describe("mailboxExchange one-shot link", () => {
     aborted.abort();
     await expect(exchange("offer-sdp", "phone-1", aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(calls).toHaveLength(0);
-    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
+    await expect(exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer", call: CALL });
   });
 });
 
@@ -537,44 +549,49 @@ describe("mailboxTransport", () => {
     expect(calls).toEqual([]);
   });
 
-  it("follows the bridge during the call through the status URL sealed in the page", async () => {
+  const STATE: BridgeState = {
+    call: { phase: "live", media: "phone", placement: null },
+    muted: false,
+    session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
+    agent: { requests: [], lastEnded: null },
+    permission: null,
+    features: { remoteLinks: true, voice: { missing: [] } },
+  };
+
+  it("follows the bridge during the call through the status URL its accepted answer carried", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
-    const state: BridgeState = {
-      call: { phase: "live", media: "phone", placement: null },
-      muted: false,
-      session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
-      agent: { requests: [], lastEnded: null },
-      permission: null,
-      features: { remoteLinks: true, voice: { missing: [] } },
-    };
-    const body = await sealMailboxState(LINK.key, LINK.id, { run: "r_1", rev: 4, state, acks: [] });
-    const { fetchFn, calls } = scriptedFetch(200, [() => Promise.resolve(new Response(body.slice()))]);
+    const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     const states: unknown[] = [];
     const links: LinkState[] = [];
+    // The page makes the call's connection while it connects, before the answer arrives.
     const bridge = t.callBridge?.({ onState: (s, rev, run) => states.push({ s, rev, run }), onLink: (l) => links.push(l) });
     bridge?.start();
+    await expect(t.exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
     await vi.waitFor(() => {
-      expect(states).toEqual([{ s: state, rev: 4, run: "r_1" }]);
+      expect(states).toEqual([{ s: STATE, rev: 4, run: "r_1" }]);
     });
     bridge?.stop();
     expect(links).toEqual(["connecting", "open"]);
-    expect(calls[0]?.url).toBe(LINK.statusGetUrl);
-    expect(calls[0]?.init?.method).toBeUndefined();
+    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl, CALL.statusGetUrl]);
+    expect(calls[2]?.init?.method).toBeUndefined();
   });
 
-  it("states the phone's mute in the sealed desired state it PUTs to the control URL sealed in the page", async () => {
+  it("states the phone's mute, sealed under the call key, to the control URL its accepted answer carried", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
-    const { fetchFn, calls } = scriptedFetch(200, []);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    await t.exchange("offer-sdp", "phone-1", live());
     const bridge = t.callBridge?.({ onState: () => undefined, onLink: () => undefined });
     void bridge?.send("call.setMuted", { muted: true });
     await vi.waitFor(() => {
-      expect(calls).toHaveLength(1);
+      expect(calls).toHaveLength(3);
     });
-    expect(calls[0]?.url).toBe(LINK.controlPutUrl);
-    const put = new Uint8Array(calls[0]?.init?.body as ArrayBuffer);
-    expect(await openDesiredState(LINK.key, LINK.id, put)).toEqual({ seq: 1, muted: true, call: "up" });
+    expect(calls[2]?.url).toBe(CALL.controlPutUrl);
+    const put = new Uint8Array(calls[2]?.init?.body as ArrayBuffer);
+    expect(await openDesiredState(CALL.callKey, CALL.id, put)).toEqual({ seq: 1, muted: true, call: "up" });
+    await expect(openDesiredState(LINK.key, LINK.id, put)).rejects.toThrow();
   });
 
   it("reaches nothing when the page's routes cannot be opened, and a command fails", async () => {
@@ -583,14 +600,52 @@ describe("mailboxTransport", () => {
     const states: unknown[] = [];
     const bridge = t.callBridge?.({ onState: (s) => states.push(s), onLink: () => undefined });
     bridge?.start();
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkUnreadableError);
     await expect(bridge?.send("call.hangUp", {})).resolves.toEqual({
       ok: false,
       reason: "failed",
-      message: "This link could not be read; ask the laptop for a fresh one.",
+      message: "This phone is not on the call.",
     });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(states).toEqual([]);
     expect(calls).toEqual([]);
+  });
+
+  it("reaches no call-time object when another phone took the link, and a command fails", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer", { to: "phone-2" })]);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const states: unknown[] = [];
+    const bridge = t.callBridge?.({ onState: (s) => states.push(s), onLink: () => undefined });
+    bridge?.start();
+    await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkTakenError);
+    await expect(bridge?.send("call.hangUp", {})).resolves.toMatchObject({ ok: false, reason: "failed" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(states).toEqual([]);
+    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl]);
+  });
+
+  it("keeps waiting for the channel after an attempt abandoned before its offer went out", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer")]);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const bridge = t.callBridge?.({ onState: () => undefined, onLink: () => undefined });
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(t.exchange("offer-sdp", "phone-1", aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
+    await t.exchange("offer-sdp", "phone-1", live());
+    void bridge?.send("call.setMuted", { muted: true });
+    await vi.waitFor(() => {
+      expect(calls.at(-1)?.url).toBe(CALL.controlPutUrl);
+    });
+  });
+
+  it("settles a command failed once stopped before any answer arrived", async () => {
+    const t = mailboxTransport(TICKET, { routes: await sealRoutes(TICKET, LINK), caller: null }, "phone-1", scriptedFetch(200, []).fetchFn);
+    const bridge = t.callBridge?.({ onState: () => undefined, onLink: () => undefined });
+    bridge?.stop();
+    await expect(bridge?.send("call.hangUp", {})).resolves.toMatchObject({ ok: false, reason: "failed" });
+    await expect(bridge?.finish()).resolves.toBeNull();
   });
 
   it("stays one-shot across attempts: a second attempt does not upload again", async () => {

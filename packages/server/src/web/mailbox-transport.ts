@@ -6,13 +6,16 @@
  * the offer role) and PUTs it to the presigned offer URL, then polls the presigned answer URL until
  * the laptop has sealed its answer there. The storage layer only ever sees ciphertext. The answer
  * names the `clientId` and attempt it is for: another phone's means the link was taken; this
- * page's holds either OpenAI's SDP, sealed under the attempt's fresh reply key so no other holder
- * of the link can read it, or a busy refusal. Anything that does not open under the expected key
+ * page's holds either OpenAI's SDP and the call's own channel (its call-time URLs and call key),
+ * sealed under the attempt's fresh reply key so no other holder of the link can read them, or a
+ * busy refusal. Anything that does not open under the expected key
  * and role is rejected rather than trusted. A link carries one attempt on the page too: once its
  * offer has been uploaded, the exchange refuses to upload another. The failures a person can act on
  * carry the spec's wording as their message, so the page can show `err.message` as-is. During the
  * call the transport's call connection (`mailbox-connection.ts`) follows the bridge's sealed state
- * and states the phone's own mute and hang-up back. The `user` in the offer is the call's user
+ * and states the phone's own mute and hang-up back, over the channel the accepted answer carried;
+ * a page whose offer was not accepted has no channel, so its call connection reads and says
+ * nothing. The `user` in the offer is the call's user
  * name sealed into the page copy when the link was minted (see `CALLER_META_NAME`), so the phone's
  * call addresses the same person as the laptop page that minted it. A strict sealed cancellation
  * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
@@ -27,6 +30,9 @@ import {
   openCaller,
   openClaimantAnswer,
   openRoutes,
+  callRoutesOf,
+  type CallRoutes,
+  type ClaimantAnswer,
   type LinkTicket,
   type MailboxAnswer,
   type MailboxLink,
@@ -134,7 +140,17 @@ export interface PageSeals {
 }
 
 /**
- * Builds the {@link SdpExchange} for `link`, whose offers name the call's user `userName` (null:
+ * A mailbox {@link SdpExchange}: an accepted answer also yields the call's channel, which only
+ * this attempt's page can open.
+ */
+export interface MailboxSdpExchange {
+  (...args: Parameters<SdpExchange>): Promise<{ sdp: string; call: CallRoutes }>;
+  /** Whether every attempt the link allows has gone out, so no later call can send an offer. */
+  readonly spent: () => boolean;
+}
+
+/**
+ * Builds the {@link MailboxSdpExchange} for `link`, whose offers name the call's user `userName` (null:
  * none). A 403 on the offer PUT is {@link LinkExpiredError};
  * any other refused PUT fails with its status. While waiting, a 404 or 403 on the answer GET means
  * "not there yet" (S3 answers 403 for a missing object when the signer may not list the bucket),
@@ -145,8 +161,8 @@ export interface PageSeals {
  * rejects with the signal's reason.
  *
  * Each call is one attempt: it seals `{ attempt, sdp, clientId, user?, replyKey }` with a fresh
- * reply key, and reads only the answer addressed to this `clientId` and attempt, whose SDP it opens
- * with that reply key. An answer to another `clientId` means another phone took the link
+ * reply key, and reads only the answer addressed to this `clientId` and attempt, whose SDP and call
+ * channel it opens with that reply key. An answer to another `clientId` means another phone took the link
  * ({@link LinkTakenError}); an answer to another attempt is not this one's and the poll keeps
  * waiting. The exchange sends one offer per attempt and at most `ATTEMPTS_PER_LINK` attempts: once
  * it has sent the last, every later call rejects with {@link LinkSpentError} without touching the
@@ -159,10 +175,11 @@ export function mailboxExchange(
   userName: string | null,
   fetchFn: typeof fetch = (input, init) => fetch(input, init),
   timers: PollTimers = globalThis,
-): SdpExchange {
+): MailboxSdpExchange {
   /** Attempts whose offer PUT has gone out; past `ATTEMPTS_PER_LINK` the link is spent for this page. */
   let attemptsSent = 0;
-  return async (sdp, clientId, signal) => {
+  const spent = (): boolean => attemptsSent >= ATTEMPTS_PER_LINK;
+  const exchange = async (sdp: string, clientId: string, signal: AbortSignal): Promise<{ sdp: string; call: CallRoutes }> => {
     signal.throwIfAborted();
     // A fresh key per attempt: only this attempt's offer carries it, so only this page can open
     // the SDP answer, whoever else holds the link.
@@ -207,7 +224,8 @@ export function mailboxExchange(
           if (answer.to !== clientId) throw new LinkTakenError();
           if (answer.attempt === attempt) {
             if ("refused" in answer.outcome) throw new LaptopBusyError();
-            return { sdp: await readClaimantSdp(link, replyKey, attempt, answer.outcome.accepted) };
+            const accepted = await readClaimantAnswer(link, replyKey, attempt, answer.outcome.accepted);
+            return { sdp: accepted.sdp, call: callRoutesOf(link.id, accepted) };
           }
           // Another of this page's attempts: not this one's answer yet.
         } else if (res !== null && res.status !== 404 && res.status !== 403) {
@@ -220,6 +238,7 @@ export function mailboxExchange(
       signal.removeEventListener("abort", forward);
     }
   };
+  return Object.assign(exchange, { spent });
 }
 
 /** Opens and validates a sealed answer body; anything unusable is {@link AnswerUnreadableError}. */
@@ -232,12 +251,12 @@ async function readAnswer(link: MailboxLink, body: Uint8Array): Promise<MailboxA
 }
 
 /**
- * Opens the SDP of an accepted answer with this attempt's reply key; one that does not open (it
- * was not sealed to this offer) is {@link AnswerUnreadableError}.
+ * Opens the inner layer of an accepted answer with this attempt's reply key; one that does not
+ * open (it was not sealed to this offer) is {@link AnswerUnreadableError}.
  */
-async function readClaimantSdp(link: MailboxLink, replyKey: Uint8Array, attempt: number, sealed: string): Promise<string> {
+async function readClaimantAnswer(link: MailboxLink, replyKey: Uint8Array, attempt: number, sealed: string): Promise<ClaimantAnswer> {
   try {
-    return (await openClaimantAnswer(replyKey, link.id, attempt, sealed)).sdp;
+    return await openClaimantAnswer(replyKey, link.id, attempt, sealed);
   } catch (err) {
     throw new AnswerUnreadableError(err);
   }
@@ -263,6 +282,11 @@ function sleep(ms: number, signal: AbortSignal, timers: PollTimers): Promise<voi
  * every attempt fails with {@link LinkUnreadableError}. The caller is opened with them; a caller
  * that is absent or does not open leaves the call unnamed rather than failing it, since the name
  * only changes how the user is addressed.
+ *
+ * The call connection runs on the channel the accepted answer carried. It waits for the exchange:
+ * an accepted attempt gives it the channel. Once the link can carry no call (its routes do not
+ * open, or its one attempt went out and was not accepted), it has none, reads nothing, and settles
+ * every command `failed`. An attempt abandoned before its offer went out leaves it waiting.
  */
 export function mailboxTransport(
   ticket: LinkTicket,
@@ -272,26 +296,53 @@ export function mailboxTransport(
 ): Transport {
   let routes: Promise<MailboxLink> | null = null;
   const link = (): Promise<MailboxLink> => (routes ??= openPageRoutes(ticket, seals.routes));
-  let inner: Promise<SdpExchange> | null = null;
+  let inner: Promise<MailboxSdpExchange> | null = null;
+  let settleCall: (call: CallRoutes | null) => void = () => undefined;
+  const call = new Promise<CallRoutes | null>((resolve) => {
+    settleCall = resolve;
+  });
+  let attemptsInFlight = 0;
+  // Until the exchange is built, a failure can only be routes that do not open: no call, ever.
+  let spent = (): boolean => true;
   const exchange: SdpExchange = async (sdp, cid, signal) => {
-    inner ??= Promise.all([link(), openPageCaller(ticket, seals.caller)]).then(([opened, userName]) =>
-      mailboxExchange(opened, userName, fetchFn),
-    );
-    return (await inner)(sdp, cid, signal);
+    attemptsInFlight += 1;
+    try {
+      inner ??= Promise.all([link(), openPageCaller(ticket, seals.caller)]).then(([opened, userName]) => {
+        const built = mailboxExchange(opened, userName, fetchFn);
+        spent = built.spent;
+        return built;
+      });
+      const accepted = await (await inner)(sdp, cid, signal);
+      settleCall(accepted.call);
+      return { sdp: accepted.sdp };
+    } finally {
+      attemptsInFlight -= 1;
+      // A promise settles once: after an accepted attempt this changes nothing.
+      if (attemptsInFlight === 0 && spent()) settleCall(null);
+    }
   };
-  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(link(), follower, fetchFn);
+  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, fetchFn);
   return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
 }
 
+/** Why a command fails on a page that holds no call: its offer was never accepted. */
+const NOT_ON_CALL_MESSAGE = "This phone is not on the call.";
+
 /**
- * A {@link MailboxConnection} over routes still being opened. Unreadable routes already fail the
- * exchange, which says so; the connection then reads nothing, and a command settles `failed`.
+ * A {@link MailboxConnection} over the call channel the exchange is still obtaining. A failed
+ * exchange already says why; without a channel the connection reads nothing, and a command
+ * settles `failed`. Stopping it before the exchange ends gives it no channel either.
  */
-function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, fetchFn?: typeof fetch): CallBridgeLink {
+function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollower, fetchFn?: typeof fetch): CallBridgeLink {
   let stopped = false;
-  const connection = routes.then(
-    (opened) => new MailboxConnection({ link: opened, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
-    () => null,
+  let abandon: () => void = () => undefined;
+  const abandoned = new Promise<null>((resolve) => {
+    abandon = () => {
+      resolve(null);
+    };
+  });
+  const connection = Promise.race([call, abandoned]).then((channel) =>
+    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
   );
   return {
     start: () => {
@@ -301,6 +352,7 @@ function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, 
     },
     stop: () => {
       stopped = true;
+      abandon();
       void connection.then((c) => {
         c?.stop();
       });
@@ -312,7 +364,7 @@ function callConnection(routes: Promise<MailboxLink>, follower: BridgeFollower, 
     },
     send: async (name, args) => {
       const c = await connection;
-      if (c === null) return { ok: false, reason: "failed", message: new LinkUnreadableError().message };
+      if (c === null) return { ok: false, reason: "failed", message: NOT_ON_CALL_MESSAGE };
       return c.send(name, args);
     },
   };

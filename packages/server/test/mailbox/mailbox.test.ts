@@ -4,7 +4,9 @@
  *
  * Runs against the in-memory fake store with fake timers pinned to 2026-11-01T10:00:00Z, so TTLs and
  * expiry instants are exact. Offers are sealed with the key decoded from the minted link, exactly as
- * the phone would.
+ * the phone would. The call-time objects are reached with the channel the accepted answer carries,
+ * opened with the offer's reply key, exactly as the phone that joined would; what any other holder
+ * of the link can do is tried with the link key.
  *
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html (403 vs 404 without s3:ListBucket)
@@ -14,8 +16,10 @@ import { fromBase64Url, open, seal, toBase64Url } from "../../src/mailbox/crypto
 import {
   ANSWER_SCHEMA,
   CALLER_META_NAME,
+  CLAIMANT_ANSWER_SCHEMA,
   ROUTES_META_NAME,
   answerAad,
+  callRoutesOf,
   claimantAnswerAad,
   controlAad,
   decodeLink,
@@ -23,12 +27,16 @@ import {
   offerAad,
   openCaller,
   openRoutes,
+  routesAad,
   statusAad,
+  type CallRoutes,
+  type ClaimantAnswer,
   type LinkTicket,
   type MailboxLink,
 } from "../../src/mailbox/link.js";
 import {
   CONTROL_POLL_MS,
+  ENDED_STATUS_KEPT_MS,
   MAILBOX_URL_TTL_MS,
   MAX_OFFER_BYTES,
   MailboxBusyError,
@@ -51,6 +59,7 @@ import { fakeStore, type FakeStore } from "./fake-store.js";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import type { StateChange } from "../../src/bridge/state-store.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import { STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";
@@ -173,11 +182,17 @@ async function outerAnswer(fake: FakeStore, link: LinkTicket): Promise<unknown> 
   return JSON.parse(await open(link.key, answerAad(link.id), body));
 }
 
-/** The SDP inside an accepted answer, opened with the offer's reply key as only its phone can. */
-async function acceptedSdp(fake: FakeStore, link: LinkTicket, attempt = 1, replyKey = REPLY_KEY): Promise<unknown> {
+/** The inner layer of an accepted answer, opened with the offer's reply key as only its phone can. */
+async function acceptedInner(fake: FakeStore, link: LinkTicket, attempt = 1, replyKey = REPLY_KEY): Promise<ClaimantAnswer> {
   const answer = ANSWER_SCHEMA.parse(await outerAnswer(fake, link));
   if ("cancelled" in answer || !("accepted" in answer.outcome)) throw new Error("answer was not accepted");
-  return JSON.parse(await open(replyKey, claimantAnswerAad(link.id, attempt), fromBase64Url(answer.outcome.accepted)));
+  const json: unknown = JSON.parse(await open(replyKey, claimantAnswerAad(link.id, attempt), fromBase64Url(answer.outcome.accepted)));
+  return CLAIMANT_ANSWER_SCHEMA.parse(json);
+}
+
+/** The SDP inside an accepted answer, as only the phone that offered can read it. */
+async function acceptedSdp(fake: FakeStore, link: LinkTicket, attempt = 1, replyKey = REPLY_KEY): Promise<string> {
+  return (await acceptedInner(fake, link, attempt, replyKey)).sdp;
 }
 
 async function putOffer(fake: FakeStore, link: LinkTicket, plaintext: string): Promise<void> {
@@ -219,7 +234,7 @@ describe("MailboxService.mint", () => {
     const h = harness();
     const minted = await h.service.mint();
     const { id } = minted;
-    expect(minted.link.startsWith(`https://fake.s3/calls/${id}/index.html?m=GET&ttl=900000#m=3.${id}.`)).toBe(true);
+    expect(minted.link.startsWith(`https://fake.s3/calls/${id}/index.html?m=GET&ttl=900000#m=4.${id}.`)).toBe(true);
     const link = await resolvedLink(h.fake, minted.link);
     expect(link.id).toBe(id);
     expect(link.offerPutUrl).toBe(`https://fake.s3/calls/${id}/offer?m=PUT&ttl=900000`);
@@ -350,7 +365,7 @@ describe("MailboxService polling", () => {
     expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: null });
     const outer = ANSWER_SCHEMA.parse(await outerAnswer(h.fake, link));
     expect(outer).toEqual({ attempt: 1, to: "client-1", outcome: { accepted: expect.any(String) as string } });
-    expect(await acceptedSdp(h.fake, link)).toEqual({ sdp: "answer" });
+    expect(await acceptedSdp(h.fake, link)).toBe("answer");
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
     expect(h.abortCall).not.toHaveBeenCalled();
     // The answer is recorded against the link's mailbox and the phone's client id.
@@ -387,7 +402,7 @@ describe("MailboxService polling", () => {
       expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
     expect(await outerAnswer(h.fake, link)).toMatchObject({ attempt: 4, to: "client-1" });
-    expect(await acceptedSdp(h.fake, link, 4)).toEqual({ sdp: "answer" });
+    expect(await acceptedSdp(h.fake, link, 4)).toBe("answer");
   });
 
   it("ignores a version-2 offer, which has no attempt and no reply key", async () => {
@@ -551,7 +566,7 @@ describe("MailboxService polling", () => {
     });
     expect(h.handOver).toHaveBeenCalledOnce();
     expect(h.handOver.mock.invocationCallOrder[0]).toBeLessThan(h.answerOffer.mock.invocationCallOrder[0] ?? 0);
-    expect(await acceptedSdp(h.fake, link)).toEqual({ sdp: "answer" });
+    expect(await acceptedSdp(h.fake, link)).toBe("answer");
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
     h.service.noteCallEnded();
   });
@@ -666,46 +681,49 @@ describe("MailboxService polling", () => {
   });
 });
 
+/** A call a phone holds: the link it joined with, and the channel only that phone received. */
+interface AnsweredCall {
+  readonly link: LinkTicket;
+  readonly call: CallRoutes;
+}
+
 /** Mints, delivers an offer and waits for the answer: a phone now holds the call. */
-async function answeredCall(h: Harness): Promise<LinkTicket> {
-  const link = linkOf((await h.service.mint()).link);
+async function answeredCall(h: Harness, userName: string | null = null): Promise<AnsweredCall> {
+  const link = linkOf((await h.service.mint(userName)).link);
   await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
   await tick();
   await vi.waitFor(() => {
     expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
   });
-  return link;
+  return { link, call: callRoutesOf(link.id, await acceptedInner(h.fake, link)) };
 }
 
-/** Opens the bridge's object last written for `link`, as the phone would. */
-async function stateIn(h: Harness, link: LinkTicket): Promise<MailboxState> {
-  const body = h.fake.objects.get(`calls/${link.id}/status`);
+/** Opens the bridge's object last written for the call, as the phone that joined would. */
+async function stateIn(h: Harness, { call }: AnsweredCall): Promise<MailboxState> {
+  const body = h.fake.objects.get(`calls/${call.id}/status`);
   if (!body) throw new Error("no state written");
-  return openMailboxState(link.key, link.id, body);
+  return openMailboxState(call.callKey, call.id, body);
 }
 
-/** The phone's surface identity for `link`'s call. */
-function phoneSurface(link: LinkTicket): SurfaceIdentity {
-  return { host: "phone", role: "remote-media", id: link.id };
+/** The phone's surface identity for the call. */
+function phoneSurface({ call }: AnsweredCall): SurfaceIdentity {
+  return { host: "phone", role: "remote-media", id: call.id };
 }
 
 describe("MailboxService state for the phone", () => {
-  it("presigns the status GET for the whole call, longer than the link's other URLs", async () => {
+  it("presigns the status GET for the whole call, longer than the link's other URLs, and gives it only to the phone that joined", async () => {
     const h = harness();
-    const minted = await h.service.mint();
+    const { link, call } = await answeredCall(h);
     expect(STATUS_URL_TTL_MS).toBe(12 * 60 * 60_000);
-    expect((await resolvedLink(h.fake, minted.link)).statusGetUrl).toBe(
-      `https://fake.s3/calls/${minted.id}/status?m=GET&ttl=${String(STATUS_URL_TTL_MS)}`,
-    );
+    expect(call.statusGetUrl).toBe(`https://fake.s3/calls/${link.id}/status?m=GET&ttl=${String(STATUS_URL_TTL_MS)}`);
     h.service.stop();
   });
 
   it("cuts the status URL's lifetime to the credential's", async () => {
     const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T11:00:00.000Z") }) });
-    const minted = await h.service.mint();
-    expect((await resolvedLink(h.fake, minted.link)).statusGetUrl).toBe(
-      `https://fake.s3/calls/${minted.id}/status?m=GET&ttl=3600000`,
-    );
+    const { link, call } = await answeredCall(h);
+    // Answered one offer poll after the 10:00 mint, so 59 min 59 s of the credential remain.
+    expect(call.statusGetUrl).toBe(`https://fake.s3/calls/${link.id}/status?m=GET&ttl=3599000`);
     h.service.stop();
   });
 
@@ -722,7 +740,7 @@ describe("MailboxService state for the phone", () => {
     const h = harness();
     const link = await answeredCall(h);
     await vi.waitFor(() => {
-      expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(true);
+      expect(h.fake.objects.has(`calls/${link.call.id}/status`)).toBe(true);
     });
     expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 5, state: PHONE_STATE, acks: [] });
     h.service.stop();
@@ -839,13 +857,13 @@ describe("MailboxService state for the phone", () => {
   });
 });
 
-/** Writes the phone's sealed desired state for `link`, as the phone page does. */
-async function putDesired(h: Harness, link: LinkTicket, desired: DesiredState): Promise<void> {
-  h.fake.objects.set(`calls/${link.id}/control`, await sealDesiredState(link.key, link.id, desired));
+/** Writes the phone's sealed desired state for the call, as the phone that joined does. */
+async function putDesired(h: Harness, { call }: AnsweredCall, desired: DesiredState): Promise<void> {
+  h.fake.objects.set(`calls/${call.id}/control`, await sealDesiredState(call.callKey, call.id, desired));
 }
 
 /** Lets one desired-state poll run and waits until the bridge's object answers `seq`. */
-async function ackedThrough(h: Harness, link: LinkTicket, seq: number): Promise<MailboxState> {
+async function ackedThrough(h: Harness, link: AnsweredCall, seq: number): Promise<MailboxState> {
   await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
   return vi.waitFor(async () => {
     const latest = await stateIn(h, link);
@@ -855,12 +873,10 @@ async function ackedThrough(h: Harness, link: LinkTicket, seq: number): Promise<
 }
 
 describe("MailboxService desired state from the phone", () => {
-  it("presigns the control PUT for the whole call", async () => {
+  it("presigns the control PUT for the whole call, and gives it only to the phone that joined", async () => {
     const h = harness();
-    const minted = await h.service.mint();
-    expect((await resolvedLink(h.fake, minted.link)).controlPutUrl).toBe(
-      `https://fake.s3/calls/${minted.id}/control?m=PUT&ttl=${String(STATUS_URL_TTL_MS)}`,
-    );
+    const { link, call } = await answeredCall(h);
+    expect(call.controlPutUrl).toBe(`https://fake.s3/calls/${link.id}/control?m=PUT&ttl=${String(STATUS_URL_TTL_MS)}`);
   });
 
   it("turns a mute in the phone's object into call.setMuted from the phone, over the stored transport", async () => {
@@ -985,7 +1001,7 @@ describe("MailboxService desired state from the phone", () => {
     const h = harness();
     const link = await answeredCall(h);
     const command = { type: "command", id: "x", name: "remoteLink.mint", args: {} };
-    h.fake.objects.set(`calls/${link.id}/control`, await seal(link.key, controlAad(link.id), JSON.stringify(command)));
+    h.fake.objects.set(`calls/${link.call.id}/control`, await seal(link.call.callKey, controlAad(link.call.id), JSON.stringify(command)));
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     await vi.waitFor(() => {
       expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored")).toHaveLength(1);
@@ -996,15 +1012,15 @@ describe("MailboxService desired state from the phone", () => {
   it("logs an unusable object once and acts on a valid one that replaces it", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    h.fake.objects.set(`calls/${link.id}/control`, new Uint8Array([1, 2, 3]));
+    h.fake.objects.set(`calls/${link.call.id}/control`, new Uint8Array([1, 2, 3]));
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
     await vi.waitFor(() => {
       expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
     });
     // An object sealed under the status role must not be accepted either.
     h.fake.objects.set(
-      `calls/${link.id}/control`,
-      await seal(link.key, statusAad(link.id), JSON.stringify({ seq: 1, muted: true, call: "up" })),
+      `calls/${link.call.id}/control`,
+      await seal(link.call.callKey, statusAad(link.call.id), JSON.stringify({ seq: 1, muted: true, call: "up" })),
     );
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     expect(h.dispatch).not.toHaveBeenCalled();
@@ -1023,7 +1039,7 @@ describe("MailboxService desired state from the phone", () => {
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
-  it("never puts the phone's object, the link key or the reply key in an event", async () => {
+  it("never puts the phone's object, the link key, the reply key or the call's channel in an event", async () => {
     const h = harness();
     const minted = await h.service.mint();
     const link = linkOf(minted.link);
@@ -1032,12 +1048,158 @@ describe("MailboxService desired state from the phone", () => {
     await vi.waitFor(() => {
       expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
-    await putDesired(h, link, { seq: 1, muted: true, call: "ended" });
-    await ackedThrough(h, link, 1);
+    const call = callRoutesOf(link.id, await acceptedInner(h.fake, link));
+    await putDesired(h, { link, call }, { seq: 1, muted: true, call: "ended" });
+    await ackedThrough(h, { link, call }, 1);
     const logged = JSON.stringify(h.events);
-    for (const secret of ["secret-offer-sdp", toBase64Url(link.key), toBase64Url(REPLY_KEY), minted.link]) {
+    const channel = [toBase64Url(call.callKey), call.statusGetUrl, call.controlPutUrl];
+    for (const secret of ["secret-offer-sdp", toBase64Url(link.key), toBase64Url(REPLY_KEY), minted.link, ...channel]) {
       expect(logged).not.toContain(secret);
     }
+  });
+});
+
+/** The call as it is once it ended: idle, with nothing left of the session but its last facts. */
+const ENDED_STATE: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
+
+/**
+ * What another holder of the same link can do once a phone has joined: it has the link key, the
+ * page copy and the outer answer, but neither the reply key nor the call key.
+ */
+describe("MailboxService against another holder of the link, once a phone joined", () => {
+  it("gives every holder routes and an outer answer that reach no call-time object", async () => {
+    const h = harness();
+    const { link, call } = await answeredCall(h);
+    const routes = await open(link.key, routesAad(link.id), fromBase64Url(sealedRoutesIn(h.fake, link)));
+    expect(Object.keys(JSON.parse(routes) as object).sort()).toEqual(["answer", "offer"]);
+    const outer = JSON.stringify(await outerAnswer(h.fake, link));
+    for (const secret of [toBase64Url(call.callKey), call.statusGetUrl, call.controlPutUrl, "/status", "/control"]) {
+      expect(routes).not.toContain(secret);
+      expect(outer).not.toContain(secret);
+    }
+  });
+
+  it("seals the call's status so that the link key opens nothing", async () => {
+    const h = harness();
+    const answered = await answeredCall(h);
+    const { link, call } = answered;
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    const body = h.fake.objects.get(`calls/${call.id}/status`);
+    if (body === undefined) throw new Error("no state written");
+    await expect(openMailboxState(link.key, link.id, body)).rejects.toThrow();
+    await expect(open(link.key, statusAad(link.id), body)).rejects.toThrow();
+  });
+
+  it("ignores a desired state sealed under the link key, and logs why without its contents", async () => {
+    const h = harness();
+    const answered = await answeredCall(h);
+    const { link } = answered;
+    // What another holder of the link could write, had it a way to reach the control object.
+    const forged: DesiredState = { seq: 7, muted: true, call: "ended" };
+    h.fake.objects.set(`calls/${link.id}/control`, await sealDesiredState(link.key, link.id, forged));
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
+    await vi.waitFor(() => {
+      expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored")).toHaveLength(1);
+    });
+    expect(h.dispatch).not.toHaveBeenCalled();
+    const logged = JSON.stringify(h.events.filter((l) => l.kind === "mailbox.controls-ignored"));
+    for (const content of ["muted", "ended", "seq", toBase64Url(link.key)]) expect(logged).not.toContain(content);
+    // The phone that joined is still heard, from its own next statement.
+    await putDesired(h, answered, { seq: 1, muted: true, call: "up" });
+    await ackedThrough(h, answered, 1);
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    expect(h.dispatch).toHaveBeenCalledWith(phoneSurface(answered), expect.objectContaining({ name: "call.setMuted" }), "stored");
+  });
+
+  it("ignores a replay of the joined phone's own older object", async () => {
+    const h = harness();
+    const answered = await answeredCall(h);
+    const { call } = answered;
+    const first = await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up" });
+    h.fake.objects.set(`calls/${call.id}/control`, first);
+    await ackedThrough(h, answered, 1);
+    await putDesired(h, answered, { seq: 2, muted: false, call: "up" });
+    await ackedThrough(h, answered, 2);
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    // Whoever replays the phone's first object (the storage layer, or anyone who kept its bytes).
+    h.fake.objects.set(`calls/${call.id}/control`, first);
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+    expect(h.bridge.change.state.muted).toBe(false);
+  });
+});
+
+describe("MailboxService erasing an ended call's status", () => {
+  it("keeps the ended call's last state long enough for the phone's bounded final read", () => {
+    expect(ENDED_STATUS_KEPT_MS).toBeGreaterThanOrEqual(STATUS_STALE_MS + STATUS_POLL_MS);
+  });
+
+  it("keeps the last state for the phone, then overwrites it with nothing", async () => {
+    const h = harness();
+    const answered = await answeredCall(h);
+    const key = `calls/${answered.call.id}/status`;
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    h.bridge.change = { run: "r_test", rev: 6, state: ENDED_STATE };
+    h.service.noteCallEnded();
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 6, state: { call: { phase: "idle" } } });
+    });
+    await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS - 1000);
+    expect(await stateIn(h, answered)).toMatchObject({ rev: 6 });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => {
+      expect(h.fake.objects.get(key)?.byteLength).toBe(0);
+    });
+    await expect(stateIn(h, answered)).rejects.toThrow();
+    // Nothing writes the state back afterwards: no heartbeat, no state change.
+    h.service.noteStateChanged();
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 3);
+    expect(h.fake.objects.get(key)?.byteLength).toBe(0);
+  });
+
+  it("erases at once when the service stops, during the call or while the last state is kept", async () => {
+    for (const ended of [false, true]) {
+      const h = harness();
+      const answered = await answeredCall(h);
+      await vi.waitFor(async () => {
+        expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+      });
+      if (ended) {
+        h.service.noteCallEnded();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      h.service.stop();
+      await vi.waitFor(() => {
+        expect(h.fake.objects.get(`calls/${answered.call.id}/status`)?.byteLength).toBe(0);
+      });
+    }
+  });
+
+  it("logs a failed erasure, without the state it could not erase", async () => {
+    const fake = fakeStore();
+    let failErase = false;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
+      if (failErase && key.endsWith("/status") && body.byteLength === 0) return Promise.reject(new Error("AccessDenied"));
+      return fake.store.putObject(key, body, type);
+    });
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const answered = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    failErase = true;
+    h.service.noteCallEnded();
+    await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS);
+    await vi.waitFor(() => {
+      expect(h.events.filter((l) => l.kind === "mailbox.status-erase-failed")).toHaveLength(1);
+    });
+    const logged = JSON.stringify(h.events.filter((l) => l.kind === "mailbox.status-erase-failed"));
+    expect(logged).toContain("AccessDenied");
+    expect(logged).not.toContain("/repo");
   });
 });
 
@@ -1131,7 +1293,7 @@ describe("MailboxService.cancel", () => {
     await expect(h.service.cancel(minted.id)).rejects.toThrow(/no longer pending/i);
     creating.resolve("accepted-sdp");
     await vi.waitFor(() => { expect(h.fake.objects.has(`calls/${minted.id}/answer`)).toBe(true); });
-    expect(await acceptedSdp(h.fake, ticket)).toEqual({ sdp: "accepted-sdp" });
+    expect(await acceptedSdp(h.fake, ticket)).toBe("accepted-sdp");
     expect(h.service.status().remoteLive).toBe(true);
     expect(h.abortCall).not.toHaveBeenCalled();
   });
