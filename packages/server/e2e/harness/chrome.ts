@@ -89,6 +89,34 @@ class PageSession {
   }
 }
 
+/**
+ * The command line the loop starts Chrome with: headless, a scratch profile in `profileDir`, a
+ * fake microphone playing `wav`, and no sound out of the machine's speakers. The page still
+ * decodes and analyses the voice it receives; `--mute-audio` silences only Chrome's output, so a
+ * Tier B run does not play the real voice model aloud on the person's machine.
+ *
+ * @see https://webrtc.org/getting-started/testing (fake media flags)
+ * @see https://peter.sh/experiments/chromium-command-line-switches/#mute-audio
+ */
+export function chromeArgs(opts: { profileDir: string; wav: string }): string[] {
+  return [
+    "--headless=new",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${opts.profileDir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--use-fake-ui-for-media-stream",
+    "--use-fake-device-for-media-stream",
+    `--use-file-for-fake-audio-capture=${opts.wav}`,
+    "--autoplay-policy=no-user-gesture-required",
+    "--mute-audio",
+    // On macOS the out-of-process audio service is sandboxed and cannot read the capture file:
+    // the fake microphone then delivers silence with no error. In-process, it plays the file.
+    "--disable-features=AudioServiceOutOfProcess",
+    "about:blank",
+  ];
+}
+
 /** A running headless Chrome and the one page the loop drives in it. */
 export class HeadlessChrome {
   readonly pid: number;
@@ -111,21 +139,7 @@ export class HeadlessChrome {
     if (!existsSync(CHROME_PATH)) throw new Error(`chrome: not found at ${CHROME_PATH} (set VOX_E2E_CHROME)`);
     const child = spawn(
       CHROME_PATH,
-      [
-        "--headless=new",
-        "--remote-debugging-port=0",
-        `--user-data-dir=${opts.profileDir}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--use-fake-ui-for-media-stream",
-        "--use-fake-device-for-media-stream",
-        `--use-file-for-fake-audio-capture=${opts.wav}`,
-        "--autoplay-policy=no-user-gesture-required",
-        // On macOS the out-of-process audio service is sandboxed and cannot read the capture file:
-        // the fake microphone then delivers silence with no error. In-process, it plays the file.
-        "--disable-features=AudioServiceOutOfProcess",
-        "about:blank",
-      ],
+      chromeArgs(opts),
       { detached: true, stdio: "ignore" },
     );
     if (child.pid !== undefined) opts.onSpawn(child.pid);

@@ -89,6 +89,10 @@ packets (an Opus payload over 60 bytes; silence costs 35 to 57, the stream's ope
 most), and Tier A asserts the request's speech arrived, so a silent fake microphone fails the run
 instead of passing it.
 
+Chrome also runs with `--mute-audio`, so nothing it plays reaches the machine's speakers, and a
+Tier B run does not speak the real voice model aloud. The flag silences only Chrome's output: the
+page still receives, decodes and analyses the voice, and the microphone path is unchanged.
+
 What is not real in Tier A, and why:
 
 - **Speech recognition.** The stand-in does not transcribe the audio. It emits the scenario's
