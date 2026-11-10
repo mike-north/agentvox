@@ -7,7 +7,7 @@
   "scripts": {
     "check": "concurrently --success all --names files,shell,lint --prefix \"[{name}]\" \"pnpm check:files\" \"pnpm check:shell\" \"pnpm check:lint\"",
     "check:files": "node scripts/validate.mjs",
-    "check:shell": "bash -n scripts/start-bridge.sh",
+    "check:shell": "bash -n scripts/start-bridge.sh && bash -n scripts/bridge-hook.sh",
     "check:lint": "eslint .",
     "fix": "eslint . --fix",
     "test": "pnpm test:engine && pnpm test:contract",

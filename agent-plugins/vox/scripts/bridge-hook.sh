@@ -8,14 +8,18 @@
 # It exists instead of an `http` hook because Claude Code reports a failed `http` hook (a refused
 # connection, which is what a bridge that is not running looks like) as a hook error under the
 # prompt, in every session where the plugin is enabled. This script always exits 0 and prints
-# nothing unless the bridge answered with a JSON object, so with no bridge there is no line, and
-# no other answer (an error status, a body that is not a JSON object) reaches Claude Code, which
-# would otherwise read a plain-text answer as context for the model. It never blocks: `curl` is
+# nothing unless the bridge answered 2xx with a body that looks like one JSON object (trimmed, it
+# starts with `{`, ends with `}` and is a single line, as every body the bridge sends is). With no
+# bridge there is no line, and no other answer (an error status, plain text, several lines) reaches
+# Claude Code, which reads stdout that is not a JSON object as context for the model. A body that
+# passes this shape check but is not valid JSON is left to Claude Code, which reports it as a hook
+# error, as it did for an `http` hook. It never blocks: `curl` is
 # bounded by the second argument, which stays under the hook's own timeout in `hooks.json`.
 #
 # Reaching the bridge (origin, headers, how the request is made) is kept here and nowhere else in
-# the hooks, so a change in how the plugin addresses or authenticates the bridge is a change to
-# this file alone. The request is independent of personal curl settings: `-q` ignores curlrc, and
+# the hooks, so for the hooks a change in how the plugin addresses or authenticates the bridge is a
+# change to this file alone. The status bar (`hooks/bridge-http.ts`) and `start-bridge.sh` reach the
+# bridge separately. The request is independent of personal curl settings: `-q` ignores curlrc, and
 # no proxy may carry this loopback-only traffic. The payload stays on stdin, out of the arguments.
 #
 # Exit status: always 0.
@@ -39,9 +43,12 @@ case "${status}" in
   *) exit 0 ;;
 esac
 
-# Every endpoint answers with a JSON object; anything else is not the bridge's to say.
+# Every endpoint answers with one line holding a JSON object; anything else is not the bridge's to
+# say. Trim the surrounding whitespace, then require `{`...`}` and no newline inside.
 trimmed="${body#"${body%%[![:space:]]*}"}"
+trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
 case "${trimmed}" in
-  '{'*) printf '%s' "${body}" ;;
+  *$'\n'*) ;;
+  '{'*'}') printf '%s' "${body}" ;;
 esac
 exit 0

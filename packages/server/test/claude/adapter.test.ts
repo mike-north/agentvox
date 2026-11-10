@@ -399,6 +399,30 @@ describe("ClaudeCodeAdapter", () => {
       expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
     });
 
+    // The client may close the held request when the terminal dialog is answered (a command hook's
+    // process can be ended) or leave it open (an http hook was recorded doing so). Either order of
+    // that close and the call's PostToolUse must leave one withdrawal and one passthrough answer.
+    it("withdraws a terminal-answered hold once whichever of the close and the tool use comes first", () => {
+      const closeFirst = harness();
+      const closeFirstDecisions: PermissionDecision[] = [];
+      closeFirst.adapter.acceptHookEvent(permissionRequest("abcde", closeFirstDecisions));
+      closeFirst.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      closeFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+
+      const toolUseFirst = harness();
+      const toolUseFirstDecisions: PermissionDecision[] = [];
+      toolUseFirst.adapter.acceptHookEvent(permissionRequest("abcde", toolUseFirstDecisions));
+      toolUseFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      toolUseFirst.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+
+      for (const h of [closeFirst, toolUseFirst]) {
+        expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([{ kind: "permission.withdrawn", id: "abcde" }]);
+        expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(false);
+      }
+      expect(closeFirstDecisions).toEqual([]);
+      expect(toolUseFirstDecisions).toEqual([{ behavior: "passthrough" }]);
+    });
+
     it("keeps a hold while other calls run", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];

@@ -39,6 +39,12 @@ export function pluginCopyFor(port: number): { root: string; plugin: string; scr
   const text = readFileSync(script, "utf8");
   if (!text.includes(BRIDGE_ORIGIN)) throw new Error("bridge-hook.sh no longer names the bridge origin");
   writeFileSync(script, text.replaceAll(BRIDGE_ORIGIN, `http://127.0.0.1:${String(port)}`));
+  // The rewrite covers the script only. A hook that addressed the bridge any other way would post
+  // to the real bridge and pass falsely, so the copied hook definitions must not name it.
+  const definitions = readFileSync(join(plugin, "hooks", "hooks.json"), "utf8");
+  if (definitions.includes("7331") || definitions.includes(BRIDGE_ORIGIN)) {
+    throw new Error("hooks.json addresses the bridge directly; the harness only redirects bridge-hook.sh");
+  }
   return { root, plugin, script };
 }
 

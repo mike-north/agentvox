@@ -116,6 +116,8 @@ describe("bridge-hook.sh with a bridge answering", () => {
     ["a 200 that is not JSON", 200, "<html>proxy login</html>"],
     ["a 200 with a JSON array", 200, "[1,2]"],
     ["a 200 with an empty body", 200, ""],
+    ["a 200 that opens a brace but is not JSON", 200, "{not json"],
+    ["a 200 with two JSON lines", 200, "{}\n{}"],
   ])("stays silent on %s", async (_name, status, body) => {
     answer = { status, body };
 

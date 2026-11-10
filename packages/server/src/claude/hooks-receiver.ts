@@ -1,5 +1,5 @@
 /**
- * HTTP endpoints that Claude Code `http` hooks POST to (Stop, PostToolUse, PermissionRequest,
+ * HTTP endpoints the plugin's hooks POST to (through `scripts/bridge-hook.sh`) (Stop, PostToolUse, PermissionRequest,
  * Notification, UserPromptSubmit), converted into {@link ClaudeEvent}s for the Claude Code adapter
  * (`adapter.ts`), which translates them for the delegation router. UserPromptSubmit says a turn is
  * under way and, for a prompt that carries a spoken request's envelope tag, that the request
@@ -22,9 +22,12 @@
  * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
  * (the hook timed out or the session ended), that is reported as `permission_withdrawn`, so the
  * adapter forgets the hold and the router stops waiting for a verdict nobody needs. Answering the
- * terminal dialog first does not close the held request (recorded with Claude Code 2.1.317: the
- * hook stays open until this receiver's own hold runs out); the call then runs and its PostToolUse
- * follows, so both hooks carry a {@link toolCallKey} that lets the adapter match the two.
+ * terminal dialog first did not close the held request when it was recorded with `http` hooks on
+ * Claude Code 2.1.317 (the hook stayed open until this receiver's own hold ran out); it has not
+ * been re-recorded with the command hooks that run now. The adapter is correct in both orders: if
+ * the client closes the request on the dialog answer, `permission_withdrawn` arrives first; if it
+ * stays open, the call runs and its PostToolUse follows, so both hooks carry a
+ * {@link toolCallKey} that lets the adapter match the two.
  *
  * @see https://code.claude.com/docs/en/hooks
  */

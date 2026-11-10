@@ -7,10 +7,10 @@
  * Normally the band reaches 127.0.0.1:7331 with `$.http.fetch`. A session started with
  * nonessential network traffic disabled (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which some
  * organizations' launchers set) refuses every `$.http.fetch` from a hooks module, loopback
- * included, while Claude Code's own hooks (command hooks that run curl) still reach the bridge. In that one case the band
- * makes the request with `curl` through `$.process.run` instead, and every later request of the
- * load goes the same way. This is a deliberate trade-off: the bridge is on this machine, and
- * without it the band cannot place a call at all.
+ * included, while Claude Code's own hooks (command hooks that run curl) still reach the bridge.
+ * In that one case the band makes the request with `curl` through `$.process.run` instead, and
+ * every later request of the load goes the same way. This is a deliberate trade-off: the bridge is
+ * on this machine, and without it the band cannot place a call at all.
  *
  * It is not a general way around the host: any other refusal, and any URL off the bridge's
  * origin, are left as `$.http.fetch` answers them.
