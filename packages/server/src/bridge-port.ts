@@ -15,6 +15,9 @@ const DIGITS_ONLY = /^\d+$/;
 const NOT_DIGITS_MESSAGE =
   "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.";
 
+/** The refusal for a `VOX_PORT` that is set to the empty string: set but not a port, unlike unset. */
+const EMPTY_MESSAGE = "VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.";
+
 /** The refusal for a `VOX_PORT` of digits that is not from 1 to 65535. */
 const OUT_OF_RANGE_MESSAGE =
   "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.";
@@ -23,7 +26,7 @@ const OUT_OF_RANGE_MESSAGE =
 export type PortSetting = { readonly ok: true; readonly port: number } | { readonly ok: false; readonly message: string };
 
 /**
- * Reads a `VOX_PORT` value. Unset or empty is the default port. A value made entirely of decimal
+ * Reads a `VOX_PORT` value. Only an unset variable is the default port; an empty one is set but names no port, so it is refused. A value made entirely of decimal
  * digits, from 1 to 65535 (leading zeros read as decimal), names that port. Anything else is
  * refused with a message that says what is wrong with it, because falling back to the default would
  * send a reply meant for another bridge into the default one, which may be carrying a live call.
@@ -32,7 +35,8 @@ export type PortSetting = { readonly ok: true; readonly port: number } | { reado
  * `7331@host:9/x` steer a request elsewhere.
  */
 export function parseBridgePort(raw: string | undefined): PortSetting {
-  if (raw === undefined || raw === "") return { ok: true, port: DEFAULT_PORT };
+  if (raw === undefined) return { ok: true, port: DEFAULT_PORT };
+  if (raw === "") return { ok: false, message: EMPTY_MESSAGE };
   if (!DIGITS_ONLY.test(raw)) return { ok: false, message: NOT_DIGITS_MESSAGE };
   const significant = raw.replace(/^0+/, "");
   if (significant === "" || significant.length > 5 || Number(significant) > 65535) {

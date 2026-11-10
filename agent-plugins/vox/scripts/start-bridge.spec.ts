@@ -124,8 +124,11 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
     },
   );
 
-  it("uses the default port when VOX_PORT is empty", () => {
-    expect(startBridge("").healthUrl).toBe("http://127.0.0.1:7331/api/health");
+  it("refuses an empty VOX_PORT: set, but naming no port", () => {
+    const out = startBridge("");
+    expect(out.status).toBe(2);
+    expect(out.healthUrl).toBeNull();
+    expect(out.serverArgs).toBeNull();
   });
 
   it("uses the default port when VOX_PORT is unset", () => {

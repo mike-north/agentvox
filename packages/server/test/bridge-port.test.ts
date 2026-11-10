@@ -1,5 +1,5 @@
 /**
- * Tests for how a `vox` client reads `VOX_PORT`: unset or empty is the default port, a value of
+ * Tests for how a `vox` client reads `VOX_PORT`: only an unset variable is the default port (an empty one is refused), a value of
  * only decimal digits from 1 to 65535 names that port, and anything else is refused with a message
  * that says what is wrong, never silently replaced by the default (which may be a live call).
  * The cases are the shared table that the shell entry points are tested against too.

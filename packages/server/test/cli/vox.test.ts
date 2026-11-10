@@ -890,8 +890,10 @@ describe("vox say, reading VOX_PORT", () => {
     expect(await refusedFor(value)).toMatch(/^vox: VOX_PORT /);
   });
 
-  it("uses the default port when VOX_PORT is empty", async () => {
-    expect(await urlPostedFor("")).toBe("http://127.0.0.1:7331/api/tools/say");
+  it("refuses an empty VOX_PORT (set, but naming no port) instead of using the default", async () => {
+    expect(await refusedFor("")).toBe(
+      "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.\n",
+    );
   });
 });
 

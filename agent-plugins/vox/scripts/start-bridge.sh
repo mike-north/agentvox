@@ -25,7 +25,7 @@ if [ -z "${SESSION_ID}" ]; then
   exit 2
 fi
 
-# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: unset or empty is
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: only an unset variable is
 # the default 7331; a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
 # names that port; anything else is refused, because falling back to 7331 could start or reuse the
 # bridge of a live call meant for another port. VOX_PORT becomes part of the health-check URL and
@@ -33,7 +33,10 @@ fi
 # refusal prints why to stderr and returns 1. The messages are the ones in
 # packages/server/src/bridge-port.ts (the UAT pins them together).
 bridge_port() {
-  [ -z "$1" ] && { echo 7331; return 0; }
+  if [ -z "$1" ]; then
+    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    return 1
+  fi
   case $1 in
     *[!0-9]*)
       echo "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
@@ -50,7 +53,7 @@ bridge_port() {
     return 1
   fi
 }
-PORT=$(bridge_port "${VOX_PORT:-}") || exit 2
+PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
 BASE="http://127.0.0.1:${PORT}"
 LOG_DIR="${HOME}/.agentvox"
 LOG_FILE="${LOG_DIR}/server.log"
