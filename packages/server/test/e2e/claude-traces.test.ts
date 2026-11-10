@@ -1,0 +1,165 @@
+/**
+ * What a call-loop run leaves in the user's Claude Code state, and what it removes, checked
+ * against a scratch Claude home laid out as Claude Code lays out its own: `~/.claude.json` with a
+ * `projects` map, and `~/.claude/` with `projects/<slug>/<session>.jsonl`, `sessions/<pid>.json`,
+ * `session-env/<session>/`, `file-history/<session>/` and `shell-snapshots/`.
+ *
+ * @see https://code.claude.com/docs/en/settings
+ * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
+ */
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  attributeChanges,
+  changedProjects,
+  findTraces,
+  leftoversBySession,
+  projectEntries,
+  projectSlug,
+  removeLeftovers,
+  sessionPid,
+  type ClaudeHome,
+} from "../../e2e/harness/claude-traces.js";
+
+const SESSION = "11111111-2222-4333-8444-555555555555";
+const OTHER_SESSION = "99999999-8888-4777-8666-555555555555";
+const RUN_DIR = "/private/var/folders/xy/T/agentvox-e2e-what-branch-AbC123";
+const RUN_CWD = `${RUN_DIR}/session`;
+const ROOT = "/Users/someone/Development/voice-claude";
+
+/** A scratch Claude home with the user's own project and, optionally, the run's traces. */
+function home(config: Record<string, unknown>): ClaudeHome {
+  const root = mkdtempSync(join(tmpdir(), "agentvox-e2e-home-"));
+  const h: ClaudeHome = { configFile: join(root, ".claude.json"), dir: join(root, ".claude") };
+  mkdirSync(h.dir);
+  writeFileSync(h.configFile, JSON.stringify(config));
+  return h;
+}
+
+function touch(h: ClaudeHome, rel: string, text = ""): string {
+  const path = join(h.dir, rel);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, text);
+  return path;
+}
+
+describe("project entries", () => {
+  it("are compared by content, whatever the key order", () => {
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: "a", allowedTools: [] } } }));
+    const after = projectEntries(JSON.stringify({ numStartups: 9, projects: { [ROOT]: { allowedTools: [], lastSessionId: "a" } } }));
+    expect(changedProjects(before, after)).toEqual([]);
+  });
+
+  // Bug: a run overwrote the root checkout's lastSessionId with the scratch session's id.
+  it("report a changed lastSessionId by field name only", () => {
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: OTHER_SESSION } } }));
+    const after = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: SESSION } } }));
+    expect(changedProjects(before, after)).toEqual([{ project: ROOT, change: "changed", fields: ["lastSessionId"] }]);
+  });
+
+  it("report entries added and removed", () => {
+    const before = projectEntries(JSON.stringify({ projects: { a: {} } }));
+    const after = projectEntries(JSON.stringify({ projects: { b: {} } }));
+    expect(changedProjects(before, after)).toEqual([
+      { project: "a", change: "removed", fields: [] },
+      { project: "b", change: "added", fields: [] },
+    ]);
+  });
+
+  it("read as none when the config has no projects", () => {
+    expect(projectEntries("{}").size).toBe(0);
+  });
+});
+
+describe("who changed an entry", () => {
+  const run = { sessionId: SESSION, dirs: [RUN_DIR, RUN_CWD] };
+
+  // Bug: a run overwrote the root checkout's lastSessionId with the scratch session's id.
+  it("blames the run for an entry that now names its session", () => {
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: OTHER_SESSION } } }));
+    const after = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: SESSION } } }));
+    expect(attributeChanges(changedProjects(before, after), after, run).byRun).toEqual([{ project: ROOT, change: "changed", fields: ["lastSessionId"] }]);
+  });
+
+  it("does not blame the run for another session ending meanwhile", () => {
+    const third = "33333333-2222-4333-8444-555555555555";
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: OTHER_SESSION, lastCost: 1 } } }));
+    const after = projectEntries(JSON.stringify({ projects: { [ROOT]: { lastSessionId: third, lastCost: 2 } } }));
+    expect(attributeChanges(changedProjects(before, after), after, run)).toEqual({
+      byRun: [],
+      byOthers: [{ project: ROOT, change: "changed", fields: ["lastCost", "lastSessionId"] }],
+    });
+  });
+
+  it("blames the run for a removed entry, since only its purge removes entries", () => {
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: {} } }));
+    const after = projectEntries(JSON.stringify({ projects: {} }));
+    expect(attributeChanges(changedProjects(before, after), after, run).byRun).toEqual([{ project: ROOT, change: "removed", fields: [] }]);
+  });
+});
+
+describe("finding a run's traces", () => {
+  it("finds none in a home the run never touched", () => {
+    const h = home({ projects: { [ROOT]: { lastSessionId: OTHER_SESSION } } });
+    touch(h, `projects/${projectSlug(ROOT)}/${OTHER_SESSION}.jsonl`);
+    expect(findTraces(h, { sessionId: SESSION, dirs: [RUN_DIR, RUN_CWD] })).toEqual([]);
+  });
+
+  it("finds the run's project entry, its session id in another entry, and its files", () => {
+    const h = home({ projects: { [RUN_CWD]: { hasTrustDialogAccepted: true }, [ROOT]: { lastSessionId: SESSION } } });
+    touch(h, `projects/${projectSlug(RUN_CWD)}/${SESSION}.jsonl`);
+    touch(h, `session-env/${SESSION}/hook-0.sh`);
+    const traces = findTraces(h, { sessionId: SESSION, dirs: [RUN_DIR, RUN_CWD] });
+    expect(traces).toEqual(
+      expect.arrayContaining([
+        `~/.claude.json: a project entry for ${RUN_CWD}`,
+        `~/.claude.json: names session ${SESSION}`,
+        `~/.claude/projects/${projectSlug(RUN_CWD)}`,
+        `~/.claude/session-env/${SESSION}`,
+      ]),
+    );
+  });
+
+  it("does not take another project whose slug shares a prefix with the run's for the run's", () => {
+    const h = home({ projects: {} });
+    touch(h, "projects/-Users-someone-agentvox/x.jsonl");
+    expect(findTraces(h, { sessionId: SESSION, dirs: [RUN_DIR] })).toEqual([]);
+  });
+});
+
+describe("what purge leaves, found by session id", () => {
+  it("finds the session's environment, registration and shell snapshot, and nothing of other sessions", () => {
+    const h = home({ projects: {} });
+    touch(h, `session-env/${SESSION}/hook-0.sh`);
+    touch(h, `session-env/${OTHER_SESSION}/hook-0.sh`);
+    touch(h, "sessions/4242.json", JSON.stringify({ pid: 4242, sessionId: SESSION }));
+    touch(h, "sessions/4242.abc.key", "k");
+    touch(h, "sessions/5151.json", JSON.stringify({ pid: 5151, sessionId: OTHER_SESSION }));
+    const snapshot = touch(h, "shell-snapshots/snapshot-zsh-1-ab.sh");
+    touch(h, "shell-snapshots/snapshot-zsh-2-cd.sh");
+    const debugLog = `[DEBUG] Creating snapshot at: ${snapshot}\n[DEBUG] Creating snapshot at: /elsewhere/snapshot.sh\n`;
+    expect(leftoversBySession(h, SESSION, debugLog)).toEqual([
+      join(h.dir, `session-env/${SESSION}`),
+      join(h.dir, "sessions/4242.abc.key"),
+      join(h.dir, "sessions/4242.json"),
+      snapshot,
+    ]);
+  });
+
+  it("reads the session's pid from its registration", () => {
+    const h = home({ projects: {} });
+    touch(h, "sessions/4242.json", JSON.stringify({ pid: 4242, sessionId: SESSION }));
+    expect(sessionPid(h, SESSION)).toBe(4242);
+    expect(sessionPid(h, OTHER_SESSION)).toBeNull();
+  });
+
+  it("removes only paths inside the Claude folder", () => {
+    const h = home({ projects: {} });
+    const inside = touch(h, `session-env/${SESSION}/hook-0.sh`);
+    expect(removeLeftovers(h, [join(h.dir, `session-env/${SESSION}`)])).toEqual([`~/.claude/session-env/${SESSION}`]);
+    expect(existsSync(inside)).toBe(false);
+    expect(() => removeLeftovers(h, ["/etc/hosts"])).toThrow(/not under/);
+  });
+});

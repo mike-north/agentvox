@@ -46,7 +46,13 @@ export interface StandInRecord {
    * were voiced: Opus spends a few dozen bytes on a 20 ms frame of silence and well over
    * {@link VOICED_PAYLOAD_BYTES} on one of speech, so voiced packets show the request audio arrived.
    */
-  readonly audio: { packets: number; bytes: number; voiced: number };
+  readonly audio: { packets: number; bytes: number; voiced: number; firstPacketMs: number | null; firstVoicedMs: number | null };
+  /**
+   * Everything the "model" received, as raw text: each call's creation request (its SDP left out),
+   * every sideband command and every message the page sent on the data channel. A scenario-wide
+   * check reads this for anything that must never reach the voice model, such as a reply token.
+   */
+  readonly received: string[];
   /** Event types the stand-in sent, in order (on the sideband, the data channel, or both). */
   readonly sent: string[];
 }
@@ -109,7 +115,13 @@ export const DEFAULT_WAIT_MS = 60_000;
 
 /** The scripted voice model. One per run; it serves every call the bridge creates in that run. */
 export class VoiceStandIn {
-  readonly record: StandInRecord = { sessions: [], commands: [], audio: { packets: 0, bytes: 0, voiced: 0 }, sent: [] };
+  readonly record: StandInRecord = {
+    sessions: [],
+    commands: [],
+    audio: { packets: 0, bytes: 0, voiced: 0, firstPacketMs: null, firstVoicedMs: null },
+    sent: [],
+    received: [],
+  };
   readonly #createdAt = Date.now();
   readonly #calls = new Map<string, StandInCall>();
   #current: StandInCall | null = null;
@@ -129,13 +141,19 @@ export class VoiceStandIn {
 
   async #create(params: LiveCreateParams): Promise<LiveCreateResponse> {
     const offer = params.transport.sdp;
+    this.record.received.push(JSON.stringify({ ...params, transport: { ...params.transport, sdp: "(left out)" } }));
     const id = `standin_${String(this.#calls.size + 1)}`;
     const peer = await createPeer();
     peer.onTrack.subscribe((track) => {
       track.onReceiveRtp.subscribe((rtp) => {
-        this.record.audio.packets += 1;
-        this.record.audio.bytes += rtp.payload.length;
-        if (rtp.payload.length > VOICED_PAYLOAD_BYTES) this.record.audio.voiced += 1;
+        const audio = this.record.audio;
+        audio.packets += 1;
+        audio.bytes += rtp.payload.length;
+        audio.firstPacketMs ??= Date.now() - this.#createdAt;
+        if (rtp.payload.length > VOICED_PAYLOAD_BYTES) {
+          audio.voiced += 1;
+          audio.firstVoicedMs ??= Date.now() - this.#createdAt;
+        }
         this.#wake();
       });
     });
@@ -178,6 +196,7 @@ export class VoiceStandIn {
 
   /** The page's own commands on the data channel: only ending and muting are allowed there. */
   #fromPage(call: StandInCall, raw: string): void {
+    this.record.received.push(raw);
     let type: unknown;
     try {
       type = (JSON.parse(raw) as { type?: unknown }).type;
@@ -188,6 +207,7 @@ export class VoiceStandIn {
   }
 
   #recordCommand(event: ConnectClientEvent): void {
+    this.record.received.push(JSON.stringify(event));
     const fields = event as { delegation_id?: unknown; content?: unknown };
     this.record.commands.push({
       atMs: Date.now() - this.#createdAt,

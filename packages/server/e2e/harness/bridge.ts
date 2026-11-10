@@ -13,7 +13,7 @@
  * Invariants: it never listens on the default port (7331), and in Tier A it never reads
  * `~/.agentvox/.env`, so no key is loaded.
  */
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
 import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
@@ -33,8 +33,11 @@ export interface RunningBridge {
   readonly run: string;
   /** Every event the bridge recorded so far, in order, as its log file holds them. */
   readonly events: readonly LoggedEvent[];
-  /** Binds the bridge to the Claude Code session with this id (looked up as `vox start` does). */
-  bind(sessionId: string): Promise<void>;
+  /**
+   * Binds the bridge to the Claude Code session with this id (looked up as `vox start` does) and
+   * returns the session's pid, which names its inbox socket.
+   */
+  bind(sessionId: string): Promise<number>;
   /** Closes the bridge and flushes its event log. */
   close(): Promise<void>;
 }
@@ -95,7 +98,9 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     run,
     events: recorded,
     bind: async (sessionId) => {
-      server.bindSession(await resolveSession(sessionId, { cwd: opts.checkout }));
+      const session = await resolveSession(sessionId, { cwd: opts.checkout });
+      server.bindSession(session);
+      return Number(basename(session.socketPath, ".sock"));
     },
     close: async () => {
       await server.close();

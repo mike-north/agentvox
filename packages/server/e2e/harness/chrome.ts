@@ -167,18 +167,35 @@ export class HeadlessChrome {
   }
 }
 
-/** Signals the process group led by `child` (which this harness spawned) and waits for its exit. */
+/** How long a stopped Chrome may take to exit after SIGTERM before its group gets SIGKILL. */
+const CHROME_EXIT_GRACE_MS = 5000;
+
+/**
+ * Stops the process group led by `child` (which this harness spawned): the group is always
+ * signalled, so helpers die even when the leader is already gone, and the wait is bounded. A
+ * leader that ended on a signal (a crash, an outside kill) has a `signalCode` and no `exitCode`,
+ * and counts as exited.
+ */
 export async function stopProcessGroup(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined || child.exitCode !== null) return;
-  const exited = new Promise<void>((resolve) => child.once("exit", () => {
-    resolve();
-  }));
-  signalGroup(child.pid, "SIGTERM");
-  const timer = setTimeout(() => {
-    signalGroup(child.pid ?? 0, "SIGKILL");
-  }, 5000);
-  await exited;
-  clearTimeout(timer);
+  if (child.pid === undefined) return;
+  const pid = child.pid;
+  const gone = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  if (gone()) {
+    signalGroup(pid, "SIGKILL");
+    return;
+  }
+  const exited = new Promise<void>((resolve) => {
+    child.once("exit", () => {
+      resolve();
+    });
+    if (gone()) resolve();
+  });
+  signalGroup(pid, "SIGTERM");
+  const graceOver = new Promise<void>((resolve) => setTimeout(resolve, CHROME_EXIT_GRACE_MS));
+  await Promise.race([exited, graceOver]);
+  // Whatever is left of the group (the leader past its grace, or helpers it left) is killed.
+  signalGroup(pid, "SIGKILL");
+  await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 1000))]);
 }
 
 /** Signals the process group `pid` leads; the pid must be one this harness spawned detached. */

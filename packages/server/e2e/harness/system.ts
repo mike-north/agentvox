@@ -51,6 +51,39 @@ export async function freePort(): Promise<number> {
   throw new Error("no free test port found");
 }
 
+/** A loopback listener of the run's own that counts the connections made to it and answers none. */
+export interface CountingListener {
+  readonly port: number;
+  connections(): number;
+  close(): Promise<void>;
+}
+
+/** Listens on a free loopback port (never 7331), counting connections and closing each at once. */
+export async function countingListener(): Promise<CountingListener> {
+  const port = await freePort();
+  let count = 0;
+  const server = createServer((socket) => {
+    count += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      resolve();
+    });
+  });
+  return {
+    port,
+    connections: () => count,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      }),
+  };
+}
+
 /**
  * Writes `text` as speech to `wav` (48 kHz 16-bit mono PCM, what Chrome's fake capture reads),
  * with macOS `say` and `afconvert`. The words start after a pause long enough for the voice

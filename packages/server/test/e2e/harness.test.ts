@@ -14,7 +14,17 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
 import { callMs } from "../../e2e/harness/report.js";
-import { classifyStartScreen, copyPluginForPort, vetPluginCopies } from "../../e2e/harness/scratch-session.js";
+import type { GuardRecord } from "../../e2e/harness/port-guard.js";
+import {
+  classifyStartScreen,
+  copyPluginForPort,
+  livePortMentions,
+  scratchMcpConfig,
+  scratchSettings,
+  trustSelectionIsYes,
+  vetGuardCoverage,
+  vetPluginCopies,
+} from "../../e2e/harness/scratch-session.js";
 import { freePort, portAnswers } from "../../e2e/harness/system.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
@@ -65,7 +75,85 @@ describe("the scratch plugin copy", () => {
     const root = fakePluginCheckout(`${HOOK_LINE}\nFALLBACK=7331\n`, SURFACE_LINE);
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT);
-    }).toThrow(/still names 7331/);
+    }).toThrow(/still names 7331: scripts\/bridge-hook\.sh: FALLBACK=7331/);
+  });
+
+  // Review finding: only the two patched files were checked, so a new script hard-coding the
+  // live port would have been copied unpatched and passed the isolation proof.
+  it("refuses a runtime file outside the two patched ones that names 7331", () => {
+    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
+    expect(() => {
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+    }).toThrow(/scripts\/new-helper\.sh: curl/);
+  });
+
+  it("allows 7331 in comments, release notes, tests and the known VOX_PORT default", () => {
+    const root = fakePluginCheckout(`# reaches 7331 by default\n${HOOK_LINE}\n`, `// the band polls 7331\n${SURFACE_LINE}`);
+    writeFileSync(join(root, "agent-plugins/vox/CHANGELOG.md"), "- moved to 7331\n");
+    writeFileSync(join(root, "agent-plugins/vox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
+    writeFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), "  case $1 in '' | *[!0-9]*) echo 7331; return ;; esac\n    echo 7331\n");
+    expect(() => {
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+    }).not.toThrow();
+  });
+
+  it("names the offending lines of a file and skips comment lines", () => {
+    expect(livePortMentions("x.ts", "// 7331\n * 7331\nconst p = 7331;\n", 7331)).toEqual(["const p = 7331;"]);
+    expect(livePortMentions("scripts/start-bridge.sh", "echo 7331\n", 7331)).toEqual([]);
+    expect(livePortMentions("scripts/other.sh", "echo 7331\n", 7331)).toEqual(["echo 7331"]);
+  });
+});
+
+describe("the scratch session's own settings", () => {
+  const settings = scratchSettings({ guardCommand: "'/node' '/guard.ts' '/run/guard.json'", allow: ["Bash(git status:*)", "mcp__vox__say"] });
+
+  it("turn the installed vox plugin off and allow only what the scenario names", () => {
+    expect(settings["enabledPlugins"]).toEqual({ "vox@agentvox": false });
+    expect(settings["permissions"]).toEqual({ allow: ["Bash(git status:*)", "mcp__vox__say"] });
+  });
+
+  it("run the port guard at session start and before every tool call", () => {
+    const guard = [{ type: "command", command: "'/node' '/guard.ts' '/run/guard.json'", timeout: 30 }];
+    expect(settings["hooks"]).toEqual({ SessionStart: [{ hooks: guard }], PreToolUse: [{ matcher: "*", hooks: guard }] });
+  });
+
+  it("hold nothing else", () => {
+    expect(Object.keys(settings).sort()).toEqual(["enabledPlugins", "hooks", "permissions"]);
+  });
+});
+
+describe("the scratch session's MCP servers", () => {
+  // Bug: vox mcp runs `node` from its PATH, and the session's PATH (hc's daemon's) had none, so
+  // the server closed at start and the say tool never appeared.
+  it("are the checkout's vox mcp on the run's port, with node on its PATH, when the run checks the say tool", () => {
+    expect(scratchMcpConfig("/co", TEST_PORT, "mcp", "/node/bin")).toEqual({
+      mcpServers: { vox: { command: "/co/packages/server/bin/vox", args: ["mcp"], env: { VOX_PORT: String(TEST_PORT), PATH: "/node/bin:/usr/bin:/bin" } } },
+    });
+  });
+
+  it("are none when the run checks vox say on the command line", () => {
+    expect(scratchMcpConfig("/co", TEST_PORT, "cli", "/node/bin")).toEqual({ mcpServers: {} });
+  });
+});
+
+describe("the guard's coverage of a session", () => {
+  const started: GuardRecord = { event: "SessionStart", sessionId: "s1", envFile: "/e", voxPort: "1" };
+  const passed = (id: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: id, tool: "Bash", allow: true, reason: null });
+  const debug = "[INFO] [Stall] tool_dispatch_start tool=Bash toolUseId=toolu_A permissionDecisionMs=6\n[INFO] [Stall] tool_dispatch_start tool=mcp__vox__say toolUseId=toolu_B permissionDecisionMs=2\n";
+
+  it("holds when the guard started with the session and passed every dispatched call", () => {
+    expect(vetGuardCoverage(debug, [started, passed("toolu_A"), passed("toolu_B")], "s1")).toEqual([
+      "port guard: loaded at session start, passed all 2 dispatched tool calls, refused 0",
+    ]);
+  });
+
+  it("fails when a dispatched call never passed the guard", () => {
+    expect(() => vetGuardCoverage(debug, [started, passed("toolu_A")], "s1")).toThrow(/mcp__vox__say toolu_B ran without passing the guard/);
+  });
+
+  it("fails when the guard never ran at session start", () => {
+    expect(() => vetGuardCoverage(debug, [passed("toolu_A"), passed("toolu_B")], "s1")).toThrow(/did not load/);
   });
 });
 
@@ -94,6 +182,20 @@ describe("the debug-log isolation check", () => {
 
   it("refuses a log that never read a vox plugin", () => {
     expect(() => vetPluginCopies("[DEBUG] nothing here\n", ours)).toThrow(/expected only the scratch copy/);
+  });
+
+  // Bug: after the trust dialog Claude Code read the plugins again, and the one scratch copy,
+  // logged twice, was taken for two enabled copies.
+  it("counts a copy read twice, as after the trust dialog, once", () => {
+    expect(vetPluginCopies(`${enabledOurs}\n${disabledInstalled}\n${enabledOurs}\n${disabledInstalled}\n`, ours)).toEqual([
+      `debug log: vox enabled only at ${ours}/hooks/hooks.json`,
+      "debug log: vox disabled at /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json",
+    ]);
+  });
+
+  it("refuses an installed copy enabled on a later read", () => {
+    const installedOn = "[DEBUG] Read hooks.json for plugin vox (enabled=true): /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json";
+    expect(() => vetPluginCopies(`${enabledOurs}\n${disabledInstalled}\n${installedOn}\n`, ours)).toThrow(/expected only the scratch copy/);
   });
 
   it("does not take a sibling directory sharing the copy's prefix for the copy", () => {
@@ -155,6 +257,11 @@ describe("reading a fresh scratch session's screen", () => {
 
   it("recognizes the prompt of a session that is ready", () => {
     expect(classifyStartScreen("────\n❯ Try \"fix lint errors\"\n────\n  ⏸ manual mode on")).toBe("ready");
+  });
+
+  it("finds the trust dialog's selection on Yes, or not", () => {
+    expect(trustSelectionIsYes(" ❯ 1. Yes, I trust this folder\n   2. No, exit")).toBe(true);
+    expect(trustSelectionIsYes(" ❯ No, exit\n   Yes, I trust this folder")).toBe(false);
   });
 
   it("reports neither while the session is still starting", () => {

@@ -23,7 +23,7 @@ export interface ScenarioResult {
   /** The last lines of the scratch session's terminal. */
   readonly screenTail: string;
   /** Microphone packets the stand-in received (Tier A only). */
-  readonly audio: { readonly packets: number; readonly bytes: number; readonly voiced: number } | null;
+  readonly audio: { readonly packets: number; readonly bytes: number; readonly voiced: number; readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null } | null;
 }
 
 /** Event kinds worth quoting in a report: the call's and the request's milestones. */
@@ -45,9 +45,15 @@ function excerpt(events: readonly LoggedEvent[]): string[] {
     .map((e) => `+${((Date.parse(e.ts) - t0) / 1000).toFixed(1)}s ${e.kind}${e.request === undefined ? "" : ` [${e.request}]`}: ${e.msg}`);
 }
 
-/** Renders the run's results. `ratePerMinute`, when known, prices Tier B call time. */
-export function renderReport(run: { tier: Tier; checkout: string; sessionCwd: string; results: readonly ScenarioResult[]; ratePerMinute?: number }): { markdown: string; json: string } {
-  const lines: string[] = [`# Call loop report: Tier ${run.tier}`, "", `Checkout: \`${run.checkout}\``, `Scratch session's working directory: \`${run.sessionCwd}\``, ""];
+/**
+ * Renders the run's results. In Tier B, `budgetMinutes` is the run's call-minute budget and
+ * `ratePerMinute`, when known, prices the call time.
+ */
+export function renderReport(run: { tier: Tier; checkout: string; results: readonly ScenarioResult[]; budgetMinutes?: number; ratePerMinute?: number }): {
+  markdown: string;
+  json: string;
+} {
+  const lines: string[] = [`# Call loop report: Tier ${run.tier}`, "", `Checkout: \`${run.checkout}\``, "Each scenario's scratch session runs in its own run directory (see its notes).", ""];
   let totalCallMs = 0;
   for (const r of run.results) {
     const minutes = callMs(r.events) / 60_000;
@@ -63,6 +69,7 @@ export function renderReport(run: { tier: Tier; checkout: string; sessionCwd: st
     const minutes = totalCallMs / 60_000;
     lines.push(
       `**Call minutes used:** ${minutes.toFixed(2)}` +
+        (run.budgetMinutes === undefined ? "" : ` of a ${run.budgetMinutes.toFixed(1)}-minute budget`) +
         (run.ratePerMinute === undefined ? " (no rate given: set VOX_E2E_USD_PER_MINUTE to price it)" : `, about $${(minutes * run.ratePerMinute).toFixed(2)}`),
       "",
     );
@@ -73,7 +80,7 @@ export function renderReport(run: { tier: Tier; checkout: string; sessionCwd: st
     {
       tier: run.tier,
       checkout: run.checkout,
-      sessionCwd: run.sessionCwd,
+      budgetMinutes: run.budgetMinutes ?? null,
       callMinutes: totalCallMs / 60_000,
       results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
     },
