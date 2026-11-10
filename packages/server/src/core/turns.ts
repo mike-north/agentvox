@@ -22,6 +22,9 @@
  * turn the cut falls inside. A fragment that arrives after its request was cut is reported as late
  * ({@link FragmentArrival}) and stays unclaimed, so the next request takes it.
  *
+ * A re-bind is a boundary too: what was said while the bridge served one session is never carried
+ * into a request, or a recap, for the session bound after it.
+ *
  * Invariants: fragments are ordered by absolute start time (not arrival order, because
  * transcription can land late); no user fragment is ever claimed twice or skipped by the requests
  * that follow it; memory is bounded by discarding fragments older than the retention window,
@@ -66,9 +69,11 @@ interface UserFragment extends Fragment {
  * How a user fragment arrived relative to the requests already cut: `current` when no request
  * was cut over its stretch of speech, `late` when it starts before the latest cut or continues
  * the user turn that cut fell inside. A late fragment belonged with an earlier request that was
- * handed over without it; it is kept, unclaimed, for the next request.
+ * handed over without it; it is kept, unclaimed, for the next request. `before-binding` when it
+ * starts before the bridge was bound to the session now served ({@link
+ * TranscriptAssembler.beginBinding}): it was said to another binding, and is not kept.
  */
-export type FragmentArrival = "current" | "late";
+export type FragmentArrival = "current" | "late" | "before-binding";
 
 /** What one delegation takes from the transcript. */
 export interface RequestCut {
@@ -130,6 +135,8 @@ export class TranscriptAssembler {
   #cutTurnEndMs: number | null = null;
   /** Wall-clock time of the current session's 0 ms. Zero until the first session begins. */
   #epochMs = 0;
+  /** Absolute time the bridge was last bound to a session; speech that starts earlier is not kept. */
+  #bindingMs = Number.NEGATIVE_INFINITY;
 
   constructor(options: TranscriptAssemblerOptions = {}) {
     this.#turnGapMs = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
@@ -144,6 +151,16 @@ export class TranscriptAssembler {
     this.#epochMs = epochMs;
   }
 
+  /**
+   * The bridge was bound to a session at `atMs` (absolute): forgets every fragment and cut, and
+   * from now on drops any fragment that starts before `atMs`, however late it arrives. Unlike
+   * {@link clear}, the boundary outlasts the call.
+   */
+  beginBinding(atMs: number): void {
+    this.clear();
+    this.#bindingMs = atMs;
+  }
+
   /** Converts a session offset of the current session to absolute milliseconds. */
   absoluteMs(offsetMs: number): number {
     return this.#epochMs + offsetMs;
@@ -156,6 +173,7 @@ export class TranscriptAssembler {
   feedInput(delta: InputTranscriptDeltaEvent): FragmentArrival {
     const startMs = this.absoluteMs(delta.start_ms);
     const endMs = this.absoluteMs(delta.end_ms);
+    if (startMs < this.#bindingMs) return "before-binding";
     insertOrdered(this.#input, { startMs, endMs, text: delta.delta, claimed: false });
     this.#noteNewest(endMs);
     const continuesCutTurn = this.#cutTurnEndMs !== null && startMs - this.#cutTurnEndMs <= this.#turnGapMs;
@@ -271,6 +289,7 @@ export class TranscriptAssembler {
   #add(list: Fragment[], delta: { delta: string; start_ms: number; end_ms: number }): void {
     const startMs = this.absoluteMs(delta.start_ms);
     const endMs = this.absoluteMs(delta.end_ms);
+    if (startMs < this.#bindingMs) return;
     insertOrdered(list, { startMs, endMs, text: delta.delta });
     this.#noteNewest(endMs);
   }

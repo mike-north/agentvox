@@ -879,8 +879,9 @@ export class DelegationRouter {
    * the router knew about the previous binding no longer holds: its busy state and turn are not
    * the new session's, every request in flight there ends undelivered (each one not yet taken up
    * is withdrawn, and the voice model is told about each), and a permission held for it goes to
-   * that session's terminal. A disconnected conversation keeps observing the gap in the new
-   * binding, with none of the previous binding's facts or quotation eligibility.
+   * that session's terminal. Nothing said before the bind, by the user or the voice model, is
+   * carried into the new session's requests or recap. A disconnected conversation keeps observing
+   * the gap in the new binding, with none of the previous binding's facts or quotation eligibility.
    */
   onSessionBound(): void {
     const observingGap = this.#gap !== null;
@@ -900,9 +901,13 @@ export class DelegationRouter {
       });
     }
     // A phrase still waiting for a transcript was spoken for the previous binding, and so were
-    // the replies still being followed.
+    // the replies still being followed, and everything said so far: none of it reaches a request
+    // or a recap for the session bound now.
     this.#dropUnheard("re-bound");
     this.#replies.clear();
+    this.#assembler.beginBinding(this.#now());
+    this.#spokenSays.length = 0;
+    this.#requestWords.clear();
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
     // Replies held behind it were the previous session's; the call now speaks for another one.
     this.#dropHeldSays("re-bound");

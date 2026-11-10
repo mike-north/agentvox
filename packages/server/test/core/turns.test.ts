@@ -378,3 +378,37 @@ describe("wall-clock anchoring across voice sessions", () => {
     expect(lines(a.takeRequest(1600).turns)).toEqual([["user", "fresh start"]]);
   });
 });
+
+// Regression (D77): after a re-bind, a request carried the voice model's lines and the user's
+// "Okay" from while the bridge served the previous session.
+describe("beginBinding: a re-bind is a boundary", () => {
+  it("forgets everything said before the bind, by either speaker", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    a.feedOutput(output("The recent decisions with reasons.", 3_000, 6_000));
+    a.feedInput(input("Okay", 6_500, 6_800));
+    a.beginBinding(1_010_000);
+    expect(a.turns()).toEqual([]);
+    a.feedInput(input("list the open pull requests", 12_000, 13_000));
+    expect(lines(a.takeRequest(13_100).turns)).toEqual([["user", "list the open pull requests"]]);
+  });
+
+  it("drops a fragment that started before the bind, however late it arrives, and reports it", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    a.beginBinding(1_010_000);
+    expect(a.feedInput(input("and the grants too", 7_000, 7_600))).toBe("before-binding");
+    a.feedOutput(output("Sure.", 8_000, 8_500));
+    expect(a.feedInput(input("list the open pull requests", 12_000, 13_000))).toBe("current");
+    expect(lines(a.takeRequest(13_100).turns)).toEqual([["user", "list the open pull requests"]]);
+  });
+
+  it("keeps the boundary when the conversation is ended", () => {
+    const a = new TranscriptAssembler();
+    a.beginSession(1_000_000);
+    a.beginBinding(1_010_000);
+    a.clear();
+    expect(a.feedInput(input("and the grants too", 7_000, 7_600))).toBe("before-binding");
+    expect(a.feedInput(input("hello", 11_000, 11_400))).toBe("current");
+  });
+});

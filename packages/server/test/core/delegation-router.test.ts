@@ -379,6 +379,69 @@ describe("DelegationRouter", () => {
     expect(h.posted).toHaveLength(0);
   });
 
+  /**
+   * Regression (D77): after the call was moved from one session to another, the next request's
+   * envelope opened with the voice model's lines and the user's "Okay" spoken while the bridge was
+   * bound to the first session. Nothing said before a bind belongs to the session bound after it.
+   */
+  describe("a re-bind is a boundary for what was said (bug: another session's words in this session's request)", () => {
+    /** The user and the model talk while bound to the first session; the user's "Okay" is never delegated. */
+    async function talkBeforeTheBind(h: Harness): Promise<void> {
+      h.router.onInputTranscript(inputDelta("what are the recent decisions", 1_000, 2_000));
+      await h.router.onDelegation(delegation("d_old", 2_100));
+      h.router.onOutputTranscript(outputDelta("The recent decisions with reasons. I need a live grants read. ", 3_000, 6_000));
+      h.router.onInputTranscript(inputDelta("Okay", 6_500, 6_800));
+    }
+
+    it("carries no line from before the bind in the next request", async () => {
+      const h = harness();
+      await talkBeforeTheBind(h);
+      h.nowMs += 10_000; // the bind comes after all of it
+      h.router.onSessionBound();
+      h.router.onInputTranscript(inputDelta("list the open pull requests", 12_000, 13_000));
+      await h.router.onDelegation(delegation("d_new", 13_100));
+      const request = h.handed.find((r) => r.id === "d_new");
+      expect(request?.exchange).toEqual([{ speaker: "user", text: "list the open pull requests" }]);
+    });
+
+    it("drops a fragment that started before the bind but arrived after it", async () => {
+      const h = harness();
+      await talkBeforeTheBind(h);
+      h.nowMs += 10_000;
+      h.router.onSessionBound();
+      h.router.onInputTranscript(inputDelta("and the grants too", 7_000, 7_600)); // late, spoken before the bind
+      h.router.onInputTranscript(inputDelta("list the open pull requests", 12_000, 13_000));
+      await h.router.onDelegation(delegation("d_new", 13_100));
+      expect(h.delivered.at(-1)).toEqual({ id: "d_new", text: "list the open pull requests" });
+    });
+
+    it("briefs the next call with nothing said before the bind", async () => {
+      const h = harness();
+      await talkBeforeTheBind(h);
+      h.nowMs += 10_000;
+      h.router.onSessionBound();
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(1_030_000, null);
+      h.voice.length = 0;
+      h.router.onVoiceReady();
+      await flushMicrotasks();
+      const said = h.voice.map((v) => v.content).join("\n");
+      expect(said).not.toContain("recent decisions");
+      expect(said).not.toContain("Okay");
+    });
+
+    it("still hands over a request spoken in full after the bind", async () => {
+      const h = harness();
+      h.nowMs += 10_000;
+      h.router.onSessionBound();
+      h.router.onInputTranscript(inputDelta("list the open pull requests", 12_000, 13_000));
+      h.router.onOutputTranscript(outputDelta("Checking. ", 13_200, 13_800));
+      h.router.onInputTranscript(inputDelta("and the drafts", 15_000, 15_800));
+      await h.router.onDelegation(delegation("d_new", 15_900));
+      expect(h.handed.at(-1)?.exchange.map((l) => l.speaker)).toEqual(["user", "voice", "user"]);
+    });
+  });
+
   it("ignores non-client delegations", async () => {
     const h = harness();
     await h.router.onDelegation({ ...delegation("d_r", 100), delegation: { id: "d_r", target: "responses", type: "delegation" } });
