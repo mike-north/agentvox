@@ -16,7 +16,7 @@ export type OpenerSpawn = (file: string, args: readonly string[], options: { rea
 
 /** The production spawner: `execFile`, with its result ignored. */
 const execOpener: OpenerSpawn = (file, args, options) => {
-  execFile(file, [...args], { env: options.env }, () => {
+  execFile(file, [...args], options, () => {
     // best effort
   });
 };

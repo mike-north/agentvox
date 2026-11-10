@@ -141,7 +141,7 @@ function settingLine(name: SettingName): RegExp {
   return new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=`, "m");
 }
 
-/** The Agent Vox settings a `.env` file sets, by name; never read as values. */
+/** The Agent Vox settings a `.env` file sets, by name; the values are never parsed or reported. */
 const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETTINGS.map((name) => [name, settingLine(name)]);
 
 /**

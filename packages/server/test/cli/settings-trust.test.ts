@@ -184,4 +184,14 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(join(home, ".agentvox"))).toBe(0o700);
     expect(mode(join(home, ".agentvox", "events"))).toBe(0o700);
   });
+
+  // Regression: ~/.agentvox was narrowed only when the events directory was the default, so with
+  // VOX_EVENTS_DIR set it stayed world-readable while still holding the settings file and logs.
+  it("narrows ~/.agentvox even when VOX_EVENTS_DIR puts the events elsewhere", async () => {
+    const state = join(home, ".agentvox");
+    mkdirSync(state);
+    chmodSync(state, 0o755);
+    await startBridge({ VOX_EVENTS_DIR: join(root, "elsewhere", "events") });
+    expect(mode(state)).toBe(0o700);
+  });
 });

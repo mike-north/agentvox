@@ -47,7 +47,6 @@ import {
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { openBrowser } from "./open-browser.js";
 import {
-  DEFAULT_EVENTS_DIR,
   EventLog,
   eventsDirFromEnv,
   humanLine,
@@ -223,14 +222,14 @@ function printEvent(e: LoggedEvent): void {
 
 /**
  * The event log for this process: the events directory from `settings`, printed as it goes. The
- * state directory that holds the default events directory is made owner-only here.
+ * state directory (`~/.agentvox`) is made owner-only here, wherever the events go.
  */
 function openEventLog(
   run: string,
   settings: Readonly<Record<string, string | undefined>> = process.env,
 ): EventLog {
   const dir = eventsDirFromEnv(settings);
-  if (dir === DEFAULT_EVENTS_DIR) ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
+  ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
   return new EventLog({ dir, run, sinks: [printEvent] });
 }
 
