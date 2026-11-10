@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg" />
-    <img src="docs/brand/logo.svg" alt="Agent Vox" width="240" />
+    <img src="https://github.com/mike-north/agentvox/raw/main/docs/brand/logo-dark.svg" alt="Agent Vox" width="240" />
   </picture>
 </p>
 
