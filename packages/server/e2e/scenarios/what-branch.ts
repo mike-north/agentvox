@@ -11,7 +11,7 @@
  * only what the real model decides: that it delegates the spoken question and receives the reply.
  */
 import { exec } from "../harness/system.js";
-import { sayPathsUsed, speechFollowedSilence } from "../harness/run-checks.js";
+import { SUSTAINED_VOICED_PACKETS, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../harness/run-checks.js";
 import type { Scenario } from "../harness/scenario.js";
 import type { SayPath } from "../harness/scratch-session.js";
 
@@ -46,7 +46,7 @@ function whatBranch(say: SayPath): Scenario {
         ctx.check(
           "the voiced audio is the request's file, not Chrome's own fake tone",
           speechFollowedSilence(audio),
-          `first packet at ${String(audio.firstPacketMs)} ms, first voiced at ${String(audio.firstVoicedMs)} ms (the file's words start 12 s in)`,
+          `first packet at ${String(audio.firstPacketMs)} ms, sound (${String(SUSTAINED_VOICED_PACKETS)} voiced packets in a row) from ${String(sustainedVoiceStart(audio.voicedAt)?.ms ?? "never")} ms, first single voiced packet at ${String(audio.firstVoicedMs)} ms (the file's words start 12 s in)`,
         );
         ctx.standIn.userSays(UTTERANCE);
         request = ctx.standIn.delegate();

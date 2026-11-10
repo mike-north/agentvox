@@ -6,7 +6,9 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { describe, expect, it } from "vitest";
-import { replyTokensIn, sayPathsUsed, speechFollowedSilence } from "../../e2e/harness/run-checks.js";
+import { SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
+import { noteAudioPacket, type AudioRecord } from "../../e2e/harness/voice-stand-in.js";
+import type { GuardRecord } from "../../e2e/harness/port-guard.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
 describe("reply tokens reaching the voice model", () => {
@@ -21,17 +23,56 @@ describe("reply tokens reaching the voice model", () => {
   });
 });
 
+/** The stand-in's record of a microphone stream of these payload sizes, one packet every 20 ms. */
+function streamOf(sizes: readonly number[], startMs = 8688): AudioRecord {
+  const audio: AudioRecord = { packets: 0, bytes: 0, voiced: 0, firstPacketMs: null, firstVoicedMs: null, leadingSizes: [], voicedAt: [] };
+  sizes.forEach((bytes, i) => {
+    noteAudioPacket(audio, bytes, startMs + i * 20);
+  });
+  return audio;
+}
+
+/** Opening packet sizes a real run recorded (what-branch-mcp, run of 2026-11-10 19:09), then more silence. */
+const RECORDED_OPENING = [48, 47, 48, 52, 46, 44, 41, 43, 39, 41, 40, 39, 42, 45, 43, 41, 42, 44, 44, 42];
+const silence = (n: number): number[] => Array.from({ length: n }, (_, i) => 38 + (i % 9));
+const speech = (n: number): number[] => Array.from({ length: n }, (_, i) => 75 + (i % 25));
+
 describe("the request's speech", () => {
-  it("counts as the file's when it follows the leading silence", () => {
-    expect(speechFollowedSilence({ firstPacketMs: 1000, firstVoicedMs: 13_100 })).toBe(true);
+  it("counts as the file's when sound follows the leading silence", () => {
+    expect(speechFollowedSilence(streamOf([...RECORDED_OPENING, ...silence(553), ...speech(90)]))).toBe(true);
   });
 
-  it("does not count when sound starts at once, as Chrome's fallback tone does", () => {
-    expect(speechFollowedSilence({ firstPacketMs: 1000, firstVoicedMs: 1040 })).toBe(false);
+  // Bug: one opening packet a few bytes over the voiced threshold read as sound at once, and a run
+  // whose request audio was right failed as if Chrome had played its fallback tone.
+  it("takes one loud opening packet in the silence for silence", () => {
+    const opening = [...RECORDED_OPENING];
+    opening[1] = 75;
+    const audio = streamOf([...opening, ...silence(553), ...speech(90)]);
+    expect(audio.firstVoicedMs).toBe(8708);
+    expect(speechFollowedSilence(audio)).toBe(true);
   });
 
-  it("does not count when nothing voiced arrived", () => {
-    expect(speechFollowedSilence({ firstPacketMs: 1000, firstVoicedMs: null })).toBe(false);
+  it("takes a few loud packets scattered through the silence for silence", () => {
+    const quiet = silence(553).map((bytes, i) => (i % 50 === 0 ? 70 : bytes));
+    expect(speechFollowedSilence(streamOf([...RECORDED_OPENING, ...quiet, ...speech(90)]))).toBe(true);
+  });
+
+  it("still fails a tone that is voiced from the first packet on, as Chrome's fallback is", () => {
+    expect(speechFollowedSilence(streamOf(speech(700)))).toBe(false);
+  });
+
+  it("still fails sound that starts well before the file's words would", () => {
+    expect(speechFollowedSilence(streamOf([...silence(100), ...speech(600)]))).toBe(false);
+  });
+
+  it("does not count when nothing voiced arrived, or no run of voiced packets", () => {
+    expect(speechFollowedSilence(streamOf(silence(700)))).toBe(false);
+    expect(speechFollowedSilence(streamOf([...silence(600), ...[75, 40].flatMap((b) => Array<number>(5).fill(b))]))).toBe(false);
+  });
+
+  it("finds where a run of voiced packets starts", () => {
+    expect(sustainedVoiceStart(streamOf([70, 40, ...speech(10)]).voicedAt)).toEqual({ index: 2, ms: 8728, bytes: 75 });
+    expect(sustainedVoiceStart(streamOf(speech(SUSTAINED_VOICED_PACKETS - 1)).voicedAt)).toBeNull();
   });
 });
 
@@ -57,5 +98,33 @@ describe("which say path answered", () => {
 
   it("does not take another vox subcommand for say", () => {
     expect(sayPathsUsed([toolUsed("r1", "ran `vox doctor`")], "r1")).toEqual([]);
+  });
+});
+
+function hookArrived(hook: string): LoggedEvent {
+  return { v: 1, ts: "2026-11-10T10:00:00.000Z", seq: 0, run: "r", level: "info", src: "hooks", kind: "hooks.received", msg: `${hook} hook from the bound session`, data: { hook, bound: true, suppressed: 0 } } as unknown as LoggedEvent;
+}
+
+function guarded(tool: string, input: string, allow = true): GuardRecord {
+  return { event: "PreToolUse", sessionId: "s", toolUseId: `t-${input}`, tool, input, allow, reason: allow ? null : "refused" };
+}
+
+describe("a run stalled on a permission prompt", () => {
+  // Bug: a session that wrote `b=$(git branch …); vox say …`, which no allow rule matches, sat at a
+  // permission prompt, and the run only reported a timeout waiting for say.
+  it("names the call the session was asking about", () => {
+    const log = [guarded("Bash", "git status"), guarded("Bash", 'b=$(git branch --show-current); vox say --reply-token vrt_… "On $b."')];
+    expect(permissionStall([hookArrived("post-tool-use"), hookArrived("permission-request")], log)).toEqual({
+      tool: "Bash",
+      input: 'b=$(git branch --show-current); vox say --reply-token vrt_… "On $b."',
+    });
+  });
+
+  it("skips calls the guard refused, which never reach a prompt", () => {
+    expect(permissionStall([hookArrived("permission-request")], [guarded("Bash", "ls"), guarded("Bash", "VOX_PORT=7331 vox say", false)])).toEqual({ tool: "Bash", input: "ls" });
+  });
+
+  it("is none when the session asked for no permission", () => {
+    expect(permissionStall([hookArrived("stop")], [guarded("Bash", "ls")])).toBeNull();
   });
 });

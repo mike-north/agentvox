@@ -57,9 +57,26 @@ export type GuardRecord =
       readonly sessionId: string | null;
       readonly toolUseId: string | null;
       readonly tool: string;
+      /** What the call would run, for a person reading why it stalled: see {@link describeToolInput}. */
+      readonly input: string | null;
       readonly allow: boolean;
       readonly reason: string | null;
     };
+
+/** The longest tool input the guard log keeps; a person needs the start of a command, not all of it. */
+const INPUT_CHARS = 300;
+
+/**
+ * A tool call's input as the guard log keeps it: a Bash call's command, or any other tool's input
+ * as JSON, cut to {@link INPUT_CHARS} and with every reply token masked, since the log is read
+ * into reports.
+ */
+export function describeToolInput(toolName: string, toolInput: unknown): string | null {
+  const command = toolName === "Bash" && typeof toolInput === "object" && toolInput !== null ? (toolInput as { command?: unknown }).command : undefined;
+  const text = typeof command === "string" ? command : toolInput === undefined ? null : JSON.stringify(toolInput);
+  if (text === null) return null;
+  return text.replace(/vrt_[A-Za-z0-9_-]+/g, "vrt_…").slice(0, INPUT_CHARS);
+}
 
 /** A loopback host, optionally followed by `:` and whatever stands for its port. */
 const LOOPBACK = /(?:\b127(?:\.\d{1,3}){1,3}|\blocalhost|\[::1\]|\b0\.0\.0\.0)(?::([^\s"'\\/)]*))?/gi;
@@ -148,7 +165,7 @@ function main(configPath: string): void {
     const tool = field(payload, "tool_name") ?? "";
     const verdict = guardToolCall(config, tool, payload["tool_input"]);
     const reason = verdict.allow ? null : verdict.reason;
-    record({ event: "PreToolUse", sessionId, toolUseId: field(payload, "tool_use_id"), tool, allow: verdict.allow, reason });
+    record({ event: "PreToolUse", sessionId, toolUseId: field(payload, "tool_use_id"), tool, input: describeToolInput(tool, payload["tool_input"]), allow: verdict.allow, reason });
     if (reason !== null) {
       process.stderr.write(`${reason}\n`);
       process.exit(2);

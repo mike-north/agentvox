@@ -139,7 +139,7 @@ describe("the scratch session's MCP servers", () => {
 
 describe("the guard's coverage of a session", () => {
   const started: GuardRecord = { event: "SessionStart", sessionId: "s1", envFile: "/e", voxPort: "1" };
-  const passed = (id: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: id, tool: "Bash", allow: true, reason: null });
+  const passed = (id: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: id, tool: "Bash", input: "git status", allow: true, reason: null });
   const debug = "[INFO] [Stall] tool_dispatch_start tool=Bash toolUseId=toolu_A permissionDecisionMs=6\n[INFO] [Stall] tool_dispatch_start tool=mcp__vox__say toolUseId=toolu_B permissionDecisionMs=2\n";
 
   it("holds when the guard started with the session and passed every dispatched call", () => {

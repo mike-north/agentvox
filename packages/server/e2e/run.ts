@@ -44,7 +44,7 @@ import {
   type ClaudeHome,
 } from "./harness/claude-traces.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
-import { replyTokensIn } from "./harness/run-checks.js";
+import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLock, describeHolder } from "./harness/run-lock.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
@@ -404,6 +404,17 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   if (typeof captions === "string" && captions.trim() !== "") notes.push(`page captions: ${captions.replace(/\s+/g, " ").slice(0, 600)}`);
 
   // Checks every run makes, whatever the scenario asserted.
+  if (error !== null && owned.session !== null) {
+    // A run that stalls on a permission prompt says so, quoting the call, rather than only timing out.
+    const stall = permissionStall(owned.bridge?.events ?? [], owned.session.guardRecords());
+    if (stall !== null) {
+      checks.push({
+        name: "the session did not stop at a permission prompt nobody answers",
+        ok: false,
+        evidence: `it asked permission for ${stall.tool}${stall.input === null ? "" : `: ${stall.input}`}`,
+      });
+    }
+  }
   if (owned.session !== null) {
     const name = "every tool call passed the port guard, and the session's Bash runs the checkout's vox on the run's port";
     try {

@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { guardToolCall, readGuardLog, sessionEnvLines, type GuardConfig } from "../../e2e/harness/port-guard.js";
+import { describeToolInput, guardToolCall, readGuardLog, sessionEnvLines, type GuardConfig } from "../../e2e/harness/port-guard.js";
 
 const GUARD_PROGRAM = resolve(import.meta.dirname, "../../e2e/harness/port-guard.ts");
 const RUN_PORT = 47_123;
@@ -91,14 +91,14 @@ describe("the guard as a hook program", () => {
     const { status, stderr, log } = runGuard(payload);
     expect(status).toBe(2);
     expect(stderr).toContain("port 7331");
-    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_1", tool: "Bash", allow: false, reason: expect.stringContaining("7331") as unknown }]);
+    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_1", tool: "Bash", input: "VOX_PORT=7331 vox say hi", allow: false, reason: expect.stringContaining("7331") as unknown }]);
   });
 
   it("lets an allowed tool call through with exit code 0 and logs it", () => {
     const payload = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", tool_use_id: "toolu_2", tool_name: "Bash", tool_input: bash("git status") });
     const { status, log } = runGuard(payload);
     expect(status).toBe(0);
-    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_2", tool: "Bash", allow: true, reason: null }]);
+    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_2", tool: "Bash", input: "git status", allow: true, reason: null }]);
   });
 
   it("fails closed on a payload it cannot read", () => {
@@ -148,5 +148,17 @@ describe("the session's Bash environment", () => {
   // Bug: the session's PATH is hc's daemon's, with no node on it, so vox's Node subcommands failed.
   it("puts the node vox runs with on PATH, after the checkout's vox", () => {
     expect(sessionEnvLines(config())).toBe("export PATH='/checkout/packages/server/bin':'/node/bin':\"$PATH\"\nexport VOX_PORT=47123\n");
+  });
+});
+
+describe("the tool input the guard log keeps", () => {
+  it("is a Bash call's command, with reply tokens masked", () => {
+    expect(describeToolInput("Bash", bash('vox say --reply-token vrt_AbC-12_x "hi"'))).toBe('vox say --reply-token vrt_… "hi"');
+  });
+
+  it("is any other tool's input as JSON, cut short", () => {
+    expect(describeToolInput("mcp__vox__say", { text: "hi" })).toBe('{"text":"hi"}');
+    expect(describeToolInput("Write", { content: "x".repeat(1000) })?.length).toBe(300);
+    expect(describeToolInput("Bash", undefined)).toBeNull();
   });
 });

@@ -54,7 +54,7 @@ export interface StandInRecord {
     firstVoicedMs: number | null;
     /** The payload sizes of the first {@link LEADING_PACKETS} packets, in arrival order. */
     leadingSizes: number[];
-    /** Where the first voiced packets fell: index in the stream and arrival time, at most {@link LEADING_PACKETS}. */
+    /** Where the first voiced packets fell: index in the stream and arrival time, at most {@link LEADING_VOICED_PACKETS}. */
     voicedAt: { index: number; ms: number; bytes: number }[];
   };
   /**
@@ -120,8 +120,30 @@ interface StandInCall {
 /** Payload size above which an Opus packet carries sound rather than silence (see {@link StandInRecord.audio}). */
 export const VOICED_PAYLOAD_BYTES = 60;
 
-/** How many leading packets, and leading voiced packets, the record keeps the detail of. */
+/** How many leading packets the record keeps the size of. */
 export const LEADING_PACKETS = 50;
+
+/**
+ * How many voiced packets the record keeps the place of: enough that stray loud packets in the
+ * leading silence cannot use them all up before the request's words, which run to dozens.
+ */
+export const LEADING_VOICED_PACKETS = 100;
+
+/** The stand-in's microphone record; see {@link StandInRecord.audio}. */
+export type AudioRecord = StandInRecord["audio"];
+
+/** Notes one received microphone packet of `bytes` payload, arriving `ms` after the stand-in started. */
+export function noteAudioPacket(audio: AudioRecord, bytes: number, ms: number): void {
+  if (audio.leadingSizes.length < LEADING_PACKETS) audio.leadingSizes.push(bytes);
+  audio.packets += 1;
+  audio.bytes += bytes;
+  audio.firstPacketMs ??= ms;
+  if (bytes > VOICED_PAYLOAD_BYTES) {
+    if (audio.voicedAt.length < LEADING_VOICED_PACKETS) audio.voicedAt.push({ index: audio.packets - 1, ms, bytes });
+    audio.voiced += 1;
+    audio.firstVoicedMs ??= ms;
+  }
+}
 
 /** How long a stand-in wait lasts before it fails the scenario, unless the scenario says otherwise. */
 export const DEFAULT_WAIT_MS = 60_000;
@@ -161,18 +183,7 @@ export class VoiceStandIn {
     const peer = await createPeer();
     peer.onTrack.subscribe((track) => {
       track.onReceiveRtp.subscribe((rtp) => {
-        const audio = this.record.audio;
-        const ms = Date.now() - this.#createdAt;
-        const bytes = rtp.payload.length;
-        if (audio.leadingSizes.length < LEADING_PACKETS) audio.leadingSizes.push(bytes);
-        audio.packets += 1;
-        audio.bytes += bytes;
-        audio.firstPacketMs ??= ms;
-        if (bytes > VOICED_PAYLOAD_BYTES) {
-          if (audio.voicedAt.length < LEADING_PACKETS) audio.voicedAt.push({ index: audio.packets - 1, ms, bytes });
-          audio.voiced += 1;
-          audio.firstVoicedMs ??= ms;
-        }
+        noteAudioPacket(this.record.audio, rtp.payload.length, Date.now() - this.#createdAt);
         this.#wake();
       });
     });

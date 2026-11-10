@@ -81,8 +81,9 @@ process and returns its answer. Then:
 
 Chrome on macOS needs `--disable-features=AudioServiceOutOfProcess`: its sandboxed audio
 service cannot read the capture file and sends silence with no error. The stand-in counts voiced
-packets (an Opus payload over 60 bytes; silence is about 35), and Tier A asserts the request's
-speech arrived, so a silent fake microphone fails the run instead of passing it.
+packets (an Opus payload over 60 bytes; silence costs 35 to 57, the stream's opening frames the
+most), and Tier A asserts the request's speech arrived, so a silent fake microphone fails the run
+instead of passing it.
 
 What is not real in Tier A, and why:
 
@@ -219,14 +220,17 @@ which Claude Code keeps for a few minutes. Nothing the loop reports prints a val
 
 ## Lifecycle and teardown
 
-One run at a time. Runs share the user's Claude Code config, which the checks above compare before
-and after, and one machine's audio, Chrome and speech synthesis. So before its first scenario a run
+One run at a time, so that each run's config checks see only its own changes: runs share the
+user's Claude Code config, which the checks above compare before and after. (The lock is about
+that isolation, not audio: two runs on purpose at once, without the lock, played each one's own
+request audio correctly.) So before its first scenario a run
 takes the run lock, a file created exclusively in the user's temporary directory
 (`agentvox-e2e-call.lock`) naming the holder's pid, a token of its own, its checkout and its
 scenarios, and holds it until the process exits. A second run, from any checkout, says which run it
 is waiting for and waits up to 15 minutes, then refuses with that run named. A lock whose pid no
 longer runs (a run killed outright) is stale and the next run takes it over; release removes the
-lock only while it still holds the run's own token.
+lock only while it still holds the run's own token. `VOX_E2E_SKIP_RUN_LOCK=1` runs without the
+lock, only to reproduce what overlapping runs do to each other.
 
 The launcher owns these and records each as it starts: a probe listener (a loopback port of the
 run's own that the guard refuses and that counts connections), the in-process bridge, the hc
@@ -264,8 +268,8 @@ in memory through an event-log sink, so a scenario waits on them without reading
 - **The surface snapshot** (`/api/surface/snapshot` on the test port): call phase, bound session,
   request states.
 - **The voice stand-in's record**: everything the "model" received (each call's creation request,
-  every sideband command, every page message), audio packets with when the first and the first
-  voiced one arrived, events sent.
+  every sideband command, every page message), audio packets with when the first arrived, the
+  sizes of the first 50 and where the first voiced ones fell, events sent.
 - **The guard's log and the scratch session's debug log**: what the guard allowed and refused, and
   every tool call dispatched.
 - **`hc read`** of the scratch session: the tagged `[agentvox · request <id>]` envelope and the
@@ -278,9 +282,12 @@ Beside each scenario's own assertions, every run checks: every tool call passed 
 session's Bash runs the checkout's `vox` on the test port; no reply token (`vrt_` and token
 characters) appears in anything the stand-in received (Tier A; Tier B's model input is not
 recorded); no trace of the run in the user's Claude Code config; and no other project's entry
-changed by the run. A scenario that speaks also checks that the first voiced audio came after the
-file's leading silence: Chrome's fallback fake microphone, used when it cannot read the file,
-sounds at once.
+changed by the run. A scenario that speaks also checks that sound (10 voiced packets in a row,
+not one loud packet: an opening frame of silence can cross the threshold by a few bytes) began
+after the file's leading silence: Chrome's fallback fake microphone, used when it cannot read the
+file, sounds at once and stays voiced. A run that fails while the session waits on a permission
+prompt, which nobody in the loop answers, says so and quotes the call it was asking about (from
+the guard's log, which keeps each call's input with reply tokens masked).
 
 Where a check would otherwise need eyes, the scenario that needs it adds an event (counts and
 booleans only) to the product in its own PR.
