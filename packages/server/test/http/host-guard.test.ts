@@ -66,17 +66,30 @@ describe("loopback Host allowlist (DNS-rebinding guard)", () => {
     expect(JSON.parse(res.body)).toEqual({ error: "host not allowed" });
   });
 
-  for (const host of ["127.0.0.1", "localhost", "[::1]"]) {
-    it(`serves ${host}:<port>`, async () => {
-      for (const path of PATHS) {
-        const res = await getWithHost(server.baseUrl, path, `${host}:${port}`);
-        expect({ path, status: res.status }).toEqual({ path, status: 200 });
-      }
-    });
+  it("serves 127.0.0.1:<port>", async () => {
+    for (const path of PATHS) {
+      const res = await getWithHost(server.baseUrl, path, `127.0.0.1:${port}`);
+      expect({ path, status: res.status }).toEqual({ path, status: 200 });
+    }
+  });
+
+  // The bridge is addressed as 127.0.0.1 everywhere it is opened; the other loopback names would
+  // let a page the user trusts as "localhost" speak to it as a same-host peer.
+  for (const host of ["localhost", "[::1]"]) {
+    for (const withPort of [true, false]) {
+      const value = withPort ? `${host}:${port}` : host;
+      it(`refuses Host ${value}`, async () => {
+        for (const path of PATHS) {
+          const res = await getWithHost(server.baseUrl, path, value);
+          expect({ path, status: res.status }).toEqual({ path, status: 403 });
+          expect(JSON.parse(res.body)).toEqual({ error: "host not allowed" });
+        }
+      });
+    }
   }
 
-  it("serves a loopback Host without a port", async () => {
-    const res = await getWithHost(server.baseUrl, "/api/health", "localhost");
+  it("serves 127.0.0.1 without a port", async () => {
+    const res = await getWithHost(server.baseUrl, "/api/health", "127.0.0.1");
     expect(res.status).toBe(200);
   });
 });

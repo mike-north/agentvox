@@ -5,9 +5,11 @@
  * helpers, and a static-file handler. No middleware chain; the request-wide policies are applied
  * at the entry points so no route can omit them:
  *
- *  - the loopback {@link isAllowedHost} check (DNS rebinding),
- *  - the {@link isLocalOrigin} check, which refuses any request a browser page on another site
- *    sends (cross-site request forgery), whatever its method or body type,
+ *  - the {@link isAllowedHost} check (DNS rebinding): the bridge answers only to `127.0.0.1`,
+ *  - the {@link isBridgeOrigin} check, which refuses any request a browser page sends from an
+ *    origin other than the bridge's own (cross-site request forgery), whatever its method or body
+ *    type. A page on another localhost port is another origin, so a dev server the user runs is
+ *    refused like any website,
  *  - both of those again on every WebSocket upgrade, before any {@link UpgradeHandler} runs.
  *    Browsers send no CORS preflight for a WebSocket handshake, so a page on any site can open
  *    one to the loopback bridge; the `Origin` it carries is the only thing that tells it apart
@@ -29,8 +31,8 @@ import type { EventSink } from "../observability/events.js";
 export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RequestContext) => Promise<void> | void;
 
 /**
- * Takes over a connection whose upgrade the router accepted: its `Host` is a loopback name, its
- * `Origin` is absent or loopback, and its path is the one the handler was registered for. The
+ * Takes over a connection whose upgrade the router accepted: its `Host` is the bridge's loopback
+ * name, its `Origin` is absent or the bridge's own, and its path is the one the handler was registered for. The
  * handler owns `socket` from then on, including answering the handshake (`head` is the first
  * bytes already read past the request head).
  */
@@ -56,10 +58,12 @@ const MIME: Record<string, string> = {
 };
 
 /**
- * Host names the bridge answers to. It listens only on 127.0.0.1, so every legitimate client (the
- * companion page, Claude Code hooks, the MCP tool proxy, the CLI) addresses it by a loopback name.
+ * The one host name the bridge answers to. It listens only on 127.0.0.1, and every legitimate
+ * client (the companion page and the browser tab that opens it, Claude Code hooks, the MCP tool
+ * proxy, the CLI) addresses it by that literal address. `localhost` and `[::1]` are not accepted:
+ * a page the user trusts as "localhost" must not be able to speak to the bridge as a peer.
  */
-const ALLOWED_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const BRIDGE_HOST = "127.0.0.1";
 
 /**
  * Largest request body the bridge reads. Every legitimate body is small: hook payloads carry a
@@ -73,31 +77,48 @@ export const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const HOST_PORT = /^(\[[^\]]*\]|[^:[\]]*)(?::\d*)?$/;
 
 /**
- * The DNS-rebinding guard: whether a request's `Host` header names a loopback host. A hostile web
+ * The DNS-rebinding guard: whether a request's `Host` header names the bridge's address. A hostile web
  * page can point a name it controls at 127.0.0.1 and then reach the bridge as same-origin, reading
  * `/api/surface/snapshot` or driving the surface routes. Its requests still carry the hostile name in `Host`,
- * so only exact loopback names, with any port stripped, are accepted. A missing header is refused. This complements, not replaces, the
+ * so only the exact address {@link BRIDGE_HOST}, with any port stripped, is accepted. A missing header is refused. This complements, not replaces, the
  * `Origin` check on state-changing routes in `api.ts`.
  */
 export function isAllowedHost(host: string | undefined): boolean {
   if (host === undefined) return false;
   const match = HOST_PORT.exec(host);
-  return match?.[1] !== undefined && ALLOWED_HOSTS.has(match[1]);
+  return match?.[1] === BRIDGE_HOST;
 }
 
 /**
- * The cross-site guard: whether a request's `Origin` header, when a browser sent one, names a
- * loopback page. A page on another site can post to the bridge without a CORS preflight (a form
- * post, or a `fetch` whose body is `text/plain`), and the browser then delivers the request
- * whether or not the page may read the answer; the `Origin` it attaches is what tells such a
- * request from one the companion page, a hook or the CLI made. Requests with no `Origin`
- * (Claude Code's hooks, curl, the MCP server, same-origin GETs) are unaffected. An `Origin` that
- * is not a URL, including the literal `null` of a sandboxed or opaque page, is refused.
+ * The cross-site guard: whether a request's `Origin` header, when a browser sent one, is the
+ * bridge's own origin: `http://127.0.0.1:<port>`, compared exactly, where `port` is the port the
+ * bridge actually listens on. A page on another site can post to the bridge without a CORS
+ * preflight (a form post, or a `fetch` whose body is `text/plain`), and a page on another
+ * localhost port (a dev server, a local tool's UI) can do the same and is no more trusted; the
+ * `Origin` the browser attaches is what tells all of them from the companion page. Requests with
+ * no `Origin` (Claude Code's hooks, curl, the MCP server, same-origin GETs) are unaffected. An
+ * `Origin` that is not a URL, including the literal `null` of a sandboxed or opaque page, is
+ * refused.
+ */
+export function isBridgeOrigin(origin: string | undefined, port: number): boolean {
+  if (origin === undefined) return true;
+  try {
+    // `URL.origin` leaves a scheme's default port out, as browsers do when serializing `Origin`.
+    return origin === new URL(`http://${BRIDGE_HOST}:${String(port)}`).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The host-level form of the cross-site guard, for a caller that does not know the bridge's port:
+ * an absent `Origin`, or a page on {@link BRIDGE_HOST} at any port. The router enforces the exact
+ * {@link isBridgeOrigin} first, so this only backs it up on routes mounted on a router.
  */
 export function isLocalOrigin(origin: string | undefined): boolean {
   if (origin === undefined) return true;
   try {
-    return ALLOWED_HOSTS.has(new URL(origin).hostname);
+    return new URL(origin).hostname === BRIDGE_HOST;
   } catch {
     return false;
   }
@@ -211,7 +232,8 @@ export class Router {
       this.#refused(method, pathname, "host", `Host ${quoteHeader(req.headers.host)} is not a loopback name`);
       return { error: "host not allowed" };
     }
-    if (!isLocalOrigin(req.headers.origin)) {
+    // The port the client actually reached: the one the bridge listens on, whatever it was told to bind.
+    if (!isBridgeOrigin(req.headers.origin, req.socket.localPort ?? 0)) {
       this.#refused(method, pathname, "origin", `cross-site Origin ${quoteHeader(req.headers.origin)}`);
       return { error: "cross-origin requests are not allowed" };
     }
