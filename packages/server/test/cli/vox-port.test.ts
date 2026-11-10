@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
+import { guardedPath } from "../support/no-real-claude.js";
 import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
 
 const VOX = fileURLToPath(new URL("../../bin/vox", import.meta.url));
@@ -52,7 +53,7 @@ function stub(name: string, body: string): void {
 
 function env(value: string | undefined, locale = "en_US.UTF-8"): Record<string, string> {
   const base: Record<string, string> = {
-    PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${join(dir, "bin")}:${guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`)}`,
     HOME: join(dir, "home"),
     STUB_LOG: stubLog,
     LC_ALL: locale,

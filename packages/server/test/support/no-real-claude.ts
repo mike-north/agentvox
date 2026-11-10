@@ -19,15 +19,17 @@
  * would otherwise find the real `claude`.
  *
  * The guard script stays on disk after the file's tests, so a process that outlives them still
- * reaches the guard, not the real `claude`; only the call log is emptied.
+ * reaches the guard, not the real `claude`; the run's global teardown removes it (see
+ * `claude-guard-global.ts`).
  */
 import { accessSync, constants, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll } from "vitest";
+import { GUARD_ROOT_ENV } from "./claude-guard-global.js";
 
 /** The directory holding the guard `claude`, first on this test file's `PATH`. */
-export const CLAUDE_GUARD_DIR = mkdtempSync(join(tmpdir(), "vox-claude-guard-"));
+export const CLAUDE_GUARD_DIR = mkdtempSync(join(process.env[GUARD_ROOT_ENV] ?? tmpdir(), "vox-claude-guard-"));
 
 /** Set to `1` in the environment of a `claude plugin test` run to let that one call through to the real CLI. */
 export const ALLOW_PLUGIN_TEST_ENV = "VOX_TEST_ALLOW_CLAUDE_PLUGIN_TEST";

@@ -40,6 +40,8 @@ let home: string;
 let project: string;
 let bridge: ChildProcess | null;
 let output: string;
+/** The port the last bridge was started on. */
+let bridgePort = 0;
 /** Where the fake `claude` lives; first on the bridge's PATH. */
 let fakeBin: string;
 
@@ -65,7 +67,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (bridge !== null && bridge.exitCode === null) {
+  if (bridge !== null && bridge.exitCode === null && bridge.signalCode === null) {
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
     bridge.kill("SIGTERM");
     await exited;
@@ -91,8 +93,9 @@ async function freePort(): Promise<number> {
  * `lookup` it names a session instead (`--session`, as Call and `/vox:voice` do), so start-up looks
  * the session up with `claude agents --json`.
  */
-async function spawnBridge(shell: Record<string, string> = {}, lookup = false): Promise<void> {
+async function spawnBridge(shell: Record<string, string> = {}, lookup = false, ownGroup = false): Promise<void> {
   const port = await freePort();
+  bridgePort = port;
   bridge = spawn(
     process.execPath,
     [
@@ -111,6 +114,8 @@ async function spawnBridge(shell: Record<string, string> = {}, lookup = false): 
       cwd: SERVER_ROOT,
       env: { PATH: `${fakeBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, HOME: home, ...shell },
       stdio: ["ignore", "pipe", "pipe"],
+      // Leading its own process group, as a terminal job does: its pid is then the group id.
+      detached: ownGroup,
     },
   );
   bridge.stdout?.on("data", (d: Buffer) => (output += d.toString("utf8")));
@@ -286,5 +291,53 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
 
   it("leaves no start-up claude agents child running on the --session path either", async () => {
     await stopMidLookup(true);
+  });
+
+  // Regression: the bridge dies by default on SIGHUP, which a terminal sends its jobs when its tab
+  // or pane closes, without running close(). A lookup in the bridge's own process group gets the
+  // SIGHUP too; a lookup moved into a group or session of its own is orphaned and writes HOME.
+  it("loses no lookup to a SIGHUP sent to the bridge's whole process group", async () => {
+    const pidFile = join(root, "claude.pid");
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    await spawnBridge({}, true, true);
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const groupId = bridge?.pid;
+    if (groupId === undefined) throw new Error("no bridge pid");
+
+    const exited = new Promise((resolve) => bridge?.once("exit", resolve));
+    // The group this test started and nothing else: the bridge led it from its first instant.
+    process.kill(-groupId, "SIGHUP");
+    await exited;
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(() => process.kill(lookupPid, 0)).toThrow();
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(existsSync(join(home, ".claude.json"))).toBe(false);
+  });
+
+  // `vox stop` reports "stopped" when the port refuses, so the bridge must have stopped its
+  // commands by then: the lookup here ignores SIGTERM and is only gone after the runner's SIGKILL.
+  it("has stopped a lookup that ignores SIGTERM by the time vox stop returns", async () => {
+    const pidFile = join(root, "claude.pid");
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`);
+    await startBridge();
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+
+    const stop = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, "stop"], {
+      cwd: SERVER_ROOT,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(bridgePort) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stopped = "";
+    stop.stdout.on("data", (d: Buffer) => (stopped += d.toString("utf8")));
+    const code = await new Promise((resolve) => stop.once("exit", resolve));
+
+    expect(code).toBe(0);
+    expect(stopped).toContain("Agent Vox stopped");
+    expect(() => process.kill(lookupPid, 0)).toThrow();
   });
 });

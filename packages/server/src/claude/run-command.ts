@@ -95,38 +95,26 @@ const MAX_COMMAND_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const COMMAND_STOP_GRACE_MS = 1_000;
 
 /**
- * Runs commands the way {@link execRunCommand} does, and owns every command it starts, and what
- * those commands spawned, until the command exits.
+ * Runs commands the way {@link execRunCommand} does, and owns every command it starts until that
+ * command exits.
  */
 export interface CommandRunner {
   /** Runs one command; rejects at once, starting nothing, once {@link close} has been called. */
   readonly run: RunCommand;
   /**
-   * Stops every command still running, with the processes it spawned (`SIGTERM`, then `SIGKILL`
-   * after {@link COMMAND_STOP_GRACE_MS}), and resolves once each command has exited. Their runs
-   * reject. Idempotent.
+   * Stops every command still running (`SIGTERM`, then `SIGKILL` after
+   * {@link COMMAND_STOP_GRACE_MS}), and resolves once each has exited. Their runs reject.
+   * Idempotent.
    */
   close(): Promise<void>;
 }
 
 /**
- * Signals the process group a runner's command leads. Only called with the `pid` of a child this
- * runner spawned, which leads its own group (it is started detached): never pid 0 or a pid the
- * runner did not get from a successful spawn, since either would reach the bridge's own group.
- */
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // The group is already gone.
-  }
-}
-
-/**
  * A {@link CommandRunner} backed by `spawn`, with the same environment, timeout and output
- * limit as {@link execRunCommand}. Each command leads its own process group so that stopping it
- * reaches its helpers; a terminal's Ctrl-C therefore does not reach a command directly, and the
- * runner's close is what stops it.
+ * limit as {@link execRunCommand}. A command stays in the bridge's own process group, so a signal
+ * sent to that group (a terminal's Ctrl-C, or the hang-up of a closed tab) reaches it with the
+ * bridge. The runner signals only a command it spawned, by its pid, and only once it has one: a
+ * command that never spawned has no pid, and signalling pid 0 would reach the bridge's own group.
  */
 export function createCommandRunner(): CommandRunner {
   let closed = false;
@@ -136,10 +124,8 @@ export function createCommandRunner(): CommandRunner {
   const run: RunCommand = (file, args) => {
     if (closed) return Promise.reject(new Error(`${file} not run: the command runner is closed`));
     return new Promise((resolve, reject) => {
-      // `spawn`, not `execFile`: `execFile` does not pass `detached` on, and the command must lead its own group.
       const child = spawn(file, [...args], {
         env: scrubbedEnv(),
-        detached: true,
         stdio: ["ignore", "pipe", "ignore"],
       });
       const chunks: Buffer[] = [];
@@ -152,7 +138,7 @@ export function createCommandRunner(): CommandRunner {
         size += chunk.length;
         if (size > MAX_COMMAND_OUTPUT_BYTES) {
           fail("stdout exceeded the output limit");
-          if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
+          child.kill("SIGKILL");
           return;
         }
         chunks.push(chunk);
@@ -164,7 +150,7 @@ export function createCommandRunner(): CommandRunner {
       });
       const timer = setTimeout(() => {
         fail(`timed out after ${String(COMMAND_TIMEOUT_MS)} ms`);
-        if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
+        child.kill("SIGKILL");
       }, COMMAND_TIMEOUT_MS);
       // `exit` rather than `close`: a grandchild holding the pipe open must not keep close() waiting.
       running.set(
@@ -180,11 +166,10 @@ export function createCommandRunner(): CommandRunner {
               fail(signal !== null ? `killed by ${signal}` : `exited with code ${String(code)}`);
             }
             finish();
+            // A failed command's output is not wanted, and a process it left behind may hold the pipe open.
+            if (failure !== null) reject(failure);
             // Output is complete once the pipe has drained, which can follow `exit`.
-            void drained.then(() => {
-              if (failure !== null) reject(failure);
-              else resolve(Buffer.concat(chunks).toString("utf8"));
-            });
+            else void drained.then(() => { resolve(Buffer.concat(chunks).toString("utf8")); });
           });
           // A child that never spawned (a missing binary) emits `error` and no `exit`.
           child.once("error", (error) => {
@@ -202,9 +187,9 @@ export function createCommandRunner(): CommandRunner {
     closed = true;
     const exits = [...running.values()];
     // A child without a pid has not spawned (or failed to): there is nothing to signal.
-    for (const child of running.keys()) if (child.pid !== undefined) signalGroup(child.pid, "SIGTERM");
+    for (const child of running.keys()) if (child.pid !== undefined) child.kill("SIGTERM");
     const escalate = setTimeout(() => {
-      for (const child of running.keys()) if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
+      for (const child of running.keys()) if (child.pid !== undefined) child.kill("SIGKILL");
     }, COMMAND_STOP_GRACE_MS);
     try {
       await Promise.all(exits);

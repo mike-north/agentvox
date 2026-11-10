@@ -104,18 +104,6 @@ describe("createCommandRunner", () => {
     await expect(commands.close()).resolves.toBeUndefined();
   });
 
-  it("stops what a command spawned too, not only the command", async () => {
-    const commands = runner();
-    const marker = join(mkdtempSync(join(tmpdir(), "vox-cmd-")), "grandchild-ran");
-    const { result } = await startShell(commands, `(sleep 1; echo hi > '${marker}') & wait`);
-
-    await commands.close();
-    await expect(result).rejects.toThrow();
-
-    await new Promise((r) => setTimeout(r, 1_500));
-    expect(existsSync(marker)).toBe(false);
-  });
-
   // Regression: stopping a child by aborting its signal sends SIGTERM to pid 0, the caller's own
   // process group, when the child has not spawned yet (a missing binary closed in the same tick).
   it("never signals its own process group when a missing binary is closed in the same tick", async () => {

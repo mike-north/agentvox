@@ -4,13 +4,14 @@
  * subprocesses; a call through the bridge's own command path is refused and recorded; and a
  * recorded call is what fails a test file.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { listClaudeSessions } from "../../src/claude/sessions.js";
 import { execRunCommand } from "../../src/claude/run-command.js";
+import { GUARD_ROOT_ENV, STRAGGLER_FILES } from "./claude-guard-global.js";
 import { CLAUDE_GUARD_DIR, assertNoClaudeCalls, guardedPath, takeClaudeCalls } from "./no-real-claude.js";
 
 describe("the claude guard", () => {
@@ -66,8 +67,23 @@ describe("the claude guard", () => {
     });
   });
 
-  it("keeps refusing after the file's tests: the guard script is not removed", () => {
-    expect(existsSync(join(CLAUDE_GUARD_DIR, "claude"))).toBe(true);
+  // A process that outlives this file's tests must still reach the guard, not the real claude. The
+  // straggler calls claude after the file has ended; the run's global teardown checks what it hit.
+  it.skipIf(process.env[GUARD_ROOT_ENV] === undefined)("keeps refusing a process that outlives the file's tests", () => {
+    const root = process.env[GUARD_ROOT_ENV] ?? "";
+    const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+    writeFileSync(join(root, STRAGGLER_FILES.started), "");
+    const straggler = spawn(
+      "/bin/sh",
+      [
+        "-c",
+        `sleep 2; claude agents --json 2> ${quote(join(root, STRAGGLER_FILES.stderr))}; echo $? > ${quote(join(root, STRAGGLER_FILES.result))}`,
+      ],
+      { detached: true, stdio: "ignore", env: { ...process.env, PATH: guardedPath("/usr/bin:/bin") } },
+    );
+    straggler.unref();
+    // Its call is recorded in this file's log after the file ended, which nothing reads.
+    expect(straggler.pid).toBeDefined();
   });
 
   it("lets `claude plugin test` through only to a caller that opts in", () => {
