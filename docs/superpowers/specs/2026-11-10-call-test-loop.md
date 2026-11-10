@@ -16,7 +16,9 @@ checked. One command runs it: `pnpm e2e:call`.
   run has a budget of 3 call-minutes: a scenario whose capped call could pass the budget is not
   started, and more takes `--budget-minutes <n>`. If the cap's hang-up has not ended the call 15 s
   later, the scenario is stopped and teardown closes the bridge and Chrome, which ends it; a call is
-  so bounded by the cap, that grace and teardown's own bounded steps. The report prints the call minutes used, and a
+  so bounded by the cap, that grace and teardown's own bounded steps. A scenario's own hang-up after
+  the cap, or after the call has otherwise ended, returns at once. The report says the cap ended the
+  call (`[cap]`), and the scenario passes or fails on its own checks. The report prints the call minutes used, and a
   cost when `VOX_E2E_USD_PER_MINUTE` gives the rate (the loop does not guess OpenAI's price). It
   reads the key and project id from `~/.agentvox/.env` through the bridge's own settings loader and
   never prints them.

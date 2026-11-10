@@ -46,6 +46,7 @@ import {
 import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
+import { CallCap, callHasEnded, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
@@ -392,6 +393,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   const started = Date.now();
   const controller = new AbortController();
   let error: string | null = null;
+  const callCap = tier === "B" ? new CallCap(TIER_B_CALL_CAP_MS) : null;
   let screen = "";
   try {
     owned.probe = await countingListener();
@@ -464,9 +466,18 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
         await waitForEvent(bridge.events, "the voice session ready", (e) => e.kind === "voice.ready", 45_000, controller.signal);
       },
       hangUp: async () => {
-        await chrome.waitUntil("the End button", "!document.getElementById('end').disabled");
-        await chrome.page.evaluate("document.getElementById('end').click()");
-        await waitForEvent(bridge.events, "the call to end", (e) => e.kind === "call.ended" || e.kind === "voice.ended" || e.kind === "voice.closed", 30_000, controller.signal);
+        const how = await hangUp({
+          events: bridge.events,
+          capReached: () => callCap?.reached ?? false,
+          pressEnd: async () => {
+            await chrome.waitUntil("the End button", "!document.getElementById('end').disabled");
+            await chrome.page.evaluate("document.getElementById('end').click()");
+          },
+          waitForEnd: async () => {
+            await waitForEvent(bridge.events, "the call to end", isCallEnd, 30_000, controller.signal);
+          },
+        });
+        if (how === "already over") notes.push("hang-up: the call was already over");
       },
       waitForEvent: (what, match, timeoutMs) => waitForEvent(bridge.events, what, match, timeoutMs, controller.signal),
       snapshot: async () => {
@@ -483,22 +494,22 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     const cap = tier === "B" ? Math.min(scenario.timeoutMs, TIER_B_CALL_CAP_MS + 60_000) : scenario.timeoutMs;
     // The cap ends the call through the bridge (as the terminal's hang-up does) and on the page.
     let hardStop: ReturnType<typeof setTimeout> | undefined;
-    const callCap =
-      tier === "B"
+    const capTimer =
+      callCap !== null
         ? setTimeout(() => {
+            callCap.reach();
             notes.push("Tier B call cap reached: hanging up");
             void bridge.server.endVoice().catch(() => false);
             void chrome.page.evaluate("document.getElementById('end').click()").catch(() => undefined);
             hardStop = setTimeout(() => {
-              const ended = bridge.events.some((e) => e.kind === "call.ended" || e.kind === "voice.ended" || e.kind === "voice.closed");
-              if (!ended) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
+              if (!callHasEnded(bridge.events)) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
             }, TIER_B_HANG_UP_GRACE_MS);
-          }, TIER_B_CALL_CAP_MS)
+          }, callCap.limitMs)
         : undefined;
     try {
       await within(scenario.name, cap, controller, scenario.run(ctx));
     } finally {
-      clearTimeout(callCap);
+      clearTimeout(capTimer);
       clearTimeout(hardStop);
     }
   } catch (err) {
@@ -553,6 +564,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     durationMs: Date.now() - started,
     checks,
     error,
+    capEnd: callCap?.reportLine() ?? null,
     notes,
     events: [...events],
     screenTail: screen.split("\n").slice(-40).join("\n"),

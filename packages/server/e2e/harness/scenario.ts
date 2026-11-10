@@ -52,7 +52,7 @@ export interface ScenarioContext {
   readonly signal: AbortSignal;
   /** Presses Start call on the page and waits until the bridge reports the voice session ready. */
   startCall(): Promise<void>;
-  /** Presses End on the page and waits until the bridge reports the call over. */
+  /** Presses End on the page and waits until the bridge reports the call over; returns at once if it already is (its end logged, or Tier B's cap hung it up). */
   hangUp(): Promise<void>;
   /** Waits for the first bridge event (from this run) matching `match`. */
   waitForEvent(what: string, match: (event: LoggedEvent) => boolean, timeoutMs?: number): Promise<LoggedEvent>;

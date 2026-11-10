@@ -22,6 +22,11 @@ export interface ScenarioResult {
   readonly checks: readonly Check[];
   /** Why the scenario stopped early, when it did. */
   readonly error: string | null;
+  /**
+   * How Tier B's per-call cap ended the call, when it did. The cap's end is the run's limit, not
+   * the scenario's failure: the scenario passes or fails on its checks and its own error.
+   */
+  readonly capEnd: string | null;
   readonly notes: readonly string[];
   readonly events: readonly LoggedEvent[];
   /** The last lines of the scratch session's terminal. */
@@ -80,6 +85,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     totalCallMs += callMs(r.events);
     lines.push(`## ${r.name}  ${r.ok ? "PASS" : "FAIL"}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
     for (const c of r.checks) lines.push(`- [${c.ok ? "pass" : "FAIL"}] ${c.name}: ${c.evidence}`);
+    if (r.capEnd !== null) lines.push(`- [cap] ${r.capEnd}`);
     if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
     if (r.audio !== null) {
       lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
