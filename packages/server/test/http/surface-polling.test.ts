@@ -108,7 +108,13 @@ describe("the polling surface transport", () => {
     it("answers a first poll with the run, rev 0, the full state and no answers", async () => {
       const { status, body } = await poll(base, BAND);
       expect(status).toBe(200);
-      expect(body).toEqual({ run: server.stateStore.run, rev: 0, state: server.stateStore.state, answers: [] });
+      expect(body).toEqual({
+        run: server.stateStore.run,
+        rev: 0,
+        // A client that did not ask for the state extensions gets the call without them.
+        state: { ...server.stateStore.state, call: { phase: "idle", media: null, placement: null } },
+        answers: [],
+      });
     });
 
     it("leaves the state out when the caller names this run and the current rev", async () => {

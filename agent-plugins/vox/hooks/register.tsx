@@ -286,12 +286,19 @@ interface BandLink {
 
 /**
  * Where the band stands in handing the live call's reply token to this session's main
- * conversation. A row is owed once per live call the band sees bound to this session (`new`), and
- * again after the main conversation is compacted (`again`), since the summary drops the row.
+ * conversation. A row is owed once per token the band sees a live call bound here hold (`new`): a
+ * new call, a call replaced in place (the phone taking over), a bind to another session and back.
+ * It is owed again after the main conversation is compacted (`again`), since the summary drops it.
  */
 interface TokenHandoff {
   /** The session the band last saw bound here with a call live; null while it sees no such call. */
   seen: string | null;
+  /**
+   * The public number of the token that call held when last seen (`call.tokenGeneration`); null
+   * while no such call is seen, or from a bridge that does not send it (which then hands over
+   * once per call it sees go live, as before).
+   */
+  generation: number | null;
   /** Whether a call-start row is owed, and whether one already appended for this token counts. */
   owed: "new" | "again" | null;
   /** Whether a request for the row is in flight; one at a time. */
@@ -531,7 +538,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -600,14 +607,18 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
 
 /**
  * Notes, from a fresh snapshot, whether a call-start row is owed: one is owed each time the band
- * starts seeing a live call bound to `sessionId` (a new call, a re-bind here, a new session id
- * after `/clear`), and none while it sees no such call. A poll that failed changes nothing.
+ * sees a live call bound to `sessionId` hold a token it has not handed over, either because it
+ * starts seeing such a call (a new call, a re-bind here, a new session id after `/clear`) or
+ * because the call's token number changed while it stayed live (a replacing call, the phone
+ * taking over). None is owed while it sees no such call. A poll that failed changes nothing.
  */
 function observeTokenCall(token: TokenHandoff, state: BridgeState, sessionId: string): void {
   const seen = state.call.phase === "live" && state.session?.id === sessionId ? sessionId : null;
+  const generation = seen === null ? null : (state.call.tokenGeneration ?? null);
   if (seen === null) token.owed = null;
-  else if (seen !== token.seen && token.owed === null) token.owed = "new";
+  else if (seen !== token.seen || generation !== token.generation) token.owed = "new";
   token.seen = seen;
+  token.generation = generation;
 }
 
 /**
@@ -623,6 +634,7 @@ async function handOverToken($: EngineInterface, link: BandLink): Promise<void> 
   const { token } = link;
   const owed = token.owed;
   const sessionId = token.seen;
+  const generation = token.generation;
   if (owed === null || sessionId === null || token.asking) return;
   token.asking = true;
   try {
@@ -631,7 +643,8 @@ async function handOverToken($: EngineInterface, link: BandLink): Promise<void> 
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId }),
     });
-    if (token.owed === owed) token.owed = null;
+    // A token seen to change while the band asked is still owed: the answer may predate it.
+    if (token.owed === owed && token.generation === generation) token.owed = null;
     const row = res.ok ? callStartRow(res.text) : null;
     if (row === null || (owed === "new" && row === token.appendedRow)) return;
     if (token.seen !== sessionId || (await $.session.id()) !== sessionId) return;
@@ -1213,7 +1226,7 @@ export const register: Register = (on) => {
     polling: false,
     http: createBridgeHttp(),
     spinner: null,
-    token: { seen: null, owed: null, asking: false, appendedRow: null },
+    token: { seen: null, generation: null, owed: null, asking: false, appendedRow: null },
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
   // envelope reached this session (posted directly, or relayed by another session). The full

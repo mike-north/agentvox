@@ -105,6 +105,10 @@ export interface FakeBridge {
    * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
    */
   replyToken: { status: number; body: unknown };
+  /** Runs while the bridge serves the next `POST /api/reply-token`, then clears: a change mid-request. */
+  duringReplyToken: (() => void) | null;
+  /** The token-number opt-in header of every snapshot poll, in order; undefined where the poll sent none. */
+  readonly pollTokenGenerationHeaders: (string | undefined)[];
   /** Every request the band made, in order. */
   readonly hits: Hit[];
   /** Moves the state on by one revision. */
@@ -183,6 +187,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     duringPoll: null,
     claims: [],
     replyToken: { status: 404, body: { error: "not found" } },
+    duringReplyToken: null,
+    pollTokenGenerationHeaders: [],
     hits: [],
     respond: (posted) => {
       const rev = bridge.rev;
@@ -298,6 +304,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
         return { value: { status: 200, ok: true, headers: {}, text: bridge.pollBody } };
       }
       bridge.pollSessionHeaders.push(headers["x-agentvox-session-id"]);
+      bridge.pollTokenGenerationHeaders.push(headers["x-agentvox-token-generation"]);
       const during = bridge.duringPoll;
       bridge.duringPoll = null;
       during?.();
@@ -327,6 +334,9 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return posted.answer === "poll" ? json(202, { ok: true }) : json(200, bridge.respond(posted));
     }
     if (url.pathname === "/api/reply-token") {
+      const during = bridge.duringReplyToken;
+      bridge.duringReplyToken = null;
+      during?.();
       return json(bridge.replyToken.status, bridge.replyToken.body);
     }
     if (url.pathname === "/api/requests/claim") {

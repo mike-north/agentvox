@@ -3,8 +3,11 @@
 ---
 
 Only the bound session's main agent can speak on a call. Each call now has a reply token, minted
-when the call starts and retired when it ends, is replaced or the bridge is re-bound. Every spoken
-request ends with it, and `POST /api/reply-token` gives it to the bound session's plugin. A `say`
+when the call starts and retired when it ends, is replaced (the phone taking over included) or the
+bridge is bound to another session; binding the same session again keeps it. Every spoken request
+ends with it, and `POST /api/reply-token` gives it to the bound session's plugin. The state a
+client asks for with `x-agentvox-token-generation: 1` carries `call.tokenGeneration`, a count of
+the tokens minted that changes whenever the token does, so the plugin knows a new one is owed. A `say`
 must carry it (`replyToken` on the MCP tool, `--reply-token` on `vox say`); a reply without it, or
 with an old one, is refused with the new `reply-token-refused` outcome (HTTP 403) and is not
 spoken. `say` text that holds a token is refused, so the token is never spoken, and it never

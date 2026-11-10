@@ -55,7 +55,7 @@ import type { CommandDispatcher, IncomingCommand } from "../bridge/commands.js";
 import type { BridgeStateStore } from "../bridge/state-store.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
-import { visibleState } from "./surface-visibility.js";
+import { visibleState, type StateExtensions } from "./surface-visibility.js";
 
 /** Where a surface polls for state and answers. */
 export const SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot";
@@ -93,6 +93,15 @@ export interface SurfacePollingDeps {
 
 /** The header naming the caller's own session, which a plugin sends to collect its notices. */
 export const SESSION_ID_HEADER = "x-agentvox-session-id";
+
+/** The poll header (`1`) by which a client asks for the call's last unexpected end in state. */
+export const CALL_DROP_HEADER = "x-agentvox-call-drop";
+
+/**
+ * The poll header (`1`) by which a client asks for the public number of the call's reply token in
+ * state (`call.tokenGeneration`): the bound session's plugin, which hands each new token over.
+ */
+export const TOKEN_GENERATION_HEADER = "x-agentvox-token-generation";
 
 /** A non-negative integer given as a query parameter. */
 const cursorSchema = z.string().regex(/^\d{1,15}$/, "must be a non-negative integer").transform(Number);
@@ -138,8 +147,11 @@ export class SurfacePolling {
         return;
       }
       const { host, role, surfaceId, run, since, seen } = query.data;
-      // Older bridges ignore this header; a query extension would fail their strict poll parser.
-      const snapshot = this.#snapshot({ host, role, id: surfaceId }, run, since, seen, req.headers["x-agentvox-call-drop"] === "1");
+      // Older bridges ignore these headers; a query extension would fail their strict poll parser.
+      const snapshot = this.#snapshot({ host, role, id: surfaceId }, run, since, seen, {
+        callDrop: req.headers[CALL_DROP_HEADER] === "1",
+        tokenGeneration: req.headers[TOKEN_GENERATION_HEADER] === "1",
+      });
       const session = req.headers[SESSION_ID_HEADER];
       const notices = role === "control" && typeof session === "string" ? (this.#notices?.take(session) ?? []) : [];
       sendJson(res, 200, notices.length === 0 ? snapshot : { ...snapshot, notices });
@@ -171,7 +183,7 @@ export class SurfacePolling {
     run: string | undefined,
     since: number | undefined,
     seen: number | undefined,
-    dropSignal: boolean,
+    extensions: StateExtensions,
   ): PollingSnapshot {
     const store = this.#store;
     const sameRun = run === store.run;
@@ -181,7 +193,7 @@ export class SurfacePolling {
       .map(({ seq, envelope }) => ({ seq, envelope }));
     const base = { run: store.run, rev: store.rev, answers };
     if (sameRun && since === store.rev) return base;
-    return { ...base, state: visibleState(store.state, surface.role, dropSignal) };
+    return { ...base, state: visibleState(store.state, surface.role, extensions) };
   }
 
   /** Forgets the surface's answers up to `seen`: the caller has processed them. */

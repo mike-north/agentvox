@@ -39,6 +39,8 @@ export interface BridgeStateInput {
   readonly placement: CallPlacement | null;
   /** Last unexpected call end, retained until an explicit call action. */
   readonly dropped?: CallDropReason;
+  /** How many reply tokens this run has minted: the live call's token's public number. */
+  readonly tokenGeneration: number;
   /** The bridge's record of the call's mute, which may outlive the call. */
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
@@ -58,6 +60,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   return {
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
+      tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,
       placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },

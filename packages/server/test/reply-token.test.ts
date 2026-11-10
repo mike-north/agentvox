@@ -1,6 +1,7 @@
 /**
  * The reply token on the assembled bridge, through its real routes: one token per call, minted
- * when the call becomes live and retired at hang-up, replacement and re-bind; every `say` checked
+ * when the call becomes live and retired at hang-up, replacement and a bind to another session (a
+ * bind to the same session keeps it); its public number in the plugin's polled state; every `say` checked
  * in the spec's order (session filter, no live call, token, then the voice handoff); a refusal
  * answered with HTTP 403 and the shared text; `POST /api/reply-token` answering only the bound
  * session while a call is live; and the token kept out of surface state, the event log and the
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SAY_RESULT_TEXT } from "@agtvox/contracts";
+import { SAY_RESULT_TEXT, type BridgeState } from "@agtvox/contracts";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { renderCallStartRow } from "../src/claude/envelope.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
@@ -188,6 +189,65 @@ describe("a say needs the live call's reply token", () => {
       status: 200,
       body: { ok: true, outcome: "sent" },
     });
+  });
+});
+
+/** The call as the bound session's plugin polls it, asking for the token's public number. */
+async function polledCall(): Promise<BridgeState["call"]> {
+  const res = await fetch(`${baseUrl}/api/surface/snapshot?host=claude-code&role=control&surfaceId=band-1`, {
+    headers: { "x-agentvox-token-generation": "1" },
+  });
+  return ((await res.json()) as { state: BridgeState }).state.call;
+}
+
+function tokenAnswer(): Promise<{ status: number; body: unknown }> {
+  return postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND });
+}
+
+const SENT = { status: 200, body: { ok: true, outcome: "sent" } };
+
+describe("the token's public number, which tells the plugin a new token is owed", () => {
+  it("counts each token minted, and is sent only to a client that asks for it", async () => {
+    expect((await polledCall()).tokenGeneration).toBe(0);
+    await call();
+    expect(await polledCall()).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    const plain = await fetch(`${baseUrl}/api/surface/snapshot?host=claude-code&role=control&surfaceId=band-2`);
+    expect(((await plain.json()) as { state: BridgeState }).state.call).toEqual({ phase: "live", media: "laptop", placement: null });
+  });
+
+  // Regression: a call replaced in place stayed "live" to every poll, so the plugin never fetched
+  // the replacing call's token and Claude's replies were refused until the next spoken request.
+  it("changes when a call replaces the live one, though the call never stops being live", async () => {
+    await call();
+    await startCall(baseUrl, { clientId: "tab-2" });
+    expect(await polledCall()).toMatchObject({ phase: "live", tokenGeneration: 2 });
+    expect(await tokenAnswer()).toEqual({ status: 200, body: { token: tokenNo(2), handoff: renderCallStartRow(tokenNo(2)) } });
+  });
+
+  // Regression: the phone taking over the laptop's call is a replacement too.
+  it("changes when the phone takes the call over from the laptop, and the phone's token speaks", async () => {
+    await call();
+    await server.createVoiceSession({ sdpOffer: "v=0 phone-offer\r\n", clientId: "mailbox:phone-1", userName: null });
+    expect(await polledCall()).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 2 });
+    expect(await tokenAnswer()).toEqual({ status: 200, body: { token: tokenNo(2), handoff: renderCallStartRow(tokenNo(2)) } });
+    expect(await say({ text: "Still on the laptop's token.", replyToken: tokenNo(1) })).toEqual(REFUSED);
+    expect(await say({ text: "Tests pass.", replyToken: tokenNo(2) })).toEqual(SENT);
+  });
+
+  it("changes when the bridge is bound to another session during the call", async () => {
+    await call();
+    bind("sess-bound-2");
+    expect((await polledCall()).tokenGeneration).toBe(2);
+  });
+
+  // Regression: binding the same session again during a call re-minted its token, which the plugin
+  // could not see (nothing in state changed), so every reply after it was refused.
+  it("keeps the token when the same session is bound again: its conversation already holds it", async () => {
+    await call();
+    bind(BOUND);
+    expect((await polledCall()).tokenGeneration).toBe(1);
+    expect(await tokenAnswer()).toEqual({ status: 200, body: { token: tokenNo(1), handoff: renderCallStartRow(tokenNo(1)) } });
+    expect(await say({ text: "Tests pass.", replyToken: tokenNo(1) })).toEqual(SENT);
   });
 });
 

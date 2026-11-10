@@ -134,6 +134,80 @@ test("asks again for each new call, and appends that call's row", async ($, on) 
   ]);
 });
 
+/** A live call bound here whose reply token is the bridge's `generation`th. */
+function liveWithToken(generation: number, media: "laptop" | "phone" = "laptop") {
+  return liveState(HERE, { call: { phase: "live", media, placement: null, tokenGeneration: generation } });
+}
+
+// Regression: a call replaced in place never stops being live, so the band, keyed on "a live call
+// bound here", never fetched the replacing call's token, and Claude's replies were refused.
+test("hands over the new token when the call is replaced while it stays live", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveWithToken(1));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(5_000);
+  answering(engine, NEXT_TOKEN);
+  engine.bridge.change(liveWithToken(2));
+  await clock.advance(5_000);
+  expect(session.appended().map((r) => r.message.content)).toEqual([
+    [{ type: "text", text: row(TOKEN) }],
+    [{ type: "text", text: row(NEXT_TOKEN) }],
+  ]);
+  expect(session.appended().every((r) => r.message.isMeta === true && r.agentId === undefined)).toBe(true);
+});
+
+test("hands over the phone's token when the phone takes the call over from the laptop", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveWithToken(1, "laptop"));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(5_000);
+  answering(engine, NEXT_TOKEN);
+  engine.bridge.change(liveWithToken(2, "phone"));
+  await clock.advance(5_000);
+  expect(session.appended().map((r) => r.message.content).at(-1)).toEqual([{ type: "text", text: row(NEXT_TOKEN) }]);
+  expect(tokenAsks(engine)).toBe(2);
+});
+
+test("asks once per token: polls that show the same token again ask nothing more", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveWithToken(3));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(10_000);
+  expect(tokenAsks(engine)).toBe(1);
+  expect(session.appended().length).toBe(1);
+});
+
+test("asks the poll for the token's number, so a bridge sends it", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, liveWithToken(1));
+  await $.session.start(start);
+  await clock.advance(2_000);
+  expect(engine.bridge.polls().length).toBeGreaterThan(0);
+  expect(engine.bridge.pollTokenGenerationHeaders.every((value) => value === "1")).toBe(true);
+});
+
+// The session can move on (`/clear`) while the band asks for the row: the row then belongs to a
+// conversation that is gone, and must not land in the new one.
+test("appends nothing when the session moves on while the band asks for the row", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  engine.bridge.duringReplyToken = () => {
+    engine.sessionId = "sess-after-clear";
+  };
+  await $.session.start(start);
+  await clock.advance(5_000);
+  expect(tokenAsks(engine)).toBe(1);
+  expect(session.appended()).toEqual([]);
+});
+
 test("appends the row again after the main conversation is compacted, and only then", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const session = mock.session(on);

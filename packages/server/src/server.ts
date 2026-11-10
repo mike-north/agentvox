@@ -362,7 +362,7 @@ export class AgentVoxServer {
             state: () => ({
               run: this.#stateStore.run,
               rev: this.#stateStore.rev,
-              state: visibleState(this.#stateStore.state, "remote-media", true),
+              state: visibleState(this.#stateStore.state, "remote-media", { callDrop: true }),
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             handOver: () => this.#moveCallToPhone(),
@@ -375,9 +375,9 @@ export class AgentVoxServer {
             ...(opts.mailboxTimings === undefined ? {} : { timings: opts.mailboxTimings }),
           });
     this.#mailbox = mailbox;
+    this.#replyTokens = new ReplyTokens(opts.mintReplyToken);
     this.#stateStore = new BridgeStateStore(this.#deriveState(), opts.run ?? newRunId());
     this.#sayNotices = new SayNoticeHandoff(this.#stateStore);
-    this.#replyTokens = new ReplyTokens(opts.mintReplyToken);
     if (mailbox !== null) {
       this.#stateStore.subscribe(() => {
         mailbox.noteStateChanged();
@@ -492,10 +492,11 @@ export class AgentVoxServer {
     // The previous adapter goes first: requests held for its plugin must not reach the new
     // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
     // name a session the new adapter ignores.
+    const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
     this.#unsubscribeAdapter?.();
     this.#adapter?.close();
     // A placement belongs to the session that placed it.
-    if (this.#adapter?.session.sessionId !== session.sessionId || session.sessionId === null) this.#clearCallNotices();
+    if (!sameSession) this.#clearCallNotices();
     const adapter = new ClaudeCodeAdapter({
       session,
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
@@ -511,9 +512,13 @@ export class AgentVoxServer {
     });
     this.#delegation.onSessionBound();
     // The previous session's token dies with its binding; a call still live gets a fresh one for
-    // the newly bound session, which its plugin or its next spoken request hands over.
-    this.#replyTokens.retire();
-    if (this.#live !== null) this.#replyTokens.begin();
+    // the newly bound session, which its plugin or its next spoken request hands over. Binding the
+    // same session again (a resume in a new process, a repeated bind) keeps the token: that
+    // conversation already holds it, so a fresh one would only refuse its next reply.
+    if (!sameSession) {
+      this.#replyTokens.retire();
+      if (this.#live !== null) this.#replyTokens.begin();
+    }
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1038,6 +1043,7 @@ export class AgentVoxServer {
       callMedia: this.#callMedia(),
       placement: this.#placement,
       ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
+      tokenGeneration: this.#replyTokens.generation,
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),

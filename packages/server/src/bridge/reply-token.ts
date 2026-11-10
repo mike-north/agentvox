@@ -1,6 +1,8 @@
 /**
  * The live call's reply token: minted when a call becomes the bridge's live call, checked on every
- * `say`, retired when that call ends, is replaced, or the bridge is re-bound. Holding it is how a
+ * `say`, retired when that call ends, is replaced, or the bridge is bound to another session. Each
+ * mint is counted: the count ({@link ReplyTokens.generation}) is the token's public, non-secret
+ * name, so a plugin can tell its session holds an old token without ever seeing the new one. Holding it is how a
  * `say` shows it came through the bound session's main-agent context (it is handed only there),
  * so the bridge speaks only says that carry it.
  *
@@ -24,6 +26,7 @@ export function mintReplyToken(): string {
 export class ReplyTokens {
   readonly #mint: () => string;
   #current: string | null = null;
+  #minted = 0;
 
   constructor(mint: () => string = mintReplyToken) {
     this.#mint = mint;
@@ -34,13 +37,22 @@ export class ReplyTokens {
     return this.#current;
   }
 
+  /**
+   * How many tokens this bridge run has minted: the current token's number while one is live,
+   * the last one's after it is retired. Never the token, and nothing can be learned of it from this.
+   */
+  get generation(): number {
+    return this.#minted;
+  }
+
   /** A call became the live call: it gets a new token, and any earlier one stops working. */
   begin(): string {
     this.#current = this.#mint();
+    this.#minted += 1;
     return this.#current;
   }
 
-  /** The call ended, was replaced or the bridge was re-bound: no token works until the next call. */
+  /** The call ended, was replaced or the bridge was bound to another session: no token works until the next one. */
   retire(): void {
     this.#current = null;
   }

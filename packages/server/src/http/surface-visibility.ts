@@ -4,8 +4,9 @@
  * role may read.
  *
  * `remote-media` (the phone) never sees `remoteLink`: a link's fragment is its key, and the phone
- * is not where a person asks for a new link. Call-drop state is sent only to clients that opt
- * in: older clients validate strict state schemas and would reject an unfamiliar field.
+ * is not where a person asks for a new link. The state extensions (`call.dropped`, the call's
+ * `tokenGeneration`) are sent only to clients that opt in to each: older clients validate strict
+ * state schemas and would reject an unfamiliar field.
  *
  * It decides role visibility and compatible state projection only; it does not read, store or send state.
  *
@@ -13,12 +14,23 @@
  */
 import type { BridgeState, SurfaceRole } from "@agtvox/contracts";
 
-/** The state a role may see; drop-aware clients opt in so strict older clients keep their shape. */
-export function visibleState(state: BridgeState, role: SurfaceRole, dropSignal = false): BridgeState {
-  if (!dropSignal && state.call.dropped !== undefined) {
-    const { dropped: _dropped, ...call } = state.call;
-    state = { ...state, call };
-  }
+/** Which state extensions a client asked for; each is left out for a client that did not. */
+export interface StateExtensions {
+  /** The call's last unexpected end (`call.dropped`). */
+  readonly callDrop?: boolean;
+  /** The public number of the call's reply token (`call.tokenGeneration`). */
+  readonly tokenGeneration?: boolean;
+}
+
+/** The state a role may see, with only the extensions the client opted in to, so strict older clients keep their shape. */
+export function visibleState(state: BridgeState, role: SurfaceRole, extensions: StateExtensions = {}): BridgeState {
+  const { dropped, tokenGeneration, ...base } = state.call;
+  const call = {
+    ...base,
+    ...(extensions.callDrop === true && dropped !== undefined ? { dropped } : {}),
+    ...(extensions.tokenGeneration === true && tokenGeneration !== undefined ? { tokenGeneration } : {}),
+  };
+  state = { ...state, call };
   if (role !== "remote-media") return state;
   const { remoteLink: _remoteLink, ...rest } = state;
   return rest;

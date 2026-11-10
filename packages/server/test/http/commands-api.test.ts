@@ -224,7 +224,7 @@ describe("POST /api/surface/commands", () => {
       expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
       // The fake service answers session.close by disconnecting, without session.closed.
       expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
-      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
       expect(drops).toEqual([]);
       expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
     } finally {
@@ -264,7 +264,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -322,7 +322,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -499,7 +499,7 @@ describe("the bridge state the server publishes", () => {
   it("starts idle and unbound at rev 0", () => {
     expect(server.stateStore.rev).toBe(0);
     expect(state()).toEqual({
-      call: { phase: "idle", media: null, placement: null },
+      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
@@ -512,7 +512,7 @@ describe("the bridge state the server publishes", () => {
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
   });
 });
 
@@ -626,7 +626,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
     const { call } = result as { call: string };
     expect(state().session?.id).toBe("s-a");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" } });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
   });
 
@@ -639,7 +639,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
     // Pressed again from another session, the busy answer names the same call.
     const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
     expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
@@ -747,7 +747,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placementWaitMs = 30;
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" } });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
     // A lapsed placement is not a call: another session places at once.
     expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
@@ -758,7 +758,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   it("cancels a waiting placement on Hang up, without calling it lapsed", async () => {

@@ -95,6 +95,12 @@ export interface BridgeState {
     readonly phase: CallPhase;
     /** Last unexpected end; absent on bridges without drop signalling. */
     readonly dropped?: "connection-lost" | "expired" | "unknown";
+    /**
+     * The public number of the call's reply token (never the token): it changes exactly when the
+     * token does, so the band knows a new one is owed while the call stays live. Absent on bridges
+     * that do not send it.
+     */
+    readonly tokenGeneration?: number;
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started; null when none. */
     readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
@@ -349,7 +355,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
         media: { nullable: { enum: CALL_MEDIA } },
         placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
       },
-      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] } },
+      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count" },
     },
     muted: "boolean",
     session: {

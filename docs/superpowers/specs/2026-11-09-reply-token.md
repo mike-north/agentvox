@@ -23,7 +23,11 @@ permissions.
 - **One token per call.** The bridge mints it when the call starts: when the voice session is
   created and the call becomes the bridge's live call, the point where `server.ts` sets `#live`. It
   retires it at hang-up, when the call ends from either side, when the call is replaced by
-  another, and on a re-bind. A rejoin after a drop is a new call with a new token.
+  another (a second page, or the phone taking over from the laptop), and when the bridge is bound
+  to another session. A rejoin after a drop is a new call with a new token.
+- **Binding the same session again keeps the token.** A repeated bind or a resume in a new
+  process, during a call, leaves the token as it was: that conversation already holds it, and a
+  fresh one would refuse its next reply while the plugin had nothing to notice.
 - **Any number of says may use it while the call is live.** No per-request consumption.
 - **A say with no token, a wrong token or a retired token is refused** with one outcome,
   `reply-token-refused`, on both surfaces, from one schema. It is never spoken and never relayed to the
@@ -142,9 +146,17 @@ It gets its own route, by meaning: `POST /api/reply-token` with `{ sessionId }`,
 otherwise. `handoff` is the row text, rendered by the bridge next to the envelope, so its wording
 changes with the bridge as the envelope's does.
 
-- The band already sees a new call in its one-second snapshot poll while bound. It asks once per
-  call it has not handed over, plus once after a compaction or a session-id change. That adds one
-  request per call start, and none while idle (the band's idle polling is unchanged).
+- **The token's public number.** The bridge counts the tokens it mints this run and publishes the
+  count as `call.tokenGeneration` in the state it sends a client that asks for it (the poll header
+  `x-agentvox-token-generation: 1`; older clients validate a strict state and never see it). The
+  number is not the token and says nothing about it; it changes exactly when the token does.
+  "A live call bound here" alone was not enough: a call replaced in place, as when the phone takes
+  over, never stops being live, so the band would keep the old token while every reply was refused.
+- The band reads that number in its one-second snapshot poll while bound. It asks once per token
+  number it has not handed over (a new call, a replacing call, a bind here), plus once after a
+  compaction or a session-id change. A number that changes while it asks keeps the row owed. That
+  adds one request per token, and none while idle (the band's idle polling is unchanged). Against
+  a bridge that sends no number, the band asks once per call it sees go live, as before.
 - The mod checks that `handoff` opens with the `[agentvox · call]` tag, is one bounded line and
   holds the token, before appending it.
 - A bridge with no such route answers 404. The mod then does nothing and shows nothing (vox
@@ -356,7 +368,8 @@ the mod's line passes through the same masking.
 **Bridge** (`packages/server/src`):
 
 - New `bridge/reply-token.ts`: mint, constant-time check, retire.
-- `server.ts`: mint at call start, retire at end, replacement and re-bind. `#say` runs the check
+- `server.ts`: mint at call start, retire at end, replacement and a bind to another session; keep
+  the token on a bind to the same session; publish the mint count as `call.tokenGeneration`. `#say` runs the check
   in the [order above](#order-of-the-checks-on-a-say).
 - `claude/adapter.ts` and `claude/envelope.ts`: the token line, and the call-start row text.
 - `http/api.ts`: the field and the 403 answer, plus the new route under `/api/`.
