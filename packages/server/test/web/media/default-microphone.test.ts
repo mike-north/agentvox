@@ -20,9 +20,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CallAudioDevices } from "../../../src/web/call-audio-devices.js";
 import type { MicrophoneSwitchProblem } from "../../../src/web/microphone-problem.js";
+import { RETRY_OPEN_MS } from "../../../src/web/default-microphone.js";
 import { VoiceClient } from "../../../src/web/voice-client.js";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -221,6 +223,46 @@ async function liveCall(devices = new Devices()) {
   return { voice, devices, peer, sender, first, line, problems, observed, streams };
 }
 
+/** A capture held open, as a permission prompt or a slow Bluetooth open holds one. */
+function hold(): { gate: Promise<void>; open: () => void } {
+  let open = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { gate, open };
+}
+
+/** Counts how many captures are open at once. */
+function concurrency(devices: Devices): { now: number; max: number } {
+  const capture = devices.getUserMedia.bind(devices);
+  const stat = { now: 0, max: 0 };
+  devices.getUserMedia = async (constraints) => {
+    stat.now += 1;
+    stat.max = Math.max(stat.max, stat.now);
+    try {
+      return await capture(constraints);
+    } finally {
+      stat.now -= 1;
+    }
+  };
+  return stat;
+}
+
+/** Holds the sender's next track replacement until the test lets it finish. */
+function holdReplacement(sender: Sender): () => void {
+  const replace = sender.replaceTrack.bind(sender);
+  let finish = (): void => undefined;
+  sender.replaceTrack = (track) =>
+    new Promise<void>((resolve) => {
+      finish = () => {
+        void replace(track).then(resolve);
+      };
+    });
+  return () => {
+    finish();
+  };
+}
+
 describe("the call follows the system's default microphone", () => {
   it("moves to a headset that becomes the default, with no renegotiation, and releases the laptop microphone", async () => {
     const call = await liveCall();
@@ -386,6 +428,185 @@ describe("the call follows the system's default microphone", () => {
     // The ended call no longer follows devices.
     call.devices.change([LAPTOP_MIC, SPEAKERS]);
     await settled();
+    expect(call.devices.captures).toHaveLength(2);
+  });
+});
+
+describe("device changes that land while a move is under way", () => {
+  it("regression: a headset put in and taken out while its capture is pending ends on the laptop microphone, with one capture at a time", async () => {
+    const call = await liveCall();
+    const stat = concurrency(call.devices);
+    const pending = hold();
+    call.devices.next = pending.gate;
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    // Out again before the headset's capture finished; it is still listed, but not the default.
+    call.devices.change([LAPTOP_MIC, HEADSET_MIC, SPEAKERS]);
+    await settled();
+    pending.open();
+    await settled();
+    await settled();
+    expect(stat.max).toBe(1);
+    expect(call.sender.track.label).toBe("Laptop microphone");
+    expect(call.devices.opened.filter((track) => track.readyState === "live")).toHaveLength(1);
+    call.voice.release();
+  });
+
+  it("regression: in, out and in again within one pending capture ends on the headset, with one capture at a time", async () => {
+    const call = await liveCall();
+    const stat = concurrency(call.devices);
+    const pending = hold();
+    call.devices.next = pending.gate;
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    call.devices.change([LAPTOP_MIC, SPEAKERS]);
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    pending.open();
+    await settled();
+    await settled();
+    expect(stat.max).toBe(1);
+    expect(call.sender.track.label).toBe("Headset microphone");
+    expect(call.devices.opened.filter((track) => track.readyState === "live")).toHaveLength(1);
+    expect(call.problems.at(-1)).toBe(null);
+    call.voice.release();
+  });
+
+  it("regression: mute pressed while the sender is switching leaves the new microphone muted", async () => {
+    const call = await liveCall();
+    const finish = holdReplacement(call.sender);
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    call.voice.setMuted(true);
+    finish();
+    await settled();
+    expect(call.sender.track.label).toBe("Headset microphone");
+    expect(call.sender.track.enabled).toBe(false);
+    call.voice.release();
+  });
+
+  it("regression: unmute pressed while the sender is switching leaves the new microphone live", async () => {
+    const call = await liveCall();
+    call.voice.setMuted(true);
+    const finish = holdReplacement(call.sender);
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    call.voice.setMuted(false);
+    finish();
+    await settled();
+    expect(call.sender.track.label).toBe("Headset microphone");
+    expect(call.sender.track.enabled).toBe(true);
+    call.voice.release();
+  });
+
+  it("keeps the call live on the old microphone while a capture waits on a permission prompt", async () => {
+    const call = await liveCall();
+    const prompt = hold();
+    call.devices.next = prompt.gate;
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    expect(call.voice.state).toBe("live");
+    expect(call.sender.track).toBe(call.first);
+    expect(call.first.readyState).toBe("live");
+    prompt.open();
+    await settled();
+    expect(call.sender.track.label).toBe("Headset microphone");
+    call.voice.release();
+  });
+
+  it("recovers when opening the new device ends the old capture and the sender first refuses the new one", async () => {
+    const call = await liveCall();
+    // iOS ends the previous capture when another opens.
+    const capture = call.devices.getUserMedia.bind(call.devices);
+    call.devices.getUserMedia = async (constraints) => {
+      const stream = await capture(constraints);
+      if (call.first.readyState === "live") call.first.unplug();
+      return stream;
+    };
+    call.sender.next = "fail";
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    await settled();
+    // The refusal leaves nothing live, which is said; the old track's end then moves the call on.
+    expect(call.problems).toEqual(["lost", null]);
+    expect(call.sender.track.label).toBe("Headset microphone");
+    expect(call.sender.track.readyState).toBe("live");
+    expect(call.voice.state).toBe("live");
+    call.voice.release();
+  });
+});
+
+describe("a microphone that is not ready at its first device event", () => {
+  it("regression: a headset whose first open fails is tried once more and the warning clears", async () => {
+    vi.useFakeTimers();
+    const call = await liveCall();
+    call.devices.next = "fail";
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    expect(call.problems).toEqual(["kept-previous"]);
+    expect(call.sender.track).toBe(call.first);
+    // Nothing else changes: the headset is simply ready a moment later.
+    await vi.advanceTimersByTimeAsync(RETRY_OPEN_MS - 1);
+    expect(call.devices.captures).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await settled();
+    expect(call.devices.captures).toHaveLength(3);
+    expect(call.sender.track.label).toBe("Headset microphone");
+    expect(call.first.readyState).toBe("ended");
+    expect(call.problems).toEqual(["kept-previous", null]);
+    call.voice.release();
+  });
+
+  it("retries only once, and keeps the previous microphone and the warning when the retry fails too", async () => {
+    vi.useFakeTimers();
+    const call = await liveCall();
+    const capture = call.devices.getUserMedia.bind(call.devices);
+    call.devices.getUserMedia = (constraints) => {
+      const wanted = typeof constraints.audio === "object" ? constraints.audio.deviceId : undefined;
+      if (typeof wanted === "object" && !Array.isArray(wanted) && wanted.exact === "headset-mic") {
+        call.devices.captures.push(constraints);
+        return Promise.reject(new DOMException("Could not start audio source", "NotReadableError"));
+      }
+      return capture(constraints);
+    };
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    await vi.advanceTimersByTimeAsync(RETRY_OPEN_MS * 10);
+    await settled();
+    expect(call.devices.captures).toHaveLength(3);
+    expect(call.sender.track).toBe(call.first);
+    expect(call.first.readyState).toBe("live");
+    expect(call.problems).toEqual(["kept-previous", "kept-previous"]);
+    call.voice.release();
+  });
+
+  it("does not retry a device that is no longer the default", async () => {
+    vi.useFakeTimers();
+    const call = await liveCall();
+    call.devices.next = "fail";
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    // The headset is taken out again before its retry; the laptop microphone is the default.
+    call.devices.change([LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    const before = call.devices.captures.length;
+    await vi.advanceTimersByTimeAsync(RETRY_OPEN_MS * 2);
+    await settled();
+    expect(call.devices.captures).toHaveLength(before);
+    expect(call.sender.track.label).toBe("Laptop microphone");
+    expect(call.problems.at(-1)).toBe(null);
+    call.voice.release();
+  });
+
+  it("cancels a pending retry when the call ends", async () => {
+    vi.useFakeTimers();
+    const call = await liveCall();
+    call.devices.next = "fail";
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    call.voice.release();
+    // An ended call leaves no timer of its own behind.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(RETRY_OPEN_MS * 2);
     expect(call.devices.captures).toHaveLength(2);
   });
 });

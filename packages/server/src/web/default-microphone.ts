@@ -9,6 +9,10 @@
  *
  * It never offers a choice of device and never drops the call: when a switch fails, the old
  * device stays in use if it still exists, and the host is told so the page can say it plainly.
+ * A failed open is tried once more after {@link RETRY_OPEN_MS} while that device is still the
+ * default, since a Bluetooth headset's microphone is often not ready at its first device event.
+ * At most one capture is open at a time; events that land while one is pending are folded into
+ * one more check after it, so the call ends on whatever is the default by then.
  * Device identity is only compared here, never logged or sent anywhere.
  *
  * @see https://w3c.github.io/mediacapture-main/#dom-mediadevices-enumeratedevices (the system
@@ -59,6 +63,13 @@ function identityOf(device: MediaDeviceInfo): string {
   return JSON.stringify([device.deviceId, device.groupId, device.label]);
 }
 
+/**
+ * How long to wait before trying a failed open again. A just-connected Bluetooth microphone can
+ * refuse the first open (`NotReadableError`) while the headset switches profile; about a second is
+ * enough for it, and short enough that the user is barely left on the old device.
+ */
+export const RETRY_OPEN_MS = 1_000;
+
 function release(stream: MediaStream): void {
   stream.getTracks().forEach((track) => {
     track.stop();
@@ -81,6 +92,11 @@ export class DefaultMicrophoneFollower {
   /** A check is running; further changes coalesce into one more check after it. */
   #busy = false;
   #again = false;
+  /** The default whose failed open has had (or is waiting for) its one retry. */
+  #retried: string | null = null;
+  /** The default whose retry is due now; the next check opens it even though it has not moved. */
+  #retryDue: string | null = null;
+  #retryTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #changed = (): void => {
     this.#schedule();
   };
@@ -106,6 +122,8 @@ export class DefaultMicrophoneFollower {
   stop(): void {
     if (this.#stopped) return;
     this.#stopped = true;
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    this.#retryTimer = null;
     this.#devices.removeEventListener?.("devicechange", this.#changed);
     this.#track?.removeEventListener("ended", this.#changed);
     this.#track = null;
@@ -148,11 +166,15 @@ export class DefaultMicrophoneFollower {
     const ended = track.readyState === "ended";
     const first = this.#baseline === undefined;
     if (first) this.#baseline = identity;
-    if (!ended) {
+    const retry = identity !== null && identity === this.#retryDue;
+    this.#retryDue = null;
+    if (!ended && !retry) {
       // The first read records what the call opened on; an unreadable list is no reason to move.
       if (first || identity === null || identity === this.#baseline) return;
     }
     this.#baseline = identity;
+    // A different default earns its own retry; the one already spent belongs to another device.
+    if (identity !== this.#retried) this.#retried = null;
     if (target === undefined) {
       this.#host.onProblem("lost");
       return;
@@ -164,7 +186,9 @@ export class DefaultMicrophoneFollower {
         audio: target.deviceId === "" ? this.#constraints : { ...this.#constraints, deviceId: { exact: target.deviceId } },
       });
     } catch {
-      if (!this.#isStopped()) this.#host.onProblem(problem());
+      if (this.#isStopped()) return;
+      this.#host.onProblem(problem());
+      if (identity !== null) this.#retryOnce(identity);
       return;
     }
     const next = stream.getAudioTracks()[0];
@@ -182,7 +206,20 @@ export class DefaultMicrophoneFollower {
     }
     if (this.#isStopped()) return;
     this.#retrack(next);
+    this.#retried = null;
     this.#host.onProblem(null);
+  }
+
+  /** Arms the one delayed retry of a default that failed to open, unless it has had it. */
+  #retryOnce(identity: string): void {
+    if (this.#retried === identity) return;
+    this.#retried = identity;
+    if (this.#retryTimer !== null) clearTimeout(this.#retryTimer);
+    this.#retryTimer = setTimeout(() => {
+      this.#retryTimer = null;
+      this.#retryDue = identity;
+      this.#schedule();
+    }, RETRY_OPEN_MS);
   }
 
   /**

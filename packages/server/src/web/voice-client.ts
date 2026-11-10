@@ -13,9 +13,13 @@
  *
  * While a call is up the microphone follows the system's default input (see
  * `default-microphone.ts`): a new default is swapped into the connection's sender with
- * `replaceTrack`, which needs no renegotiation, and the mute state carries over. The model's audio
- * plays through an element left on the default sink, which browsers move with the system default
- * output on their own, so the sink is never set here.
+ * `replaceTrack`, which needs no renegotiation, and the mute state carries over.
+ *
+ * The model's audio plays through an element left on the empty sink, which the spec defines as
+ * the user agent's default output. Moving such an element when the system default changes is
+ * what user agents are expected to do, but the spec does not say so (it is still an open
+ * question there). The sink is never set here all the same: an explicit device id would pin the
+ * call to that device, and the empty sink is the only way to ask for "the default".
  *
  * The class reports through {@link VoiceClientEvents} and has no knowledge of page markup.
  *
@@ -24,6 +28,9 @@
  * @see https://w3c.github.io/webrtc-pc/#dom-rtcrtpsender-replacetrack
  * @see https://w3c.github.io/mediacapture-output/#dom-htmlmediaelement-sinkid (the empty sink is the
  *   user agent's default device)
+ * @see https://github.com/w3c/mediacapture-output/issues/146 (following a default change: open)
+ * @see https://github.com/w3c/mediacapture-output/issues/49 (an empty sink behaves as if the spec
+ *   did not exist)
  */
 import { callDropReason, type CallDropReason } from "@agtvox/contracts";
 import { DefaultMicrophoneFollower } from "./default-microphone.js";
@@ -311,6 +318,8 @@ export class VoiceClient {
     if (connection !== this.#peer) throw new Error("The call ended while moving.");
     const previous = this.#microphone;
     this.#microphone = stream;
+    // A mute pressed while the sender switched acted on the old track; this one must match it.
+    track.enabled = !this.#muted;
     previous?.getTracks().forEach((old) => {
       old.stop();
     });
