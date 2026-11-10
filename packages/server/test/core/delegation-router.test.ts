@@ -709,6 +709,30 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/do not say it is done, noted or added/);
     });
 
+    // Regression: a request handed over while the session ran a turn typed in the terminal (no
+    // spoken request in flight) was told "now working on it in the terminal", though it waited for
+    // that turn to end; on real calls 11 of 71 requests that waited behind a turn heard that note.
+    it("says queued, not working on it, when the session is busy with a turn typed in the terminal", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onInputTranscript(inputDelta("and run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/queued behind work already in progress; it starts when that finishes/);
+      expect(note).not.toMatch(/now working on it/);
+    });
+
+    it("says working on it, not queued, once the typed turn has ended", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onInputTranscript(inputDelta("and run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/now working on it in the terminal/);
+      expect(note).not.toMatch(/queued/);
+    });
+
     it("reports a finished tool as a step still under way, never as the outcome", async () => {
       const h = await working();
       h.voice.length = 0;

@@ -301,10 +301,14 @@ export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 const NOT_DONE_YET =
   "It is not finished. If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added. Claude's result will arrive as commentary.";
 
-/** What the voice model is told once a request is handed over and nothing is ahead of it. */
+/** What the voice model is told once a request is handed over to an idle session with nothing ahead of it. */
 const HANDED_OVER_ACK = `The request was handed to Claude Code, which is now working on it in the terminal. ${NOT_DONE_YET}`;
 
-/** What the voice model is told once a request is handed over behind work already in flight. */
+/**
+ * What the voice model is told once a request is handed over behind work already in progress: a
+ * spoken request still in flight, or a turn the session is running for anything else. It is what
+ * the model answers from when asked whether its words went through at once.
+ */
 const QUEUED_ACK = `The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. ${NOT_DONE_YET}`;
 
 /**
@@ -577,7 +581,9 @@ export class DelegationRouter {
     }
     // GPT-Live delegates each id once; a repeat is not tracked twice.
     if (this.#known(id)) return;
-    const behind = this.#ledger.inFlight().length > 0;
+    // Work ahead of it is a spoken request still in flight, or a turn the session is running for
+    // anything else (a prompt typed in the terminal): either way the request waits for it.
+    const behind = this.#ledger.inFlight().length > 0 || this.#sessionBusy;
     if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);
