@@ -10,6 +10,12 @@
  * Local actions (`./...`) and `docker://` references are not fetched from a movable ref on
  * GitHub and are out of scope. Commented-out lines are ignored.
  *
+ * The scan is line-based (the workspace has no direct YAML dependency). It recognises `uses:` as a
+ * block key (`uses: x`, `- uses: x`) and inside a flow mapping (`- { name: n, uses: x }`), with
+ * plain, single-quoted or double-quoted values. A value it cannot read as a plain reference (an
+ * anchor `&a x`, an alias `*a`, or a folded or literal scalar `>`/`|`) is reported as written, so
+ * such a line fails closed and must be rewritten as a plain reference.
+ *
  * Run it with Node's native type stripping: `node scripts/check-pinned-actions.ts [rootDir]`.
  */
 import { readdir, readFile } from "node:fs/promises";
@@ -26,18 +32,21 @@ export interface UnpinnedAction {
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
-const USES_LINE = /^\s*(?:-\s+)?uses:\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/;
+/** `uses` as a key at the start of a block entry or after `{` / `,` in a flow mapping, then its value. */
+const USES_KEY =
+  /(?:^\s*(?:-\s+)?|[{,]\s*)(?:uses|"uses"|'uses'):\s*(?:"([^"]*)"|'([^']*)'|([^\s#,}][^#,}]*?))\s*(?=$|[#,}])/g;
 
 /** Finds every non-local, non-docker `uses:` in one workflow's text whose ref is not a full SHA. */
 export function findUnpinnedActions(file: string, yaml: string): UnpinnedAction[] {
   const found: UnpinnedAction[] = [];
   yaml.split("\n").forEach((text, index) => {
-    const match = USES_LINE.exec(text);
-    if (!match) return;
-    const uses = (match[1] ?? match[2] ?? match[3] ?? "").trim();
-    if (uses.startsWith("./") || uses.startsWith("docker://")) return;
-    const ref = uses.includes("@") ? uses.slice(uses.lastIndexOf("@") + 1) : "";
-    if (!FULL_SHA.test(ref)) found.push({ file, line: index + 1, uses });
+    if (text.trimStart().startsWith("#")) return;
+    for (const match of text.matchAll(USES_KEY)) {
+      const uses = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+      if (uses.startsWith("./") || uses.startsWith("docker://")) continue;
+      const ref = uses.includes("@") ? uses.slice(uses.lastIndexOf("@") + 1) : "";
+      if (!FULL_SHA.test(ref)) found.push({ file, line: index + 1, uses });
+    }
   });
   return found;
 }
@@ -58,7 +67,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const unpinned = await scanWorkflows(root);
   if (unpinned.length > 0) {
     console.error("Workflow actions must be pinned to a full commit SHA:");
-    for (const u of unpinned) console.error(`  ${u.file}:${String(u.line)}${u.uses}`);
+    for (const u of unpinned) console.error(`  ${u.file}:${String(u.line)}  ${u.uses}`);
     process.exit(1);
   }
   console.log("All workflow actions are pinned to commit SHAs.");

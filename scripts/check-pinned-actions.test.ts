@@ -42,6 +42,26 @@ describe("findUnpinnedActions", () => {
     ]);
   });
 
+  it("flags an unpinned action written as a flow mapping", () => {
+    const yaml = [
+      "      - {uses: actions/checkout@v7}",
+      "      - { name: Setup, uses: 'actions/setup-node@v7', with: { node-version: 24 } }",
+      `      - { uses: actions/checkout@${SHA} }`,
+    ].join("\n");
+    expect(findUnpinnedActions("ci.yml", yaml).map((v) => [v.line, v.uses])).toEqual([
+      [1, "actions/checkout@v7"],
+      [2, "actions/setup-node@v7"],
+    ]);
+  });
+
+  it("fails closed on an anchor or folded scalar value by reporting it as written", () => {
+    const yaml = ["      - uses: &pin actions/checkout@v7", "      - uses: >-"].join("\n");
+    expect(findUnpinnedActions("ci.yml", yaml).map((v) => v.uses)).toEqual([
+      "&pin actions/checkout@v7",
+      ">-",
+    ]);
+  });
+
   it("accepts a full commit SHA with a trailing version comment", () => {
     expect(
       findUnpinnedActions("ci.yml", `      - uses: actions/checkout@${SHA} # v7.0.1\n`),

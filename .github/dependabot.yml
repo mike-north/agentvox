@@ -6,3 +6,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # The release workflow uses several subpaths of changesets/action (select-mode, version,
+      # pack, publish); they are one release train and must move to the same commit together.
+      changesets-action:
+        patterns:
+          - "changesets/action*"
