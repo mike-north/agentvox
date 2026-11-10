@@ -191,7 +191,11 @@ browser, S3, OpenAI.
    laptop's Disconnect runs. The bridge writes the status once more with the ended call, keeps it
    for `ENDED_STATUS_KEPT_MS` (20 seconds, enough for the phone's 15-second bounded read of how its
    call ended plus one poll), then overwrites it with an empty object, so the call's last state
-   (session label, directory and id) does not stay readable for the hours its URL lives. A bridge
+   (session label, directory and id) does not stay readable through its URL for the hours that URL
+   lives. On a versioned bucket an overwrite only adds a version: the earlier ones stay readable
+   with `s3:GetObjectVersion` (which the bridge's policy does not grant) until the lifecycle
+   rule's `NoncurrentVersionExpiration` removes them, about a day. The same holds for the consumed
+   offer. A bridge
    that stops overwrites it at once and waits up to `STOP_ERASE_WAIT_MS` (2 seconds) for that, and
    for an offer erasure still in flight, to land before its `close()` resolves; a bridge that
    crashes leaves the last status, sealed under the call key, to the lifecycle rule. A failed
@@ -225,8 +229,9 @@ a sealed layer inside another is carried as base64url text.
   No list, no delete.
 - Bucket setup (documented in the README, done once by the user): Block Public Access on; a CORS
   rule allowing `GET`, `PUT`, `HEAD` with `*` origins (the page's origin is the bucket's own
-  presigned URL host, and the fetches carry no credentials); a lifecycle rule expiring `calls/`
-  after one day.
+  presigned URL host, and the fetches carry no credentials); lifecycle rules expiring `calls/`
+  after one day, including noncurrent versions (`NoncurrentVersionExpiration`) and the expired
+  delete markers a versioned bucket keeps (`ExpiredObjectDeleteMarker`).
 - New constants in `packages/server/src/mailbox/`: `MAILBOX_URL_TTL_MS = 15 * 60_000`,
   `OFFER_POLL_MS = 1000`, `ANSWER_POLL_MS = 1000`, `ANSWER_WAIT_MS = 60_000`.
 
