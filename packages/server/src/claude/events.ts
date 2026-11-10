@@ -30,6 +30,11 @@ export type ClaudeEvent =
       readonly summary: string;
       /** Which call this was, comparable with a `permission_request`'s (see `toolCallKey`). */
       readonly callKey: string;
+      /**
+       * Whether a subagent or in-process teammate ran the call (the hook payload carries its
+       * non-empty `agent_id`), not the session's own turn.
+       */
+      readonly bySubagent: boolean;
     }
   | {
       readonly kind: "permission_request";

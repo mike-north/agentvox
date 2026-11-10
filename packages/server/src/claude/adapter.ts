@@ -333,7 +333,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // The call ran, so its permission was answered in the terminal: stop waiting for a voice.
         const held = [...this.#holds].find(([, hold]) => hold.callKey === event.callKey);
         if (held !== undefined) this.#releaseHold(held[0]);
-        this.#publish({ kind: "tool.used", toolName: event.toolName, summary: event.summary });
+        this.#publish({ kind: "tool.used", toolName: event.toolName, summary: event.summary, bySubagent: event.bySubagent });
         return;
       }
       case "prompt_submitted":

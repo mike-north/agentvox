@@ -274,12 +274,14 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: "d_1" });
       h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
-      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited src/a.ts", callKey: '["Edit",{}]' });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Edit", summary: "edited src/a.ts", callKey: '["Edit",{}]', bySubagent: false });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Read", summary: "read src/b.ts", callKey: '["Read",{}]', bySubagent: true });
       h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "All green.", stopHookActive: true });
       expect(h.events).toEqual([
         { kind: "turn.started", requestId: "d_1" },
         { kind: "turn.started", requestId: null },
-        { kind: "tool.used", toolName: "Edit", summary: "edited src/a.ts" },
+        { kind: "tool.used", toolName: "Edit", summary: "edited src/a.ts", bySubagent: false },
+        { kind: "tool.used", toolName: "Read", summary: "read src/b.ts", bySubagent: true },
         { kind: "turn.finished", finalText: "All green." },
       ]);
     });
@@ -388,11 +390,11 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];
       h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
-      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL, bySubagent: false });
       // Withdrawn before the tool use is reported, so the router stops offering the phrase first.
       expect(h.events.slice(1)).toEqual([
         { kind: "permission.withdrawn", id: "abcde" },
-        { kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`" },
+        { kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`", bySubagent: false },
       ]);
       // The still-open hook is answered with no decision; Claude Code has already moved on.
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
@@ -407,12 +409,12 @@ describe("ClaudeCodeAdapter", () => {
       const closeFirstDecisions: PermissionDecision[] = [];
       closeFirst.adapter.acceptHookEvent(permissionRequest("abcde", closeFirstDecisions));
       closeFirst.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
-      closeFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      closeFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL, bySubagent: false });
 
       const toolUseFirst = harness();
       const toolUseFirstDecisions: PermissionDecision[] = [];
       toolUseFirst.adapter.acceptHookEvent(permissionRequest("abcde", toolUseFirstDecisions));
-      toolUseFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      toolUseFirst.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL, bySubagent: false });
       toolUseFirst.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
 
       for (const h of [closeFirst, toolUseFirst]) {
@@ -427,7 +429,7 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];
       h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
-      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `ls`", callKey: '["Bash",{"command":"ls"}]' });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `ls`", callKey: '["Bash",{"command":"ls"}]', bySubagent: false });
       expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
       expect(decisions).toEqual([]);
       expect(h.adapter.answerPermission("abcde", { behavior: "allow" })).toBe(true);
@@ -453,7 +455,7 @@ describe("ClaudeCodeAdapter", () => {
       const decisions: PermissionDecision[] = [];
       h.adapter.acceptHookEvent(permissionRequest("abcde", decisions));
       h.adapter.answerPermission("abcde", { behavior: "allow" });
-      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "ran `pnpm test`", callKey: PNPM_TEST_CALL, bySubagent: false });
       h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "Done.", stopHookActive: false });
       expect(h.events.filter((e) => e.kind === "permission.withdrawn")).toEqual([]);
       expect(decisions).toEqual([{ behavior: "allow" }]);

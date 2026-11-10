@@ -125,7 +125,10 @@ export const agentDescriptionSchema = z.strictObject({
  *    for, or null for a prompt the user typed.
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
  *    assigned to the turn; a spoken reply never does.
- *  - `tool.used`: the agent used a tool, with a one-line summary.
+ *  - `tool.used`: the agent used a tool, with a one-line summary. `bySubagent` is true when a
+ *    subagent or in-process teammate the agent started used it: that shows the subagent at work,
+ *    not that the agent's own turn is running, since a background subagent can go on after the
+ *    turn has ended.
  *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
  *    under `id`, or the hold ended without a verdict from the bridge.
  *  - `agent.idle`: the agent is waiting for the user, and why.
@@ -142,7 +145,7 @@ export const agentDescriptionSchema = z.strictObject({
 export type AgentEvent =
   | { readonly kind: "turn.started"; readonly requestId: string | null }
   | { readonly kind: "turn.finished"; readonly finalText: string }
-  | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string }
+  | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string; readonly bySubagent: boolean }
   | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
   | { readonly kind: "permission.withdrawn"; readonly id: string }
   | { readonly kind: "agent.idle"; readonly reason: string }
@@ -155,7 +158,7 @@ export type AgentEvent =
 export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable() }),
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
-  z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string() }),
+  z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string(), bySubagent: z.boolean() }),
   z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),
   z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string() }),
   z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),

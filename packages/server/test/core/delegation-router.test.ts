@@ -31,6 +31,7 @@ import {
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 
@@ -276,7 +277,7 @@ const FAKE_TOKEN = `vrt_${"T".repeat(31)}1`;
 const TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{8,}/u;
 
 function toolUsed(summary: string): AgentEvent {
-  return { kind: "tool.used", toolName: "Edit", summary };
+  return { kind: "tool.used", toolName: "Edit", summary, bySubagent: false };
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -556,7 +557,7 @@ describe("DelegationRouter", () => {
     it("counts a finished tool as a turn under way", async () => {
       const h = harness();
       await delegate(h);
-      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `ls`" });
+      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `ls`", bySubagent: false });
       confirmTimer(h)?.fn();
       expect(h.withdrawn).toEqual([]);
       expect(confirmTimer(h)).toBeDefined();
@@ -705,8 +706,219 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_2", 1500));
       const note = h.voice[0]?.content ?? "";
       expect(note).toMatch(/queued behind/);
-      expect(note).toMatch(/It is not finished\./);
-      expect(note).toMatch(/do not say it is done, noted or added/);
+      expect(note).toMatch(/It has not started\./);
+      expect(note).toMatch(/do not say it is done, noted or added/i);
+    });
+
+    // A queued request's acknowledgement says it waits, in place of the ordinary one: one line,
+    // in the first person, and nothing more when the model has already acknowledged it.
+    it("asks for the queued acknowledgement in place of the usual one, only if none was given", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onInputTranscript(inputDelta("and run the tests", 900, 1400));
+      await h.router.onDelegation(delegation("d_2", 1500));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toContain(`such as "${HANDOVER_NOTE_PHRASES.queuedAcknowledgement}", in place of your usual acknowledgement`);
+      expect(note).toMatch(/If you have not acknowledged it yet, acknowledge it with one short line that says so in the first person/);
+      expect(note).toMatch(/if you already acknowledged it, say nothing more now/);
+      expect(note).not.toMatch(/say briefly that you are on it/);
+    });
+
+    it("keeps the ordinary acknowledgement for a request handed over to an idle session", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("add that as a principle", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added\./);
+      expect(note).not.toContain(HANDOVER_NOTE_PHRASES.queuedAcknowledgement);
+    });
+
+    // Regression: a request handed over while the session ran a turn typed in the terminal (no
+    // spoken request in flight) was told "now working on it in the terminal", though it waited for
+    // that turn to end; on real calls 11 of 71 requests that waited behind a turn heard that note.
+    it("says queued, not working on it, when the session is busy with a turn typed in the terminal", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onInputTranscript(inputDelta("and run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/queued behind work already in progress; it starts when that finishes/);
+      expect(note).not.toMatch(/now working on it/);
+    });
+
+    it("says working on it, not queued, once the typed turn has ended", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onInputTranscript(inputDelta("and run the tests", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/now working on it in the terminal/);
+      expect(note).not.toMatch(/queued/);
+    });
+
+    /** The silent notes the voice model was sent about `id`, in order. */
+    function notesAbout(h: Harness, id: string): string[] {
+      return h.voice.filter((v) => v.kind === "thinking" && v.delegationId === id).map((v) => v.content);
+    }
+
+    /** The user speaks `words` and the voice model delegates them as `id`. */
+    async function handOver(h: Harness, id: string, words = "and run the tests"): Promise<void> {
+      h.router.onInputTranscript(inputDelta(words, 100, 600));
+      await h.router.onDelegation(delegation(id, 700));
+    }
+
+    // Regression: a turn the session ended during the hand-over, taking the request up, still
+    // left the voice model told it was queued, though the ledger already had it taken up.
+    it("says working on it when the turn ahead ends and the request is taken up during the hand-over", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.duringHandOver = (r) => {
+        h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+        h.router.onAgentEvent({ kind: "turn.started", requestId: r.id });
+      };
+      await handOver(h, "d_1");
+      expect(h.router.requestsInFlight()).toEqual([{ id: "d_1", delivery: "taken-up" }]);
+      const notes = notesAbout(h, "d_1");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatch(/now working on it in the terminal/);
+      expect(notes[0]).not.toMatch(/queued/);
+    });
+
+    it("says working on it, too, when a spoken request's turn ends during the next one's hand-over", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.duringHandOver = (r) => {
+        h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+        h.router.onAgentEvent({ kind: "turn.started", requestId: r.id });
+      };
+      h.router.onInputTranscript(inputDelta("and run the tests", 900, 1400));
+      await h.router.onDelegation(delegation("d_2", 1500));
+      const notes = notesAbout(h, "d_2");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatch(/now working on it in the terminal/);
+    });
+
+    // Regression: a request told it was queued got no word when it started, so the queued note
+    // stayed the latest the voice model had, and it kept saying the request waited. One case: a
+    // turn typed in the terminal ended without a Stop (an Escape there), so the request started
+    // at once after being told it was queued.
+    it("tells the voice model, silently, when a request it was told is queued starts", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")).toHaveLength(1);
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind work already in progress/);
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      const notes = notesAbout(h, "d_1");
+      expect(notes).toHaveLength(2);
+      expect(notes[1]).toMatch(/no longer waiting: Claude Code has started on it/);
+      expect(notes[1]).toMatch(/^Background only, nothing to say now\./);
+      expect(notes[1]).toMatch(/It is not finished\./);
+      // Context only: nothing is put to the voice to be spoken.
+      expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(0);
+    });
+
+    // Regression: a tool hook after a Stop (a late hook) marks the session busy, so the request is
+    // told it is queued and starts at once; the started note then corrects it.
+    it("corrects a queued note given after a late tool hook once the request starts", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `ls`", bySubagent: false });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind/);
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+      expect(notesAbout(h, "d_1").at(-1)).toMatch(/Claude Code has started on it/);
+    });
+
+    it("sends the started note once, though both the hook and the plugin report the start", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(h, "d_1");
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+      expect(notesAbout(h, "d_1").filter((n) => n.includes("has started on it"))).toHaveLength(1);
+    });
+
+    // The instructions describe these notes by the same phrases (see the prompt's tests), so a
+    // note reworded here cannot leave the voice model told about a note that no longer exists.
+    it("builds the working, queued and started notes from the phrases the instructions describe", async () => {
+      const idle = harness();
+      await handOver(idle, "d_1");
+      expect(notesAbout(idle, "d_1")[0]).toContain(HANDOVER_NOTE_PHRASES.working);
+      const busy = harness();
+      busy.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(busy, "d_1");
+      busy.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      expect(notesAbout(busy, "d_1")[0]).toContain(HANDOVER_NOTE_PHRASES.queued);
+      expect(notesAbout(busy, "d_1")[1]).toContain(HANDOVER_NOTE_PHRASES.started);
+    });
+
+    // The call that heard "queued" is gone, and the call now up never heard of the request, so
+    // the note that it started would mean nothing there.
+    it("sends no started note to a later call when the call that heard queued has ended", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind/);
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(2_000_000, null);
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      expect(h.voice.filter((v) => v.content.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
+    });
+
+    it("sends no started note when the queued note itself never reached the voice", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.voiceUp = false;
+      await handOver(h, "d_1");
+      h.voiceUp = true;
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      expect(notesAbout(h, "d_1").filter((n) => n.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
+    });
+
+    // Regression: whether work was ahead was read only before the hand-over, so a turn typed in
+    // the terminal that started while the hand-over was settling left the request told it was
+    // being worked on, though it waited for that turn.
+    it("says queued when a typed turn starts during the hand-over", async () => {
+      const h = harness();
+      h.duringHandOver = () => {
+        h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      };
+      await handOver(h, "d_1");
+      const notes = notesAbout(h, "d_1");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain(HANDOVER_NOTE_PHRASES.queued);
+    });
+
+    it("sends no started note for a request that was told it is being worked on", async () => {
+      const h = harness();
+      await handOver(h, "d_1");
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      const notes = notesAbout(h, "d_1");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatch(/now working on it/);
+    });
+
+    // A background subagent can use tools after the session's turn has ended; Claude Code marks
+    // those hooks with the subagent's agent_id. They show the subagent at work, not a running turn.
+    it("does not count a subagent's tool after a Stop as a running turn", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "read src/a.ts", bySubagent: true });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/now working on it/);
+    });
+
+    it("still counts the session's own tool, with no subagent, as a running turn", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `ls`", bySubagent: false });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind/);
     });
 
     it("reports a finished tool as a step still under way, never as the outcome", async () => {
@@ -1589,7 +1801,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       await say(h, "run the tests", "d-first", 100);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d-first" });
-      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`" });
+      h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`", bySubagent: false });
       await say(h, "also lint it", "d-second", 5_000); // inbox path, dropped by the host
       h.router.acceptSay("Tests pass.");
       h.router.onAgentEvent(stopHook("Tests pass."));
@@ -2846,7 +3058,7 @@ describe("honest rejoin background", () => {
     const h = await gapWithRequest();
     h.router.acceptSay("OFFLINE RESULT");
     h.router.onOutputTranscript(outputDelta("VOICE RESULT", 500, 600));
-    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "TOOL RESULT" });
+    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "TOOL RESULT", bySubagent: false });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "STOP RESULT" });
     const text = resume(h);
     expect(text).toContain("1 turns ended; 1 requests had their turns end");

@@ -18,6 +18,7 @@ import {
   permissionQuestionInstructions,
   untrustedText,
 } from "../../src/openai/prompt.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 
 const CTX = {
   userName: "Ada",
@@ -286,6 +287,25 @@ describe("buildInstructions", () => {
       expect(section).toContain('"Let me write that down."');
     });
 
+    it("keeps the ordinary acknowledgement for an idle hand-over word for word", () => {
+      expect(section).toContain(
+        '- Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens',
+      );
+    });
+
+    // A queued request's acknowledgement says it waits, in the first person, in place of the
+    // usual line, and is driven by the bridge's queued note.
+    it("scripts the queued acknowledgement from the shared phrase, replacing the usual line", () => {
+      expect(section).toContain(
+        `When the note for a hand-over says the request is queued and you have not acknowledged it yet, your one line says so instead, in the first person: "${HANDOVER_NOTE_PHRASES.queuedAcknowledgement}" It replaces your usual line; never say both, and say nothing more if you already acknowledged it.`,
+      );
+    });
+
+    it("puts the queued acknowledgement in the first person, without naming Claude", () => {
+      expect(HANDOVER_NOTE_PHRASES.queuedAcknowledgement).toMatch(/^I'll\b.*\bI'm\b/u);
+      expect(HANDOVER_NOTE_PHRASES.queuedAcknowledgement).not.toMatch(/Claude/);
+    });
+
     it("names the outcome words heard on real calls as off limits before the result", () => {
       for (const word of ['"done"', '"noted"', '"locked in"', '"added"', '"saved"', '"fixed"']) {
         expect(section).toContain(word);
@@ -315,6 +335,83 @@ describe("buildInstructions", () => {
 
     it("stays conversational while waiting rather than silent", () => {
       expect(section).toMatch(/you can still chat about anything else/);
+    });
+  });
+
+  // Regression: asked on a live call whether its words were held back, the voice model said "I
+  // send each turn as it comes in. There's no batching or holding back", while a request waited
+  // behind Claude's running turn and the bridge had told it so. Principle 4: what the user hears
+  // about the system matches what the bridge reported, and nothing beyond it.
+  describe("what you know of the terminal side", () => {
+    const section = text.slice(text.indexOf("# What you know of the terminal side"), text.indexOf("# Progress notes are background"));
+
+    it("has its own section", () => {
+      expect(text).toContain("# What you know of the terminal side");
+    });
+
+    it("limits what the model may say about the system to the instructions and the bridge's notes", () => {
+      expect(section).toMatch(/only from these instructions and the notes that arrive after a hand-over\. Never claim more/);
+    });
+
+    it("names the false claims heard on a real call as off limits", () => {
+      expect(section).toMatch(/not that requests go through as they come in/);
+      expect(section).toMatch(/not that nothing is held back or batched/);
+      expect(section).toMatch(/not that Claude has something no note confirms/);
+    });
+
+    it("describes the router's notes by the phrases the router builds them from", () => {
+      expect(section).toContain(`a note says either that Claude is ${HANDOVER_NOTE_PHRASES.working}`);
+      expect(section).toContain(`or that the request is ${HANDOVER_NOTE_PHRASES.queued}`);
+      expect(section).toContain(`gets a later note once Claude ${HANDOVER_NOTE_PHRASES.started}`);
+    });
+
+    it("answers a question about passing things on from the latest note, in the first person", () => {
+      expect(section).toMatch(/whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person \(speak as "I"\)/);
+    });
+
+    it("says, when the note says queued, that the request waits until the earlier work is done", () => {
+      expect(section).toMatch(/When it says queued, say so: you are still on earlier work, and you will start this once that is done\./);
+    });
+
+    it("says it is on it once the started note arrives", () => {
+      expect(section).toMatch(/Once a note says it has started, say you are on it now\./);
+    });
+
+    it("never says it has words it answered itself and has not handed over", () => {
+      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach the terminal then/);
+      expect(section).toMatch(/goes along only with the next request you hand over\. Never say you have it in hand before then\./);
+    });
+
+    it("says it does not know, and never describes how it probably works", () => {
+      expect(section).toMatch(/With no note to answer from, say you do not know; never describe how it probably works\./);
+    });
+
+    // Identity: the model speaks as "I", never of Claude as a third party. The notes are written
+    // about Claude; what the instructions tell it to say must not be.
+    it("scripts every answer in the first person, never naming Claude as the one doing the work", () => {
+      const progress = text.slice(text.indexOf("# Progress notes are background"), text.indexOf("# Stop rule"));
+      for (const part of [section, progress]) {
+        expect(part.match(/\b[Ss]ay\b[^.]*\bClaude\b/gu)).toBeNull();
+      }
+      expect(section).not.toMatch(/Claude is busy/);
+    });
+
+    it("keeps the identity disclosure to the split, saying nothing about how requests travel", () => {
+      expect(text).toMatch(/explain the split in one plain sentence, and nothing about how or when requests reach the terminal/);
+    });
+
+    it("no longer asserts on its own that a request added mid-work is queued", () => {
+      expect(text).not.toMatch(/delegate it too; it is queued\./);
+      expect(text).toMatch(/delegate it too; the note that follows says whether it waits behind that work/);
+    });
+
+    it("answers how-is-it-going for a queued request with the wait, in the first person", () => {
+      expect(text).toMatch(/If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done\./);
+    });
+
+    it("never tells the model it sends each turn as it comes in", () => {
+      expect(text).not.toMatch(/as it comes in\./);
+      expect(text).not.toMatch(/no batching/i);
     });
   });
 

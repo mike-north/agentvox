@@ -103,7 +103,8 @@ describe("agentEventSchema", () => {
     ["turn.started", { kind: "turn.started", requestId: "r-1" }],
     ["turn.started (typed prompt)", { kind: "turn.started", requestId: null }],
     ["turn.finished", { kind: "turn.finished", finalText: "Done." }],
-    ["tool.used", { kind: "tool.used", toolName: "Bash", summary: "ran the tests" }],
+    ["tool.used", { kind: "tool.used", toolName: "Bash", summary: "ran the tests", bySubagent: false }],
+    ["tool.used (by a subagent)", { kind: "tool.used", toolName: "Read", summary: "read src/a.ts", bySubagent: true }],
     ["permission.requested", { kind: "permission.requested", id: "p-1", toolName: "Bash", description: "rm -rf build" }],
     ["permission.withdrawn", { kind: "permission.withdrawn", id: "p-1" }],
     ["agent.idle", { kind: "agent.idle", reason: "idle_prompt" }],
@@ -159,6 +160,10 @@ describe("agentEventSchema", () => {
 
   it("rejects a closed notice category it does not know", () => {
     expect(agentEventSchema.safeParse({ kind: "agent.notice", category: "idle", message: "m" }).success).toBe(false);
+  });
+
+  it("rejects a tool.used that does not say whether a subagent ran it", () => {
+    expect(agentEventSchema.safeParse({ kind: "tool.used", toolName: "Bash", summary: "ran the tests" }).success).toBe(false);
   });
 
   it("rejects a turn.started that omits requestId", () => {
