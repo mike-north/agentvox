@@ -18,6 +18,7 @@ import { createServer, type AddressInfo } from "node:net";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -754,8 +755,10 @@ trap 'case $BASH_COMMAND in *"<<"*) printf "%s\\n" "help attempted heredoc trans
 
 /**
  * `VOX_PORT` is spliced into the URL `vox say` posts the spoken text to, so only a whole number
- * from 1 to 65535 may reach it; anything else means the default port. A stand-in `curl` records
- * the URL instead of connecting, so no value here can reach a real bridge on the default port.
+ * from 1 to 65535 may reach it; a set value that is anything else is refused (exit 2, nothing
+ * posted) rather than replaced by the default port, which may be a live call. A stand-in `curl`
+ * records the URL instead of connecting, so no value here can reach a real bridge. The full table
+ * of values and messages is in `vox-port.test.ts`.
  */
 /**
  * Version skew: a `vox` or MCP server from the release before the reply token, still running after
@@ -827,9 +830,20 @@ describe("vox say, reading VOX_PORT", () => {
     return readFileSync(urlFile, "utf8");
   }
 
+  /** Runs `vox say` with `voxPort` and expects a refusal that posted nothing. */
+  async function refusedFor(voxPort: string): Promise<string> {
+    const res = await run(["say", "Hi."], {
+      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin` },
+    });
+    expect(res.code).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(existsSync(urlFile)).toBe(false);
+    return res.stderr;
+  }
+
   // Bug: VOX_PORT='7331@localhost:<n>/collect?' made the URL
   // http://127.0.0.1:7331@localhost:<n>/collect?/api/tools/say, whose host is localhost:<n>, so the
-  // spoken text went to whatever listened there.
+  // spoken text went to whatever listened there. It is refused now, so nothing is posted anywhere.
   it("never lets a VOX_PORT that names another host or path redirect the spoken text", async () => {
     const other = createServer();
     const received: string[] = [];
@@ -839,9 +853,9 @@ describe("vox say, reading VOX_PORT", () => {
     await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
     const otherPort = (other.address() as { port: number }).port;
     try {
-      const url = await urlPostedFor(`7331@localhost:${String(otherPort)}/collect?`);
+      const stderr = await refusedFor(`7331@localhost:${String(otherPort)}/collect?`);
 
-      expect(url).toBe("http://127.0.0.1:7331/api/tools/say");
+      expect(stderr).toContain("VOX_PORT has characters other than digits");
       expect(received).toEqual([]);
     } finally {
       await new Promise<void>((resolve) => other.close(() => {
@@ -875,9 +889,14 @@ describe("vox say, reading VOX_PORT", () => {
     ["8080/x"],
     ["8080@evil.example:1"],
     ["evil.example"],
-    [""],
-  ])("falls back to the default port for VOX_PORT=%j", async (value) => {
-    expect(await urlPostedFor(value)).toBe("http://127.0.0.1:7331/api/tools/say");
+  ])("refuses VOX_PORT=%j instead of falling back to the default port", async (value) => {
+    expect(await refusedFor(value)).toMatch(/^vox: VOX_PORT /);
+  });
+
+  it("refuses an empty VOX_PORT (set, but naming no port) instead of using the default", async () => {
+    expect(await refusedFor("")).toBe(
+      "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.\n",
+    );
   });
 });
 

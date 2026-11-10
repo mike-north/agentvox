@@ -622,8 +622,10 @@ describe("children that rebuild their environment", () => {
     expectBlocked();
   });
 
-  it("a shell client under VOX_PORT= with no PATH still gets the curl shim", () => {
-    run(["-c", 'VOX_PORT= /bin/bash "$V" say hi'], {
+  it("a shell client with VOX_PORT unset and no PATH still gets the curl shim", () => {
+    // Unset, not empty: `vox` refuses an empty VOX_PORT before it reaches curl, so only an unset one
+    // sends it to the default port.
+    run(["-c", 'unset VOX_PORT; /bin/bash "$V" say hi'], {
       V: voxCopy(),
       [DEFAULT_PORT_BLOCKED_ENV]: "1",
     });

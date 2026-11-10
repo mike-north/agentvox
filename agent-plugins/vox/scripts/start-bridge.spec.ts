@@ -90,11 +90,13 @@ afterEach(() => {
 
 describe("start-bridge.sh, reading VOX_PORT", () => {
   // Bug: VOX_PORT='7331@localhost:<n>/collect?' made the health-check URL point at another host.
-  it("never lets a VOX_PORT that names another host or path redirect the health check", () => {
+  // It is refused now, so no health check or start happens at all.
+  it("refuses a VOX_PORT that names another host or path, so it can never redirect the health check", () => {
     const out = startBridge("7331@localhost:9/collect?");
 
-    expect(out.healthUrl).toBe("http://127.0.0.1:7331/api/health");
-    expect(portArg(out)).toBe("7331");
+    expect(out.status).toBe(2);
+    expect(out.healthUrl).toBeNull();
+    expect(out.serverArgs).toBeNull();
   });
 
   it.each([
@@ -109,15 +111,25 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
     expect(portArg(out)).toBe(port);
   });
 
-  it.each([["0"], ["65536"], ["18446744073709559696"], ["+8080"], [" 8080"], ["8080 "], ["-1"], ["80.5"], ["8080/x"], [""]])(
-    "falls back to the default port for VOX_PORT=%j",
+  // A set but invalid value must not fall back to 7331, which may be a live call's bridge. The full
+  // table of values and messages is tested in packages/server/test/cli/vox-port.test.ts.
+  it.each([["0"], ["65536"], ["18446744073709559696"], ["+8080"], [" 8080"], ["8080 "], ["-1"], ["80.5"], ["8080/x"]])(
+    "refuses VOX_PORT=%j and starts nothing",
     (value) => {
       const out = startBridge(value);
 
-      expect(out.healthUrl).toBe("http://127.0.0.1:7331/api/health");
-      expect(portArg(out)).toBe("7331");
+      expect(out.status).toBe(2);
+      expect(out.healthUrl).toBeNull();
+      expect(out.serverArgs).toBeNull();
     },
   );
+
+  it("refuses an empty VOX_PORT: set, but naming no port", () => {
+    const out = startBridge("");
+    expect(out.status).toBe(2);
+    expect(out.healthUrl).toBeNull();
+    expect(out.serverArgs).toBeNull();
+  });
 
   it("uses the default port when VOX_PORT is unset", () => {
     expect(startBridge(undefined).healthUrl).toBe("http://127.0.0.1:7331/api/health");

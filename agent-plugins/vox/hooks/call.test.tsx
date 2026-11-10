@@ -315,6 +315,28 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
+  // The band always starts the bridge on its own port, so it cannot hand the script an invalid
+  // VOX_PORT. This only checks that a refusal the script prints is relayed ("vox: " stripped,
+  // "Can't call: " added); the script's own refusal is tested in start-bridge.spec.ts and
+  // packages/server/test/cli/vox-port.test.ts.
+  test(`the band relays a start-script refusal of VOX_PORT in the script's words and places nothing (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = () => ({
+      exitCode: 2,
+      stderr:
+        "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.\n",
+    });
+    await $.session.start(start);
+    await clock.settle();
+    const text = await voxVoice($);
+    expect(text).toBe(
+      "Can't call: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.",
+    );
+    expect(places(engine)).toEqual([]);
+  });
+
   test(`a refused call.place shows the bridge's actionable reason on the band (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(on, HERE, idleState(HERE));

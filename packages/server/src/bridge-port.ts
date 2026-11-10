@@ -11,17 +11,53 @@ import { DEFAULT_PORT } from "./config.js";
 /** A value made only of decimal digits; no sign, space, or trailing text. */
 const DIGITS_ONLY = /^\d+$/;
 
+/** The refusal for a `VOX_PORT` that is not only digits. */
+const NOT_DIGITS_MESSAGE =
+  "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.";
+
+/** The refusal for a `VOX_PORT` that is set to the empty string: set but not a port, unlike unset. */
+const EMPTY_MESSAGE = "VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.";
+
+/** The refusal for a `VOX_PORT` of digits that is not from 1 to 65535. */
+const OUT_OF_RANGE_MESSAGE =
+  "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.";
+
+/** What reading `VOX_PORT` gave: the port, or the refusal that says what is wrong with the value. */
+export type PortSetting = { readonly ok: true; readonly port: number } | { readonly ok: false; readonly message: string };
+
 /**
- * The bridge's port from `VOX_PORT`: a value made entirely of decimal digits, from 1 to 65535
- * (leading zeros read as decimal), else the default port. `bin/vox` and the plugin's
- * `start-bridge.sh` apply the same rule in bash, so every surface agrees on which port a given
- * value names and none lets a value such as `7331@host:9/x` steer the request elsewhere.
+ * Reads a `VOX_PORT` value. Only an unset variable is the default port; an empty one is set but names no port, so it is refused. A value made entirely of decimal
+ * digits, from 1 to 65535 (leading zeros read as decimal), names that port. Anything else is
+ * refused with a message that says what is wrong with it, because falling back to the default would
+ * send a reply meant for another bridge into the default one, which may be carrying a live call.
+ * `bin/vox` and the plugin's `start-bridge.sh` apply the same rule and print the same messages, so
+ * every surface agrees on which port a value names and none lets a value such as
+ * `7331@host:9/x` steer a request elsewhere.
  */
+export function parseBridgePort(raw: string | undefined): PortSetting {
+  if (raw === undefined) return { ok: true, port: DEFAULT_PORT };
+  if (raw === "") return { ok: false, message: EMPTY_MESSAGE };
+  if (!DIGITS_ONLY.test(raw)) return { ok: false, message: NOT_DIGITS_MESSAGE };
+  const significant = raw.replace(/^0+/, "");
+  if (significant === "" || significant.length > 5 || Number(significant) > 65535) {
+    return { ok: false, message: OUT_OF_RANGE_MESSAGE };
+  }
+  return { ok: true, port: Number(significant) };
+}
+
+/** A `VOX_PORT` that is set and not a port; the message says what is wrong with it. */
+export class InvalidPortError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPortError";
+  }
+}
+
+/** The bridge's port from `VOX_PORT` ({@link parseBridgePort}); throws {@link InvalidPortError} when it is refused. */
 export function bridgePortFromEnv(env: NodeJS.ProcessEnv): number {
-  const raw = env["VOX_PORT"] ?? "";
-  if (!DIGITS_ONLY.test(raw)) return DEFAULT_PORT;
-  const parsed = Number.parseInt(raw, 10);
-  return parsed >= 1 && parsed <= 65535 ? parsed : DEFAULT_PORT;
+  const setting = parseBridgePort(env["VOX_PORT"]);
+  if (!setting.ok) throw new InvalidPortError(setting.message);
+  return setting.port;
 }
 
 /**

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
@@ -32,7 +32,9 @@ import {
   MIXED_ONE_OVER_BUDGET,
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
+import { bridgeTargetFromEnv, callBridge } from "../../src/mcp/voice-tools.js";
 import { readPackageVersion } from "../../src/package-version.js";
+import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
 
 /**
  * tsx by address, and a scratch working directory: the processes run away from the repository, so
@@ -480,5 +482,51 @@ describe("vox MCP server: doctor", () => {
 
     expect(outcome.isError).toBe(true);
     expect(bridge.requests).toEqual([]);
+  });
+});
+
+describe("vox MCP server with an invalid VOX_PORT", () => {
+  // Regression: a set but invalid VOX_PORT fell back to 7331, so a spoken reply could land in the
+  // default bridge's live call. Both tools now return the same refusal the CLI prints, as an error,
+  // and nothing is sent anywhere.
+  it.each([
+    ["abc", "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331."],
+    ["65536", "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331."],
+  ])("answers say and doctor with a tool error for VOX_PORT=%s", async (value, message) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: value, VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
+    const say = await client.callTool({ name: "say", arguments: { text: "hello" } });
+    expect(say.isError).toBe(true);
+    expect(textOf(say)).toBe(message);
+    const doctor = await client.callTool({ name: "doctor", arguments: {} });
+    expect(doctor.isError).toBe(true);
+    expect(textOf(doctor)).toBe(message);
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("still lists its tools, so the host can start it and the tools can explain", async () => {
+    const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
+  });
+});
+
+describe("the shared VOX_PORT table through the MCP tools' own target and call", () => {
+  // Every refused value yields a target that carries the shared refusal, and callBridge answers
+  // with it as an error without making any request.
+  it.each(INVALID_PORT_CASES)("refuses $value ($problem) without a request", async ({ value, problem }) => {
+    const target = bridgeTargetFromEnv({ VOX_PORT: value });
+    expect(target.portRefusal).toBe(PORT_REFUSALS[problem]);
+    const fetchSpy = vi.fn<typeof fetch>();
+    const result = await callBridge("say", { text: "hello" }, target, fetchSpy);
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(PORT_REFUSALS[problem]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(VALID_PORT_CASES)("accepts $value as port $port", ({ value, port }) => {
+    const target = bridgeTargetFromEnv(value === undefined ? {} : { VOX_PORT: value });
+    expect(target.port).toBe(port);
+    expect(target.portRefusal).toBeUndefined();
   });
 });

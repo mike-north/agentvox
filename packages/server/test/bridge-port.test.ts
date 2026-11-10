@@ -1,57 +1,33 @@
 /**
- * Tests for how a `vox` client reads `VOX_PORT`: only a value made entirely of decimal digits from
- * 1 to 65535 names a port; anything else is the default, so a value cannot carry a host, a path or
- * a sign into the URL the client calls. `bin/vox` and the plugin's `start-bridge.sh` apply the same
- * rule in bash.
+ * Tests for how a `vox` client reads `VOX_PORT`: only an unset variable is the default port (an empty one is refused), a value of
+ * only decimal digits from 1 to 65535 names that port, and anything else is refused with a message
+ * that says what is wrong, never silently replaced by the default (which may be a live call).
+ * The cases are the shared table that the shell entry points are tested against too.
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PORT } from "../src/config.js";
-import { bridgePortFromEnv } from "../src/bridge-port.js";
+import { bridgePortFromEnv, InvalidPortError, parseBridgePort } from "../src/bridge-port.js";
+import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "./vox-port-cases.js";
 
-const port = (value: string | undefined): number =>
-  bridgePortFromEnv(value === undefined ? {} : { VOX_PORT: value });
+const env = (value: string | undefined): NodeJS.ProcessEnv => (value === undefined ? {} : { VOX_PORT: value });
+
+describe("parseBridgePort", () => {
+  it.each(VALID_PORT_CASES)("reads $value as port $port", ({ value, port }) => {
+    expect(parseBridgePort(value)).toEqual({ ok: true, port });
+  });
+
+  // Regression: a set but invalid value used to fall back to the default port, so a reply meant
+  // for another bridge could be sent into the default one, which may be carrying a live call.
+  it.each(INVALID_PORT_CASES)("refuses $value ($problem)", ({ value, problem }) => {
+    expect(parseBridgePort(value)).toEqual({ ok: false, message: PORT_REFUSALS[problem] });
+  });
+});
 
 describe("bridgePortFromEnv", () => {
-  it("uses a port written as digits", () => {
-    expect(port("8080")).toBe(8080);
-    expect(port("1")).toBe(1);
-    expect(port("65535")).toBe(65535);
+  it.each(VALID_PORT_CASES)("returns port $port for $value", ({ value, port }) => {
+    expect(bridgePortFromEnv(env(value))).toBe(port);
   });
 
-  it("reads leading zeros as decimal", () => {
-    expect(port("08080")).toBe(8080);
-    expect(port("007331")).toBe(7331);
-    // The shell entry points drop leading zeros before their length check, so these name the same
-    // ports on every surface.
-    expect(port("008080")).toBe(8080);
-    expect(port("000001")).toBe(1);
-    expect(port("0000000080")).toBe(80);
-  });
-
-  it("falls back to the default when unset or empty", () => {
-    expect(port(undefined)).toBe(DEFAULT_PORT);
-    expect(port("")).toBe(DEFAULT_PORT);
-  });
-
-  it("falls back to the default outside 1 to 65535", () => {
-    for (const value of ["0", "00", "65536", "99999", "100000000000000000000"])
-      expect(port(value)).toBe(DEFAULT_PORT);
-  });
-
-  // Regression: parseInt read the leading digits and ignored the rest, so a value could carry a
-  // host or a path into the URL, or a sign or space that the shell scripts reject.
-  it.each([
-    "7331@localhost:9/x",
-    "+8080",
-    " 8080",
-    "8080 ",
-    "8080abc",
-    "-1",
-    "80.5",
-    "0x1f90",
-    "1e3",
-    "８０８０",
-  ])("falls back to the default for %j", (value) => {
-    expect(port(value)).toBe(DEFAULT_PORT);
+  it.each(INVALID_PORT_CASES)("throws the refusal for $value", ({ value, problem }) => {
+    expect(() => bridgePortFromEnv(env(value))).toThrow(new InvalidPortError(PORT_REFUSALS[problem]));
   });
 });

@@ -60,7 +60,7 @@ import {
 } from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
-import { bridgePortFromEnv } from "./bridge-port.js";
+import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
@@ -408,10 +408,21 @@ async function runLink(argv: readonly string[]): Promise<void> {
     return;
   }
   if (request.warning !== undefined) process.stderr.write(`vox: ${request.warning}\n`);
-  const outcome = await mintLink(bridgePortFromEnv(process.env), request.user);
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const outcome = await mintLink(port.port, request.user);
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;
+}
+
+/** A set `VOX_PORT` that is not a port: say what is wrong and exit 2 (a configuration error), doing nothing else. */
+function refuseVoxPort(message: string): void {
+  process.stderr.write(`vox: ${message}\n`);
+  process.exitCode = 2;
 }
 
 /**
@@ -432,7 +443,12 @@ async function runDoctor(argv: readonly string[]): Promise<void> {
     process.stdout.write(DOCTOR_HELP);
     return;
   }
-  const outcome = await inspectBridge(bridgePortFromEnv(process.env));
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const outcome = await inspectBridge(port.port);
   if (outcome.ok) {
     process.stdout.write(`${outcome.report}\n`);
     return;
@@ -459,7 +475,12 @@ async function runStop(argv: readonly string[]): Promise<void> {
     process.stdout.write(STOP_HELP);
     return;
   }
-  const outcome = await stopBridge(bridgePortFromEnv(process.env), request.hangUp, { env: process.env });
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const outcome = await stopBridge(port.port, request.hangUp, { env: process.env });
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;
