@@ -1216,6 +1216,37 @@ describe("DelegationRouter", () => {
       expect(h.voice.filter((v) => v.content.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
     });
 
+    // A move ends the previous session's requests at the bind; one told "queued" there and handed
+    // over beyond recall ends stopped-following. Its turn may start later in that session, but the
+    // call now up is in another session and never heard of it. What keeps the note away is that
+    // the request is no longer in flight when its start is reported, so this holds whether or not
+    // the request is also dropped from the queued-note set when it ends.
+    it("sends no started note to the call in the next session when a request told queued moves with the call, then starts", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind/);
+
+      // The call ends, and Call in another session moves it; the old adapter cannot take d_1 back.
+      h.router.onVoiceEnded();
+      h.voiceUp = false;
+      h.canWithdraw = false;
+      h.router.onSessionBound(anotherSession(h));
+      expect(h.events.some((e) => e.kind === "request.stopped-following" && e.ids?.request === "d_1")).toBe(true);
+
+      // The call in the new session comes up; then d_1 starts, as the old session would report it.
+      h.voiceUp = true;
+      h.router.onVoiceStarted(2_000_000, null);
+      h.router.onVoiceReady();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+
+      expect(notesAbout(h, "d_1")).toEqual([]);
+      expect(h.voice.filter((v) => v.content.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
+    });
+
     it("sends no started note when the queued note itself never reached the voice", async () => {
       const h = harness();
       h.router.onAgentEvent({ kind: "turn.started", requestId: null });
