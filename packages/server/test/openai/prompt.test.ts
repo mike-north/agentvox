@@ -6,6 +6,8 @@
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md (Voice-agent intents)
  */
 import { describe, expect, it } from "vitest";
+import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
+import { voiceAddressee } from "../../src/core/user-name.js";
 import {
   HANG_UP_PHRASE,
   STOP_PHRASE,
@@ -13,9 +15,12 @@ import {
   buildInstructions,
   denialPhrase,
   MAX_ACTION_DESCRIPTION_CHARS,
+  MAX_QUOTED_USER_CHARS,
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
+  reofferedReplyCommentary,
+  staleReplyCommentary,
   untrustedText,
 } from "../../src/openai/prompt.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
@@ -502,5 +507,69 @@ describe("one topic at a time", () => {
     expect(section).toMatch(/wait/i);
     expect(section).toMatch(/asks for them all at once, give them all/i);
     expect(section).toMatch(/never read code or long output/i);
+  });
+});
+
+/**
+ * The frames around a reply that may not land as current (D66 item 1, D68 item 4). Each is one
+ * commentary append, so the whole text must stay within the Live API's per-append token limit,
+ * and the reply itself must always survive whole: the user's quoted words are what gives way.
+ */
+describe.each([
+  ["staleReplyCommentary", staleReplyCommentary],
+  ["reofferedReplyCommentary", reofferedReplyCommentary],
+])("%s", (_name, frame) => {
+  const ADA = voiceAddressee("Ada");
+  const REPLY = "The parser is fixed, and its tests pass.";
+  /** The user's words as the frame quotes them, or "" when it quotes none. */
+  const quoted = (text: string): string => /(?:saying|said): "([^"]*)"/u.exec(text)?.[1] ?? "";
+
+  it("quotes what the user said since, and ends with the reply whole", () => {
+    const text = frame(REPLY, "then update the docs", ADA);
+    expect(quoted(text)).toBe("then update the docs");
+    expect(text.endsWith(`Claude's result: ${REPLY}`)).toBe(true);
+  });
+
+  it("names no words when the user said nothing since", () => {
+    const text = frame(REPLY, "  ", ADA);
+    expect(text).not.toMatch(/saying:|said:/u);
+    expect(text.endsWith(`Claude's result: ${REPLY}`)).toBe(true);
+  });
+
+  it("quotes the user's words flattened and bounded, so they cannot close the quote or run on", () => {
+    const said = `I said "stop" and\nthen ${"blah ".repeat(80)}`;
+    const text = frame(REPLY, said, ADA);
+    const quote = quoted(text);
+    expect(quote.startsWith("I said 'stop' and then blah")).toBe(true);
+    expect(Array.from(quote).length).toBe(MAX_QUOTED_USER_CHARS);
+    expect(quote.endsWith("…")).toBe(true);
+  });
+
+  it("stays within one append's token limit for every reply say accepts, shortening the quote first", () => {
+    const said = "and keep the answers short, a sentence or two, since I am usually walking around ".repeat(3);
+    let lastQuote = Number.POSITIVE_INFINITY;
+    const seen = new Set<number>();
+    // Replies in a costly script, from short up to the say budget.
+    for (let n = 10; estimateSayTokens("字".repeat(n)) <= SAY_TOKEN_BUDGET; n += 10) {
+      const reply = "字".repeat(n);
+      const text = frame(reply, said, ADA);
+      expect(estimateSayTokens(text)).toBeLessThanOrEqual(SAY_TOKEN_LIMIT);
+      expect(text.endsWith(reply)).toBe(true);
+      const quoteChars = Array.from(quoted(text)).length;
+      expect(quoteChars).toBeLessThanOrEqual(lastQuote);
+      lastQuote = quoteChars;
+      seen.add(quoteChars);
+    }
+    // The full quote for short replies, shorter ones as the reply grows, none at the budget.
+    expect(seen.has(MAX_QUOTED_USER_CHARS)).toBe(true);
+    expect([...seen].some((c) => c > 0 && c < MAX_QUOTED_USER_CHARS)).toBe(true);
+    expect(seen.has(0)).toBe(true);
+  });
+
+  it("falls back to the bare reply when not even an unquoted frame fits", () => {
+    let n = 10;
+    while (estimateSayTokens("字".repeat(n + 1)) <= SAY_TOKEN_BUDGET) n += 1;
+    const reply = "字".repeat(n);
+    expect(frame(reply, "then update the docs", ADA)).toBe(reply);
   });
 });

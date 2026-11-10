@@ -91,6 +91,12 @@ interface Harness {
 }
 
 /**
+ * The harness's quiet window before a reply is judged unheard: shorter than the production
+ * default, and distinct from every other timer the router arms, so a test can fire it by duration.
+ */
+const REPLY_WINDOW_MS = 7_000;
+
+/**
  * Verdicts the fake agent was given, by permission id, for holds {@link permissionEvent}
  * announced. Every call is recorded, not only the first, so a verdict given twice shows.
  */
@@ -214,6 +220,10 @@ function harness(
       };
     },
     pickCodeword: opts.pickCodeword ?? (() => "maple"),
+    // Requests are handed over at once here; waiting for the user's turn to end has its own
+    // tests (test/core/request-cut.test.ts).
+    speechSettle: { quietMs: 0, capMs: 0 },
+    replyHeardWindowMs: REPLY_WINDOW_MS,
     toolProgressThrottleMs: 5_000,
     permissionHoldMs: 20_000,
     ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
@@ -619,6 +629,7 @@ describe("DelegationRouter", () => {
         hangUp: () => Promise.resolve(),
         ui: () => undefined,
         deliveryConfirmMs: 2_500,
+        speechSettle: { quietMs: 0, capMs: 0 },
         setTimer: (_fn, ms) => {
           if (ms !== DEFAULT_QUIET_FLUSH_MS) armed = ms;
           return () => undefined;
@@ -1809,8 +1820,9 @@ describe("DelegationRouter", () => {
       expect(h.withdrawn).toEqual(["d-second"]);
       expect(undelivered(h)).toHaveLength(1);
       expect(undelivered(h)[0]?.delegationId).toBe("d-second");
-      // The spoken reply belonged to the first request's turn, not to the request still waiting.
-      const spoken = h.voice.find((v) => v.content === "Tests pass.");
+      // The spoken reply belonged to the first request's turn, not to the request still waiting
+      // (it is framed as out of date, since that request was spoken after it was written).
+      const spoken = h.voice.find((v) => v.content.endsWith("Claude's result: Tests pass."));
       expect(spoken).toMatchObject({ kind: "commentary" });
       expect(spoken?.delegationId).not.toBe("d-second");
     });
@@ -2311,7 +2323,15 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     h.voice.length = 0;
 
     h.router.acceptSay("The parser is fixed.");
-    expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." }]);
+    // Claude wrote it before seeing B, so it reaches the model framed with B's words (D72, option 2).
+    expect(h.voice).toEqual([
+      {
+        kind: "commentary",
+        delegationId: "d_a",
+        content:
+          'The user has spoken since Claude wrote this result, saying: "then update the docs". Say only what still applies, in your own words, and skip anything the user already answered or changed. Claude\'s result: The parser is fixed.',
+      },
+    ]);
     // Answer at Stop: the say leaves A taken up.
     expect(h.router.requestsInFlight()).toEqual([
       { id: "d_a", delivery: "taken-up" },
@@ -2686,6 +2706,142 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(transitions(h, "d_b")).toEqual(["request.queued", "request.delivered", "request.undelivered"]);
       expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => e.durMs)).toEqual([10_000, 10_000]);
       expect(h.events.map((e) => e.kind).filter((k) => /overlapped|superseded/.test(k))).toEqual([]);
+    });
+  });
+
+  /**
+   * Regressions for the stale and unheard replies of the 2026-11-10 call (D66 item 1, D68 item 4):
+   * a reply Claude wrote before it saw the user's newer request was spoken as current, and a reply
+   * that reached the voice model while the user was talking was never spoken, with nothing to show
+   * for it. GPT-Live gives no signal that a commentary was spoken, so the router follows each reply
+   * until a sentence the model speaks carries it.
+   */
+  describe("replies the user may not hear as sent", () => {
+    const REPLY = "The parser is fixed, and its tests pass.";
+
+    /** Fires the reply window armed most recently: the conversation went quiet for it. */
+    function replyWindowRunsOut(h: Harness): void {
+      const armed = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
+      const last = armed.at(-1);
+      if (last === undefined) throw new Error("no reply window armed");
+      last.cancelled = true;
+      last.fn();
+    }
+
+    function kinds(h: Harness, kind: string): EmitInput<EventKind>[] {
+      return h.events.filter((e) => e.kind === kind);
+    }
+
+    /** A is taken up, and the user has stopped talking before Claude's reply arrives. */
+    async function aTakenUp(h: Harness): Promise<void> {
+      await speak(h, "d_a");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.nowMs += 3_000; // the reply comes after the request's own words
+      h.voice.length = 0;
+    }
+
+    it("sends a reply written while a newer request waits framed with the user's newer words, and records it stale (bug: a stale reply spoken as current)", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.voice.length = 0;
+      expect(h.router.acceptSay(REPLY)).toBe("sent");
+      expect(h.voice).toHaveLength(1);
+      expect(h.voice[0]?.delegationId).toBe("d_a");
+      expect(h.voice[0]?.content).toContain('saying: "then update the docs"');
+      expect(h.voice[0]?.content.endsWith(`Claude's result: ${REPLY}`)).toBe(true);
+      expect(kinds(h, "request.reply-stale").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { newerWaiting: 1 }]]);
+    });
+
+    it("does not offer a stale reply again when it goes unspoken, since the model was told it may skip it", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.router.acceptSay(REPLY);
+      h.voice.length = 0;
+      replyWindowRunsOut(h);
+      expect(h.voice).toEqual([]);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "quiet", reoffered: false }]);
+    });
+
+    it("sends a reply unframed when no newer request waits", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_a", content: REPLY }]);
+      expect(kinds(h, "request.reply-stale")).toEqual([]);
+    });
+
+    it("never quotes an ended call's request into the next call's reply", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(2_000_000, null);
+      h.voice.length = 0;
+      h.router.acceptSay(REPLY);
+      expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: REPLY }]);
+      expect(kinds(h, "request.reply-stale")).toEqual([]);
+    });
+
+    it("offers an unspoken reply once more after the user stops, framed with what they said since (bug: a reply accepted and never voiced)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      // The user talks over the reply, and the model only backchannels.
+      h.router.onInputTranscript(inputDelta("and keep it short", 4_000, 4_600));
+      h.router.onOutputTranscript(outputDelta("Mm-hmm. ", 4_700, 5_000));
+      h.voice.length = 0;
+
+      replyWindowRunsOut(h);
+      expect(h.voice).toEqual([
+        {
+          kind: "commentary",
+          delegationId: "d_a",
+          content: `The user has not heard this result yet: it reached you while they were speaking. Since then, the user said: "and keep it short". Say it now, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${REPLY}`,
+        },
+      ]);
+      expect(kinds(h, "request.reply-reoffered").map((e) => e.ids?.request)).toEqual(["d_a"]);
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
+
+      // Unheard a second time: no third offer; it is recorded, and nothing more is said.
+      replyWindowRunsOut(h);
+      expect(h.voice).toHaveLength(1);
+      expect(kinds(h, "request.reply-unheard").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "quiet", reoffered: true }]]);
+    });
+
+    it("records a reply the model speaks, with how long after it was sent, and judges it no further", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      h.nowMs += 1_200;
+      h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", 6_000, 8_000));
+      expect(kinds(h, "request.reply-voiced").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { afterMs: 1_200, reoffer: false }]]);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+    });
+
+    it("judges a pending reply unheard, without offering it again, when the call ends", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      h.voice.length = 0;
+      h.router.onVoiceEnded();
+      expect(h.voice).toEqual([]);
+      expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "call-ended", reoffered: false }]);
+    });
+
+    it("forgets pending replies when another session is bound: they are no longer this call's to follow", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      h.router.onSessionBound();
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+      h.router.onVoiceEnded();
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
     });
   });
 

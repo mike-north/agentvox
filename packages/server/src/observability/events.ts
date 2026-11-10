@@ -167,6 +167,22 @@ export interface EventCatalogue {
    * carries as context (never their words, which are logged as `voice.said`).
    */
   "request.handed-over": { readonly chars: number; readonly voiceLines: number; readonly voiceChars: number };
+  /**
+   * The delegation fell inside the user's turn, so the hand-over waited `waitedMs` for it to end:
+   * `fragments` more of the user's fragments arrived, the last `lastFragmentMs` after the
+   * delegation (null: none); `capped` when the wait's cap, not a quiet window, ended it.
+   */
+  "request.settled": {
+    readonly waitedMs: number;
+    readonly fragments: number;
+    readonly lastFragmentMs: number | null;
+    readonly capped: boolean;
+  };
+  /**
+   * A fragment of the user's speech arrived `sinceDelegationMs` after the request it belonged with
+   * (`ids.request`) was cut, so the next request carries its `chars` characters instead.
+   */
+  "request.late-speech": { readonly sinceDelegationMs: number; readonly chars: number };
   /** No path to the session accepted the request. */
   "request.post-failed": { readonly error: string };
   /** The request was held for the bound session's plugin to claim. */
@@ -213,6 +229,20 @@ export interface EventCatalogue {
   "request.say-refused": { readonly chars: number; readonly reason: "contains-trigger-phrase" | "hold-full" };
   /** A held reply was dropped unspoken: the call ended, the bridge was re-bound, or no live call took it. */
   "request.say-dropped": { readonly chars: number; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
+  /**
+   * Claude's reply for the request was written while `newerWaiting` newer spoken requests waited
+   * for its turn to end, so it went to the voice model framed as possibly out of date.
+   */
+  "request.reply-stale": { readonly newerWaiting: number };
+  /** The voice model spoke the reply `afterMs` after it was sent (`reoffer`: after its re-offer). */
+  "request.reply-voiced": { readonly afterMs: number; readonly reoffer: boolean };
+  /** Nothing like the reply was spoken by the time the conversation went quiet; it was offered again. */
+  "request.reply-reoffered": NoData;
+  /**
+   * The reply was never spoken: the conversation went quiet without it (`quiet`; `reoffered` when
+   * that was after its re-offer) or the call ended (`call-ended`). The session is shown a notice.
+   */
+  "request.reply-unheard": { readonly why: "quiet" | "call-ended"; readonly reoffered: boolean };
   /** The turn that took the request up ended; whether Claude spoke for it or said nothing. */
   "request.turn-ended": { readonly summary: "spoken" | "silent" };
   /** The bridge briefed a resumed call with the retained conversation. */

@@ -2,6 +2,8 @@
  * Tests for transcript reassembly. Behaviour under test comes from the Live docs: transcripts are
  * delivered as fragments with start_ms/end_ms, "these events do not define complete turns or
  * include a transcript-done event", and `session.delegation.created` carries only `offset_ms`.
+ * Fragments "arrive for intervals that contain text, and delivery can be uneven", so a fragment
+ * can land after a delegation that was cut before it.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
@@ -104,7 +106,12 @@ describe("turn grouping", () => {
   });
 });
 
-describe("exchangeSince: the user's words", () => {
+/** The user's words a delegation at `offsetMs` takes. */
+function take(a: TranscriptAssembler, offsetMs: number): string {
+  return userWords(a.takeRequest(offsetMs).turns);
+}
+
+describe("takeRequest: the user's words", () => {
   function conversation(): TranscriptAssembler {
     const a = new TranscriptAssembler();
     feedUser(a, [
@@ -115,59 +122,94 @@ describe("exchangeSince: the user's words", () => {
     return a;
   }
 
-  it("with null returns all user speech from the start", () => {
-    expect(userWords(conversation().exchangeSince(null))).toBe(
+  it("takes all user speech before the first cut", () => {
+    expect(take(conversation(), 20_000)).toBe(
       "What files are in this project? Draw me the module diagram and keep it small.",
     );
   });
 
-  it("returns only speech since the previous delegation offset", () => {
-    expect(userWords(conversation().exchangeSince(5000))).toBe(
-      "Draw me the module diagram and keep it small.",
-    );
+  it("takes only speech no earlier request claimed", () => {
+    const a = conversation();
+    expect(take(a, 5000)).toBe("What files are in this project?");
+    expect(take(a, 14_000)).toBe("Draw me the module diagram and keep it small.");
   });
 
-  it("supports an upper bound for fragments that arrive after a later delegation", () => {
-    expect(userWords(conversation().exchangeSince(null, 5000))).toBe("What files are in this project?");
+  it("leaves a separate turn that starts after the cut to the next request", () => {
+    const a = conversation();
+    expect(take(a, 5000)).toBe("What files are in this project?");
+    expect(a.takeRequest(5000).turns.map((t) => t.text)).not.toContain("What files are in this project?");
   });
 
-  it("falls back to the most recent turn when nothing new was said", () => {
-    expect(userWords(conversation().exchangeSince(20_000))).toBe(
-      "Draw me the module diagram and keep it small.",
-    );
+  it("repeats the most recent turn when nothing new was said", () => {
+    const a = conversation();
+    take(a, 20_000);
+    expect(take(a, 25_000)).toBe("Draw me the module diagram and keep it small.");
   });
 
   it("returns an empty string when the user has said nothing", () => {
-    expect(userWords(new TranscriptAssembler().exchangeSince(null))).toBe("");
+    expect(take(new TranscriptAssembler(), 1000)).toBe("");
   });
 
-  it("splits a turn that straddles the delegation offset by fragment start", () => {
+  // Bug (D68 item 3): the last word of an utterance landed at the start of the next request.
+  // GPT-Live delegated inside the final word, so that word's fragment starts after the cut.
+  it("keeps the rest of the turn the cut falls inside (bug: the last word slipped into the next request)", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [
-      ["Fix the bug", 1000, 2000],
-      [" in the router", 2100, 3000],
+      ["Is that a one-time thing, or per call", 1000, 2700],
+      [" basis?", 2850, 3200],
+      ["Also check the logs.", 6000, 7000],
     ]);
-    expect(userWords(a.exchangeSince(2050))).toBe("in the router");
+    expect(take(a, 2800)).toBe("Is that a one-time thing, or per call basis?");
+    expect(take(a, 7100)).toBe("Also check the logs.");
   });
 
-  it("tracks the last delegation offset set by markDelegation", () => {
+  // Bug (D68 item 3, silent variant): a fragment that started before the cut but arrived after it
+  // was in neither request.
+  it("never drops a fragment that arrives after its request was cut (bug: late words vanished)", () => {
     const a = new TranscriptAssembler();
-    expect(a.lastDelegationAtMs).toBeNull();
-    a.markDelegation(4000);
-    expect(a.lastDelegationAtMs).toBe(4000);
-    a.markDelegation(9000);
-    expect(a.lastDelegationAtMs).toBe(9000);
+    feedUser(a, [["And keep it", 1000, 1500]]);
+    expect(take(a, 2000)).toBe("And keep it");
+    expect(a.feedInput(input(" short.", 1600, 1900))).toBe("late");
+    feedUser(a, [["Thanks.", 5000, 5500]]);
+    expect(take(a, 5600)).toBe("short. Thanks.");
+  });
+
+  it("reports a fragment continuing the cut turn as late, and new speech as current", () => {
+    const a = new TranscriptAssembler();
+    expect(a.feedInput(input("Run the", 1000, 1500))).toBe("current");
+    take(a, 1600);
+    expect(a.feedInput(input(" tests", 1700, 2000))).toBe("late");
+    expect(a.feedInput(input(" please", 2100, 2400))).toBe("late");
+    expect(a.feedInput(input("Something else.", 6000, 7000))).toBe("current");
+  });
+
+  it("says whether a cut falls inside an open user turn", () => {
+    const a = new TranscriptAssembler();
+    expect(a.userTurnOpenAt(1000)).toBe(false);
+    feedUser(a, [["Fix the bug", 1000, 2000]]);
+    expect(a.userTurnOpenAt(1900)).toBe(true);
+    expect(a.userTurnOpenAt(2900)).toBe(true);
+    expect(a.userTurnOpenAt(2901)).toBe(false);
+    expect(a.takeRequest(2500).userTurnOpen).toBe(true);
+  });
+
+  it("never claims a fragment twice", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["one", 1000, 1500], [" two", 1600, 2000]]);
+    expect(take(a, 1550)).toBe("one two");
+    feedUser(a, [["three", 5000, 5500]]);
+    expect(take(a, 5600)).toBe("three");
   });
 
   it("never attributes assistant speech to the user", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Run the tests", 0, 1000]]);
     a.feedOutput(output("Sure, running them.", 1200, 2000));
-    expect(userWords(a.exchangeSince(null))).toBe("Run the tests");
+    expect(take(a, 3000)).toBe("Run the tests");
   });
 });
 
-describe("exchangeSince: both speakers", () => {
+describe("takeRequest: both speakers", () => {
   it("interleaves the voice model's turns with the user's by start time, labelled by speaker", () => {
     const a = new TranscriptAssembler();
     a.feedOutput(output("Which branch", 1000, 1500));
@@ -175,7 +217,7 @@ describe("exchangeSince: both speakers", () => {
     feedUser(a, [["The release branch.", 2500, 3500]]);
     a.feedOutput(output("And which tests?", 4000, 4800));
     feedUser(a, [["Only the slow ones.", 5200, 6000]]);
-    expect(lines(a.exchangeSince(null))).toEqual([
+    expect(lines(a.takeRequest(9000).turns)).toEqual([
       ["voice", "Which branch do you mean?"],
       ["user", "The release branch."],
       ["voice", "And which tests?"],
@@ -183,14 +225,15 @@ describe("exchangeSince: both speakers", () => {
     ]);
   });
 
-  it("keeps only the turns inside the range, for both speakers", () => {
+  it("keeps only the voice turns between the previous cut and this one", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Old request.", 0, 500]]);
     a.feedOutput(output("Old answer.", 600, 900));
+    take(a, 1000);
     a.feedOutput(output("New question?", 2000, 2500));
     feedUser(a, [["New answer.", 3000, 3500]]);
     a.feedOutput(output("After the delegation.", 5000, 5500));
-    expect(lines(a.exchangeSince(1000, 4000))).toEqual([
+    expect(lines(a.takeRequest(4600).turns)).toEqual([
       ["voice", "New question?"],
       ["user", "New answer."],
     ]);
@@ -199,25 +242,26 @@ describe("exchangeSince: both speakers", () => {
   it("re-delegating with no new words repeats the last user turn alone, without the voice", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Run the tests.", 0, 1000]]);
+    take(a, 1500);
     a.feedOutput(output("Should I include the slow ones?", 2000, 3000));
-    expect(lines(a.exchangeSince(1500))).toEqual([["user", "Run the tests."]]);
+    expect(lines(a.takeRequest(4000).turns)).toEqual([["user", "Run the tests."]]);
   });
 
   it("is empty when the user has said nothing, whatever the voice said", () => {
     const a = new TranscriptAssembler();
     a.feedOutput(output("Hi there, what can I do?", 0, 1000));
-    expect(a.exchangeSince(null)).toEqual([]);
+    expect(a.takeRequest(2000).turns).toEqual([]);
   });
 
   it("orders by absolute time across a resumed call, though the new session's offsets restart", () => {
     const a = new TranscriptAssembler();
     a.beginSession(1_000_000);
     feedUser(a, [["first request", 1000, 1500]]);
-    a.markDelegation(1600);
+    take(a, 1600);
     a.feedOutput(output("Which environment should it run in?", 5000, 6500)); // then the call drops
     a.beginSession(1_100_000);
     feedUser(a, [["staging, please", 1000, 1800]]);
-    expect(lines(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(2000)))).toEqual([
+    expect(lines(a.takeRequest(2000).turns)).toEqual([
       ["voice", "Which environment should it run in?"],
       ["user", "staging, please"],
     ]);
@@ -290,28 +334,25 @@ describe("wall-clock anchoring across voice sessions", () => {
       ["you're sending", 1000, 1500],
       [" tiny HTTP requests", 1600, 2400],
     ]);
-    a.markDelegation(2500);
+    expect(take(a, 2500)).toBe("you're sending tiny HTTP requests");
     a.beginSession(1_060_000);
     feedUser(a, [
       ["I am talking", 1050, 1550],
       [" to you normally", 1650, 2450],
     ]);
     expect(a.turns().map((t) => t.text)).toEqual(["you're sending tiny HTTP requests", "I am talking to you normally"]);
-    expect(a.lastDelegationAtMs).toBe(1_002_500);
-    expect(userWords(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(2600)))).toBe("I am talking to you normally");
+    expect(take(a, 2600)).toBe("I am talking to you normally");
   });
 
   it("carries speech after the last delegation of a dropped call into the next session", () => {
     const a = new TranscriptAssembler();
     a.beginSession(1_000_000);
     feedUser(a, [["first request", 1000, 1500]]);
-    a.markDelegation(1600);
+    take(a, 1600);
     feedUser(a, [["and one more thing", 3000, 3800]]); // never delegated: the call dropped
     a.beginSession(1_030_000);
     feedUser(a, [["as I was saying", 500, 1200]]);
-    expect(userWords(a.exchangeSince(a.lastDelegationAtMs, a.absoluteMs(1300)))).toBe(
-      "and one more thing as I was saying",
-    );
+    expect(take(a, 1300)).toBe("and one more thing as I was saying");
   });
 
   it("prunes by absolute time, so a long gap between sessions drops the old session", () => {
@@ -323,17 +364,17 @@ describe("wall-clock anchoring across voice sessions", () => {
     expect(a.turns().map((t) => t.text)).toEqual(["new call"]);
   });
 
-  it("clear() forgets fragments and the delegation marker (End conversation)", () => {
+  it("clear() forgets fragments and every cut (End conversation)", () => {
     const a = new TranscriptAssembler();
     a.beginSession(1_000_000);
     feedUser(a, [["you're sending tiny HTTP requests", 1000, 2400]]);
-    a.markDelegation(2500);
+    take(a, 2500);
     a.feedOutput(output("Yes, over the socket.", 2600, 3500));
     a.clear();
     expect(a.turns()).toEqual([]);
-    expect(a.lastDelegationAtMs).toBeNull();
     expect(a.recentAssistantText(100)).toBe("");
-    feedUser(a, [["fresh start", 4000, 4500]]);
-    expect(userWords(a.exchangeSince(a.lastDelegationAtMs))).toBe("fresh start");
+    // With every cut forgotten, nothing is late and the old voice line is gone.
+    expect(a.feedInput(input("fresh start", 1000, 1500))).toBe("current");
+    expect(lines(a.takeRequest(1600).turns)).toEqual([["user", "fresh start"]]);
   });
 });
