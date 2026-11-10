@@ -30,6 +30,7 @@ import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
 import { postJson } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
@@ -136,6 +137,7 @@ beforeEach(async () => {
       openaiProjectId: "test-project",
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     liveSessionDeps: deps,
     emit: (event) => {
       events.push(event);
@@ -439,6 +441,7 @@ describe("POST /api/surface/commands with remote links configured", () => {
         mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" },
       },
       publicDir,
+      home: privateHome(),
       mailboxStore: store.store,
       emit: (event) => {
         logged.push(event);
@@ -776,6 +779,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     server = new AgentVoxServer({
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -853,6 +857,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     server = new AgentVoxServer({
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       liveSessionDeps: deps,
       emit: (event) => {
         events.push(event);
@@ -977,6 +982,7 @@ describe("a start OpenAI refused over the key or project reads .env again on the
         ...rereadVoiceSettings({}, envFile),
       },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       liveSessionDeps: deps,
       emit: (event) => {
         events.push(event);

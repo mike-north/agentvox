@@ -6,6 +6,7 @@ import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { Router } from "../../src/http/router.js";
+import { listenPrivately as bindPrivately, preparePrivateSocket } from "../../src/private-socket.js";
 
 export interface RunningServer {
   readonly baseUrl: string;
@@ -14,11 +15,38 @@ export interface RunningServer {
 
 /** Listens on 127.0.0.1 with an OS-assigned port. */
 export async function listen(router: Router): Promise<RunningServer> {
-  const server: Server = router.createServer();
+  const server: Server = router.createServer("tcp");
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
     baseUrl: `http://127.0.0.1:${String(port)}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => {
+          resolve();
+        });
+      }),
+  };
+}
+
+/** A router served on a private socket: where it is bound, and how to stop it (which removes the file). */
+export interface RunningSocket {
+  readonly path: string;
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * Also serves `router` on the private socket a bridge on `port` would bind under `home`, through
+ * the bridge's own checks and bind (`private-socket.ts`), as the real bridge does beside its TCP
+ * port. `home` must be a throwaway directory, never the real user's.
+ */
+export async function listenPrivately(router: Router, home: string, port: number): Promise<RunningSocket> {
+  const path = await preparePrivateSocket({ home, platform: process.platform, uid: process.getuid?.() ?? -1 }, port);
+  const server: Server = router.createServer("socket");
+  await bindPrivately(server, path);
+  return {
+    path,
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

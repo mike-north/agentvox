@@ -14,12 +14,19 @@
  *    Browsers send no CORS preflight for a WebSocket handshake, so a page on any site can open
  *    one to the loopback bridge; the `Origin` it carries is the only thing that tells it apart
  *    from the companion page's. A refused upgrade gets a raw 403 and its socket is closed.
+ *  - on the private socket, any `Origin` at all is refused: no browser page can open a Unix socket,
+ *    so a request there that names a page's origin was relayed from a browser by something else,
  *  - the {@link MAX_BODY_BYTES} cap on request bodies, so no caller can make the bridge buffer
  *    an unbounded upload. The router receives every body itself, bounded, before the route's
  *    handler runs; a body over the cap is discarded as it arrives and answered by the route's
  *    {@link RouteOptions.onOversizedBody} policy (413 unless the route says otherwise), so no
  *    handler ever sees an oversized body or has to decide what to say about one. The cap does not
  *    apply to upgrades: a WebSocket carries frames, which its own server bounds.
+ *
+ * One router serves every listener the bridge has: its TCP port and its private socket
+ * ({@link Listener}). Each listener gets its own `node:http` server from {@link Router.createServer},
+ * and every request's context names the listener it arrived on, so a policy can depend on the
+ * transport without a second route table. Every route answers on both listeners.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -38,8 +45,17 @@ export type Handler = (req: IncomingMessage, res: ServerResponse, ctx: RequestCo
  */
 export type UpgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
 
+/**
+ * Where a request reached the bridge: `tcp`, its loopback port, which the companion page and any
+ * local process can reach; or `socket`, its private Unix socket in a directory only the user can
+ * enter, so a request there comes from a process running as the user.
+ */
+export type Listener = "tcp" | "socket";
+
 export interface RequestContext {
   readonly url: URL;
+  /** The listener this request arrived on. */
+  readonly listener: Listener;
   /** The body's media type from `Content-Type`, lower-cased and without parameters; null when absent. */
   readonly contentType: string | null;
   /** Reads and JSON-parses the request body (empty body → `undefined`). */
@@ -194,17 +210,21 @@ export class Router {
     return this;
   }
 
-  /** Create a `node:http` server bound to this router. The caller decides where it listens. */
-  createServer(): ReturnType<typeof createServer> {
+  /**
+   * Create a `node:http` server bound to this router for `listener`; the caller makes it listen
+   * where that listener lives (the TCP port, or the socket path). Its requests carry `listener`
+   * in their context and get that listener's guards.
+   */
+  createServer(listener: Listener): ReturnType<typeof createServer> {
     // Node would answer a Host-less request with its own bare 400; the Host guard in #dispatch
     // refuses it instead, so every rejected Host gets the same 403 body.
     const server = createServer({ requireHostHeader: false }, (req, res) => {
-      void this.#dispatch(req, res);
+      void this.#dispatch(req, res, listener);
     });
     // Listening for upgrades at all is what makes every upgrade request, whatever its path,
     // arrive here rather than at #dispatch, so the guards below cover them too.
     server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      this.#upgrade(req, socket, head);
+      this.#upgrade(req, socket, head, listener);
     });
     return server;
   }
@@ -213,13 +233,17 @@ export class Router {
    * Applies the `Host` and `Origin` guards that every request and upgrade passes, logging a
    * refusal once. Returns what to tell the refused client, or null when the request may proceed.
    */
-  #refusal(req: IncomingMessage, method: string, pathname: string): { error: string } | null {
+  #refusal(req: IncomingMessage, method: string, pathname: string, listener: Listener): { error: string } | null {
     if (!isAllowedHost(req.headers.host)) {
       this.#refused(method, pathname, "host", `Host ${quoteHeader(req.headers.host)} is not ${BRIDGE_HOST}`);
       return { error: "host not allowed" };
     }
+    if (listener === "socket" && req.headers.origin !== undefined) {
+      this.#refused(method, pathname, "origin", `Origin ${quoteHeader(req.headers.origin)} on the private socket`);
+      return { error: "cross-origin requests are not allowed" };
+    }
     // The port the client actually reached: the one the bridge listens on, whatever it was told to bind.
-    if (!isBridgeOrigin(req.headers.origin, req.socket.localPort ?? 0)) {
+    if (listener === "tcp" && !isBridgeOrigin(req.headers.origin, req.socket.localPort ?? 0)) {
       this.#refused(method, pathname, "origin", `cross-site Origin ${quoteHeader(req.headers.origin)}`);
       return { error: "cross-origin requests are not allowed" };
     }
@@ -237,14 +261,14 @@ export class Router {
     });
   }
 
-  #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, listener: Listener): void {
     // The socket is ours until a handler takes it; a client that resets it must not crash the process.
     socket.on("error", () => {
       socket.destroy();
     });
     const url = new URL(req.url ?? "/", "http://localhost");
     const method = (req.method ?? "GET").toUpperCase();
-    const refusal = this.#refusal(req, method, url.pathname);
+    const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
       refuseUpgrade(socket, 403, "Forbidden", refusal);
       return;
@@ -262,10 +286,10 @@ export class Router {
     }
   }
 
-  async #dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async #dispatch(req: IncomingMessage, res: ServerResponse, listener: Listener): Promise<void> {
     const url = new URL(req.url ?? "/", "http://localhost");
     const method = (req.method ?? "GET").toUpperCase();
-    const refusal = this.#refusal(req, method, url.pathname);
+    const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
       sendJson(res, 403, refusal);
       return;
@@ -292,6 +316,7 @@ export class Router {
     const { body } = received;
     const ctx: RequestContext = {
       url,
+      listener,
       contentType: mediaType(req.headers["content-type"]),
       text: () => Promise.resolve(body),
       json: () =>

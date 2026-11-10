@@ -185,6 +185,38 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(join(home, ".agentvox", "events"))).toBe(0o700);
   });
 
+  // A new user must never meet the private-directory refusal: a first run makes ~/.agentvox and
+  // its run directory 0700 and binds the socket, even under a umask that leaves new files
+  // group-writable, as some Linux distributions set.
+  it("on a fresh install under a loose umask, makes ~/.agentvox and ~/.agentvox/run 0700 and starts on its socket", async () => {
+    const previous = process.umask(0o002);
+    try {
+      await startBridge();
+    } finally {
+      process.umask(previous);
+    }
+    expect(output).not.toContain("won't start");
+    expect(mode(join(home, ".agentvox"))).toBe(0o700);
+    expect(mode(join(home, ".agentvox", "run"))).toBe(0o700);
+    expect(readdirSync(join(home, ".agentvox", "run")).filter((name) => name.endsWith(".sock"))).toHaveLength(1);
+  });
+
+  // An earlier version, or a loose umask, can leave ~/.agentvox group-writable, which the socket
+  // check refuses; the bridge narrows its own state directory before that check, so it starts.
+  it("narrows a group-writable ~/.agentvox left by an earlier run and starts, never refusing", async () => {
+    const state = join(home, ".agentvox");
+    const previous = process.umask(0);
+    try {
+      mkdirSync(state, { mode: 0o775 });
+    } finally {
+      process.umask(previous);
+    }
+    await startBridge();
+    expect(output).not.toContain("won't start");
+    expect(mode(state)).toBe(0o700);
+    expect(mode(join(state, "run"))).toBe(0o700);
+  });
+
   // Regression: ~/.agentvox was narrowed only when the events directory was the default, so with
   // VOX_EVENTS_DIR set it stayed world-readable while still holding the settings file and logs.
   it("narrows ~/.agentvox even when VOX_EVENTS_DIR puts the events elsewhere", async () => {

@@ -49,6 +49,7 @@ beforeEach(async () => {
       events.push(e);
       return overrides.sayOutcome ?? "sent";
     },
+    run: "r_test01",
   });
   h = {
     server: await listen(router),
@@ -64,12 +65,12 @@ afterEach(async () => {
 const url = (path: string): string => `${h.server.baseUrl}${path}`;
 
 describe("GET /api/health", () => {
-  it("reports ok and the version from package.json (never a hardcoded literal)", async () => {
+  it("reports ok, the version from package.json (never a hardcoded literal) and the bridge's run", async () => {
     const res = await fetch(url("/api/health"));
     const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
 
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, version: pkg.version });
+    expect(await res.json()).toEqual({ ok: true, version: pkg.version, run: "r_test01" });
   });
 });
 
@@ -255,7 +256,7 @@ describe("registerApiRoutes mounted on its own, without the router's request-wid
         return standIn;
       },
     } as unknown as Router;
-    registerApiRoutes(standIn, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent" });
+    registerApiRoutes(standIn, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent", run: "r_test01" });
     return handlers;
   }
 

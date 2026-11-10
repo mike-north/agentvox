@@ -17,6 +17,7 @@ import type { CorrelationIds, RejectReason, SayOutcome, SurfaceRole, VoiceComman
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
+import type { PrivateSocketRefusalReason } from "../private-socket.js";
 
 /**
  * Why a trigger phrase the voice model spoke was not acted on: no user speech was transcribed in
@@ -73,8 +74,19 @@ export interface EventCatalogue {
    */
   "voice.early-outcome-word": { readonly term: EarlyOutcomeTerm };
   // ------------------------------------------------------------ bridge process (cli)
-  /** The bridge process is serving: its package version, HTTP port and process id. */
-  "bridge.started": { readonly version: string; readonly port: number; readonly pid: number };
+  /**
+   * The bridge process is serving: its package version, HTTP port, private socket (null on
+   * Windows, which has none) and process id.
+   */
+  "bridge.started": { readonly version: string; readonly port: number; readonly socket: string | null; readonly pid: number };
+  /**
+   * The bridge would not start: its private socket could not be bound safely (`reason` from
+   * `private-socket.ts`); `msg` is what the user is told.
+   */
+  "bridge.start-refused": {
+    readonly reason: PrivateSocketRefusalReason;
+  };
+
   /** The bridge process is shutting down. */
   "bridge.stopped": NoData;
   /** The companion page's address, with the user's name if one was given (not a secret). */

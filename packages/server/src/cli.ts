@@ -34,6 +34,7 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -49,6 +50,7 @@ import {
   type Settings,
 } from "./env-file.js";
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
+import { PrivateSocketRefusal } from "./private-socket.js";
 import { openBrowser } from "./open-browser.js";
 import {
   EventLog,
@@ -309,6 +311,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       logTranscript: transcriptLoggingFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
+    home: homedir(),
     emit: events.emit,
     run,
     rereadVoiceSettings: () => rereadVoiceSettings(shell),
@@ -333,16 +336,26 @@ async function runServer(cli: ParsedCli): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   const session = await resolveBoundSession(cli);
-  const port = await server.listen();
+  let port: number;
+  try {
+    port = await server.listen();
+  } catch (err) {
+    if (!(err instanceof PrivateSocketRefusal)) throw err;
+    // The refusal is the user's whole answer: logged once, as an error the terminal also shows.
+    events.emit({ level: "error", src: "cli", kind: "bridge.start-refused", msg: err.message, data: { reason: err.reason } });
+    await events.close();
+    process.exit(1);
+  }
   // Bound right after listening: no request is served before this continuation runs, and the
   // log opens with the bridge starting rather than with the session it binds.
   const version = readPackageVersion();
+  const socket = server.socketPath;
   events.emit({
     level: "info",
     src: "cli",
     kind: "bridge.started",
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
-    data: { version, port, pid: process.pid },
+    data: { version, port, socket, pid: process.pid },
   });
   server.bindSession(session);
   const url = companionPageUrl(port, userName);

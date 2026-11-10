@@ -430,7 +430,10 @@ describe("vox MCP server: doctor", () => {
     expect(result.isError).toBe(false);
     expect(textOf(result)).toBe(
       // This fake bridge answers every path with the snapshot, so /api/health reports no version.
-      `Agent Vox bridge on port ${String(bridge.port)}\nRun: run-test-1, revision 12\nVersion: unknown (this vox ${readPackageVersion()})\n` +
+      `Agent Vox bridge on port ${String(bridge.port)}\n` +
+        // The fake bridge listens on TCP only, so there is no private socket to name.
+        `Listeners: TCP 127.0.0.1:${String(bridge.port)} only; there is no private socket at ~/.agentvox/run/${String(bridge.port)}.sock (bridges older than this vox have none)\n` +
+        `Run: run-test-1, revision 12\nVersion: unknown (this vox ${readPackageVersion()})\n` +
         "Call: idle\nSession: not bound\n" +
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
     );

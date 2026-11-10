@@ -1,0 +1,61 @@
+/**
+ * A terminal caller's HTTP request to the bridge over its private socket: what `doctor` uses to
+ * see whether the socket answers, and the one client the other Node callers can share when they
+ * move onto the socket.
+ *
+ * Node's global `fetch` cannot address a Unix socket without an undici dispatcher, so this uses
+ * `node:http` with `socketPath`. The URL host stays `127.0.0.1`, so the bridge's `Host` guard
+ * treats a socket request like any other; no `Origin` is sent, since the socket refuses one.
+ *
+ * Every outcome is a value, never a rejection, so a caller can word each one: nothing at the
+ * path, nothing listening behind it, no answer in time, or the answer itself.
+ */
+import { request } from "node:http";
+
+/** What became of one request over the socket. */
+export type SocketAnswer =
+  /** The bridge answered; `body` is the parsed JSON, or null when the body was not JSON. */
+  | { readonly kind: "answered"; readonly status: number; readonly body: unknown }
+  /** No file at the path: no bridge has bound it. */
+  | { readonly kind: "absent" }
+  /** A file is there but nothing accepts connections on it: a stale socket. */
+  | { readonly kind: "refused" }
+  /** The path exists but this process may not reach it (another account's directory, a sandbox). */
+  | { readonly kind: "denied" }
+  /** Something accepted the connection but did not answer within the time allowed. */
+  | { readonly kind: "timeout" }
+  /** Any other failure, with the system's wording. */
+  | { readonly kind: "failed"; readonly message: string };
+
+/** GETs `path` from the bridge on the socket at `socketPath`, waiting at most `timeoutMs`. */
+export function getOverSocket(socketPath: string, path: string, timeoutMs: number): Promise<SocketAnswer> {
+  return new Promise((resolve) => {
+    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" }, timeout: timeoutMs }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        let body: unknown = null;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+        } catch {
+          body = null;
+        }
+        resolve({ kind: "answered", status: res.statusCode ?? 0, body });
+      });
+      res.on("error", (err) => {
+        resolve({ kind: "failed", message: err.message });
+      });
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ kind: "timeout" });
+    });
+    req.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") resolve({ kind: "absent" });
+      else if (err.code === "ECONNREFUSED") resolve({ kind: "refused" });
+      else if (err.code === "EACCES" || err.code === "EPERM") resolve({ kind: "denied" });
+      else resolve({ kind: "failed", message: err.message });
+    });
+    req.end();
+  });
+}

@@ -18,6 +18,7 @@ import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { TEST_REPLY_TOKEN } from "../http/helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 /** A sideband the test drives: it lets the test emit server events and closes on request. */
 class FakeSideband implements SidebandLike {
@@ -66,6 +67,7 @@ function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
       ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
     },
     publicDir: dir,
+    home: privateHome(),
     run: "r_0a1b2c",
     emit: (event) => {
       events.push(event);

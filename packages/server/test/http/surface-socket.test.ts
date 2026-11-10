@@ -36,6 +36,7 @@ import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/op
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { listen, type RunningServer } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
 class FakeSideband implements SidebandLike {
@@ -171,6 +172,7 @@ describe("the surface socket on the assembled bridge", () => {
     server = new AgentVoxServer({
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       liveSessionDeps: deps,
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
       emit: (event) => {

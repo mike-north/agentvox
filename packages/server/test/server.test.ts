@@ -18,6 +18,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
+import { privateHome } from "./support/private-home.js";
 
 /**
  * A sideband that ignores appends and drops as soon as the session asks to close, the way the
@@ -92,6 +93,7 @@ beforeEach(async () => {
       openaiProjectId: "test-project",
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     liveSessionDeps: deps,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
@@ -161,6 +163,7 @@ describe("a call on a bridge without voice configured", () => {
     mintReplyToken: () => TEST_REPLY_TOKEN,
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       liveSessionDeps: {
         createSession: (params) => {
           created.push(params);
@@ -192,6 +195,7 @@ describe("the bound session's presence, from the system to the page's status", (
     mintReplyToken: () => TEST_REPLY_TOKEN,
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       presence: {
         probe: { processAlive: () => session.alive, socketExists: () => Promise.resolve(true) },
         intervalMs: 20,

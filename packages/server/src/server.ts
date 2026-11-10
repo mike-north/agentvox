@@ -5,6 +5,10 @@
  * GPT-Live session, the {@link DelegationRouter} that connects them, and (when a bucket is
  * configured) the {@link MailboxService} that lets a phone join a call through S3.
  *
+ * The HTTP surface has two listeners on one router: the loopback TCP port and the private socket
+ * in `~/.agentvox/run/` (see `private-socket.ts`). Both serve every route; the bridge starts only
+ * when both are bound, except on Windows, which has no socket.
+ *
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
  *    surface contract's revisioned `BridgeState` through its {@link BridgeStateStore}, the one
@@ -58,6 +62,7 @@ import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
+import { listenPrivately, preparePrivateSocket, privateSocketSupported } from "./private-socket.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
@@ -130,6 +135,17 @@ export interface AgentVoxServerOptions {
    * {@link PLACEMENT_WAIT_MS} when omitted (tests shorten it).
    */
   readonly placementWaitMs?: () => number;
+  /**
+   * The user's home directory: the bridge's private socket is `<home>/.agentvox/run/<port>.sock`.
+   * Required rather than defaulted, so no caller, a test above all, binds the real user's socket by
+   * leaving it out.
+   */
+  readonly home: string;
+  /**
+   * The platform the bridge treats itself as running on, which decides the socket path's length
+   * limit and whether there is a socket at all (not on Windows); `process.platform` when omitted.
+   */
+  readonly platform?: NodeJS.Platform;
   /**
    * Reads the voice settings again, as they are now: the `.env` the bridge loads, under the
    * shell's values. Called only when a call, with none up, finds a setting missing or follows a
@@ -262,7 +278,12 @@ export class AgentVoxServer {
   readonly #hookArrivals = new HookArrivals({ emit: (event) => { this.#emit(event); } });
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
+  /** The TCP listener, which serves the page and, today, every route. */
   #http: HttpServer | null = null;
+  /** The private socket's listener; null before {@link listen} and on Windows. */
+  #socketHttp: HttpServer | null = null;
+  /** Where the private socket is bound, once it is. */
+  #socketPath: string | null = null;
   /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
   #adapter: ClaudeCodeAdapter | null = null;
   /** Stops the router hearing {@link #adapter}'s events. */
@@ -429,6 +450,7 @@ export class AgentVoxServer {
     registerApiRoutes(this.#router, {
       say: (call) => this.#say(call),
       replyToken: (sessionId) => this.#replyTokenFor(sessionId),
+      run: this.#stateStore.run,
     });
     const polling = new SurfacePolling({
       store: this.#stateStore,
@@ -908,10 +930,51 @@ export class AgentVoxServer {
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
 
-  /** Starts listening on 127.0.0.1 and resolves with the bound port. */
-  listen(): Promise<number> {
+  /**
+   * Starts both listeners and resolves with the TCP port: `127.0.0.1:<port>` and the private socket
+   * `~/.agentvox/run/<port>.sock`, both serving the same routes.
+   *
+   * The socket is named after the TCP port, so its checks run first when the port is fixed, before
+   * anything is exposed; with port 0 (an OS-assigned port, for tests) they run once the port is
+   * known. A taken TCP port rejects as it always has. A refused socket (see `private-socket.ts`)
+   * rejects with a `PrivateSocketRefusal`, and the TCP listener, if already up, is closed
+   * first, so a refused bridge leaves nothing listening. On Windows there is no socket and the
+   * bridge runs on TCP alone, as before; `doctor` is where that is said (an ordinary start shows
+   * nothing new).
+   */
+  async listen(): Promise<number> {
+    const platform = this.#opts.platform ?? process.platform;
+    const requested = this.#opts.config.port;
+    const host = privateSocketSupported(platform)
+      ? { home: this.#opts.home, platform, uid: process.getuid?.() ?? -1 }
+      : null;
+    let socketPath = host !== null && requested !== 0 ? await preparePrivateSocket(host, requested) : null;
+    const port = await this.#listenTcp();
+    if (host === null) return port;
+    try {
+      socketPath ??= await preparePrivateSocket(host, port);
+      const socketServer = this.#router.createServer("socket");
+      await listenPrivately(socketServer, socketPath);
+      this.#socketHttp = socketServer;
+      this.#socketPath = socketPath;
+    } catch (err) {
+      await closeServer(this.#http);
+      this.#http = null;
+      this.#port = null;
+      throw err;
+    }
+    return port;
+  }
+
+  /** The private socket's path once {@link listen} has bound it; null before then and on Windows. */
+  get socketPath(): string | null {
+    return this.#socketPath;
+  }
+
+  /** Binds the TCP listener on 127.0.0.1 and resolves with its port. */
+  #listenTcp(): Promise<number> {
     return new Promise((resolve, reject) => {
-      const server = this.#router.createServer();
+      const server = this.#router.createServer("tcp");
       this.#http = server;
       server.once("error", reject);
       server.listen(this.#opts.config.port, "127.0.0.1", () => {
@@ -944,14 +1007,8 @@ export class AgentVoxServer {
     const erasing = this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#surfaces.close();
-    const http = this.#http;
-    if (http !== null) {
-      await new Promise<void>((resolve) => {
-        http.close(() => {
-          resolve();
-        });
-      });
-    }
+    // Closing the socket's listener also removes its file, so a clean stop leaves no stale socket.
+    await Promise.all([closeServer(this.#http), closeServer(this.#socketHttp)]);
     await erasing;
   }
 
@@ -1376,6 +1433,16 @@ function defaultResolveBoundSession(sessionId: string): Promise<BoundSession> {
 }
 
 /** Human label for a session when only its working directory is known. */
+/** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
+function closeServer(server: HttpServer | null): Promise<void> {
+  if (!server?.listening) return Promise.resolve();
+  return new Promise((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+  });
+}
+
 export function labelForCwd(cwd: string): string {
   return basename(cwd) || cwd;
 }

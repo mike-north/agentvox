@@ -20,6 +20,7 @@ import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import { EventLog, humanLine, newRunId } from "../../src/observability/event-log.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { privateHome } from "../support/private-home.js";
 
 /** The masked key OpenAI's 401 echoes; its head and tail are part of a real key. */
 const MASKED_KEY = "sk-...abcd";
@@ -122,6 +123,7 @@ beforeEach(async () => {
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
+    home: privateHome(),
     emit: log.emit,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {

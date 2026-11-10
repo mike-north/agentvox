@@ -29,7 +29,7 @@ afterAll(() => {
 
 beforeEach(async () => {
   const router = new Router();
-  registerApiRoutes(router, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent" });
+  registerApiRoutes(router, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent", run: "r_test01" });
   router.serveStatic(staticDir);
   server = await listen(router);
   port = new URL(server.baseUrl).port;

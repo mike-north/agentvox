@@ -6,6 +6,9 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     environment: "node",
     // Fails any test that reaches the bridge's default port 7331; see scripts/bridge-guard.
-    setupFiles: [fileURLToPath(new URL("../../scripts/bridge-guard/vitest-setup.ts", import.meta.url))],
+    setupFiles: [
+      fileURLToPath(new URL("../../scripts/bridge-guard/vitest-setup.ts", import.meta.url)),
+      "test/support/isolate-home.ts",
+    ],
   },
 });

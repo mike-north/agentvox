@@ -21,6 +21,7 @@ import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { BridgeConnection, type LinkState } from "../../src/web/bridge-connection.js";
+import { privateHome } from "../support/private-home.js";
 
 const SURFACE: SurfaceIdentity = { host: "page", role: "media", id: "page-1" };
 
@@ -53,6 +54,7 @@ async function startBridge(port: number): Promise<{ server: AgentVoxServer; port
   const server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port, openBrowser: false, openaiApiKey: "sk-test-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     liveSessionDeps: LIVE_DEPS,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     emit: () => undefined,

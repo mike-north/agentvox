@@ -50,7 +50,7 @@ function started(overrides: Partial<EmitInput<"bridge.started">> = {}): EmitInpu
     src: "bridge",
     kind: "bridge.started",
     msg: "listening",
-    data: { version: "0.0.0", port: 7444, pid: 4242 },
+    data: { version: "0.0.0", port: 7444, socket: null, pid: 4242 },
     ...overrides,
   };
 }
@@ -82,7 +82,7 @@ describe("EventLog", () => {
         // The ids are top-level keys (observability §3.2), not nested under `ids`.
         request: "item_1",
         call: "live_1",
-        data: { version: "0.0.0", port: 7444, pid: 4242 },
+        data: { version: "0.0.0", port: 7444, socket: null, pid: 4242 },
         durMs: 12,
       },
     ]);
@@ -107,9 +107,9 @@ describe("EventLog", () => {
   });
 
   it("rotates to the next numbered file once a file has reached maxFileBytes", async () => {
-    // Each line here is between 100 and 200 bytes, so two lines reach the 200-byte cap and the
+    // Each line here is between 150 and 300 bytes, so two lines reach the 300-byte cap and the
     // third starts the next file. A line is never split across files.
-    const log = openLog({ maxFileBytes: 200 });
+    const log = openLog({ maxFileBytes: 300 });
     log.emit(started());
     log.emit(started());
     log.emit(started());
@@ -148,7 +148,7 @@ describe("EventLog", () => {
     log.emit(
       started({
         msg: "key sk-test-not-real-0123456789abcdef",
-        data: { version: "https://b.example/p#m=c2VjcmV0", port: 7444, pid: 4242 },
+        data: { version: "https://b.example/p#m=c2VjcmV0", port: 7444, socket: null, pid: 4242 },
       }),
     );
     await log.close();
@@ -162,7 +162,7 @@ describe("EventLog", () => {
     });
     expect(received).toHaveLength(1);
     expect(received[0]?.msg).toBe("key [redacted:openai-key]");
-    expect(received[0]?.data).toEqual({ version: "https://b.example/p#m=[redacted]", port: 7444, pid: 4242 });
+    expect(received[0]?.data).toEqual({ version: "https://b.example/p#m=[redacted]", port: 7444, socket: null, pid: 4242 });
   });
 
   it("never throws when the directory cannot be written, and counts the lost write", async () => {

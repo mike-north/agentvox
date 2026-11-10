@@ -20,6 +20,7 @@ import { SURFACE_SNAPSHOT_PATH } from "../../src/http/surface-polling.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { getWithHost, postJson } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 let server: AgentVoxServer;
 let base: string;
@@ -28,6 +29,7 @@ beforeEach(async () => {
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   base = `http://127.0.0.1:${String(await server.listen())}`;
@@ -102,10 +104,10 @@ describe("what replaced them", () => {
 });
 
 describe("routes that stay", () => {
-  it("answers GET /api/health with ok and this package's version, which doctor reads", async () => {
+  it("answers GET /api/health with ok, this package's version and the run its state names, which doctor reads", async () => {
     const res = await fetch(`${base}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, version: readPackageVersion() });
+    expect(await res.json()).toEqual({ ok: true, version: readPackageVersion(), run: server.stateStore.run });
   });
 
   it("answers POST /api/tools/say unchanged", async () => {

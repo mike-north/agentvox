@@ -19,6 +19,7 @@ import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
+import { privateHome } from "./support/private-home.js";
 
 /**
  * A sideband the test drives: it records what the bridge sends, lets the test emit events, and
@@ -77,6 +78,7 @@ beforeEach(async () => {
     mintReplyToken: () => TEST_REPLY_TOKEN,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
+    home: privateHome(),
     emit: (event) => {
       events.push(event);
     },
