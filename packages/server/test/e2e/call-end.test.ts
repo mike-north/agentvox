@@ -151,7 +151,7 @@ describe("a dropped call", () => {
   // Bug: the log is read back from JSONL, and a voice end without a string reason passed.
   it.each([{}, null, undefined, { reason: 7 }, { reason: null }])("fails closed when a voice end carries %j", (data) => {
     for (const kind of ["voice.ended", "voice.closed"] as const) {
-      expect(findDrop([{ kind, data } as Kind])).toBe("(missing)");
+      expect(findDrop([{ kind, data }])).toBe("(missing)");
     }
   });
 
