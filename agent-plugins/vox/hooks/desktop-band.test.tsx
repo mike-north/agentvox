@@ -164,6 +164,45 @@ for (const surface of ["terminal", "desktop"] as const) {
 }
 
 for (const surface of ["terminal", "desktop"] as const) {
+  test(`a new call here, after moving the call from a session still working on a request, starts with no warning (${surface})`, async ($, on) => {
+    // Regression: the call in another session ended while Claude worked on a request there; Call
+    // here re-bound the bridge, and the band's first line on the new call read "Claude didn't
+    // receive your last request". The bridge now starts the newly bound session with no last
+    // request (packages/server/test/server-delivery.test.ts asserts it publishes exactly this).
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const elsewhere = liveState("other", {
+      agent: { requests: [{ id: "item_working", delivery: "taken-up" }], lastEnded: null },
+    });
+    const engine = standIn(on, "here", elsewhere);
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    // The call there ends; Claude is still working on the request in that session.
+    engine.bridge.change({ call: { phase: "idle", media: null, placement: null } });
+    await clock.advance(1000);
+    // Call here: the bridge re-binds to this session and the call comes up.
+    const here = liveState("here");
+    engine.bridge.change({
+      session: here.session,
+      call: { phase: "idle", media: null, placement: { id: "call-5", status: "waiting" } },
+      agent: { requests: [], lastEnded: null },
+    });
+    await clock.advance(1000);
+    engine.bridge.change({ call: here.call });
+    await clock.advance(1000);
+
+    const status = engine.stored("status") as VoiceStatus;
+    expect(status.call).toBe("live");
+    expect(status.boundHere).toBe(true);
+    expect(status.health).toBeNull();
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const drawn = JSON.stringify(await ui.drawn());
+    expect(drawn).not.toContain("didn't receive");
+    expect(drawn).not.toContain("⚠️");
+    await ui.unmount();
+  });
+}
+
+for (const surface of ["terminal", "desktop"] as const) {
   test(`marks reveal full explanations only on terminal hover (${surface})`, async ($, on) => {
     seedBand(on, {
       ...LIVE,

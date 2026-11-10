@@ -120,6 +120,7 @@ export interface BridgeState {
   readonly agent: {
     /** Every spoken request not yet in a terminal state, oldest first. */
     readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
+    /** The last request that ended in this binding; null for a newly bound session. */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
   };
   /** The permission question the session is holding for a spoken answer. */
