@@ -13,8 +13,7 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import {
   chmodSync,
   copyFileSync,
@@ -61,6 +60,17 @@ import {
 } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
 import { callBridge as oldCallBridge } from "../fixtures/old-clients/call-bridge.js";
+import {
+  ACCESS_DENIED,
+  HANG,
+  DOCUMENTED_RULES,
+  EXPIRE_CALLS,
+  REMOVE_DELETE_MARKERS,
+  lifecycleAnswer,
+  startFakeS3,
+  versioningAnswer,
+  type FakeS3,
+} from "./fake-s3.js";
 import {
   DIGITS_AT_CAP,
   englishOfLength,
@@ -1267,151 +1277,173 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   });
 
   /**
-   * The phone page's pin needs a versioned mailbox bucket. The doctor reads the bucket's versioning
-   * with `GetBucketVersioning` (`GET /<bucket>?versioning`, path-style on an S3-compatible
-   * endpoint) and says so only when the bucket does not keep versions.
+   * With remote links on, the doctor always reports the phone link's bucket, read-only: whether it
+   * keeps object versions and whether the documented lifecycle rules are applied. The bucket is a
+   * stand-in S3 endpoint the test controls; the exact lines are written by hand from the setup guide.
    *
-   * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html
+   * @see ../../../../docs/phone-link.md
    */
-  describe("the phone page's pin", () => {
-    let s3: HttpServer;
-    let s3Status: number;
-    let s3Body: string;
-    const requests: string[] = [];
-
+  describe("the phone link's bucket", () => {
+    let s3: FakeS3;
     beforeEach(async () => {
-      s3Status = 200;
-      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>";
-      requests.length = 0;
-      s3 = createHttpServer((req, res) => {
-        requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
-        res.writeHead(s3Status, { "content-type": "application/xml" }).end(s3Body);
-      });
-      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+      s3 = await startFakeS3();
     });
     afterEach(async () => {
-      await new Promise<void>((resolve) => {
-        s3.close(() => {
-          resolve();
-        });
-      });
+      await s3.close();
     });
 
-    const pinDoctor = (extra: Record<string, string> = {}): Promise<RunResult> => {
+    const bucketDoctor = (extra: Record<string, string> = {}): Promise<RunResult> => {
       snapshotAnswer = snapshotOf(bridgeState({ features: { remoteLinks: true, voice: { missing: [] } } }));
-      const endpoint = extra["AWS_ENDPOINT_URL"] ?? `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
       return doctor([], {
         VOX_MAILBOX_BUCKET: "pin-test-bucket",
         AWS_REGION: "us-east-1",
-        AWS_ENDPOINT_URL: endpoint,
+        AWS_ENDPOINT_URL: s3.endpoint,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
         ...extra,
       });
     };
+    const bucketLines = (res: RunResult): string[] => res.stdout.split("\n").filter((l) => l.startsWith("Phone link bucket"));
 
-    it("says in one line, naming the one-time fix, that an unversioned bucket leaves the page unpinned", async () => {
-      const res = await pinDoctor();
+    it("reports a versioned bucket with the documented rules applied, and only reads", async () => {
+      s3.answers = { versioning: versioningAnswer("Enabled"), lifecycle: lifecycleAnswer(DOCUMENTED_RULES) };
+      const res = await bucketDoctor();
 
       expect(res.code).toBe(0);
-      expect(requests).toEqual(["GET /pin-test-bucket/?versioning="]);
-      const notes = res.stdout.split("\n").filter((line) => line.includes("object versions"));
-      expect(notes).toEqual([
-        'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")',
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: enabled",
+        "Phone link bucket lifecycle rules: applied",
+      ]);
+      // Exactly the two read-only bucket calls: a stray object read or listing would fail this.
+      expect([...s3.requests].sort()).toEqual(["GET /pin-test-bucket/?lifecycle=", "GET /pin-test-bucket/?versioning="]);
+    });
+
+    it("says a never-versioned bucket leaves the page unpinned, and that no rules are applied", async () => {
+      const res = await bucketDoctor();
+
+      expect(bucketLines(res)).toEqual([
+        'Phone link bucket versioning: never enabled, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link; turn versioning on once (docs/phone-link.md, "Pin the phone page")',
+        'Phone link bucket lifecycle rules: none are applied; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
       ]);
     });
 
-    it("says nothing about the pin when the bucket keeps versions", async () => {
-      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>";
-      const res = await pinDoctor();
-
-      expect(res.code).toBe(0);
-      expect(res.stdout).not.toContain("object versions");
-      expect(res.stdout).not.toContain("pinned");
-    });
-
-    const READ_FAILED = "Note: could not read whether the phone link's bucket keeps object versions";
-
     it("says a suspended bucket is not pinned", async () => {
-      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Suspended</Status></VersioningConfiguration>";
-      const res = await pinDoctor();
+      s3.answers = { versioning: versioningAnswer("Suspended"), lifecycle: lifecycleAnswer(DOCUMENTED_RULES) };
+      const res = await bucketDoctor();
 
-      expect(res.stdout.split("\n").filter((line) => line.includes("object versions"))).toHaveLength(1);
-      expect(res.stdout).toContain("its phone page is not pinned");
+      expect(bucketLines(res)[0]).toBe(
+        'Phone link bucket versioning: suspended, so its phone page is not pinned; turn versioning back on (docs/phone-link.md, "Pin the phone page")',
+      );
     });
 
-    it("names AccessDenied and the permission when the bucket refuses, and prints no message text", async () => {
-      s3Status = 403;
-      s3Body = "<Error><Code>AccessDenied</Code><Message>secret-detail-not-for-output</Message></Error>";
-      const res = await pinDoctor();
+    it("names the documented rule that is missing", async () => {
+      s3.answers = {
+        versioning: versioningAnswer("Enabled"),
+        lifecycle: lifecycleAnswer([EXPIRE_CALLS]),
+      };
+      const res = await bucketDoctor();
 
-      expect(res.code).toBe(0);
-      expect(res.stdout.split("\n")).toContain(
-        `${READ_FAILED} (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)`,
+      expect(bucketLines(res)[1]).toBe(
+        'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
       );
-      expect(res.stdout).not.toContain("secret-detail-not-for-output");
+    });
+
+    it("does not count a disabled rule or one on another prefix as applied", async () => {
+      s3.answers = {
+        versioning: versioningAnswer("Enabled"),
+        lifecycle: lifecycleAnswer([
+          { ...EXPIRE_CALLS, status: "Disabled" },
+          { ...REMOVE_DELETE_MARKERS, prefix: "other/" },
+        ]),
+      };
+      const res = await bucketDoctor();
+
+      expect(bucketLines(res)[1]).toContain("missing expire-calls, remove-expired-delete-markers");
+    });
+
+    it("names AccessDenied and the permission each setting needs when the bucket refuses, and prints no message, policy or credential", async () => {
+      s3.answers = { versioning: ACCESS_DENIED, lifecycle: ACCESS_DENIED };
+      const res = await bucketDoctor();
+
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)",
+        "Phone link bucket lifecycle rules: could not be read (AccessDenied; the bridge's policy needs s3:GetLifecycleConfiguration on the bucket)",
+      ]);
+      expect(res.stdout).not.toContain("not-real");
+      expect(res.stdout).not.toContain("pin-test-bucket");
     });
 
     it("names a missing bucket, without blaming the policy", async () => {
-      s3Status = 404;
-      s3Body = "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>";
-      const res = await pinDoctor();
+      const missing = { error: "NoSuchBucket", status: 404 } as const;
+      s3.answers = { versioning: missing, lifecycle: missing };
+      const res = await bucketDoctor();
 
-      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (NoSuchBucket; the bucket does not exist)`);
-      expect(res.stdout).not.toContain("policy");
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (NoSuchBucket; the bucket does not exist)",
+        "Phone link bucket lifecycle rules: could not be read (NoSuchBucket; the bucket does not exist)",
+      ]);
     });
 
     it("says there are no AWS credentials, without blaming the policy", async () => {
-      const res = await pinDoctor({ AWS_ACCESS_KEY_ID: "", AWS_SECRET_ACCESS_KEY: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
+      const res = await bucketDoctor({
+        AWS_ACCESS_KEY_ID: "",
+        AWS_SECRET_ACCESS_KEY: "",
+        AWS_EC2_METADATA_DISABLED: "true",
+        AWS_CONFIG_FILE: "/dev/null",
+        AWS_SHARED_CREDENTIALS_FILE: "/dev/null",
+      });
 
-      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (no AWS credentials in this environment)`);
-      expect(res.stdout).not.toContain("policy");
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (no AWS credentials in this environment)",
+        "Phone link bucket lifecycle rules: could not be read (no AWS credentials in this environment)",
+      ]);
     });
 
     // Regression: the read was unbounded, so an unreachable S3 held every doctor run (and the MCP tool) for ~12 s.
     it("reports an unreachable S3 within a few seconds, naming the class and not the policy", async () => {
-      const endpoint = `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
-      await new Promise<void>((resolve) => {
-        s3.close(() => {
-          resolve();
-        });
-      });
+      const endpoint = s3.endpoint;
+      await s3.close();
       const started = Date.now();
-      const res = await pinDoctor({ AWS_ENDPOINT_URL: endpoint });
+      const res = await bucketDoctor({ AWS_ENDPOINT_URL: endpoint });
+      s3 = await startFakeS3();
 
       expect(Date.now() - started).toBeLessThan(8_000);
-      expect(res.stdout).toMatch(/\(could not reach S3 \(ECONNREFUSED\)\)|\(S3 did not answer in time\)/);
-      expect(res.stdout).not.toContain("policy");
-      s3 = createHttpServer(() => undefined);
-      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+      expect(bucketLines(res)).toHaveLength(2);
+      for (const line of bucketLines(res)) {
+        expect(line).toMatch(/\(could not reach S3 \(ECONNREFUSED\)\)|\(S3 did not answer in time\)/);
+        expect(line).not.toContain("policy");
+      }
     });
 
     it("gives up on an S3 that accepts the connection and never answers, within the bound", async () => {
-      s3.removeAllListeners("request");
-      s3.on("request", () => undefined);
+      s3.answers = { versioning: HANG, lifecycle: HANG };
       const started = Date.now();
-      const res = await pinDoctor();
+      const res = await bucketDoctor();
 
-      expect(Date.now() - started).toBeLessThan(8_000);
-      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (S3 did not answer in time)`);
+      // Both reads share one 3 s deadline: run one after the other they would take about 6 s.
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(s3.requests).toHaveLength(2);
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (S3 did not answer in time)",
+        "Phone link bucket lifecycle rules: could not be read (S3 did not answer in time)",
+      ]);
     });
 
-    // The gate: with remote links off the doctor must not look at the bucket. With dummy
-    // credentials, a doctor that ignored the gate would send a request and print a versions line.
-    it("does not look at the bucket when remote links are off", async () => {
-      snapshotAnswer = snapshotOf(bridgeState());
-      const address = s3.address() as AddressInfo;
-      const res = await doctor([], {
-        VOX_MAILBOX_BUCKET: "pin-test-bucket",
-        AWS_REGION: "us-east-1",
-        AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
-        AWS_ACCESS_KEY_ID: "not-real",
-        AWS_SECRET_ACCESS_KEY: "not-real",
-      });
+    it("adds nothing when no bucket or region is configured", async () => {
+      const res = await bucketDoctor({ VOX_MAILBOX_BUCKET: "" });
 
       expect(res.code).toBe(0);
-      expect(requests).toEqual([]);
-      expect(res.stdout).not.toContain("object versions");
+      expect(bucketLines(res)).toEqual([]);
+      expect(s3.requests).toEqual([]);
+    });
+
+    it("does not look at the bucket when remote links are off", async () => {
+      snapshotAnswer = snapshotOf(bridgeState());
+      const res = await doctor([], { VOX_MAILBOX_BUCKET: "pin-test-bucket", AWS_REGION: "us-east-1", AWS_ENDPOINT_URL: s3.endpoint });
+
+      expect(res.code).toBe(0);
+      expect(s3.requests).toEqual([]);
+      expect(res.stdout).not.toContain("Phone link bucket");
     });
   });
 

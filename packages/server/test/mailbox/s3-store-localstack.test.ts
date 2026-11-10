@@ -15,18 +15,26 @@
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html (x-amz-version-id)
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html (versionId)
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html
+ * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycleConfiguration.html
  */
 import {
   CreateBucketCommand,
   DeleteBucketCommand,
   DeleteObjectCommand,
   ListObjectVersionsCommand,
+  PutBucketLifecycleConfigurationCommand,
   PutBucketVersioningCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bucketVersioning, createS3Store } from "../../src/mailbox/s3-store.js";
+import { missingLifecycleRules } from "../../src/mailbox/bucket-report.js";
+import {
+  bucketLifecycleRules,
+  bucketVersioning,
+  createS3Store,
+  readBucketSettings,
+} from "../../src/mailbox/s3-store.js";
 
 const ENDPOINT = process.env["VOX_TEST_S3_ENDPOINT"];
 const REGION = "us-east-1";
@@ -96,5 +104,39 @@ describe.skipIf(ENDPOINT === undefined)("the S3 store against an S3-compatible s
     expect(await store.putObject(KEY, bytes("only page"), "text/html; charset=utf-8")).toBeNull();
     expect(await fetchText(await store.presign("GET", KEY, 60_000))).toEqual({ status: 200, text: "only page" });
     expect(await bucketVersioning({ bucket, region: REGION }, { client: clientFor() })).toBe("Unversioned");
+  });
+
+  it("reads back the guide's real lifecycle rules as applied, and a bucket with none as having none", async () => {
+    const bare = await newBucket(false);
+    const none = await bucketLifecycleRules({ bucket: bare, region: REGION }, { client: clientFor() });
+    expect(none).toBeNull();
+    expect(missingLifecycleRules(none)).toEqual(["expire-calls", "remove-expired-delete-markers"]);
+
+    const bucket = await newBucket(true);
+    await admin.send(
+      new PutBucketLifecycleConfigurationCommand({
+        Bucket: bucket,
+        LifecycleConfiguration: {
+          Rules: [
+            {
+              ID: "expire-calls",
+              Status: "Enabled",
+              Filter: { Prefix: "calls/" },
+              Expiration: { Days: 1 },
+              NoncurrentVersionExpiration: { NoncurrentDays: 1 },
+            },
+            {
+              ID: "remove-expired-delete-markers",
+              Status: "Enabled",
+              Filter: { Prefix: "calls/" },
+              Expiration: { ExpiredObjectDeleteMarker: true },
+            },
+          ],
+        },
+      }),
+    );
+    const settings = await readBucketSettings({ bucket, region: REGION }, { client: clientFor() });
+    expect(settings.versioning).toEqual({ ok: true, value: "Enabled" });
+    expect(settings.lifecycle.ok && missingLifecycleRules(settings.lifecycle.value)).toEqual([]);
   });
 });
