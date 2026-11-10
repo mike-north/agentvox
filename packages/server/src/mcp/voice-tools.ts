@@ -140,7 +140,7 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
     {
       title: "Check the voice bridge",
       description:
-        "Report what the running voice bridge is doing, without changing anything: the call, the bound session, spoken requests in flight, a pending permission, whether remote links are configured and, when they are, whether the phone link's bucket keeps object versions (so its phone page is pinned).",
+        "Report what the running voice bridge is doing, without changing anything: the call, the bound session, spoken requests in flight, a pending permission, whether remote links are configured and, when they are, whether the phone link's bucket keeps object versions and has the documented lifecycle rules.",
       inputSchema: doctorInputSchema,
     },
     async () => {

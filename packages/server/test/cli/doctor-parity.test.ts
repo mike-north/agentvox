@@ -12,8 +12,6 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
-import { createServer as createHttpServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +23,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { readPackageVersion } from "../../src/package-version.js";
+import { DOCTOR_HELP } from "../../src/doctor-command.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore } from "../mailbox/fake-store.js";
+import { EXPIRE_CALLS, lifecycleAnswer, startFakeS3, versioningAnswer } from "./fake-s3.js";
 
 const run = promisify(execFile);
 /** tsx by address, since the processes run in a scratch directory where it cannot be found by name. */
@@ -102,6 +102,24 @@ async function mcpReport(extra: Record<string, string> = {}): Promise<string> {
 }
 
 describe("doctor on both agent surfaces", () => {
+  // The help and the MCP tool's description say what the report holds; both name the bucket's rules.
+  it("describes the bucket's versions and lifecycle rules in both the CLI help and the MCP tool", async () => {
+    expect(DOCTOR_HELP).toContain("whether the phone link's bucket keeps\nobject versions and has the documented lifecycle rules");
+    const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
+    client = host;
+    await host.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: ["--import", TSX, MCP_ENTRY],
+        cwd: workdir,
+        env: { VOX_PORT: String(port), HOME: home },
+        stderr: "pipe",
+      }),
+    );
+    const tool = (await host.listTools()).tools.find((t) => t.name === "doctor");
+    expect(tool?.description).toContain("keeps object versions and has the documented lifecycle rules");
+  });
+
   it("gives the same report from vox doctor and the MCP tool", async () => {
     const cli = await cliReport();
     const mcp = await mcpReport();
@@ -198,20 +216,14 @@ describe("doctor on both agent surfaces", () => {
     });
   });
 
-  // The bucket line comes from the one inspector, so both surfaces say the same.
+  // The bucket lines come from the one inspector, so both surfaces give the same ones.
   describe("the phone link's bucket", () => {
-    const UNPINNED =
-      'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")';
-
-    it("reports an unversioned bucket identically from vox doctor and the MCP tool, with one read-only request", async () => {
-      const requests: string[] = [];
-      const s3 = createHttpServer((req, res) => {
-        requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
-        res
-          .writeHead(200, { "content-type": "application/xml" })
-          .end('<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>');
-      });
-      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+    it("reports the same bucket lines from vox doctor and the MCP tool, reading only", async () => {
+      const s3 = await startFakeS3();
+      s3.answers = {
+        versioning: versioningAnswer("Enabled"),
+        lifecycle: lifecycleAnswer([EXPIRE_CALLS]),
+      };
       await server.close();
       server = new AgentVoxServer({
         config: {
@@ -227,10 +239,18 @@ describe("doctor on both agent surfaces", () => {
         presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
       });
       port = await server.listen();
+      server.bindSession({
+        sessionId: "s-42",
+        socketPath: FAKE_SOCKET,
+        token: FAKE_TOKEN,
+        label: "proj",
+        cwd: "/x/proj",
+        interrupt: { kind: "none" },
+      });
       const bucketEnv = {
         VOX_MAILBOX_BUCKET: "parity-bucket",
         AWS_REGION: "us-east-1",
-        AWS_ENDPOINT_URL: `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`,
+        AWS_ENDPOINT_URL: s3.endpoint,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       };
@@ -239,18 +259,18 @@ describe("doctor on both agent surfaces", () => {
         const mcp = await mcpReport(bucketEnv);
 
         expect(cli.stdout).toBe(`${mcp}\n`);
-        expect(mcp.split("\n")).toContain(UNPINNED);
-        expect(requests).toEqual(["GET /parity-bucket/?versioning=", "GET /parity-bucket/?versioning="]);
+        expect(mcp.split("\n").filter((l) => l.startsWith("Phone link bucket"))).toEqual([
+          "Phone link bucket versioning: enabled",
+          'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
+        ]);
+        expect(s3.requests.length).toBeGreaterThan(0);
+        expect(s3.requests.every((r) => r.startsWith("GET "))).toBe(true);
         for (const output of [cli.stdout, mcp]) {
           expect(output).not.toContain("not-real");
           expect(output).not.toContain("parity-bucket");
         }
       } finally {
-        await new Promise<void>((resolve) => {
-          s3.close(() => {
-            resolve();
-          });
-        });
+        await s3.close();
       }
     });
   });

@@ -12,11 +12,13 @@
  * or any `.env` value; and it names a pending permission's tool but not its description, which
  * can quote a command.
  *
- * When remote links are configured it also reads whether the mailbox bucket keeps object versions
- * (`s3:GetBucketVersioning`, with the bucket and region the bridge would use: the shell's, else
- * `~/.agentvox/.env`'s), since only a versioned bucket lets a phone link pin the page it was minted
- * for. An unversioned bucket gets one plain line naming the one-time fix; a versioned one adds
- * nothing.
+ * When remote links are configured it also reports the mailbox bucket, read-only and bounded,
+ * with the bucket and region the bridge would use (the shell's, else `~/.agentvox/.env`'s):
+ * whether it keeps object versions (`s3:GetBucketVersioning`; only a versioned bucket lets a phone
+ * link pin its page) and whether the lifecycle rules the setup guide documents are applied
+ * (`s3:GetLifecycleConfiguration`), naming any that are missing. A setting that cannot be read gets
+ * one plain line naming the class of failure, and the permission only when S3 refused. See
+ * `mailbox/bucket-report.ts`.
  *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
  * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
@@ -56,7 +58,8 @@ import {
   userEnvFilePath,
   userNameSetIn,
 } from "./env-file.js";
-import type { BucketVersioning, S3StoreOptions } from "./mailbox/s3-store.js";
+import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.js";
+import type { S3StoreOptions } from "./mailbox/s3-store.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
@@ -76,9 +79,9 @@ export const DOCTOR_HELP = `Usage:
 
 Reports what the running bridge is doing, without changing anything: the call, the bound
 session and whether it is reachable, the spoken requests in flight, a pending permission and
-whether remote links are configured, and, when they are, one line if the phone link's bucket does
-not keep object versions (so its phone page is not pinned). It also says when Claude Code's sandbox is on for the
-command (it can refuse the connection to a running bridge) and when curl is missing (the hooks
+whether remote links are configured and, when they are, whether the phone link's bucket keeps
+object versions and has the documented lifecycle rules. It also says when Claude Code's sandbox is
+on for the command (it can refuse the connection to a running bridge) and when curl is missing (the hooks
 and \`vox say\` need it). It prints no token, link or key.
 
 The MCP tool \`doctor\` gives the same report. To let Claude run this without an approval prompt
@@ -268,57 +271,30 @@ function configuredNameNotUsed(env: Readonly<Record<string, string | undefined>>
   return configuredUserName(env, fileValue).notUsed;
 }
 
-/** Reads a bucket's versioning setting. */
-type VersioningCheck = (opts: S3StoreOptions) => Promise<BucketVersioning>;
+/** Reads the phone link bucket's settings the report words. */
+type BucketReader = (opts: S3StoreOptions) => Promise<BucketSettings>;
 
 /**
- * The real check. The AWS SDK is loaded only when a bucket is actually checked, so `vox` stays
+ * The real reader. The AWS SDK is loaded only when a bucket is actually read, so `vox` stays
  * usable (`--help`, `--version`, `say`) in an install that leaves the SDK out.
  */
-const readBucketVersioning: VersioningCheck = async (opts) =>
-  (await import("./mailbox/s3-store.js")).bucketVersioning(opts);
-
-/** Network error codes that mean S3 could not be reached, as opposed to S3 saying no. */
-const NETWORK_ERROR_CODE = /^(E[A-Z]+|UND_ERR_[A-Z_]+)$/;
+const readBucket: BucketReader = async (opts) => (await import("./mailbox/s3-store.js")).readBucketSettings(opts);
 
 /**
- * Why a bucket read failed, in words: the class of the failure, from the error's name and code.
- * Never the error's message, which can carry a request id or an endpoint. The policy is blamed
- * only when S3 refused the read.
+ * The report's lines about the phone link's bucket, or none when no bucket and region are
+ * configured (the shell's, else `~/.agentvox/.env`'s). They name settings, the class of a failure
+ * and the permission S3 refused, never a credential, a policy or the bucket's name.
  */
-export function describeReadFailure(err: unknown, permission: string): string {
-  const e = typeof err === "object" && err !== null ? (err as { name?: unknown; code?: unknown }) : {};
-  const name = typeof e.name === "string" && e.name !== "" ? e.name : "an error";
-  const code = typeof e.code === "string" ? e.code : "";
-  if (name === "AccessDenied") return `AccessDenied; the bridge's policy needs ${permission} on the bucket`;
-  if (name === "NoSuchBucket") return "NoSuchBucket; the bucket does not exist";
-  if (name === "CredentialsProviderError") return "no AWS credentials in this environment";
-  if (name === "TimeoutError" || name === "RequestTimeout") return "S3 did not answer in time";
-  if (NETWORK_ERROR_CODE.test(code)) return `could not reach S3 (${code})`;
-  return name;
-}
-
-/**
- * The line about the phone page's pin, or null when there is nothing to say: the bucket keeps
- * versions, or no bucket is configured. Names the bucket setting and the one-time fix, never a
- * credential. When the bucket cannot be read the line says why, by class, instead of guessing.
- */
-async function pinLine(
+async function bucketLines(
   env: Readonly<Record<string, string | undefined>>,
   home: string,
-  check: VersioningCheck,
-): Promise<string | null> {
+  read: BucketReader,
+): Promise<string[]> {
   const fromFile = readUserEnvFile(userEnvFilePath(home)).values;
   const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
   const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
-  if (bucket === undefined || bucket === "" || region === undefined || region === "") return null;
-  try {
-    const status = await check({ bucket, region });
-    if (status === "Enabled") return null;
-    return 'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")';
-  } catch (err) {
-    return `Note: could not read whether the phone link's bucket keeps object versions (${describeReadFailure(err, "s3:GetBucketVersioning")})`;
-  }
+  if (bucket === undefined || bucket === "" || region === undefined || region === "") return [];
+  return bucketReportLines(await read({ bucket, region }));
 }
 
 /**
@@ -333,7 +309,7 @@ export async function inspectBridge(
   fetchImpl: typeof fetch = fetch,
   location: InspectLocation = { cwd: process.cwd(), home: homedir() },
   env: Readonly<Record<string, string | undefined>> = process.env,
-  checkVersioning: VersioningCheck = readBucketVersioning,
+  readBucketSettings: BucketReader = readBucket,
 ): Promise<InspectOutcome> {
   const [polled, bridgeIdentity] = await Promise.all([
     pollSnapshot(port, fetchImpl),
@@ -347,12 +323,12 @@ export async function inspectBridge(
     return failure([message, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"));
   }
   const { snapshot, raw } = polled;
-  const pin = snapshot.state.features.remoteLinks ? await pinLine(env, location.home, checkVersioning) : null;
+  const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed),
-      ...(pin === null ? [] : [pin]),
+      ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
     ].join("\n"),

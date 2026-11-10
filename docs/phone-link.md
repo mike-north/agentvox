@@ -17,9 +17,9 @@ match, so the phone cannot load the page.
 
 Then give the AWS identity the bridge uses this policy; there is no delete permission. The
 `GetObjectVersion` action lets a link name the exact version of the page it was minted for (see
-"Pin the phone page"), and `GetBucketVersioning` lets `vox doctor` check that the bucket keeps
-versions. The `ListBucket` statement may let S3 answer 404 rather than 403 for an object that does
-not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It
+"Pin the phone page"), and `GetBucketVersioning` and `GetLifecycleConfiguration` let `vox doctor`
+check that the bucket keeps versions and has the lifecycle rules below. The `ListBucket` statement
+may let S3 answer 404 rather than 403 for an object that does not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It
 does not matter which: the bridge and the phone both treat either answer as "not there yet".
 
 ```json
@@ -33,7 +33,7 @@ does not matter which: the bridge and the phone both treat either answer as "not
     },
     {
       "Effect": "Allow",
-      "Action": "s3:GetBucketVersioning",
+      "Action": ["s3:GetBucketVersioning", "s3:GetLifecycleConfiguration"],
       "Resource": "arn:aws:s3:::<bucket>"
     },
     {
@@ -122,9 +122,12 @@ Then check these three things:
   rewrites the call's status and control objects every few seconds during a call, and on a
   versioned bucket each rewrite leaves a version behind; without the rule the bucket grows
   without bound.
-- `vox doctor` prints nothing about the pin. On a bucket that does not keep versions it prints one
-  line saying the phone page is not pinned and pointing here; phone links still work, unpinned,
-  exactly as before.
+- `vox doctor` reports the bucket whenever remote links are on: two lines, one for whether it keeps
+  object versions and one for whether the lifecycle rules above are applied, naming any that are
+  missing. It only reads, with one bounded attempt each (about three seconds), so its identity needs
+  `s3:GetBucketVersioning` and `s3:GetLifecycleConfiguration` on the bucket; both are in the policy
+  above. On a bucket that does not keep versions, phone links still work, unpinned, exactly as
+  before.
 
 Pinning covers the page only. The offer, answer and status objects are sealed under keys a bucket
 writer does not hold, so a swapped one fails to open and is ignored. It does not cover the
