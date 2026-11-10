@@ -426,8 +426,18 @@ describe("the session's Bash environment", () => {
     const envFile = join(dir, "env.sh");
     writeFileSync(envFile, sessionEnvLines(config({ voxBinDir: ours })));
     // A shell snapshot that put an installed vox ahead of everything, as a login shell's PATH can.
-    const out = execFileSync("/bin/sh", ["-c", `PATH='${theirs}':/usr/bin:/bin; . "$1"; command -v vox; echo "$VOX_PORT"`, "sh", envFile], { encoding: "utf8" });
-    expect(out.trim().split("\n")).toEqual([join(ours, "vox"), String(RUN_PORT)]);
+    const script = `PATH='${theirs}':/usr/bin:/bin; . "$1"; command -v vox; echo "$VOX_PORT"`;
+    // The shell's own VOX_PORT is set here, never inherited from whoever runs the tests (CI has
+    // none): once to another port the env file must replace, once cleared, which the bridge guard
+    // admits only as an assertion about an unset port.
+    const shellEnvs: NodeJS.ProcessEnv[] = [
+      { PATH: "/usr/bin:/bin", VOX_PORT: "47999" },
+      { PATH: "/usr/bin:/bin", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" },
+    ];
+    for (const env of shellEnvs) {
+      const out = execFileSync("/bin/sh", ["-c", script, "sh", envFile], { encoding: "utf8", env });
+      expect(out.trim().split("\n")).toEqual([join(ours, "vox"), String(RUN_PORT)]);
+    }
   });
 
   it("refuses a bin directory it cannot quote", () => {
