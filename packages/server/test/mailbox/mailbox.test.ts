@@ -61,6 +61,7 @@ import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import type { StateChange } from "../../src/bridge/state-store.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
+import { ANSWER_WAIT_MS } from "../../src/web/mailbox-transport.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";
@@ -1355,6 +1356,118 @@ describe("MailboxService erasing a consumed offer", () => {
         { slot: "offer", error: "AccessDenied" },
       ]);
     });
+  });
+});
+
+/**
+ * A store over `fake` whose calls matching `hangs` never settle, as a bucket request that was
+ * accepted and never answered does; `hangs` is read at each call, so a test can start and stop it.
+ */
+function hangingStore(fake: FakeStore, hangs: { put?: (key: string, body: Uint8Array) => boolean; get?: (key: string) => boolean }): MailboxStore {
+  return {
+    ...fake.store,
+    putObject: (key, body, type) => (hangs.put?.(key, body) === true ? new Promise<void>(() => undefined) : fake.store.putObject(key, body, type)),
+    getObject: (key, max) => (hangs.get?.(key) === true ? new Promise<null>(() => undefined) : fake.store.getObject(key, max)),
+  };
+}
+
+describe("MailboxService with a bucket call that never settles (unbounded store call bug)", () => {
+  // Bug: no store call had a bound, so a status write the bucket never answered held the erasure
+  // queued behind it for as long as the bridge ran, and the call's last state stayed readable.
+  it("still erases an ended call's status when the write ahead of the erasure never settles", async () => {
+    const fake = fakeStore();
+    let hang = false;
+    let hung = 0;
+    const put = (key: string, body: Uint8Array): boolean => {
+      const hangs = hang && key.endsWith("/status") && body.byteLength > 0;
+      if (hangs) hung++;
+      return hangs;
+    };
+    const h = harness({ fake, store: hangingStore(fake, { put }) });
+    const answered = await answeredCall(h);
+    const key = `calls/${answered.call.id}/status`;
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    hang = true;
+    h.bridge.change = { run: "r_test", rev: 6, state: ENDED_STATE };
+    // The call's last write (the ended state) is the one the bucket never answers.
+    h.service.noteCallEnded();
+    await vi.waitFor(() => {
+      expect(hung).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS);
+    // The erasure is due and queued behind the hung write. Any bound shorter than the keep window
+    // lets it land within one more keep window.
+    await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS);
+    await vi.waitFor(() => {
+      expect(h.fake.objects.get(key)?.byteLength).toBe(0);
+    });
+    expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed")).toHaveLength(1);
+  });
+
+  // Bug: a hung offer read kept the poll's one read in flight forever, so no offer was ever read.
+  it("reads a later offer after a read that never settles, polling no faster than its interval", async () => {
+    const fake = fakeStore();
+    let reads = 0;
+    let firstRead = true;
+    const h = harness({
+      fake,
+      store: hangingStore(fake, {
+        get: (key) => {
+          if (!key.endsWith("/offer")) return false;
+          reads++;
+          const hangs = firstRead;
+          firstRead = false;
+          return hangs;
+        },
+      }),
+    });
+    const link = linkOf((await h.service.mint()).link);
+    await tick();
+    expect(reads).toBe(1);
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    // The phone waits ANSWER_WAIT_MS for its answer; the hung read must give way well inside it.
+    for (let waited = 0; waited < ANSWER_WAIT_MS / 2 && !h.fake.objects.has(`calls/${link.id}/answer`); waited += OFFER_POLL_MS) {
+      await tick();
+    }
+    expect(await acceptedSdp(h.fake, link)).toBe("answer");
+    expect(reads).toBeLessThanOrEqual(ANSWER_WAIT_MS / 2 / OFFER_POLL_MS + 1);
+  });
+
+  // Bug: a write that never settled stopped every later write, so the phone's link went lost.
+  it("keeps the phone's link open through one status write that never settles", async () => {
+    const fake = fakeStore();
+    let hangNext = false;
+    const landed: number[] = [];
+    const h = harness({
+      fake,
+      store: {
+        ...fake.store,
+        putObject: (key, body, type) => {
+          if (key.endsWith("/status") && body.byteLength > 0 && hangNext) {
+            hangNext = false;
+            return new Promise<void>(() => undefined);
+          }
+          if (key.endsWith("/status")) landed.push(Date.now());
+          return fake.store.putObject(key, body, type);
+        },
+      },
+    });
+    const answered = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    hangNext = true;
+    const before = landed.length;
+    // Small steps, so each sealed write (WebCrypto, outside the fake clock) lands near its time.
+    for (let t = 0; t < 4 * STATUS_HEARTBEAT_MS; t += 100) await vi.advanceTimersByTimeAsync(100);
+    // From the last write the phone saw before the hung one, through every write after it.
+    const times = landed.slice(before - 1);
+    const gaps = times.slice(1).map((at, i) => at - (times[i] ?? at));
+    expect(times.length).toBeGreaterThan(2);
+    // The phone reads every STATUS_POLL_MS and calls the link lost after STATUS_STALE_MS unchanged.
+    expect(Math.max(...gaps)).toBeLessThan(STATUS_STALE_MS - STATUS_POLL_MS);
   });
 });
 
