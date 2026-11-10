@@ -11,7 +11,6 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
-  type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -50,31 +49,65 @@ export interface MailboxStore {
 /** Whether a bucket keeps object versions, which is what lets a link pin the page it was minted for. */
 export type BucketVersioning = "Enabled" | "Suspended" | "Unversioned";
 
-/**
- * The shared client configuration. An S3-compatible endpoint named in `env` (`AWS_ENDPOINT_URL_S3`
- * or `AWS_ENDPOINT_URL`) is used and addressed path-style, since such servers do not answer on
- * `<bucket>.<host>` names. With neither set this is plain AWS S3.
- */
-function clientConfig(region: string, env: NodeJS.ProcessEnv): S3ClientConfig {
-  const endpoint = env["AWS_ENDPOINT_URL_S3"] ?? env["AWS_ENDPOINT_URL"];
-  return endpoint ? { region, endpoint, forcePathStyle: true } : { region };
+/** How long the doctor waits for S3 before reporting that it could not reach it. */
+export const DOCTOR_S3_TIMEOUT_MS = 3_000;
+
+/** Raised when a bounded S3 read outlasts its deadline; named so the report can say "timed out". */
+class S3TimeoutError extends Error {
+  constructor(ms: number) {
+    super(`S3 did not answer within ${String(ms)} ms`);
+    this.name = "TimeoutError";
+  }
+}
+
+/** Races `work` against a deadline, so a hung credential lookup or connection cannot hold the report. */
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new S3TimeoutError(ms));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Options for {@link bucketVersioning}. */
+export interface BucketVersioningOptions {
+  /** Test seam: the client to use instead of one built from the default credential chain. */
+  readonly client?: S3Client;
+  /** Deadline for the whole read; {@link DOCTOR_S3_TIMEOUT_MS} by default. */
+  readonly timeoutMs?: number;
 }
 
 /**
- * Reads whether `bucket` keeps object versions. Needs `s3:GetBucketVersioning`; rejects with the
- * SDK's error (such as AccessDenied) when the answer cannot be had. Used by `vox doctor`, which
- * reads the bucket the way the bridge would, without touching the bridge.
+ * Reads whether `bucket` keeps object versions. Needs `s3:GetBucketVersioning`. Bounded for
+ * `vox doctor`, which a person or the agent is waiting on: one attempt, a connect and request
+ * timeout, and an overall deadline that also covers credential lookup. Rejects with the SDK's
+ * error (such as AccessDenied) or a `TimeoutError` when the answer cannot be had.
  */
 export async function bucketVersioning(
   opts: S3StoreOptions,
-  env: NodeJS.ProcessEnv = process.env,
+  options: BucketVersioningOptions = {},
 ): Promise<BucketVersioning> {
-  const client = new S3Client(clientConfig(opts.region, env));
+  const timeoutMs = options.timeoutMs ?? DOCTOR_S3_TIMEOUT_MS;
+  const client =
+    options.client ??
+    new S3Client({
+      region: opts.region,
+      maxAttempts: 1,
+      requestHandler: { connectionTimeout: timeoutMs, requestTimeout: timeoutMs },
+    });
   try {
-    const res = await client.send(new GetBucketVersioningCommand({ Bucket: opts.bucket }));
+    const res = await withDeadline(client.send(new GetBucketVersioningCommand({ Bucket: opts.bucket })), timeoutMs);
     return res.Status === "Enabled" || res.Status === "Suspended" ? res.Status : "Unversioned";
   } finally {
-    client.destroy();
+    if (options.client === undefined) client.destroy();
   }
 }
 
@@ -108,9 +141,11 @@ function isNotFound(err: unknown): boolean {
   return e.name === "NoSuchKey" || e.$metadata?.httpStatusCode === 404;
 }
 
-/** Creates the real S3-backed store using the default AWS credential chain. */
-export function createS3Store(opts: S3StoreOptions, env: NodeJS.ProcessEnv = process.env): MailboxStore {
-  const client = new S3Client(clientConfig(opts.region, env));
+/**
+ * Creates the real S3-backed store using the default AWS credential chain. `client` is a test seam
+ * (for an S3-compatible server or a canned response); the product never passes one.
+ */
+export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Client({ region: opts.region })): MailboxStore {
   const { bucket } = opts;
   return {
     async putObject(key, body, contentType) {

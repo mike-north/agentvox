@@ -4,8 +4,12 @@
  * serving it after the key is overwritten, and the unversioned bucket, which returns no version.
  *
  * It runs only when `VOX_TEST_S3_ENDPOINT` names a server (a LAN LocalStack, so never in CI), with
- * dummy credentials and a bucket of its own, deleted afterwards. LocalStack enforces no signatures
- * or IAM, so this proves the version round trip, not that a real bucket's policy allows
+ * dummy credentials and a bucket of its own, deleted afterwards. The LAN server's certificate is
+ * signed by a private CA, so run it with `NODE_OPTIONS=--use-system-ca`, for example:
+ * `NODE_OPTIONS=--use-system-ca VOX_TEST_S3_ENDPOINT=https://localstack.s.huangnorth.lan pnpm test`.
+ * Its first request can be slow against a cold server, so the tests allow 30 seconds. The server is
+ * addressed path-style through a client the test builds; the product has no such setting.
+ * LocalStack enforces no signatures or IAM, so this proves the version round trip, not that a real bucket's policy allows
  * `s3:GetObjectVersion`; findings here are LocalStack's, not AWS's.
  *
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html (x-amz-version-id)
@@ -26,19 +30,19 @@ import { bucketVersioning, createS3Store } from "../../src/mailbox/s3-store.js";
 
 const ENDPOINT = process.env["VOX_TEST_S3_ENDPOINT"];
 const REGION = "us-east-1";
-const env = { AWS_ENDPOINT_URL: ENDPOINT ?? "" };
 const KEY = "calls/m-test/index.html";
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-describe.skipIf(ENDPOINT === undefined)("the S3 store against an S3-compatible server", () => {
+describe.skipIf(ENDPOINT === undefined)("the S3 store against an S3-compatible server", { timeout: 30_000 }, () => {
   const dummy = { accessKeyId: "test", secretAccessKey: "test" };
   let admin: S3Client;
+  /** A client for the product code under test, pointed at the server path-style. */
+  const clientFor = (): S3Client =>
+    new S3Client({ region: REGION, endpoint: ENDPOINT ?? "", forcePathStyle: true, credentials: dummy });
   const buckets: string[] = [];
 
   beforeAll(() => {
-    process.env["AWS_ACCESS_KEY_ID"] = dummy.accessKeyId;
-    process.env["AWS_SECRET_ACCESS_KEY"] = dummy.secretAccessKey;
-    admin = new S3Client({ region: REGION, endpoint: ENDPOINT ?? "", forcePathStyle: true, credentials: dummy });
+    admin = clientFor();
   });
 
   afterAll(async () => {
@@ -71,7 +75,7 @@ describe.skipIf(ENDPOINT === undefined)("the S3 store against an S3-compatible s
 
   it("returns a version id for an upload to a versioned bucket, and a pinned GET keeps serving that version after an overwrite", async () => {
     const bucket = await newBucket(true);
-    const store = createS3Store({ bucket, region: REGION }, env);
+    const store = createS3Store({ bucket, region: REGION }, clientFor());
 
     const first = await store.putObject(KEY, bytes("first page"), "text/html; charset=utf-8");
     expect(first).toEqual(expect.any(String));
@@ -82,15 +86,15 @@ describe.skipIf(ENDPOINT === undefined)("the S3 store against an S3-compatible s
 
     expect(await fetchText(pinned)).toEqual({ status: 200, text: "first page" });
     expect(await fetchText(await store.presign("GET", KEY, 60_000))).toEqual({ status: 200, text: "swapped page" });
-    expect(await bucketVersioning({ bucket, region: REGION }, env)).toBe("Enabled");
+    expect(await bucketVersioning({ bucket, region: REGION }, { client: clientFor() })).toBe("Enabled");
   });
 
   it("returns no version id on a bucket that was never versioned, and its link is the plain GET", async () => {
     const bucket = await newBucket(false);
-    const store = createS3Store({ bucket, region: REGION }, env);
+    const store = createS3Store({ bucket, region: REGION }, clientFor());
 
     expect(await store.putObject(KEY, bytes("only page"), "text/html; charset=utf-8")).toBeNull();
     expect(await fetchText(await store.presign("GET", KEY, 60_000))).toEqual({ status: 200, text: "only page" });
-    expect(await bucketVersioning({ bucket, region: REGION }, env)).toBe("Unversioned");
+    expect(await bucketVersioning({ bucket, region: REGION }, { client: clientFor() })).toBe("Unversioned");
   });
 });

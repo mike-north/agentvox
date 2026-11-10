@@ -1278,15 +1278,16 @@ describe("vox doctor", { timeout: 15_000 }, () => {
       });
     });
 
-    const pinDoctor = (): Promise<RunResult> => {
+    const pinDoctor = (extra: Record<string, string> = {}): Promise<RunResult> => {
       snapshotAnswer = snapshotOf(bridgeState({ features: { remoteLinks: true, voice: { missing: [] } } }));
-      const address = s3.address() as AddressInfo;
+      const endpoint = extra["AWS_ENDPOINT_URL"] ?? `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
       return doctor([], {
         VOX_MAILBOX_BUCKET: "pin-test-bucket",
         AWS_REGION: "us-east-1",
-        AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
+        AWS_ENDPOINT_URL: endpoint,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
+        ...extra,
       });
     };
 
@@ -1310,16 +1311,74 @@ describe("vox doctor", { timeout: 15_000 }, () => {
       expect(res.stdout).not.toContain("pinned");
     });
 
-    it("says it could not read the setting, and what permission it needs, when the bucket refuses", async () => {
+    const READ_FAILED = "Note: could not read whether the phone link's bucket keeps object versions";
+
+    it("says a suspended bucket is not pinned", async () => {
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Suspended</Status></VersioningConfiguration>";
+      const res = await pinDoctor();
+
+      expect(res.stdout.split("\n").filter((line) => line.includes("object versions"))).toHaveLength(1);
+      expect(res.stdout).toContain("its phone page is not pinned");
+    });
+
+    it("names AccessDenied and the permission when the bucket refuses, and prints no message text", async () => {
       s3Status = 403;
-      s3Body = "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>";
+      s3Body = "<Error><Code>AccessDenied</Code><Message>secret-detail-not-for-output</Message></Error>";
       const res = await pinDoctor();
 
       expect(res.code).toBe(0);
-      expect(res.stdout).toContain("could not read whether the phone link's bucket keeps object versions");
-      expect(res.stdout).toContain("s3:GetBucketVersioning");
+      expect(res.stdout.split("\n")).toContain(
+        `${READ_FAILED} (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)`,
+      );
+      expect(res.stdout).not.toContain("secret-detail-not-for-output");
     });
 
+    it("names a missing bucket, without blaming the policy", async () => {
+      s3Status = 404;
+      s3Body = "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>";
+      const res = await pinDoctor();
+
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (NoSuchBucket; the bucket does not exist)`);
+      expect(res.stdout).not.toContain("policy");
+    });
+
+    it("says there are no AWS credentials, without blaming the policy", async () => {
+      const res = await pinDoctor({ AWS_ACCESS_KEY_ID: "", AWS_SECRET_ACCESS_KEY: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
+
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (no AWS credentials in this environment)`);
+      expect(res.stdout).not.toContain("policy");
+    });
+
+    // Regression: the read was unbounded, so an unreachable S3 held every doctor run (and the MCP tool) for ~12 s.
+    it("reports an unreachable S3 within a few seconds, naming the class and not the policy", async () => {
+      const endpoint = `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
+      await new Promise<void>((resolve) => {
+        s3.close(() => {
+          resolve();
+        });
+      });
+      const started = Date.now();
+      const res = await pinDoctor({ AWS_ENDPOINT_URL: endpoint });
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(res.stdout).toMatch(/\(could not reach S3 \(ECONNREFUSED\)\)|\(S3 did not answer in time\)/);
+      expect(res.stdout).not.toContain("policy");
+      s3 = createHttpServer(() => undefined);
+      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+    });
+
+    it("gives up on an S3 that accepts the connection and never answers, within the bound", async () => {
+      s3.removeAllListeners("request");
+      s3.on("request", () => undefined);
+      const started = Date.now();
+      const res = await pinDoctor();
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (S3 did not answer in time)`);
+    });
+
+    // The gate: with remote links off the doctor must not look at the bucket. With dummy
+    // credentials, a doctor that ignored the gate would send a request and print a versions line.
     it("does not look at the bucket when remote links are off", async () => {
       snapshotAnswer = snapshotOf(bridgeState());
       const address = s3.address() as AddressInfo;
@@ -1327,10 +1386,13 @@ describe("vox doctor", { timeout: 15_000 }, () => {
         VOX_MAILBOX_BUCKET: "pin-test-bucket",
         AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
       });
 
       expect(res.code).toBe(0);
       expect(requests).toEqual([]);
+      expect(res.stdout).not.toContain("object versions");
     });
   });
 
