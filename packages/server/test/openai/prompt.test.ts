@@ -79,6 +79,28 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/wait about one second before your first words/);
   });
 
+  it("acts on a request as heard, and asks one short question only on a suspected mishearing", () => {
+    // No-screen design, section 4: no read-back before acting; one short question naming
+    // what was heard only for a garbled or cut-off transcript, words that do not fit the
+    // conversation, or a request that makes no sense for the project.
+    const section = /^# Acting on what you heard\n([\s\S]*?)(?=^# )/mu.exec(text)?.[1] ?? "";
+    expect(section).toMatch(/Act on a request as you heard it/);
+    expect(section).toMatch(/Do not repeat it back/);
+    expect(section).toMatch(/garbled or cut off/);
+    expect(section).toMatch(/do not fit the conversation/);
+    expect(section).toMatch(/makes no sense for this project/);
+    expect(section).toMatch(/one short question that names what you think you heard/);
+  });
+
+  it("greets on its own: the opening waits for the browser's audio, never for Claude, a token or a request", () => {
+    // Reply-token spec, "The greeting stays the voice model's": the voice model greets as soon as
+    // the call connects and never waits for Claude, the reply token or a first request.
+    const opening = /^# Opening\n([\s\S]*?)(?=^# )/mu.exec(text)?.[1] ?? "";
+    expect(opening).toContain("greet briefly and listen");
+    expect(opening).not.toMatch(/\b(claude|token|request|terminal|delegat\w*)\b/iu);
+    expect(text).not.toMatch(/vrt_|reply token/iu);
+  });
+
   it("addresses the user by the call's name throughout, including at the start of a sentence", () => {
     expect(text).toContain('"Ada" is talking to one assistant.');
     expect(text).toContain('- "Ada" greets you, thanks you, or makes small talk.');
