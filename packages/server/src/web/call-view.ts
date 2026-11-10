@@ -15,6 +15,7 @@
  * there, never "down".
  */
 import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
+import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { VoiceState } from "./voice-state.js";
 import type { BridgeState } from "@agtvox/contracts";
 
@@ -76,6 +77,11 @@ export interface CallFacts {
   readonly voice: VoiceState;
   /** The microphone as the voice client reports it. */
   readonly microphone: "off" | "on" | "denied";
+  /**
+   * Why the microphone is not following the system's default input, when moving to it failed;
+   * null otherwise, which is every ordinary call.
+   */
+  readonly microphoneProblem: MicrophoneSwitchProblem | null;
   /** WebRTC peer connection health while a call is up; "unstable" while it tries to recover. */
   readonly peer: "ok" | "unstable";
   readonly muted: boolean;
@@ -154,6 +160,13 @@ function micNode(f: CallFacts): PipelineNode {
   const base = { id: "mic" as const, muted: false };
   if (f.microphone === "denied") return { ...base, state: "warning", description: "Microphone: permission refused" };
   if (f.microphone === "on") {
+    // Stated as a warning so the status line says it in words; the call itself carries on.
+    if (f.microphoneProblem === "lost") {
+      return { ...base, state: "warning", muted: f.muted, description: "Microphone: disconnected, and no other could be opened" };
+    }
+    if (f.microphoneProblem === "kept-previous") {
+      return { ...base, state: "warning", muted: f.muted, description: "Microphone: couldn't switch to the new one, still using the previous one" };
+    }
     return f.muted
       ? { ...base, state: "on", muted: true, description: "Microphone: on, muted" }
       : { ...base, state: "on", description: "Microphone: on" };

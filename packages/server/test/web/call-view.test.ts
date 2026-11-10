@@ -54,6 +54,7 @@ const LIVE_LOCAL: CallFacts = {
   mode: "local",
   voice: "live",
   microphone: "on",
+  microphoneProblem: null,
   peer: "ok",
   muted: false,
   speaking: null,
@@ -628,4 +629,31 @@ it("keeps call controls visible while media is still live despite a received dro
   expect(view.screen).toEqual({ kind: "call" });
   expect(view.canMute).toBe(true);
   expect(view.canEnd).toBe(true);
+});
+
+describe("the page states a failed microphone move in words", () => {
+  const live = LIVE_LOCAL;
+
+  it("adds nothing to an ordinary call", () => {
+    const view = deriveCallView(live);
+    expect(view.nodes[0]).toEqual({ id: "mic", state: "on", muted: false, description: "Microphone: on" });
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("says the call is still on the previous microphone", () => {
+    const view = deriveCallView({ ...live, microphoneProblem: "kept-previous" });
+    expect(view.nodes[0]?.state).toBe("warning");
+    expect(view.status).toEqual({ text: "Microphone: couldn't switch to the new one, still using the previous one", tone: "problem" });
+  });
+
+  it("says the user cannot be heard when no microphone could be opened", () => {
+    const view = deriveCallView({ ...live, microphoneProblem: "lost" });
+    expect(view.nodes[0]?.state).toBe("warning");
+    expect(view.status).toEqual({ text: "Microphone: disconnected, and no other could be opened", tone: "problem" });
+  });
+
+  it("keeps the muted look on a microphone with a problem", () => {
+    const view = deriveCallView({ ...live, muted: true, microphoneProblem: "kept-previous" });
+    expect(view.nodes[0]).toMatchObject({ state: "warning", muted: true });
+  });
 });

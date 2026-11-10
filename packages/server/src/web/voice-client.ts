@@ -11,12 +11,23 @@
  * `session.closed` so pending usage is finalized. A bridge-confirmed end releases local media
  * immediately instead: an independently ended sideband must not leave the microphone live.
  *
+ * While a call is up the microphone follows the system's default input (see
+ * `default-microphone.ts`): a new default is swapped into the connection's sender with
+ * `replaceTrack`, which needs no renegotiation, and the mute state carries over. The model's audio
+ * plays through an element left on the default sink, which browsers move with the system default
+ * output on their own, so the sink is never set here.
+ *
  * The class reports through {@link VoiceClientEvents} and has no knowledge of page markup.
  *
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
  * @see https://developers.openai.com/api/docs/guides/live-conversations#control-microphone-input
+ * @see https://w3c.github.io/webrtc-pc/#dom-rtcrtpsender-replacetrack
+ * @see https://w3c.github.io/mediacapture-output/#dom-htmlmediaelement-sinkid (the empty sink is the
+ *   user agent's default device)
  */
 import { callDropReason, type CallDropReason } from "@agtvox/contracts";
+import { DefaultMicrophoneFollower } from "./default-microphone.js";
+import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
@@ -41,11 +52,22 @@ export interface VoiceClientEvents {
    * a dropped connection (it may come back on its own), "ok" once it has.
    */
   readonly onPeer: (state: "ok" | "unstable") => void;
-  /** The audio streams of the call, for level metering; both null once the call is over. */
+  /**
+   * Why the call's microphone is not the system default, or null when it is (and at call end).
+   * Reported only when following a device change failed; an ordinary call never hears of it.
+   */
+  readonly onMicrophoneProblem?: (problem: MicrophoneSwitchProblem | null) => void;
+  /**
+   * The audio streams of the call, for level metering; both null once the call is over. Reported
+   * again with a new microphone stream when the call moves to another input device.
+   */
   readonly onStreams: (microphone: MediaStream | null, output: MediaStream | null) => void;
   /** The browser refused to play the model's audio without a gesture; see {@link VoiceClient.resumeAudio}. */
   readonly onAudioBlocked: (blocked: boolean) => void;
 }
+
+/** The audio processing every capture of the call asks for, the first and any replacement. */
+const MICROPHONE_CONSTRAINTS: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true };
 
 /** Longest we wait for ICE candidate gathering before giving up. */
 const ICE_GATHER_TIMEOUT_MS = 10_000;
@@ -86,6 +108,13 @@ export class VoiceClient {
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
   #microphone: MediaStream | null = null;
+  /** The sender carrying the microphone, whose track a device change replaces. */
+  #sender: RTCRtpSender | null = null;
+  /** The model's audio, kept so a microphone change can report both streams again. */
+  #output: MediaStream | null = null;
+  /** Whether the user muted the microphone, so a replacement track starts muted too. */
+  #muted = false;
+  #follower: DefaultMicrophoneFollower | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   /**
    * The connection attempt in flight, if any. Ending (or a newer start) aborts and replaces it, so
@@ -123,6 +152,7 @@ export class VoiceClient {
       this.#peer = connection;
       connection.addEventListener("track", (event) => {
         const output = new MediaStream([event.track]);
+        this.#output = output;
         this.#audio.srcObject = output;
         this.#events.onStreams(this.#microphone, output);
         this.resumeAudio();
@@ -148,9 +178,7 @@ export class VoiceClient {
 
       let microphone: MediaStream;
       try {
-        microphone = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true },
-        });
+        microphone = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE_CONSTRAINTS });
       } catch (err) {
         if (attempt === this.#attempt && err instanceof DOMException && err.name === "NotAllowedError") {
           this.#events.onMicrophone("denied");
@@ -169,7 +197,12 @@ export class VoiceClient {
       this.#microphoneGranted = true;
       this.#events.onMicrophone("on");
       this.#events.onStreams(microphone, null);
-      for (const track of microphone.getAudioTracks()) connection.addTrack(track, microphone);
+      for (const track of microphone.getAudioTracks()) {
+        const sender = connection.addTrack(track, microphone);
+        if (this.#sender !== null) continue;
+        this.#sender = sender;
+        this.#followDefaultMicrophone(connection, track);
+      }
 
       // The data channel and its listeners must exist before the offer is created.
       const channel = connection.createDataChannel("oai-events");
@@ -219,6 +252,7 @@ export class VoiceClient {
    */
   setMuted(muted: boolean): void {
     if (this.#state !== "live") return;
+    this.#muted = muted;
     this.#microphone?.getAudioTracks().forEach((track) => {
       track.enabled = !muted;
     });
@@ -248,6 +282,39 @@ export class VoiceClient {
    */
   release(): void {
     if (this.#state !== "idle") this.#cleanup();
+  }
+
+  /** Starts moving this call's microphone to the system default input whenever that changes. */
+  #followDefaultMicrophone(connection: RTCPeerConnection, track: MediaStreamTrack): void {
+    const follower = new DefaultMicrophoneFollower(navigator.mediaDevices, MICROPHONE_CONSTRAINTS, {
+      swap: (stream) => this.#swapMicrophone(connection, stream),
+      onProblem: (problem) => {
+        if (follower === this.#follower) this.#events.onMicrophoneProblem?.(problem);
+      },
+    });
+    this.#follower = follower;
+    follower.follow(track);
+  }
+
+  /**
+   * Puts a new capture into the call in place of the current microphone. The old capture is
+   * released only once the sender carries the new one, so a failed swap leaves the call as it was.
+   */
+  async #swapMicrophone(connection: RTCPeerConnection, stream: MediaStream): Promise<void> {
+    const sender = this.#sender;
+    const [track] = stream.getAudioTracks();
+    if (connection !== this.#peer || sender === null || track === undefined) throw new Error("No call to move.");
+    track.enabled = !this.#muted;
+    await sender.replaceTrack(track);
+    // Ended while the sender switched: cleanup already released the call, and the follower
+    // releases this capture.
+    if (connection !== this.#peer) throw new Error("The call ended while moving.");
+    const previous = this.#microphone;
+    this.#microphone = stream;
+    previous?.getTracks().forEach((old) => {
+      old.stop();
+    });
+    this.#events.onStreams(stream, this.#output);
   }
 
   #listen(channel: RTCDataChannel): void {
@@ -324,6 +391,8 @@ export class VoiceClient {
     this.#clearTimer();
     this.#attempt?.abort();
     this.#attempt = null;
+    this.#follower?.stop();
+    this.#follower = null;
     this.#microphone?.getTracks().forEach((track) => {
       track.stop();
     });
@@ -332,10 +401,14 @@ export class VoiceClient {
     this.#channel = null;
     this.#peer = null;
     this.#microphone = null;
+    this.#sender = null;
+    this.#output = null;
+    this.#muted = false;
     channel?.close();
     peer?.close();
     this.#audio.srcObject = null;
     this.#events.onMuteChanged(false);
+    this.#events.onMicrophoneProblem?.(null);
     this.#events.onStreams(null, null);
     this.#events.onAudioBlocked(false);
     this.#events.onPeer("ok");
