@@ -50,6 +50,7 @@ import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
 import { SurfacePolling } from "./http/surface-polling.js";
+import { SayNotices } from "./http/say-notices.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
@@ -286,6 +287,8 @@ export class AgentVoxServer {
   #voiceSettingsRefused = false;
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
+  /** Session-scoped display opportunities only: no saved say text or replay queue. */
+  readonly #sayNotices: SayNotices;
   readonly #dispatcher: CommandDispatcher;
   /** The surfaces' WebSocket at `/api/surface`. */
   readonly #surfaces: SurfaceSocket;
@@ -337,6 +340,7 @@ export class AgentVoxServer {
           });
     this.#mailbox = mailbox;
     this.#stateStore = new BridgeStateStore(this.#deriveState(), opts.run ?? newRunId());
+    this.#sayNotices = new SayNotices(this.#stateStore);
     if (mailbox !== null) {
       this.#stateStore.subscribe(() => {
         mailbox.noteStateChanged();
@@ -385,7 +389,11 @@ export class AgentVoxServer {
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
       dropped: (report) => this.#adapter?.dropped(report) ?? false,
     });
-    registerApiRoutes(this.#router, { say: (call) => this.#say(call) });
+    registerApiRoutes(this.#router, {
+      say: (call) => this.#say(call),
+      onSayRefused: (call) => { this.#sayNotices.publish(call, "invalid-input"); },
+    });
+    this.#sayNotices.register(this.#router);
     const polling = new SurfacePolling({
       store: this.#stateStore,
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
@@ -408,6 +416,7 @@ export class AgentVoxServer {
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
   bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
+    this.#sayNotices.cancel();
     this.#dropped = null;
     // The previous adapter goes first: requests held for its plugin must not reach the new
     // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
@@ -836,6 +845,7 @@ export class AgentVoxServer {
   }
 
   async close(): Promise<void> {
+    this.#sayNotices.close();
     this.#clearCallNotices();
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
@@ -861,7 +871,11 @@ export class AgentVoxServer {
    */
   #say(call: SayCall): SayOutcome {
     const adapter = this.#adapter;
-    if (adapter !== null) return adapter.acceptSay(call, () => this.#delegation.onSay(call.text));
+    if (adapter !== null) {
+      const outcome = adapter.acceptSay(call, () => this.#delegation.onSay(call.text));
+      if (outcome !== "not-bound-session") this.#sayNotices.publish(call, outcome);
+      return outcome;
+    }
     const outcome: SayOutcome = call.sessionId === null
       ? (this.#delegation.onSay(call.text) ? "sent" : "no-live-call")
       : "not-bound-session";

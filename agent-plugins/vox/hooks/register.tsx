@@ -46,6 +46,10 @@
  * cannot tell a press from any local process that claims the `control` role, so this is the
  * band's own guarantee.
  *
+ * A separate bounded HTTP read receives ephemeral say outcomes for this exact bound session and
+ * writes each as one dim `$.ui.log` line. That display adds no model message or persisted notice;
+ * missing connections lose notices rather than queueing text. See ./say-notices.ts.
+ *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
  *
@@ -64,6 +68,7 @@ import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
+import { SAY_NOTICE_PATH, formatSayNotice, parseSayNotice } from "./say-notices";
 import {
   createBridgeHttp,
   curlArgv,
@@ -270,6 +275,8 @@ interface BandLink {
   pollsStarted: number;
   /** Whether a poll is in flight; one at a time, so a slow bridge cannot stack them. */
   polling: boolean;
+  /** One independent transient request, so waiting for a notice cannot hold up state or claims. */
+  noticeWaiting: boolean;
   /** Whether requests reach the bridge by `$.http.fetch` or by `curl`; see `fetchBridge`. */
   readonly http: BridgeHttp;
   /** The clock turning the spinner, running only while the band shows something under way. */
@@ -557,6 +564,31 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
   } finally {
     link.polling = false;
     await publish($, link);
+  }
+}
+
+/**
+ * Receives a single bridge-origin notice while bound here. No tool observation, buffering or
+ * retry is involved: the server discards outcomes between active requests. A late answer must
+ * still belong to this session and bridge run, even after a resume or a newer state poll.
+ */
+async function receiveSayNotice($: EngineInterface, link: BandLink): Promise<void> {
+  if (link.noticeWaiting || !link.reachable || link.held?.state.session?.id == null) return;
+  link.noticeWaiting = true;
+  try {
+    const sessionId = await $.session.id();
+    if (link.held.state.session?.id !== sessionId) return;
+    const url = `${BRIDGE_ORIGIN}${SAY_NOTICE_PATH}?${new URLSearchParams({ sessionId })}`;
+    const res = await fetchBridge($, link, url, {});
+    const notice = res.ok ? parseSayNotice(res.text) : null;
+    if (notice !== null && notice.sessionId === sessionId && await $.session.id() === sessionId &&
+      link.reachable && link.held?.state.session?.id === sessionId && link.held.run === notice.run) {
+      $.ui.log(formatSayNotice(notice));
+    }
+  } catch {
+    // Display loss is accepted when the bridge or host cannot answer; speech is never retried.
+  } finally {
+    link.noticeWaiting = false;
   }
 }
 
@@ -1127,6 +1159,7 @@ export const register: Register = (on) => {
     lastPollAt: null,
     pollsStarted: 0,
     polling: false,
+    noticeWaiting: false,
     http: createBridgeHttp(),
     spinner: null,
   };
@@ -1224,6 +1257,7 @@ export const register: Register = (on) => {
     $.clock.every(TICK_MS, () => {
       void tick($, link);
       void claim();
+      void receiveSayNotice($, link);
     });
     return next(e);
   });

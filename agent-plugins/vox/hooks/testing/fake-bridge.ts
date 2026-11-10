@@ -92,6 +92,10 @@ export interface FakeBridge {
   refuseCommands: boolean;
   /** When set, a poll answers 200 with this body instead of a snapshot. */
   pollBody: string | null;
+  /** One synthetic notice response; consumed once, never a model message. */
+  nextNoticeBody: string | null;
+  /** A held SDK response for cancellation and session-turnover tests; other HTTP remains live. */
+  noticeReply: ((sessionId: string) => Promise<ReturnType<typeof json>>) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
   readonly claims: { id: string; text: string }[];
   /** Every request the band made, in order. */
@@ -167,6 +171,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     down: false,
     refuseCommands: false,
     pollBody: null,
+    nextNoticeBody: null,
+    noticeReply: null,
     claims: [],
     hits: [],
     respond: (posted) => {
@@ -296,6 +302,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       if (sameRun && query["since"] === String(bridge.rev)) return json(200, base);
       return json(200, { ...base, state: bridge.state });
     }
+    if (url.pathname === "/api/surface/say-notice") {
+      const text = bridge.nextNoticeBody ?? JSON.stringify({ notice: null });
+      bridge.nextNoticeBody = null;
+      return { value: { status: 200, ok: true, headers: {}, text } };
+    }
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
       const posted = body as Posted;
@@ -331,6 +342,12 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     if (engine.fetchRefusal !== null) {
       engine.refusedFetches += 1;
       return { deny: engine.fetchRefusal };
+    }
+    const url = new URL(e.url);
+    if (url.pathname === "/api/surface/say-notice" && bridge.noticeReply !== null) {
+      bridge.hits.push({ via: "fetch", method: e.init?.method ?? "GET", path: url.pathname,
+        query: Object.fromEntries(url.searchParams), body: null });
+      return bridge.noticeReply(url.searchParams.get("sessionId") ?? "");
     }
     return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body);
   });

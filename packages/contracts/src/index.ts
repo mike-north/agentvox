@@ -121,3 +121,13 @@ export {
 } from "./surface-envelopes.js";
 export { SOCKET_CLOSE, bridgeFrameSchema, type BridgeFrame, type HeartbeatFrame } from "./websocket-frames.js";
 export { CORRELATION_ID_NAMES, correlationIdsSchema, type CorrelationIds } from "./correlation.js";
+
+export {
+  SAY_NOTICE_OUTCOMES,
+  sayNoticeSchema,
+  sayNoticeRequestSchema,
+  sayNoticeResponseSchema,
+  type SayNotice,
+  type SayNoticeOutcome,
+  type SayNoticeResponse,
+} from "./say-notice.js";

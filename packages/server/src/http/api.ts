@@ -44,6 +44,8 @@ export interface ApiDeps {
    * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
    */
   readonly say: (call: SayCall) => SayOutcome;
+  /** Observes attributable validation refusals for display without changing the error result. */
+  readonly onSayRefused?: (call: SayCall) => void;
 }
 
 const sessionIdField = z.string().nullish();
@@ -65,12 +67,16 @@ async function readToolCall(ctx: RequestContext): Promise<unknown> {
   return ctx.json();
 }
 
-/** Reads and validates the body; on failure sends the 400 response itself and returns `ok: false`. */
+/**
+ * Reads and validates the body; on failure observes readable raw input if requested, sends the
+ * existing 400 response and returns `ok: false`. Invalid JSON has no attributable raw fields.
+ */
 export async function parseBody<S extends z.ZodType>(
   schema: S,
   res: ServerResponse,
   ctx: RequestContext,
   read: (ctx: RequestContext) => Promise<unknown> = (c) => c.json(),
+  onInvalid?: (raw: unknown) => void,
 ): Promise<Parsed<z.output<S>>> {
   let raw: unknown;
   try {
@@ -81,6 +87,7 @@ export async function parseBody<S extends z.ZodType>(
   }
   const result = schema.safeParse(raw);
   if (!result.success) {
+    onInvalid?.(raw);
     sendJson(res, 400, {
       error: result.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "),
     });
@@ -114,7 +121,11 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   });
 
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
-    const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
+    const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall, (raw) => {
+      // A malformed payload has no text to display; readable fields permit a grounded refusal.
+      const supplied = z.object({ text: z.string(), sessionId: sessionIdField }).safeParse(raw);
+      if (supplied.success) deps.onSayRefused?.({ kind: "say", sessionId: supplied.data.sessionId ?? null, text: supplied.data.text });
+    });
     if (!parsed.ok) return;
     const outcome = deps.say({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
     sendJson(res, 200, { ok: true, outcome });
