@@ -14,7 +14,8 @@
  * non-error text result so Claude simply carries on in the terminal.
  *
  * Environment:
- * - `VOX_PORT`: port of the local bridge (default 7331).
+ * - `VOX_PORT`: port of the local bridge (default 7331); a set value that is not a port makes both
+ *   tools answer with an error saying what is wrong, and send nothing.
  * - `CLAUDE_CODE_SESSION_ID`: set by Claude Code for stdio MCP servers; forwarded as `sessionId`.
  *
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
@@ -25,7 +26,8 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { bridgeNotRunningMessage, bridgePortFromEnv, isConnectionFailure } from "../bridge-port.js";
+import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
+import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
 import { doctorInputSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
@@ -37,14 +39,22 @@ const REQUEST_TIMEOUT_MS = 5000;
 export interface BridgeTarget {
   readonly port: number;
   readonly sessionId: string | null;
+  /**
+   * Set when `VOX_PORT` is set to something that is not a port: what is wrong with it. Both tools
+   * answer with it as an error and send nothing, instead of calling the default port's bridge
+   * (which may be carrying a live call).
+   */
+  readonly portRefusal?: string;
 }
 
 /** Derives the bridge target from the process environment. */
 export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
   const sessionId = env["CLAUDE_CODE_SESSION_ID"];
+  const port = parseBridgePort(env["VOX_PORT"]);
   return {
-    port: bridgePortFromEnv(env),
+    port: port.ok ? port.port : DEFAULT_PORT,
     sessionId: sessionId !== undefined && sessionId !== "" ? sessionId : null,
+    ...(port.ok ? {} : { portRefusal: port.message }),
   };
 }
 
@@ -63,6 +73,7 @@ export async function callBridge(
   target: BridgeTarget,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CallToolResult> {
+  if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
   const url = `http://127.0.0.1:${String(target.port)}/api/tools/${tool}`;
   let response: Response;
   try {
@@ -133,6 +144,7 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
       inputSchema: doctorInputSchema,
     },
     async () => {
+      if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
       const outcome = await inspectBridge(target.port, fetchImpl);
       return outcome.ok ? textResult(outcome.report) : textResult(outcome.message, true);
     },

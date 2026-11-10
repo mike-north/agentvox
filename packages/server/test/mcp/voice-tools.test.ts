@@ -482,3 +482,29 @@ describe("vox MCP server: doctor", () => {
     expect(bridge.requests).toEqual([]);
   });
 });
+
+describe("vox MCP server with an invalid VOX_PORT", () => {
+  // Regression: a set but invalid VOX_PORT fell back to 7331, so a spoken reply could land in the
+  // default bridge's live call. Both tools now return the same refusal the CLI prints, as an error,
+  // and nothing is sent anywhere.
+  it.each([
+    ["abc", "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331."],
+    ["65536", "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331."],
+  ])("answers say and doctor with a tool error for VOX_PORT=%s", async (value, message) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: value });
+    const say = await client.callTool({ name: "say", arguments: { text: "hello" } });
+    expect(say.isError).toBe(true);
+    expect(textOf(say)).toBe(message);
+    const doctor = await client.callTool({ name: "doctor", arguments: {} });
+    expect(doctor.isError).toBe(true);
+    expect(textOf(doctor)).toBe(message);
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("still lists its tools, so the host can start it and the tools can explain", async () => {
+    const client = await connectHost({ VOX_PORT: "abc" });
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
+  });
+});

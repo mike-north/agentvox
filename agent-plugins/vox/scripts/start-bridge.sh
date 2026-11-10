@@ -25,21 +25,32 @@ if [ -z "${SESSION_ID}" ]; then
   exit 2
 fi
 
-# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: a whole number from
-# 1 to 65535 made only of digits, else the default 7331. VOX_PORT becomes part of the health-check
-# URL and of the port the bridge binds, so anything else must never reach either.
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: unset or empty is
+# the default 7331; a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
+# names that port; anything else is refused, because falling back to 7331 could start or reuse the
+# bridge of a live call meant for another port. VOX_PORT becomes part of the health-check URL and
+# of the port the bridge binds, so anything else must never reach either. Prints the port; on a
+# refusal prints why to stderr and returns 1. The messages are the ones in
+# packages/server/src/bridge-port.ts (the UAT pins them together).
 bridge_port() {
-  case $1 in '' | *[!0-9]*) echo 7331; return ;; esac
+  [ -z "$1" ] && { echo 7331; return 0; }
+  case $1 in
+    *[!0-9]*)
+      echo "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+      return 1
+      ;;
+  esac
   # Leading zeros do not change the number; drop them so the length check below bounds the value
   # before the shell does arithmetic on it.
   local digits=${1#"${1%%[!0]*}"}
   if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
     echo "${digits}"
   else
-    echo 7331
+    echo "vox: VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    return 1
   fi
 }
-PORT=$(bridge_port "${VOX_PORT:-}")
+PORT=$(bridge_port "${VOX_PORT:-}") || exit 2
 BASE="http://127.0.0.1:${PORT}"
 LOG_DIR="${HOME}/.agentvox"
 LOG_FILE="${LOG_DIR}/server.log"
