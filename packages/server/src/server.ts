@@ -1432,7 +1432,6 @@ function defaultResolveBoundSession(sessionId: string): Promise<BoundSession> {
   return resolveSession(sessionId, { cwd: process.cwd() });
 }
 
-/** Human label for a session when only its working directory is known. */
 /** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
 function closeServer(server: HttpServer | null): Promise<void> {
   if (!server?.listening) return Promise.resolve();
@@ -1443,6 +1442,7 @@ function closeServer(server: HttpServer | null): Promise<void> {
   });
 }
 
+/** Human label for a session when only its working directory is known. */
 export function labelForCwd(cwd: string): string {
   return basename(cwd) || cwd;
 }

@@ -9,6 +9,11 @@
  * or something else — and binding it so the file is created owner-only. Every refusal is a
  * {@link PrivateSocketRefusal} whose message is what the user is told.
  *
+ * Invariant: only a socket that refuses a connection is removed. Any other answer from an existing
+ * socket (it accepts, it hangs, or the connect fails for a reason such as `EACCES` or `EPERM`)
+ * may be a live bridge this process is not allowed to reach, so the file is left alone and the
+ * start is refused.
+ *
  * Not responsible for: which routes the socket serves (the router decides, per listener), or
  * removing the socket when the bridge stops (closing the listener unlinks it).
  *
@@ -25,7 +30,7 @@
  */
 import { lstatSync, mkdirSync, unlinkSync, type Stats } from "node:fs";
 import type { Server } from "node:http";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { dirname } from "node:path";
 import { BRIDGE_RUN_DIR, BRIDGE_STATE_DIR, bridgeSocketPath } from "@agtvox/contracts";
 import { PRIVATE_DIR_MODE } from "./private-files.js";
@@ -49,13 +54,17 @@ const GROUP_AND_OTHER = 0o077;
 /** Bits that let the group or everyone else create, remove or rename entries. */
 const GROUP_AND_OTHER_WRITE = 0o022;
 
+/** The owner's read, write and search bits, all of which the bridge needs on the run directory to bind there. */
+const OWNER_ALL = 0o700;
+
 /** Why the bridge will not bind its private socket. */
 export type PrivateSocketRefusalReason =
   | "state-dir-not-private"
   | "run-dir-not-private"
   | "path-too-long"
   | "not-a-socket"
-  | "already-running";
+  | "already-running"
+  | "socket-unchecked";
 
 /** A reason the bridge will not start, worded for the user in `message`. */
 export class PrivateSocketRefusal extends Error {
@@ -112,13 +121,21 @@ export function checkStateDir(dir: string, uid: number): void {
 
 /**
  * Creates `~/.agentvox/run` owner-only when missing, then checks it: a real directory, owned by
- * `uid`, granting the group and others nothing at all. One that fails is refused, not repaired.
+ * `uid`, that its owner can read, write and enter (so the bind can create the socket there) and
+ * that grants the group and others nothing at all: exactly `0700`. One that fails is refused, not
+ * repaired.
  */
 export function prepareRunDir(dir: string, uid: number): void {
   const refusal = notPrivate("run-dir-not-private", `~/${BRIDGE_RUN_DIR}`);
   mkdirIfMissing(dir, refusal);
   const info = inspect(dir, refusal);
-  if (info.isSymbolicLink() || !info.isDirectory() || info.uid !== uid || (info.mode & GROUP_AND_OTHER) !== 0) {
+  if (
+    info.isSymbolicLink() ||
+    !info.isDirectory() ||
+    info.uid !== uid ||
+    (info.mode & GROUP_AND_OTHER) !== 0 ||
+    (info.mode & OWNER_ALL) !== OWNER_ALL
+  ) {
     throw refusal;
   }
 }
@@ -141,45 +158,88 @@ function inspect(dir: string, refusal: PrivateSocketRefusal): Stats {
   }
 }
 
-/** Whether something accepts a connection on the socket at `path` within {@link LIVENESS_TIMEOUT_MS}. */
-function answers(path: string): Promise<boolean> {
+/** Opens a connection to the Unix socket at `path`; `node:net`'s `connect` in production, a fake in tests. */
+export type ConnectToSocket = (path: string) => Socket;
+
+/**
+ * What connecting to an existing socket file says about it:
+ * - `live`: something accepted the connection, or held it without failing for
+ *   {@link LIVENESS_TIMEOUT_MS}. Another bridge is there.
+ * - `stale`: the connection was refused (`ECONNREFUSED`). Nothing listens, so the file is a
+ *   leftover.
+ * - `gone`: the file vanished before the connect (`ENOENT`).
+ * - `unchecked`: the connect failed for any other reason (`EACCES`, `EPERM`, `EAGAIN`, ...).
+ *   That says nothing about whether a bridge is listening; `code` names the reason.
+ */
+type SocketLiveness =
+  | { readonly kind: "live" }
+  | { readonly kind: "stale" }
+  | { readonly kind: "gone" }
+  | { readonly kind: "unchecked"; readonly code: string };
+
+/** Connects to the socket at `path` and reports what that says about it (see {@link SocketLiveness}). */
+function probeLiveness(path: string, connectTo: ConnectToSocket): Promise<SocketLiveness> {
   return new Promise((resolve) => {
-    const socket = connect(path);
-    const done = (alive: boolean): void => {
+    const socket = connectTo(path);
+    const done = (liveness: SocketLiveness): void => {
       socket.destroy();
-      resolve(alive);
+      resolve(liveness);
     };
     socket.setTimeout(LIVENESS_TIMEOUT_MS, () => {
       // A socket that accepts but never answers is held by something: not a stale file.
-      done(true);
+      done({ kind: "live" });
     });
     socket.once("connect", () => {
-      done(true);
+      done({ kind: "live" });
     });
-    socket.once("error", () => {
-      done(false);
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ECONNREFUSED") done({ kind: "stale" });
+      else if (err.code === "ENOENT") done({ kind: "gone" });
+      else done({ kind: "unchecked", code: err.code ?? err.message });
     });
   });
 }
 
+/** The refusal for a socket file the bridge could neither confirm stale nor reach; `why` is the failure's code. */
+function unchecked(shown: string, why: string): PrivateSocketRefusal {
+  return new PrivateSocketRefusal(
+    "socket-unchecked",
+    `Agent Vox won't start: it can't tell whether a running Agent Vox owns ${shown} (${why}), so it left the file alone.`,
+  );
+}
+
 /**
  * Makes `path` free for the bridge to bind. Nothing there: nothing to do. A socket that accepts a
- * connection: another bridge is running on this port, refused. A socket nobody listens on: a
- * stale file from a bridge that did not stop cleanly, removed. Anything that is not a socket is
- * the user's own file and is refused rather than deleted.
+ * connection: another bridge is running on this port, refused. A socket that refuses the
+ * connection: a stale file from a bridge that did not stop cleanly, removed. A socket that cannot
+ * be checked, because the connect or the inspection fails for any other reason: refused and left
+ * in place, since it may belong to a live bridge. Anything that is not a socket is the user's own
+ * file and is refused rather than deleted.
  */
-export async function clearStaleSocket(path: string): Promise<void> {
+export async function clearStaleSocket(path: string, connectTo: ConnectToSocket = connect): Promise<void> {
+  const shown = `~/${BRIDGE_RUN_DIR}/${path.slice(dirname(path).length + 1)}`;
   let info;
   try {
     info = lstatSync(path);
-  } catch {
-    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    throw unchecked(shown, code ?? String(err));
   }
-  const shown = `~/${BRIDGE_RUN_DIR}/${path.slice(dirname(path).length + 1)}`;
   if (!info.isSocket()) {
     throw new PrivateSocketRefusal("not-a-socket", `Agent Vox won't start: ${shown} is not a socket; move it out of the way.`);
   }
-  if (await answers(path)) throw new PrivateSocketRefusal("already-running", "Agent Vox is already running.");
+  const liveness = await probeLiveness(path, connectTo);
+  switch (liveness.kind) {
+    case "gone":
+      return;
+    case "live":
+      throw new PrivateSocketRefusal("already-running", "Agent Vox is already running.");
+    case "unchecked":
+      throw unchecked(shown, liveness.code);
+    case "stale":
+      break;
+  }
   try {
     unlinkSync(path);
   } catch (err) {

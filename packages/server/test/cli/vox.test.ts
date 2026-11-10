@@ -51,6 +51,7 @@ import {
   SAY_RESULT_TEXT,
   SAY_TOKEN_BUDGET,
   estimateSayTokens,
+  bridgeSocketPath,
   sayTooLongMessage,
   sayTooManyTokensMessage,
   type CommandArgs,
@@ -2059,6 +2060,35 @@ describe("vox start refusing an unsafe private socket", () => {
     }
   });
 
+  // Regression (B1): a start that could not connect to a live bridge's socket deleted it.
+  it("exits 1, leaving the file alone, when it cannot check the port's socket", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const path = join(home, ".agentvox", "run", `${String(bridgePort)}.sock`);
+    mkdirWithMode(join(home, ".agentvox"), 0o700);
+    mkdirWithMode(join(home, ".agentvox", "run"), 0o700);
+    // A listening socket whose mode-000 file this process may not connect to (EACCES).
+    const holder = createServer();
+    const previous = process.umask(0o777);
+    try {
+      await new Promise<void>((resolve) => holder.listen(path, resolve));
+    } finally {
+      process.umask(previous);
+    }
+    try {
+      const res = await start(home, bridgePort);
+      expect(res.started).toBe(false);
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain(
+        `Agent Vox won't start: it can't tell whether a running Agent Vox owns ~/.agentvox/run/${String(bridgePort)}.sock (EACCES), so it left the file alone.`,
+      );
+      expect(lstatSync(path).isSocket()).toBe(true);
+      expect(await listening(bridgePort)).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
+    }
+  });
+
   it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
     const home = privateHome();
     const bridgePort = await freePort();
@@ -2231,21 +2261,26 @@ describe("vox stop", () => {
       { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" } },
     );
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+    const socketPath = bridgeSocketPath(TEST_HOME, bridgePort);
     try {
       for (let i = 0; i < 300; i++) {
         const up = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`).then(
           (r) => r.ok,
           () => false,
         );
-        if (up) break;
+        // The socket binds just after TCP, so wait for both listeners.
+        if (up && existsSync(socketPath)) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      expect(existsSync(socketPath)).toBe(true);
 
       const res = await stop([], bridgePort);
 
       expect(res).toEqual({ code: 0, stdout: `Agent Vox stopped (port ${String(bridgePort)}).\n`, stderr: "" });
       await expect(fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
       expect(await exited).toBe(0);
+      // A bridge stopped through vox stop closes both listeners, so it leaves no socket file for the next start to clear.
+      expect(existsSync(socketPath)).toBe(false);
     } finally {
       child.kill("SIGTERM");
     }

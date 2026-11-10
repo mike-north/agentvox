@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
+import { Socket, createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bridgeSocketPath } from "@agtvox/contracts";
@@ -132,7 +132,8 @@ describe("checkStateDir (~/.agentvox)", () => {
     }).not.toThrow();
   });
 
-  it.each([0o770, 0o707, 0o777])("refuses one the group or others can write (mode %o), and leaves its mode alone", (mode) => {
+  it.each(["770", "707", "777"])("refuses one the group or others can write (mode %s), and leaves its mode alone", (octal) => {
+    const mode = parseInt(octal, 8);
     const dir = join(privateHome(), ".agentvox");
     mkdirWithMode(dir, mode);
     expectRefusal(() => {
@@ -181,9 +182,23 @@ describe("prepareRunDir (~/.agentvox/run)", () => {
     expect(modeOf(run)).toBe(0o700);
   });
 
-  it.each([0o750, 0o705, 0o701, 0o710, 0o755])(
-    "refuses one that grants the group or others anything (mode %o), and leaves its mode alone",
-    (mode) => {
+  it.each(["750", "705", "701", "710", "755"])(
+    "refuses one that grants the group or others anything (mode %s), and leaves its mode alone",
+    (octal) => {
+      const mode = parseInt(octal, 8);
+      const run = join(stateDir(), "run");
+      mkdirWithMode(run, mode);
+      expectRefusal(() => {
+        prepareRunDir(run, UID);
+      }, "run-dir-not-private", RUN_DIR_REFUSAL);
+      expect(modeOf(run)).toBe(mode);
+    },
+  );
+
+  it.each(["500", "600", "300"])(
+    "refuses one its owner cannot read, write and enter (mode %s), so the bind could not create the socket there",
+    (octal) => {
+      const mode = parseInt(octal, 8);
       const run = join(stateDir(), "run");
       mkdirWithMode(run, mode);
       expectRefusal(() => {
@@ -249,6 +264,77 @@ describe("clearStaleSocket", () => {
     cleanups.push(() => new Promise<void>((resolve) => live.close(() => { resolve(); })));
     await expectRefusalAsync(clearStaleSocket(path), "already-running", "Agent Vox is already running.");
     expect(lstatSync(path).isSocket()).toBe(true);
+  });
+
+  /** Listens on `path` with a socket file of mode `000`, as a bridge this process may not connect to would look. */
+  async function unreachableLiveSocketAt(path: string): Promise<void> {
+    const live = createServer();
+    const previous = process.umask(0o777);
+    try {
+      await new Promise<void>((resolve) => live.listen(path, resolve));
+    } finally {
+      process.umask(previous);
+    }
+    cleanups.push(() => new Promise<void>((resolve) => live.close(() => { resolve(); })));
+  }
+
+  /** A connect that fails at once with `code`, as one blocked by a sandbox or a full backlog does. */
+  function failingConnect(code: string): (path: string) => Socket {
+    return () => {
+      const socket = new Socket();
+      setImmediate(() => socket.emit("error", Object.assign(new Error(`connect ${code}`), { code })));
+      return socket;
+    };
+  }
+
+  const uncheckable = (code: string): string =>
+    `Agent Vox won't start: it can't tell whether a running Agent Vox owns ~/.agentvox/run/7331.sock (${code}), so it left the file alone.`;
+
+  // Regression (B1): any failed connect was taken to mean a stale socket, so a start that was not
+  // allowed to connect to a live bridge's socket (EACCES) deleted it out from under that bridge.
+  it("refuses, and leaves in place, a live bridge's socket it is not allowed to connect to (EACCES)", async () => {
+    const path = join(runDir(), "7331.sock");
+    await unreachableLiveSocketAt(path);
+    await expectRefusalAsync(clearStaleSocket(path), "socket-unchecked", uncheckable("EACCES"));
+    expect(lstatSync(path).isSocket()).toBe(true);
+  });
+
+  // Regression (B1): a sandbox that denies the connect (EPERM), or a busy bridge's full backlog
+  // (EAGAIN), says nothing about whether a bridge is there, so the socket must not be removed.
+  it.each(["EPERM", "EAGAIN"])(
+    "refuses, and leaves in place, a socket whose connect fails with %s rather than being refused",
+    async (code) => {
+      const path = join(runDir(), "7331.sock");
+      await staleSocketAt(path);
+      await expectRefusalAsync(clearStaleSocket(path, failingConnect(code)), "socket-unchecked", uncheckable(code));
+      expect(lstatSync(path).isSocket()).toBe(true);
+    },
+  );
+
+  it("removes the socket only when the connect is refused (ECONNREFUSED)", async () => {
+    const path = join(runDir(), "7331.sock");
+    await staleSocketAt(path);
+    await clearStaleSocket(path, failingConnect("ECONNREFUSED"));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("does nothing when the socket vanishes before the connect (ENOENT)", async () => {
+    const path = join(runDir(), "7331.sock");
+    await staleSocketAt(path);
+    await expect(clearStaleSocket(path, failingConnect("ENOENT"))).resolves.toBeUndefined();
+  });
+
+  it("refuses when the path cannot be inspected, rather than taking it as empty", async () => {
+    const run = runDir();
+    writeFileSync(join(run, "not-a-dir"), "");
+    const path = join(run, "not-a-dir", "7331.sock");
+    const err: unknown = await clearStaleSocket(path).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(PrivateSocketRefusal);
+    expect((err as PrivateSocketRefusal).reason).toBe("socket-unchecked");
+    expect((err as PrivateSocketRefusal).message).toContain("(ENOTDIR)");
   });
 
   it("refuses, without deleting it, a file at the path that is not a socket", async () => {
