@@ -7,7 +7,7 @@
  * fragments "arrive for intervals that contain text, and delivery can be uneven". So the model can
  * delegate inside the user's last word, and that word's fragment arrives after the delegation.
  *
- * Regression tests for D68 item 3: the last word of an utterance landed at the start of the next
+ * Regression tests for a bug from a real call: the last word of an utterance landed at the start of the next
  * request, and a fragment that started before the cut but arrived after it was in neither.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations
@@ -30,6 +30,8 @@ interface Rig {
   /** The user's words of each request handed over, in order. */
   readonly handed: { id: string; words: string }[];
   readonly events: EmitInput<EventKind>[];
+  /** Everything sent to the voice model, in order. */
+  readonly voice: { readonly kind: string; readonly delegationId: string | null; readonly content: string }[];
   readonly timers: Timer[];
   nowMs: number;
 }
@@ -37,7 +39,7 @@ interface Rig {
 const START_MS = 1_000_000;
 
 function rig(speechSettle?: SpeechSettleTimings): Rig {
-  const r: Rig = { router: undefined as unknown as DelegationRouter, handed: [], events: [], timers: [], nowMs: START_MS };
+  const r: Rig = { router: undefined as unknown as DelegationRouter, handed: [], events: [], voice: [], timers: [], nowMs: START_MS };
   const agent: AgentAdapter = {
     post: (request) => {
       const words = request.exchange
@@ -61,7 +63,10 @@ function rig(speechSettle?: SpeechSettleTimings): Rig {
   };
   (r as { router: DelegationRouter }).router = new DelegationRouter({
     agent: () => agent,
-    sendVoice: () => true,
+    sendVoice: (command) => {
+      r.voice.push({ kind: command.kind, delegationId: command.delegationId, content: command.content });
+      return true;
+    },
     hangUp: () => Promise.resolve(),
     ui: () => undefined,
     emit: (event) => {
@@ -166,24 +171,120 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     expect(r.events.some((e) => e.kind === "request.settled")).toBe(false);
   });
 
-  it("cuts a second delegation only after the first one's wait, so it never takes the first one's words", async () => {
+  // "fix the parser and the docs" with no pause, delegated after "fix the" and again
+  // during "and the docs". The first cut waits and claims the whole turn; the second, with
+  // nothing left to claim, repeated it, so Claude was handed one instruction twice.
+  it("treats a second delegation inside a turn the first one claimed as that request, handing nothing new (bug: the same request handed over twice)", async () => {
     const r = rig({ quietMs: 400, capMs: 1500 });
-    r.router.onInputTranscript(words("first", 1000, 1500));
+    r.router.onInputTranscript(words("fix the", 1000, 1400));
+    r.nowMs = START_MS + 1450;
+    const first = r.router.onDelegation(delegation("d_a", 1450));
+    await microtasks();
+    r.nowMs = START_MS + 1800;
+    r.router.onInputTranscript(words(" parser", 1450, 1800));
+    r.nowMs = START_MS + 2200;
+    const second = r.router.onDelegation(delegation("d_b", 2200));
+    r.nowMs = START_MS + 2600;
+    r.router.onInputTranscript(words(" and the docs", 1850, 2600));
+    fire(r, 400, 3000);
+    await first;
+    await microtasks();
+    fire(r, 400, 3400); // d_b's own wait, after d_a's cut
+    await second;
+    expect(r.handed).toEqual([{ id: "d_a", words: "fix the parser and the docs" }]);
+    expect(r.events.filter((e) => e.kind === "request.repeated").map((e) => [e.ids, e.data])).toEqual([[{ request: "d_b" }, { repeatsInFlight: 1 }]]);
+    // For analysis, in the file only; the bridge terminal is something the user sees.
+    expect(r.events.filter((e) => e.kind === "request.repeated" || e.kind === "request.settled").map((e) => e.level)).toEqual(["debug", "debug", "debug"]);
+    // The voice model's call for d_b is answered: the request is already with Claude.
+    const forB = r.voice.filter((c) => c.delegationId === "d_b");
+    expect(forB).toHaveLength(1);
+    expect(forB[0]?.kind).toBe("thinking");
+    expect(forB[0]?.content).toMatch(/^The request was handed to Claude Code, which is now working on it/u);
+  });
+
+  it("still hands over a second delegation's new words, and only those", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("fix the parser", 1000, 1800));
+    await r.router.onDelegation(delegation("d_a", 1900));
+    r.router.onInputTranscript(words(" and the docs", 1850, 2400));
+    await r.router.onDelegation(delegation("d_b", 2500));
+    expect(r.handed).toEqual([
+      { id: "d_a", words: "fix the parser" },
+      { id: "d_b", words: "and the docs" },
+    ]);
+    expect(r.events.some((e) => e.kind === "request.repeated")).toBe(false);
+  });
+
+  // D_b's wait began only when d_a's ended and got a full cap of its own, so it
+  // waited 3000 ms after its delegation where the cap promises 1500.
+  it("counts each wait's cap from its own delegation, so a second one in the turn waits no longer in all (bug: the second waited twice the cap)", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.router.onInputTranscript(words("one", 1000, 1500));
     r.nowMs = START_MS + 1600;
     const first = r.router.onDelegation(delegation("d_1", 1600));
     await microtasks();
-    r.nowMs = START_MS + 1800;
-    r.router.onInputTranscript(words(" part", 1550, 1750));
-    const second = r.router.onDelegation(delegation("d_2", 1800));
-    fire(r, 400, 2200);
+    r.nowMs = START_MS + 2500;
+    r.router.onInputTranscript(words(" two", 2300, 2450));
+    const second = r.router.onDelegation(delegation("d_2", 2500));
+    fire(r, 1500, 3100);
     await first;
     await microtasks();
-    // d_2's own settle runs after d_1's cut.
-    fire(r, 400, 2600);
+    // d_2 has waited 600 ms already (behind d_1): 900 ms of its cap remain.
+    r.nowMs = START_MS + 3300;
+    r.router.onInputTranscript(words(" three", 3150, 3300));
+    fire(r, 900, 4000);
     await second;
-    expect(r.handed.map((h) => h.id)).toEqual(["d_1", "d_2"]);
-    expect(r.handed[0]?.words).toBe("first part");
-    expect(r.handed[1]?.words).toBe("first part"); // nothing new: the model's re-delegation repeats the turn
+    const settled = r.events.filter((e) => e.kind === "request.settled").map((e) => [e.ids?.request, e.data]);
+    expect(settled).toEqual([
+      ["d_1", { waitedMs: 1500, fragments: 1, lastFragmentMs: 900, capped: true }],
+      ["d_2", { waitedMs: 1500, fragments: 1, lastFragmentMs: 800, capped: true }],
+    ]);
+  });
+
+  it("hands over at once a delegation whose cap ran out while it waited behind another", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.router.onInputTranscript(words("one", 1000, 1500));
+    r.nowMs = START_MS + 1600;
+    const first = r.router.onDelegation(delegation("d_1", 1600));
+    const second = r.router.onDelegation(delegation("d_2", 1600));
+    await microtasks();
+    fire(r, 1500, 3100);
+    await first;
+    await second;
+    expect(r.events.filter((e) => e.kind === "request.settled").map((e) => e.data)).toEqual([
+      { waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
+      { waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
+    ]);
+    expect(r.timers.filter((t) => !t.cancelled && (t.ms === 400 || t.ms <= 1500))).toEqual([]);
+  });
+
+  // The call was moved to another session while a delegation waited; its cut then
+  // took the words said to the new session and handed them over under the old delegation's id.
+  it("never hands a delegation from before a re-bind to the session bound during its wait (bug: the old request reached the new session)", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.router.onInputTranscript(words("check the build", 1000, 1500));
+    r.nowMs = START_MS + 1600;
+    const pending = r.router.onDelegation(delegation("d_1", 1600));
+    await microtasks();
+    r.nowMs = START_MS + 1800;
+    r.router.onSessionBound();
+    r.nowMs = START_MS + 2400;
+    r.router.onInputTranscript(words("now list the files", 1900, 2400));
+    fire(r, 400, 2800);
+    await pending;
+    expect(r.handed).toEqual([]);
+    expect(r.events.filter((e) => e.kind === "request.rebound-before-handover").map((e) => [e.level, e.ids])).toEqual([["debug", { request: "d_1" }]]);
+    // The same line as for a request in flight at the re-bind.
+    expect(r.voice.filter((c) => c.delegationId === "d_1")).toEqual([
+      {
+        kind: "commentary",
+        delegationId: "d_1",
+        content: "Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell the user and offer to send it again.",
+      },
+    ]);
+    // The words said after the bind reach the new session once, under the next delegation.
+    await r.router.onDelegation(delegation("d_2", 3500));
+    expect(r.handed).toEqual([{ id: "d_2", words: "now list the files" }]);
   });
 
   it("uses the default settle when none is given", () => {
@@ -207,6 +308,30 @@ describe("a fragment that arrives after its request was cut (bug: late words van
     ]);
     const late = r.events.filter((e) => e.kind === "request.late-speech");
     expect(late.map((e) => [e.ids, e.data])).toEqual([[{ request: "d_1" }, { sinceDelegationMs: 600, chars: 7 }]]);
+  });
+
+  // Every late fragment was its own event, so one missed phrase counted many times.
+  it("records late speech once per request, however many of its fragments came late (bug: each fragment counted)", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("And keep it", 1000, 1500));
+    r.nowMs = START_MS + 2000;
+    await r.router.onDelegation(delegation("d_1", 2000));
+    r.nowMs = START_MS + 2400;
+    r.router.onInputTranscript(words(" short", 1600, 1750));
+    r.nowMs = START_MS + 2600;
+    r.router.onInputTranscript(words(" and brief", 1760, 1950));
+    expect(r.events.filter((e) => e.kind === "request.late-speech").map((e) => [e.level, e.data])).toEqual([["debug", { sinceDelegationMs: 400, chars: 6 }]]);
+  });
+
+  // The user talking straight on after a cut was logged as the request's late speech.
+  it("is not reported late when the user talks on in the same breath after the cut (bug: talking on counted as late)", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Run the tests", 1000, 1500));
+    r.nowMs = START_MS + 1600;
+    await r.router.onDelegation(delegation("d_1", 1600));
+    r.nowMs = START_MS + 2200;
+    r.router.onInputTranscript(words(" and then the lint", 1700, 2200));
+    expect(r.events.some((e) => e.kind === "request.late-speech")).toBe(false);
   });
 
   it("is not reported late when it is new speech after the cut", () => {

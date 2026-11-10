@@ -118,9 +118,9 @@ export function permissionStall(events: readonly LoggedEvent[], guardLog: readon
  * How late the user's speech reached the bridge for one handed-over request, from its own
  * telemetry. `caughtMs` is when the last fragment that arrived during the bridge's wait for the
  * turn to end came in (`request.settled`), in ms after the delegation; null when none did.
- * `firstMissedMs` is when the first fragment came that the request was cut without
- * (`request.late-speech`): either a slow transcript of the request's own words, or the user
- * talking straight on into their next request; null when nothing came after the cut.
+ * `firstMissedMs` is when the first fragment of the request's own words came after it was cut
+ * without them (`request.late-speech`, once per request); null when none did. The user talking
+ * on after the cut is not a missed word.
  */
 export interface FinalWordLag {
   readonly request: string;
@@ -130,8 +130,6 @@ export interface FinalWordLag {
   readonly waitedMs: number;
   /** Whether the wait reached its cap rather than a quiet window. */
   readonly capped: boolean;
-  /** Fragments that arrived after the cut, so the next request carried them. */
-  readonly lateFragments: number;
 }
 
 /** One {@link FinalWordLag} per request the bridge handed over, in hand-over order. */
@@ -143,17 +141,13 @@ export function finalWordLags(events: readonly LoggedEvent[]): FinalWordLag[] {
     const settled = events.find((e) => e.kind === "request.settled" && e.request === id)?.data as
       | { waitedMs?: unknown; lastFragmentMs?: unknown; capped?: unknown }
       | undefined;
-    const late = events
-      .filter((e) => e.kind === "request.late-speech" && e.request === id)
-      .map((e) => (e.data as { sinceDelegationMs?: unknown }).sinceDelegationMs)
-      .filter((v): v is number => typeof v === "number");
+    const missed = (events.find((e) => e.kind === "request.late-speech" && e.request === id)?.data as { sinceDelegationMs?: unknown } | undefined)?.sinceDelegationMs;
     lags.push({
       request: id,
       caughtMs: typeof settled?.lastFragmentMs === "number" ? settled.lastFragmentMs : null,
-      firstMissedMs: late.length === 0 ? null : Math.min(...late),
+      firstMissedMs: typeof missed === "number" ? missed : null,
       waitedMs: typeof settled?.waitedMs === "number" ? settled.waitedMs : 0,
       capped: settled?.capped === true,
-      lateFragments: late.length,
     });
   }
   return lags;
@@ -164,6 +158,6 @@ export function describeLags(lags: readonly FinalWordLag[]): string {
   if (lags.length === 0) return "final-word lag: no request handed over";
   const ms = (v: number | null): string => (v === null ? "none" : `${String(v)} ms`);
   return `final-word lag: ${lags
-    .map((l) => `${l.request} waited ${String(l.waitedMs)} ms${l.capped ? " (capped)" : ""}, last caught ${ms(l.caughtMs)}, first missed ${ms(l.firstMissedMs)} (${String(l.lateFragments)} late)`)
+    .map((l) => `${l.request} waited ${String(l.waitedMs)} ms${l.capped ? " (capped)" : ""}, last caught ${ms(l.caughtMs)}, first missed ${ms(l.firstMissedMs)}`)
     .join("; ")}`;
 }

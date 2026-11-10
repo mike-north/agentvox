@@ -40,8 +40,23 @@ function stem(word: string): string {
   return w;
 }
 
+/** The lower-cased words of a text, split at anything that is not a letter or digit. */
+function words(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w !== "");
+}
+
 /** The distinct content-word stems of a text. */
 export function contentStems(text: string): Set<string> {
-  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-  return new Set(words.filter((w) => w !== "" && !NON_CONTENT_WORDS.has(w)).map(stem));
+  return new Set(words(text).filter((w) => !NON_CONTENT_WORDS.has(w)).map(stem));
+}
+
+/**
+ * The distinct stems of every word of a text, function words included: what is left to compare
+ * when a text is too short for its content words alone to tell it from another ("Yes, all done.").
+ */
+export function wordStems(text: string): Set<string> {
+  return new Set(words(text).map(stem));
 }
