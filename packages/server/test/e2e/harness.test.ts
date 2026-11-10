@@ -25,7 +25,7 @@ import {
   vetGuardCoverage,
   vetPluginCopies,
 } from "../../e2e/harness/scratch-session.js";
-import { freePort, portAnswers } from "../../e2e/harness/system.js";
+import { freePort, invocationDir, portAnswers } from "../../e2e/harness/system.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
 const CHECKOUT = resolve(import.meta.dirname, "../../../..");
@@ -291,5 +291,39 @@ describe("the report", () => {
       expect(text).not.toMatch(/vrt_[A-Za-z0-9]/);
       expect(text).toContain("Reply token for this call: vrt_…");
     }
+  });
+});
+
+describe("where the person ran the loop from", () => {
+  // Bug: `pnpm e2e:call --checkout scratch/pr55` from the repository root resolved the path
+  // against packages/server, where pnpm runs the script, and refused it as "not built".
+  it("is pnpm's INIT_CWD, so a relative --checkout means what the person typed", () => {
+    expect(resolve(invocationDir({ INIT_CWD: "/repo" }, "/repo/packages/server"), "scratch/pr55")).toBe("/repo/scratch/pr55");
+  });
+
+  it("is the process's own directory when not run through pnpm", () => {
+    expect(invocationDir({}, "/somewhere")).toBe("/somewhere");
+    expect(invocationDir({ INIT_CWD: "" }, "/somewhere")).toBe("/somewhere");
+  });
+});
+
+describe("the report's audio detail", () => {
+  it("shows the leading packet sizes and where the first voiced packets fell", () => {
+    const result: ScenarioResult = {
+      name: "s",
+      summary: "",
+      tier: "A",
+      ok: false,
+      durationMs: 1,
+      checks: [],
+      error: null,
+      notes: [],
+      events: [],
+      screenTail: "",
+      audio: { packets: 3, bytes: 90, voiced: 1, firstPacketMs: 8000, firstVoicedMs: 8020, leadingSizes: [3, 80, 7], voicedAt: [{ index: 1, ms: 8020, bytes: 80 }] },
+    };
+    const { markdown } = renderReport({ tier: "A", checkout: "/co", results: [result] });
+    expect(markdown).toContain("- leading packet sizes (bytes): 3 80 7");
+    expect(markdown).toContain("- first voiced packets: #1 at 8020 ms (80 B)");
   });
 });

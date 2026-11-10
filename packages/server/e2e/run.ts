@@ -48,7 +48,7 @@ import { replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLock, describeHolder } from "./harness/run-lock.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
-import { countingListener, exec, freePort, synthesizeSpeech, type CountingListener } from "./harness/system.js";
+import { countingListener, exec, freePort, invocationDir, synthesizeSpeech, type CountingListener } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -487,14 +487,17 @@ async function main(): Promise<void> {
   if (tier === "B" && positionals.length === 0) throw new Error("Tier B costs money per call-minute: name the scenarios to run");
   const budgetMinutes = values["budget-minutes"] === undefined ? TIER_B_DEFAULT_BUDGET_MINUTES : Number(values["budget-minutes"]);
   if (!Number.isFinite(budgetMinutes) || budgetMinutes <= 0) throw new Error(`--budget-minutes must be a positive number, not ${String(values["budget-minutes"])}`);
-  const checkout = resolve(values.checkout ?? THIS_CHECKOUT);
+  const checkout = values.checkout === undefined ? THIS_CHECKOUT : resolve(invocationDir(process.env, process.cwd()), values.checkout);
   for (const built of ["packages/server/public/main.js", "packages/contracts/dist/index.js", "packages/server/dist/cli.js"]) {
     if (!existsSync(join(checkout, built))) throw new Error(`${checkout} is not built (no ${built}); run pnpm build there first`);
   }
   const scenarios = (await loadScenarios(positionals)).filter((s) => s.tiers.includes(tier));
   if (scenarios.length === 0) throw new Error(`no scenario runs in Tier ${tier}`);
 
-  const lock = await acquireRunLock({
+  // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
+  const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";
+  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: running without the run lock, to reproduce overlapping runs; other runs may fail this one\n");
+  const lock = unlocked ? null : await acquireRunLock({
     checkout,
     scenarios: scenarios.map((s) => s.name),
     waitMs: RUN_LOCK_WAIT_MS,
@@ -504,7 +507,7 @@ async function main(): Promise<void> {
   });
   // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
   process.once("exit", () => {
-    lock.release();
+    lock?.release();
   });
 
   const results: ScenarioResult[] = [];

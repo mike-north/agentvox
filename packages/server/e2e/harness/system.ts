@@ -15,6 +15,18 @@ export async function exec(file: string, args: readonly string[], opts: { cwd?: 
   return stdout;
 }
 
+/**
+ * The directory the person ran the command from, which relative paths they typed are relative to.
+ * pnpm runs a package script in the package's own directory and records the invoking directory in
+ * `INIT_CWD`.
+ *
+ * @see https://pnpm.io/cli/run#differences-with-npm-run (INIT_CWD)
+ */
+export function invocationDir(env: NodeJS.ProcessEnv, cwd: string): string {
+  const init = env["INIT_CWD"];
+  return init !== undefined && init !== "" ? init : cwd;
+}
+
 /** Whether process `pid` is still running (one owned by another user counts as running). */
 export function isRunning(pid: number): boolean {
   try {
