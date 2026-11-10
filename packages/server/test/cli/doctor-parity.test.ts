@@ -12,10 +12,11 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -25,7 +26,8 @@ import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer } from "../../src/server.js";
 
 const run = promisify(execFile);
-const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/** tsx by address, since the processes run in a scratch directory where it cannot be found by name. */
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
@@ -33,12 +35,18 @@ const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.m
 const FAKE_TOKEN = "tok-test-not-real";
 const FAKE_SOCKET = "/tmp/cc-socks/4242-not-real.sock";
 
+/** A home and a working directory with no settings anywhere, so the configuration lines are fixed. */
+let home: string;
+let workdir: string;
 let server: AgentVoxServer;
 let port: number;
 let client: Client | null;
 
 beforeEach(async () => {
   client = null;
+  home = mkdtempSync(join(tmpdir(), "agentvox-home-"));
+  workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
+  mkdirSync(join(home, ".agentvox"));
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
@@ -61,9 +69,14 @@ afterEach(async () => {
 });
 
 async function cliReport(): Promise<{ stdout: string; stderr: string }> {
-  return run(process.execPath, ["--import", "tsx", CLI_ENTRY, "doctor"], {
-    cwd: SERVER_ROOT,
-    env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")) },
+  return run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+    cwd: workdir,
+    env: {
+      PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+      HOME: home,
+      VOX_PORT: String(port),
+      VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")),
+    },
   });
 }
 
@@ -73,9 +86,9 @@ async function mcpReport(): Promise<string> {
   await host.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: ["--import", "tsx", MCP_ENTRY],
-      cwd: SERVER_ROOT,
-      env: { VOX_PORT: String(port) },
+      args: ["--import", TSX, MCP_ENTRY],
+      cwd: workdir,
+      env: { VOX_PORT: String(port), HOME: home },
       stderr: "pipe",
     }),
   );

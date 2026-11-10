@@ -111,11 +111,11 @@ So keep the bucket to yourself:
 ## Bridge configuration
 
 Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
-(for example in the same `.env` as the OpenAI key). The `.env` is read even when the shell
-already exports some of these; a variable set in the shell wins over the file. Without them the
+(for example in `~/.agentvox/.env`, the same file as the OpenAI key). The file is read even when
+the shell already exports some of these; a variable set in the shell wins over the file. Without them the
 bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
 SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
-them. On start it logs which `.env` it read and whether remote links are enabled.
+them. On start it logs which settings file it read and whether remote links are enabled.
 
 ## Using it
 

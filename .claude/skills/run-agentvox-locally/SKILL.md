@@ -27,7 +27,7 @@ setup; skip them if `claude plugin list` already shows `vox` and `claude mcp lis
 
 ## 2. Keys
 
-The bridge reads the repository-root `.env` (`OPENAI_API_KEY`, `OPENAI_PROJECT_ID`). Check that
+The bridge reads `~/.agentvox/.env` (`OPENAI_API_KEY`, `OPENAI_PROJECT_ID`), never a `.env` in the repository. Check that
 they are set without printing them (see `.claude/rules/secrets.md`). Without a key the bridge,
 hooks and page still run, but no call can start.
 
