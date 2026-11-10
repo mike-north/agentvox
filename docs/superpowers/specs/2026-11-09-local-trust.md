@@ -122,14 +122,14 @@ would be useless within minutes." The next section lists each lifetime.
 | A phone code (question 8's recommended step)                | 3 minutes, one success, 5 wrong tries                                                                               | Nothing: withdrawn                                                                                                                        |
 | A phone link: the page URL                                  | 15 minutes (`MAILBOX_URL_TTL_MS`), shorter with a short AWS credential                                              | Nothing: the page copy, and the sealed routes in it, can no longer be fetched                                                             |
 | A phone link: joining                                       | Today one offer, ever (`ATTEMPTS_PER_LINK = 1`); from stage 6 one accepted offer, with wrong-code retries before it | Nothing once a phone joined: the offer poll has stopped                                                                                   |
-| The link's call-time routes (status GET, control PUT)       | 12 hours (`STATUS_URL_TTL_MS`), sealed into the page copy                                                           | **Today: a bug.** See below. After the fix: nothing to anyone but the joined phone                                                        |
+| The link's call-time routes (status GET, control PUT)       | 12 hours (`STATUS_URL_TTL_MS`), sealed into the page copy                                                           | **A bug in the shipped code** (below), fixed by binding the routes to the joined phone (in review): then nothing to anyone but that phone |
 | A reply token shown in the chat (plugin absent or old, D33) | The call                                                                                                            | Until stage 3, a `say` for that call from any local caller that has it; from stage 3, only through the socket; nothing once the call ends |
 | A rejoin link (no-screen decision 6, when built)            | The rejoin window                                                                                                   | From stage 6, nothing without the joined device's key                                                                                     |
 | A tap screen, read off the screen                           | the 60-second hold                                                                                                  | Nothing: a decision needs the device's non-extractable key                                                                                |
 
 **The 12-hour routes are a bug in the shipped code, not an accepted risk** (D36). Found while
-writing this section, reproduced and reported for its own fix (`scratch/mailbox-lifetime-bug.md`
-and the failing test `test/mailbox/link-holder-after-join.test.ts`, both outside this docs PR):
+writing this section and reproduced with a regression test outside this docs PR; it is fixed by
+binding the routes to the joined phone (in review):
 
 - every holder of a link who opens its page within the 15 minutes gets the same sealed routes,
   including a status GET and control PUT presigned for 12 hours (`mailbox.ts`, `mint`);
@@ -305,12 +305,13 @@ sandbox on, and only the CLI path (`vox` run by Claude through Bash) is affected
 **[Tried]** with `claude -p` on 2.1.322, macOS, against a fake bridge on port 7499 with both a TCP
 listener and `run/7499.sock`, never 7331:
 
-| Settings (`--settings`, sandbox on)                                               | `vox say` over TCP (today) | The same request over the socket (stage 3) |
-| --------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------ |
-| sandbox only                                                                      | Blocked                    | Blocked                                    |
-| `network.allowedDomains: ["127.0.0.1:7499"]`                                      | Blocked                    | Blocked                                    |
-| `network.allowUnixSockets: ["<abs path>/run/7499.sock"]`                          | Blocked                    | Reached                                    |
-| `excludedCommands: ["vox *"]` (with or without `allowUnsandboxedCommands: false`) | Reached                    | Reached                                    |
+| Settings (`--settings`, sandbox on)                                                | `vox say` over TCP (today)                           | The same request over the socket (stage 3)           |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| sandbox only                                                                       | Blocked                                              | Blocked                                              |
+| `network.allowedDomains: ["127.0.0.1:7499"]`                                       | Blocked                                              | Blocked                                              |
+| `network.allowUnixSockets: ["<abs path>/run/7499.sock"]`                           | Blocked                                              | Reached                                              |
+| `excludedCommands: ["vox *"]` (with or without `allowUnsandboxedCommands: false`)  | Reached                                              | Reached                                              |
+| `excludedCommands: ["vox say *", "vox doctor"]`, `allowUnsandboxedCommands: false` | Reached (`vox doctor` too; `vox link` stays blocked) | Reached (`vox doctor` too; `vox link` stays blocked) |
 
 What that means:
 
@@ -319,11 +320,20 @@ What that means:
   help, because `bin/vox`'s loopback request never goes through the sandbox's proxy. This is not
   caused by this design; it is a gap in today's setup docs, which say nothing about `vox` under the
   sandbox.
-- **One setup step covers both before and after stage 3:** `"sandbox": { "excludedCommands": ["vox *"] }`
-  in the user's settings, as D40 chose. An excluded command runs outside the sandbox, so it reaches
-  TCP today and the socket after stage 3, and the user meets no second step. The permission rule
-  (`Bash(vox say:*)`) still governs whether Claude may run it.
-- **The exclusion covers `vox` run as a command on its own.** Matching is per command, not per word
+- **One setup step covers both before and after stage 3.** The recommended step is two lines in
+  user settings (`~/.claude/settings.json`), given together:
+  - `"sandbox": { "excludedCommands": ["vox say *", "vox doctor"] }`, so the agent's two
+    capabilities run outside the sandbox. An excluded command reaches TCP today and the socket after
+    stage 3, so the user meets no second step. `vox link`, `vox start` and `vox probe` stay
+    sandboxed, which matters most for `vox link`, since it prints a credential;
+  - the allow rule `Bash(vox say:*)`, because an excluded command no longer runs sandboxed, so the
+    sandbox's automatic approval does not cover it and Claude Code would otherwise ask before every
+    spoken reply **[Unverified]**: the non-interactive harness above did not exercise that prompt.
+
+  The exclusion covers `vox say` and `vox doctor` only. A future agent subcommand has to be added
+  to it, in the docs and in `vox doctor`'s message together. A managed policy that forbids exclusions leaves the MCP tool as the path.
+
+- **The exclusion covers `vox say` run as a command on its own.** Matching is per command, not per word
   (the re-review **[Tried]** it with `excludedCommands: ["curl *"]`: a single `curl …` reached both
   listeners; `curl …; echo …; curl …` stayed sandboxed and both failed). So `cd x && vox say "…"`
   or `vox say "…"; echo` still fails as "not running". The setup docs, `vox doctor`'s sandbox line
@@ -340,10 +350,8 @@ What that means:
 - **Linux's sandbox was not tried.** `excludedCommands` is not platform-specific in the settings, so
   the same step is expected to work **[Unverified]**.
 
-The CLI setup path documents that line as its sandbox step, and `vox doctor` reports a sandbox
-setting that would block `vox`, with the line to add (D40). One consequence of `"vox *"`, put to
-Mike as question 10: every `vox` subcommand Claude runs, `vox link` included, then runs outside the
-sandbox.
+The CLI setup path documents those two lines as its sandbox step, and `vox doctor` reports a
+sandbox setting that would block `vox`, with the lines to add.
 
 ### The plugin authenticating the bridge (finding 2)
 
@@ -369,7 +377,7 @@ token, a new variable or a new permission rule. (The reply token of D31 is a sep
 
 The setup choice (MCP tools or `vox` via Bash) stays an explicit, optional choice. Its two paths
 differ in one place, and it is the sandbox: a user who runs Claude Code sandboxed and picks the CLI
-path adds the `excludedCommands` line above; the MCP path needs nothing. That difference exists
+path adds the two lines above; the MCP path needs nothing. That difference exists
 today, undocumented; this design documents it and adds nothing to it. The existing permission rule
 (`Bash(vox say:*)`) should stay that narrow; it must never be widened to `vox *`, since `vox link`
 prints a credential.
@@ -601,6 +609,14 @@ one. Versions are immutable, so a writer cannot **swap** the pinned page. A writ
 `s3:DeleteObjectVersion` (another IAM user, a leaked credential: the attacker is not bound by the
 documented policy) can still **remove** it, which breaks the link: a denial of service, not a swap.
 
+**[Tried]** on LocalStack 4.14.0, not AWS (a probe script and a throwaway bucket, deleted after):
+on a versioned bucket, a presigned GET carrying the first upload's `versionId` kept serving those
+bytes after the key was overwritten and after a copy onto the key, while an unpinned presigned GET
+served the newest; the pinned version's ETag did not change; and once the pinned version was
+deleted, the pinned URL answered `404 NoSuchVersion` rather than falling back to the newest object.
+So removing the pinned version breaks the link closed. Emulation can differ from S3; these are the
+behaviors S3 documents.
+
 Only the page needs pinning. The page is a single self-inlined `remote.html`, so pinning the HTML
 pins everything it runs. The other objects (offer, answer, status, control, and the decision slot of
 Part 5) are sealed with AES-GCM under keys a bucket writer does not hold, so a swapped object fails
@@ -608,9 +624,13 @@ to open and is ignored, as today.
 
 ### Required bucket settings
 
-- **Versioning enabled** on the bucket. Once enabled it can only be suspended, never turned off.
+- **Versioning enabled** on the bucket. Once enabled it can only be suspended, never turned off
+  (LocalStack 4.14.0, not AWS, also rejects a `Disabled` status).
 - **`s3:GetObjectVersion`** on `calls/*` added to the policy: a presigned GET with a version id is
-  authorized as `GetObjectVersion`, not `GetObject` **[Unverified against a real bucket]**.
+  authorized as `GetObjectVersion`, not `GetObject`, per S3's documentation **[Unverified]**. The
+  LocalStack deployment used here enforces neither credentials nor IAM (an unknown access key and a
+  wrong secret were accepted, and the unknown key could delete the pinned version), so it cannot
+  confirm this, nor that `DeleteObjectVersion` is needed to remove a version.
 - **A noncurrent-version lifecycle rule** beside the existing one-day expiry
   (`NoncurrentVersionExpiration: { NoncurrentDays: 1 }`, and expiring delete markers), or every
   overwritten status and control object leaves a version behind and the bucket grows without bound
@@ -619,7 +639,8 @@ to open and is ignored, as today.
 
 ### When the bucket is not versioned
 
-S3 then returns no version id (or the literal `null`). Stage 1 **keeps minting**, unpinned, and says
+S3 then returns no version id (or the literal `null`; LocalStack 4.14.0, not AWS, returned none for
+a never-versioned bucket and for a suspended one). Stage 1 **keeps minting**, unpinned, and says
 so wherever the link is shown:
 
 - `vox link`: `Warning: this bucket doesn't keep object versions, so anyone who can write to it could
@@ -1103,21 +1124,21 @@ other file, setting or environment variable.
 
 ## Failure modes and what the user is told
 
-| What happened                                                    | Where                            | Message                                                                                                                                                                                                                                                                     |
-| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `~/.agentvox` or `~/.agentvox/run` not private or not the user's | bar, log                         | `Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).` (or the same for `~/.agentvox`)                                                                                                                                     |
-| Socket path too long                                             | bar, log                         | `Agent Vox won't start: the socket path in your home folder is too long for this system.`                                                                                                                                                                                   |
-| Port taken by another program                                    | bar, doctor                      | `Port 7331 is in use by another program, so the call page can't open. Close it, then press Call.`                                                                                                                                                                           |
-| An older bridge holds the port, with no socket                   | bar, doctor                      | `An older Agent Vox is running and this plugin can't reach it. Restart it to update.`                                                                                                                                                                                       |
-| New bridge (stage 3 on), old plugin                              | voice, doctor                    | The voice agent says the request did not reach Claude Code. `vox doctor`: `The vox plugin in "<session label>" is older than Agent Vox, so spoken requests can't reach it and Claude's replies are refused. Update the plugin and restart Claude Code.`                     |
-| Claude Code older than the stage-3 minimum                       | bar                              | `Agent Vox needs Claude Code 2.1.317 or later. Update Claude Code to use voice here.`                                                                                                                                                                                       |
-| `vox` blocked by Claude Code's sandbox                           | `vox` (as "not running"), doctor | doctor (D40's text, with the bridge possibly running and the sandbox the likely cause): `Claude Code's sandbox may be blocking vox. Add "excludedCommands": ["vox *"] to "sandbox" in your user settings and run vox say as a command on its own, or use the MCP say tool.` |
-| Windows, from stage 3                                            | `vox`, doctor                    | `Agent Vox's terminal commands don't work on Windows yet.` (question 7)                                                                                                                                                                                                     |
-| Code wrong, expired, burned, bridge restarted                    | page, bar                        | the pairing table                                                                                                                                                                                                                                                           |
-| Device key cannot be made (storage blocked)                      | page                             | `This browser won't let the page keep a key, so it can't pair. Try a normal window.`                                                                                                                                                                                        |
-| Decision expired or already decided                              | page, phone                      | `Too late: this request already went to the terminal.` / `Already answered.`                                                                                                                                                                                                |
-| Request too large to show                                        | page, phone                      | `Shown in part. To approve, answer in the terminal.`                                                                                                                                                                                                                        |
-| Unversioned bucket                                               | `vox link`, page, bar, doctor    | the warning in Part 3                                                                                                                                                                                                                                                       |
+| What happened                                                    | Where                            | Message                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `~/.agentvox` or `~/.agentvox/run` not private or not the user's | bar, log                         | `Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).` (or the same for `~/.agentvox`)                                                                                                                                                                                                                   |
+| Socket path too long                                             | bar, log                         | `Agent Vox won't start: the socket path in your home folder is too long for this system.`                                                                                                                                                                                                                                                                 |
+| Port taken by another program                                    | bar, doctor                      | `Port 7331 is in use by another program, so the call page can't open. Close it, then press Call.`                                                                                                                                                                                                                                                         |
+| An older bridge holds the port, with no socket                   | bar, doctor                      | `An older Agent Vox is running and this plugin can't reach it. Restart it to update.`                                                                                                                                                                                                                                                                     |
+| New bridge (stage 3 on), old plugin                              | voice, doctor                    | The voice agent says the request did not reach Claude Code. `vox doctor`: `The vox plugin in "<session label>" is older than Agent Vox, so spoken requests can't reach it and Claude's replies are refused. Update the plugin and restart Claude Code.`                                                                                                   |
+| Claude Code older than the stage-3 minimum                       | bar                              | `Agent Vox needs Claude Code 2.1.317 or later. Update Claude Code to use voice here.`                                                                                                                                                                                                                                                                     |
+| `vox` blocked by Claude Code's sandbox                           | `vox` (as "not running"), doctor | doctor (the bridge may well be running; the sandbox is the likely cause): `Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.` |
+| Windows, from stage 3                                            | `vox`, doctor                    | `Agent Vox's terminal commands don't work on Windows yet.` (question 7)                                                                                                                                                                                                                                                                                   |
+| Code wrong, expired, burned, bridge restarted                    | page, bar                        | the pairing table                                                                                                                                                                                                                                                                                                                                         |
+| Device key cannot be made (storage blocked)                      | page                             | `This browser won't let the page keep a key, so it can't pair. Try a normal window.`                                                                                                                                                                                                                                                                      |
+| Decision expired or already decided                              | page, phone                      | `Too late: this request already went to the terminal.` / `Already answered.`                                                                                                                                                                                                                                                                              |
+| Request too large to show                                        | page, phone                      | `Shown in part. To approve, answer in the terminal.`                                                                                                                                                                                                                                                                                                      |
+| Unversioned bucket                                               | `vox link`, page, bar, doctor    | the warning in Part 3                                                                                                                                                                                                                                                                                                                                     |
 
 ## Migration
 
@@ -1162,8 +1183,9 @@ Small PRs in order. Each ships alone and leaves the product working, except that
 in one release; the security closure lands at the stage named.
 
 **Before any stage:** the mailbox lifetime fix (call-time objects sealed for the joined phone, and
-the ended call's status object not left readable for hours). It is a bug in today's code with its
-own regression test, briefed separately; nothing below waits for it, and stage 7 depends on it,
+the ended call's status object not left readable for hours), fixed by binding the routes to the
+joined phone (in review). It is a bug in today's code with its own regression test; nothing below
+waits for it, and stage 7 depends on it,
 since stage 7 puts a held request's full input into the phone's status.
 
 1. **Pin the phone page.** `mailbox/mailbox.ts` and `mailbox/s3-store.ts`: read `VersionId` from the
@@ -1283,8 +1305,9 @@ sandbox on, a fake bridge on another port, never 7331, `VOX_PORT` set) is rerun 
 table in Part 1, on macOS and, if available, Linux.
 
 **Not provable in CI, stated in each PR:** a real browser's IndexedDB key survival and service
-worker removal, `$.http.fetch` `socketPath` against a real listener on the minimum engine, a real
-versioned bucket and its IAM action, iOS Safari's storage eviction of the phone key and its audio
+worker removal, `$.http.fetch` `socketPath` against a real listener on the minimum engine, the version pin on
+real S3 and its IAM actions (its behavior was tried on LocalStack 4.14.0, not AWS, which does not
+enforce IAM), iOS Safari's storage eviction of the phone key and its audio
 gesture, the sandbox table, and Windows.
 
 ## Principles and tensions
@@ -1308,8 +1331,8 @@ as D24 directs.
 **Principle 10, two minutes to a first call.** One more step: type six digits, once. Nothing to
 configure, no file to make, no token to copy. Perhaps 10 to 15 seconds. The phone link adds one
 light step. A versioned bucket adds two settings for people who use the phone link, which is already
-an optional, documented setup. A CLI user who runs Claude Code sandboxed adds one settings line,
-which they need today too (undocumented); MCP users add nothing.
+an optional, documented setup. A CLI user who runs Claude Code sandboxed adds two settings lines
+(the exclusion and the allow rule), which they need today too (undocumented); MCP users add nothing.
 
 **Principle 7, a secure path always available.** This is that path, and it is the default and only
 path. No option here trades it away. Question 11 would add a convenience with a stated cost; question
@@ -1379,8 +1402,9 @@ A pass over this spec looking for ways in, with what it added:
 - **Symlink games on `~/.agentvox` or `run/`:** `lstat`, owner and mode checks on both, refuse rather
   than repair.
 - **Unpaired connection floods:** a cap of 8 that evicts the oldest, and closing idle ones.
-- **A sandboxed Claude reaching the socket:** governed by the sandbox; the documented step is D40's
-  exclusion for `vox` run on its own, in user settings, never `allowAllUnixSockets`.
+- **A sandboxed Claude reaching the socket:** governed by the sandbox; the documented step excludes
+  only `vox say` and `vox doctor`, run on their own, in user settings, never `allowAllUnixSockets`;
+  `vox link` stays sandboxed.
 - **A password as a shortcut:** weighed; a squatter could phish it through autofill.
 
 ## Questions for Mike
@@ -1444,14 +1468,9 @@ Each changes what a user can do or what they risk; none is settled here.
    today. _A paired page open at the desk is not an approval surface between calls._ (b) Whenever a
    paired device is connected. _Approve from the phone without a call; the bridge then holds every
    permission for up to 60 seconds in every bound session, even at the desk._ Recommendation: (a).
-10. **An amendment to D40, not a new question: how wide the sandbox exclusion is.** D40 chose
-    `"excludedCommands": ["vox *"]`. The new fact: every `vox` subcommand Claude runs, `vox link`
-    included, then runs outside the sandbox. (a) Keep D40's `vox *`. _Claude's `vox doctor` works
-    under the sandbox; `vox link` still needs the user's permission, since the rule allows only
-    `vox say`._ (b) Narrow it to `vox say *`. _Only the capability Claude uses leaves the sandbox;
-    Claude's `vox doctor` stays sandboxed and prints the sandbox line rather than a diagnosis, so the
-    user runs it themselves._ Recommendation: (a), since the permission rule already gates every
-    other subcommand.
+10. **The width of the sandbox exclusion: answered.** The recommendation is
+    `"excludedCommands": ["vox say *", "vox doctor"]` with the `Bash(vox say:*)` allow rule, in user
+    settings (Part 1, "Under Claude Code's sandbox").
 11. **A single-use ticket from the Call press.** (a) No ticket: the first Call of a run shows a code
     to type. _One extra step per run; nothing in a URL._ (b) Call mints a ticket the bar hands to the
     page it opens. _The first call stays one action; the code is needed only for other browsers and
