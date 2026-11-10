@@ -9,6 +9,7 @@ export default defineConfig({
     setupFiles: [
       fileURLToPath(new URL("../../scripts/bridge-guard/vitest-setup.ts", import.meta.url)),
       "test/support/isolate-home.ts",
+      "test/support/no-real-claude.ts",
     ],
   },
 });
