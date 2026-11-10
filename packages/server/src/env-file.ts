@@ -18,11 +18,12 @@
  * The voice settings can be read again while the bridge runs, so a key added after start-up
  * reaches the next call without a restart.
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { VoiceSettings } from "./config.js";
+import { userNameSetting, type UserNameSetting } from "./core/user-name.js";
 import { makePrivate } from "./private-files.js";
 
 /**
@@ -170,25 +171,52 @@ function settingsNamedIn(file: string): SettingName[] {
   return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
 }
 
-/** A single line that sets `VOX_USER_NAME`. */
-const USER_NAME_LINE = new RegExp(settingLine("VOX_USER_NAME").source, "");
+/**
+ * The text of the user's own settings file for a read-only check, or null when what it names is not
+ * a small regular file. Unlike {@link scannableEnvText} it follows a symlink, as loading the file
+ * does (a dotfiles manager may link it), but the guard holds on the target: a pipe or device behind
+ * the link is never opened and an oversized file is skipped, so the check cannot block. Nothing about
+ * the file is changed (its mode included).
+ */
+function ownSettingsText(file: string): string | null {
+  try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
 
 /**
- * The `VOX_USER_NAME` that `file` sets, read without changing the file: the same guarded read as
- * the project scan, and only the lines that set that one setting are parsed (the last one wins,
- * as when the file is loaded). Undefined when the file sets none or cannot be scanned. For
- * diagnostics that must stay read-only, where {@link readUserEnvFile} would narrow the file.
+ * The `VOX_USER_NAME` that the user's settings file sets, read the way {@link readUserEnvFile}
+ * reads it (the whole file parsed, a symlink followed) but without changing the file. Undefined
+ * when the file sets none or cannot be read (see {@link ownSettingsText}). For diagnostics that
+ * must stay read-only, where {@link readUserEnvFile} would narrow the file.
  */
 export function userNameSetIn(file: string): string | undefined {
-  const text = scannableEnvText(file);
+  const text = ownSettingsText(file);
   if (text === null) return undefined;
-  const lines = text.split(/\r?\n/u).filter((line) => USER_NAME_LINE.test(line));
-  if (lines.length === 0) return undefined;
   try {
-    return parseEnv(lines.join("\n"))["VOX_USER_NAME"];
+    return parseEnv(text)["VOX_USER_NAME"];
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The configured `VOX_USER_NAME` as `vox start` resolves it (the shell's value where it set one,
+ * else the settings file's), with the setting named by where it came from, so the warning where
+ * the bridge starts and doctor's note read the same: `VOX_USER_NAME` for the shell's,
+ * `VOX_USER_NAME in ~/.agentvox/.env` for the file's.
+ */
+export function configuredUserName(
+  shell: Readonly<Record<string, string | undefined>>,
+  fileValue: string | undefined,
+): UserNameSetting {
+  const fromShell = shell["VOX_USER_NAME"];
+  if (fromShell !== undefined) return userNameSetting(fromShell, "VOX_USER_NAME");
+  return userNameSetting(fileValue, "VOX_USER_NAME in ~/.agentvox/.env");
 }
 
 /**

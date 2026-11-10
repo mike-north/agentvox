@@ -1380,9 +1380,15 @@ describe("vox start, naming the user in the page address", () => {
    */
   async function startUntilPage(
     args: readonly string[],
-    env: Record<string, string> = {},
+    env: Record<string, string | undefined> = {},
   ): Promise<{ address: string; stderr: string }> {
     const bridgePort = await freePort();
+    // VOX_USER_NAME is set empty unless the case sets it; a case gives undefined to leave it unset.
+    const childEnv: Record<string, string> = { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" };
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) Reflect.deleteProperty(childEnv, name);
+      else childEnv[name] = value;
+    }
     const child = spawn(
       installFixture({ built: true }),
       [
@@ -1396,7 +1402,7 @@ describe("vox start, naming the user in the page address", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
         ...args,
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", ...env } },
+      { cwd: SCRATCH_CWD, env: childEnv },
     );
     try {
       return await new Promise<{ address: string; stderr: string }>((resolve, reject) => {
@@ -1471,6 +1477,17 @@ describe("vox start, naming the user in the page address", () => {
 
     expect(new URL(address).searchParams.has("user")).toBe(false);
     expect(stderr).toContain(`vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`);
+  });
+
+  it("names the settings file in the warning for a refused VOX_USER_NAME it holds, as doctor does", async () => {
+    // The warning once said only "VOX_USER_NAME", so the server log did not say which setting to fix.
+    const home = mkdtempSync(join(tmpdir(), "agentvox-home-"));
+    mkdirSync(join(home, ".agentvox"));
+    writeFileSync(join(home, ".agentvox", ".env"), 'VOX_USER_NAME="Ada [dev]"\n', { mode: 0o600 });
+    const { address, stderr } = await startUntilPage([], { HOME: home, VOX_USER_NAME: undefined });
+
+    expect(new URL(address).searchParams.has("user")).toBe(false);
+    expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
   });
 
   it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {

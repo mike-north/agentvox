@@ -282,12 +282,34 @@ describe("userNameSetIn", () => {
     expect(statSync(file).mode & 0o777).toBe(0o644);
   });
 
-  it("does not follow a symlink or read an oversized file", () => {
-    const target = join(root, "elsewhere.env");
-    writeFileSync(target, "VOX_USER_NAME=Ada\n");
+  it("reads the name the way vox start does: whole-file parsing, through a symlinked settings file", () => {
+    // Regression: doctor once matched VOX_USER_NAME lines alone and refused a symlink, so it could
+    // stay silent about a name vox start read and refused (a dotfiles manager links this file).
+    const target = join(root, "dotfiles.env");
+    writeFileSync(target, 'VOX_USER_NAME="Ada [dev]"\n');
     const link = join(root, "link.env");
     symlinkSync(target, link);
+    /** What doctor sees in `file` equals what loading it gives vox start, and is `name`. */
+    const agrees = (file: string, name: string | undefined): void => {
+      const seen = userNameSetIn(file);
+      expect(seen).toBe(name);
+      expect(seen).toBe(readUserEnvFile(file).values.VOX_USER_NAME);
+    };
+    agrees(link, "Ada [dev]");
+    // A multi-line quoted value is the whole value, line break included.
+    agrees(settingsFile('VOX_USER_NAME="Ada\n[dev]"\n'), "Ada\n[dev]");
+    // A line inside another key's multi-line value sets nothing.
+    agrees(settingsFile('NOTE="first line\nVOX_USER_NAME=Ada [dev]\nlast line"\n'), undefined);
+  });
+
+  it("never opens a pipe behind a link, and skips an oversized file", () => {
+    const fifo = join(root, "pipe");
+    execFileSync("mkfifo", [fifo]);
+    const link = join(root, "pipe-link.env");
+    symlinkSync(fifo, link);
+    // A read that opened the pipe would block here with no writer.
     expect(userNameSetIn(link)).toBeUndefined();
+    expect(userNameSetIn(fifo)).toBeUndefined();
     const big = join(root, "big.env");
     writeFileSync(big, `VOX_USER_NAME=Ada\n${"#".repeat(64 * 1024)}\n`);
     expect(userNameSetIn(big)).toBeUndefined();

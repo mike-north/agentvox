@@ -13,9 +13,10 @@
  * can quote a command.
  *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
- * both surfaces, else `~/.agentvox/.env`, read without narrowing it) cannot be used, and why,
- * since such a name is left out with only a warning where the bridge starts, and the call then
- * says "the user". A usable or unset name adds nothing.
+ * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
+ * cannot be used, and why, whether or not a bridge answers, since such a name is left out with only
+ * a warning where the bridge starts, and the call then says "the user". A usable or unset name adds
+ * nothing.
  *
  * It reads the snapshot leniently, with its own schema rather than the contract's strict one:
  * `doctor` is most needed when a newer bridge talks to an older `vox`, and that bridge's state
@@ -41,9 +42,8 @@ import { parseArgs } from "node:util";
 import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
-import { ignoredProjectEnvFiles, userEnvFilePath, userNameSetIn } from "./env-file.js";
+import { configuredUserName, ignoredProjectEnvFiles, userEnvFilePath, userNameSetIn } from "./env-file.js";
 import { grantsOthersAccess } from "./private-files.js";
-import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
@@ -191,9 +191,9 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
  * file is read without narrowing it, since doctor changes nothing.
  */
 function configuredNameNotUsed(env: Readonly<Record<string, string | undefined>>, home: string): string | null {
-  const shell = env["VOX_USER_NAME"];
-  if (shell !== undefined) return userNameSetting(shell, "VOX_USER_NAME").notUsed;
-  return userNameSetting(userNameSetIn(userEnvFilePath(home)), "VOX_USER_NAME in ~/.agentvox/.env").notUsed;
+  // The file is read only when the shell sets no name, so a shell value never costs a file read.
+  const fileValue = env["VOX_USER_NAME"] === undefined ? userNameSetIn(userEnvFilePath(home)) : undefined;
+  return configuredUserName(env, fileValue).notUsed;
 }
 
 /**
@@ -212,9 +212,12 @@ export async function inspectBridge(
     pollSnapshot(port, fetchImpl),
     readBridgeIdentity(port, fetchImpl),
   ]);
-  if (!polled.ok) return failure([polled.message, ...configLines(location, [])].join("\n"));
-  const { snapshot, raw } = polled;
   const nameNotUsed = configuredNameNotUsed(env, location.home);
+  if (!polled.ok) {
+    const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
+    return failure([polled.message, ...nameNote, ...configLines(location, [])].join("\n"));
+  }
+  const { snapshot, raw } = polled;
   return {
     ok: true,
     report: [

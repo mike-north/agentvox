@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import { readPackageVersion } from "./package-version.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import {
+  configuredUserName,
   readUserEnvFile,
   rereadVoiceSettings,
   resolveSettings,
@@ -263,14 +264,17 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 }
 
 /**
- * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell or settings file), else none.
+ * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell, else settings file), else none.
  * An empty value names nobody. A name the page could not use never stops the bridge (Call and
  * `/vox:voice` start it through here with the session's environment): it is left out of the
  * address with a warning that says why, and the call says "the user".
  */
-function pageUserName(flag: string | undefined, settings: Settings): string | null {
-  const setting =
-    flag !== undefined ? userNameSetting(flag, "--user") : userNameSetting(settings.VOX_USER_NAME, "VOX_USER_NAME");
+function pageUserName(
+  flag: string | undefined,
+  shell: Readonly<Record<string, string | undefined>>,
+  file: Settings,
+): string | null {
+  const setting = flag !== undefined ? userNameSetting(flag, "--user") : configuredUserName(shell, file.VOX_USER_NAME);
   if (setting.notUsed !== null) process.stderr.write(`vox: ${setting.notUsed}\n`);
   return setting.name;
 }
@@ -282,7 +286,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const shell = process.env;
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
-  const userName = pageUserName(cli.user, settings);
+  const userName = pageUserName(cli.user, shell, userEnv.values);
   const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([
     import("./mailbox/s3-store.js"),
     import("./server.js"),

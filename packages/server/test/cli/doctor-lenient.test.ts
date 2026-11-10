@@ -364,6 +364,26 @@ describe("doctor and the session's VOX_USER_NAME", () => {
     expect(statSync(file).mode & 0o777).toBe(0o644);
   });
 
+  it("notes a refused name when no bridge answers too, identically on both surfaces", async () => {
+    // Regression: the note was added only after a snapshot was read, so with no bridge running
+    // (when someone is most likely to wonder why they were not named) doctor said nothing of it.
+    const { home } = homeWithSettings('VOX_USER_NAME="Ada [dev]"\n');
+    bridge.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      bridge.close(() => {
+        resolve();
+      });
+    });
+    // `port` now refuses connections, as a port with no bridge does.
+    const reports = await both({ HOME: home });
+    const note =
+      'Note: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar. The voice agent says "the user".';
+    expect(reports.cli.code).toBe(1);
+    expect(reports.mcp.isError).toBe(true);
+    expect(reports.mcp.text).toContain(`\n${note}`);
+    expect(reports.cli.stderr).toContain(`\n${note}`);
+  });
+
   it("lets the shell's VOX_USER_NAME win over the file's, as vox start does", async () => {
     const { home } = homeWithSettings('VOX_USER_NAME="Ada [dev]"\n');
     const reports = await both({ HOME: home, VOX_USER_NAME: "Ada" });
