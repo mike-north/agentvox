@@ -21,7 +21,7 @@ import { SessionResolutionError } from "../../src/claude/sessions.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
@@ -761,14 +761,43 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
+  // Regression: this test once used a 30 ms real window and passed only if place and Hang up both
+  // finished inside it; on a loaded machine the placement lapsed first and a lapse event was
+  // emitted. The window is now long and the timer is driven by hand, so scheduling cannot matter.
   it("cancels a waiting placement on Hang up, without calling it lapsed", async () => {
-    placementWaitMs = 30;
-    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
-    await send(BAND, "call.hangUp");
-    expect(state().call.placement).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(state().call.placement).toBeNull();
-    expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(0);
+    const WINDOW_MS = 123_456; // distinctive, so only the placement timer is picked out
+    placementWaitMs = WINDOW_MS;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let lapse: (() => void) | undefined;
+    let placementTimer: unknown;
+    const cleared: unknown[] = [];
+    const setSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      const handle = (realSetTimeout as (...a: unknown[]) => ReturnType<typeof setTimeout>)(fn, ms, ...rest);
+      if (ms === WINDOW_MS) {
+        lapse = fn;
+        placementTimer = handle;
+      }
+      return handle;
+    }));
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: Parameters<typeof clearTimeout>[0]) => {
+      cleared.push(handle);
+      realClearTimeout(handle);
+    }));
+    try {
+      placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+      expect(lapse).toBeDefined();
+      await send(BAND, "call.hangUp");
+      expect(state().call.placement).toBeNull();
+      expect(cleared).toContain(placementTimer);
+      // Even if the window's callback still ran, a hung-up placement must not turn lapsed.
+      lapse?.();
+      expect(state().call.placement).toBeNull();
+      expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(0);
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
   });
 
   it("refuses as unavailable, naming the missing .env setting and never its value, when the bridge cannot call", async () => {
