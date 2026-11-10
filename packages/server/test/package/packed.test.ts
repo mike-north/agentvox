@@ -29,6 +29,8 @@ const run = promisify(execFile);
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
 const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+/** A port no bridge listens on: these runs print a version or list tools and make no request, but the client reads `VOX_PORT` and must not fall back to the default. */
+const UNUSED_PORT = "1";
 /** Generous: packing and extracting the tarball runs real subprocesses. */
 const PACK_TIMEOUT_MS = 60_000;
 
@@ -122,7 +124,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
     });
 
     it("vox --version, run from the installed package, prints the packed version", async () => {
-      const { stdout } = await run(process.execPath, [join(full, "dist", "cli.js"), "--version"], { env: { PATH: NODE_PATH } });
+      const { stdout } = await run(process.execPath, [join(full, "dist", "cli.js"), "--version"], { env: { PATH: NODE_PATH, VOX_PORT: UNUSED_PORT } });
       expect(stdout).toBe(`${manifest.version}\n`);
     });
 
@@ -132,7 +134,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         new StdioClientTransport({
           command: process.execPath,
           args: [join(full, "dist", "mcp", "voice-tools.js")],
-          env: { PATH: NODE_PATH, VOX_PORT: "1" },
+          env: { PATH: NODE_PATH, VOX_PORT: UNUSED_PORT },
           stderr: "pipe",
         }),
       );
@@ -147,7 +149,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
 
     it("keeps the compiled CLI version after the source manifest changes", async () => {
       const { stdout } = await run(process.execPath, [join(stale, "dist", "cli.js"), "--version"], {
-        env: { PATH: NODE_PATH },
+        env: { PATH: NODE_PATH, VOX_PORT: UNUSED_PORT },
       });
       expect(stdout).toBe(`${manifest.version}\n`);
     });
@@ -163,7 +165,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
             command: process.execPath,
             args: [join(stale, "dist/mcp/voice-tools.js")],
             cwd: stale,
-            env: { PATH: NODE_PATH },
+            env: { PATH: NODE_PATH, VOX_PORT: UNUSED_PORT },
             stderr: "pipe",
           }),
         );
@@ -278,7 +280,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
     // cli.ts loads the bridge, the session code and the AWS and OpenAI SDKs only for the command
     // that runs them; bundling must keep those lazy imports as separate chunks.
     it.each([["--help"], ["--version"]])("vox %s answers with only zod installed", async (flag) => {
-      const result = await run(process.execPath, [join(lean, "dist", "cli.js"), flag], { env: { PATH: NODE_PATH } });
+      const result = await run(process.execPath, [join(lean, "dist", "cli.js"), flag], { env: { PATH: NODE_PATH, VOX_PORT: UNUSED_PORT } });
       expect(result.stdout).not.toBe("");
     });
   });
