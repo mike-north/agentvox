@@ -5,48 +5,26 @@
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
 
+/** The outcomes a notice can report; pinned to the shared contract by say-notices.spec.ts. */
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call"] as const;
+/** The record's keys, exactly; pinned to the shared contract by say-notices.spec.ts. */
+export const SAY_NOTICE_KEYS = ["sessionId", "text", "outcome"] as const;
+/** The header naming this plugin's own session, which asks the bridge for that session's notices. */
+export const SESSION_ID_HEADER = "x-agentvox-session-id";
+
 /** One bridge-origin outcome addressed to the calling session, not a receipt of audio playout. */
 export interface SayNotice {
-  readonly run: string;
   readonly sessionId: string;
   readonly text: string;
-  readonly outcome: "sent" | "no-live-call" | "invalid-input";
+  readonly outcome: (typeof SAY_NOTICE_OUTCOMES)[number];
 }
 
 /** Maximum entire display line, in Unicode code points, including the icon, reason and ellipsis. */
 export const SAY_NOTICE_MAX_POINTS = 240;
-/**
- * The shortest hold that counts as the bridge having kept a request open (its hold is 750 ms).
- * A request answered with no notice sooner than this was cut short or never admitted, so the
- * mod waits for its next tick instead of opening another at once.
- */
-export const SAY_NOTICE_MIN_HELD_MS = 500;
-/** The dedicated ephemeral read, independent of snapshot and command-answer semantics. */
-export const SAY_NOTICE_PATH = "/api/surface/say-notice";
-
-/** Only JSON objects can carry notice fields; arrays and null are not partially trusted. */
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Reads a whole strict response or draws nothing; malformed fields never become display text. */
-export function parseSayNotice(text: string): SayNotice | null {
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return null; }
-  if (!object(raw) || Object.keys(raw).length !== 1 || !Object.hasOwn(raw, "notice")) return null;
-  const notice = raw["notice"];
-  if (notice === null) return null;
-  if (!object(notice) || Object.keys(notice).length !== 4 ||
-    !["run", "sessionId", "text", "outcome"].every((key) => Object.hasOwn(notice, key))) return null;
-  const { run, sessionId, text: supplied, outcome } = notice;
-  if (typeof run !== "string" || run === "" || typeof sessionId !== "string" || sessionId === "" ||
-    typeof supplied !== "string" || (outcome !== "sent" && outcome !== "no-live-call" && outcome !== "invalid-input")) return null;
-  return { run, sessionId, text: supplied, outcome };
-}
 
 /** Keeps the entire notice to one safe line; sent describes handoff, never confirmed playout. */
 export function formatSayNotice(notice: SayNotice): string {
-  const text = notice.text.replace(/\s+/gu, " ").replace(/\p{Cc}/gu, "").trim();
+  const text = notice.text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, (mark) => (mark === "\u200d" ? mark : "")).trim();
   const prefix = notice.outcome === "sent" ? "🔊 " : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS

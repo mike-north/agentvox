@@ -92,10 +92,10 @@ export interface FakeBridge {
   refuseCommands: boolean;
   /** When set, a poll answers 200 with this body instead of a snapshot. */
   pollBody: string | null;
-  /** One synthetic notice response; consumed once, never a model message. */
-  nextNoticeBody: string | null;
-  /** A held SDK response for cancellation and session-turnover tests; other HTTP remains live. */
-  noticeReply: ((sessionId: string) => Promise<ReturnType<typeof json>>) | null;
+  /** Say notices the next poll that names a session in its header carries once; never a model row. */
+  nextNotices: unknown[] | null;
+  /** The session id header of every snapshot poll, in order; undefined where the poll sent none. */
+  readonly pollSessionHeaders: (string | undefined)[];
   /** Spoken requests the next claims are answered with, oldest first. */
   readonly claims: { id: string; text: string }[];
   /** Every request the band made, in order. */
@@ -171,8 +171,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     down: false,
     refuseCommands: false,
     pollBody: null,
-    nextNoticeBody: null,
-    noticeReply: null,
+    nextNotices: null,
+    pollSessionHeaders: [],
     claims: [],
     hits: [],
     respond: (posted) => {
@@ -271,6 +271,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     method: string,
     rawUrl: string,
     rawBody: string | undefined,
+    headers: Readonly<Record<string, string>> = {},
   ): { value: { status: number; ok: boolean; headers: Record<string, string>; text: string } } => {
     const url = new URL(rawUrl);
     const body: unknown = rawBody === undefined ? null : JSON.parse(rawBody);
@@ -287,6 +288,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       if (bridge.pollBody !== null) {
         return { value: { status: 200, ok: true, headers: {}, text: bridge.pollBody } };
       }
+      bridge.pollSessionHeaders.push(headers["x-agentvox-session-id"]);
       const query = Object.fromEntries(url.searchParams);
       const surfaceId = query["surfaceId"] ?? "";
       const sameRun = query["run"] === bridge.run;
@@ -298,14 +300,13 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
         );
       }
       const queued = (answers.get(surfaceId) ?? []).map(({ seq, envelope }) => ({ seq, envelope }));
-      const base = { run: bridge.run, rev: bridge.rev, answers: queued };
+      const base: Record<string, unknown> = { run: bridge.run, rev: bridge.rev, answers: queued };
+      if (bridge.nextNotices !== null && headers["x-agentvox-session-id"] !== undefined) {
+        base["notices"] = bridge.nextNotices;
+        bridge.nextNotices = null;
+      }
       if (sameRun && query["since"] === String(bridge.rev)) return json(200, base);
       return json(200, { ...base, state: bridge.state });
-    }
-    if (url.pathname === "/api/surface/say-notice") {
-      const text = bridge.nextNoticeBody ?? JSON.stringify({ notice: null });
-      bridge.nextNoticeBody = null;
-      return { value: { status: 200, ok: true, headers: {}, text } };
     }
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
@@ -325,7 +326,13 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     const url = argv[argv.length - 1] ?? "";
     const body = argv.includes("--data-binary") ? stdin : undefined;
     try {
-      const { value } = serve("curl", method, url, body);
+      const sent: Record<string, string> = {};
+      argv.forEach((arg, i) => {
+        if (argv[i - 1] !== "-H") return;
+        const colon = arg.indexOf(":");
+        sent[arg.slice(0, colon).toLowerCase()] = arg.slice(colon + 1).trim();
+      });
+      const { value } = serve("curl", method, url, body, sent);
       return { exitCode: 0, stdout: `${value.text}\n${String(value.status)}`, stderr: "", isStdoutTruncated: false, isStderrTruncated: false };
     } catch {
       return {
@@ -343,13 +350,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       engine.refusedFetches += 1;
       return { deny: engine.fetchRefusal };
     }
-    const url = new URL(e.url);
-    if (url.pathname === "/api/surface/say-notice" && bridge.noticeReply !== null) {
-      bridge.hits.push({ via: "fetch", method: e.init?.method ?? "GET", path: url.pathname,
-        query: Object.fromEntries(url.searchParams), body: null });
-      return bridge.noticeReply(url.searchParams.get("sessionId") ?? "");
-    }
-    return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body);
+    const sent = Object.fromEntries(Object.entries(e.init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+    return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
   });
   return engine;
 }

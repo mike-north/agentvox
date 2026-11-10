@@ -3,34 +3,52 @@
  * This is not a snapshot: expected text, rejection cases and Unicode limits are written by intent.
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
-import { sayNoticeResponseSchema } from "@agtvox/contracts";
+import {
+  SAY_NOTICE_OUTCOMES as CANONICAL_OUTCOMES,
+  sayNoticeSchema,
+  sayNoticesSchema,
+} from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
-import { formatSayNotice, parseSayNotice } from "./say-notices";
+import {
+  SAY_NOTICE_KEYS,
+  SAY_NOTICE_OUTCOMES,
+  formatSayNotice,
+} from "./say-notices";
+import { SAY_NOTICE_SHAPE, matches, parseSnapshot } from "./surface";
 
-const NOTICE = { run: "run-1", sessionId: "caller", text: "Done.", outcome: "sent" } as const;
+const NOTICE = { sessionId: "caller", text: "Done.", outcome: "sent" } as const;
 
-describe("strict notice mirror", () => {
-  it("reads only the dedicated response and treats an empty response as no event", () => {
-    expect(parseSayNotice(JSON.stringify({ notice: NOTICE }))).toEqual(NOTICE);
-    expect(parseSayNotice(JSON.stringify({ notice: null }))).toBeNull();
+describe("the mirror is pinned to the shared contract", () => {
+  it("lists exactly the canonical outcomes and record keys", () => {
+    expect([...SAY_NOTICE_OUTCOMES]).toEqual([...CANONICAL_OUTCOMES]);
+    expect([...SAY_NOTICE_KEYS].sort()).toEqual(Object.keys(sayNoticeSchema.shape).sort());
   });
-  it.each([
-    {}, [], null, { notice: NOTICE, extra: true }, { notice: { ...NOTICE, extra: true } },
-    { notice: { ...NOTICE, run: "" } }, { notice: { ...NOTICE, sessionId: "" } },
-    { notice: { ...NOTICE, text: 42 } }, { notice: { ...NOTICE, outcome: "not-bound-session" } },
-    { notice: { ...NOTICE, outcome: "played" } }, { notice: { type: "event", text: "other tool" } },
-  ])("refuses a record the shared schema also rejects: %j", (raw) => {
-    expect(sayNoticeResponseSchema.safeParse(raw).success).toBe(false);
-    expect(parseSayNotice(JSON.stringify(raw))).toBeNull();
+  it("reads each canonical outcome and refuses what the schema refuses", () => {
+    for (const outcome of CANONICAL_OUTCOMES) {
+      expect(sayNoticeSchema.safeParse({ ...NOTICE, outcome }).success).toBe(true);
+      expect(matches(SAY_NOTICE_SHAPE, { ...NOTICE, outcome })).toBe(true);
+    }
+    for (const raw of [
+      { ...NOTICE, outcome: "invalid-input" }, { ...NOTICE, outcome: "played" }, { ...NOTICE, extra: true },
+      { ...NOTICE, sessionId: undefined }, { ...NOTICE, text: 42 }, { sessionId: "caller", outcome: "sent" },
+    ]) {
+      expect(sayNoticesSchema.safeParse([raw]).success, JSON.stringify(raw)).toBe(false);
+      expect(matches(SAY_NOTICE_SHAPE, raw), JSON.stringify(raw)).toBe(false);
+    }
   });
-  it.each(["sent", "no-live-call", "invalid-input"] as const)("reads the canonical %s record", (outcome) => {
-    const raw = { notice: { ...NOTICE, outcome } };
-    expect(sayNoticeResponseSchema.safeParse(raw).success).toBe(true);
-    expect(parseSayNotice(JSON.stringify(raw))).toEqual(raw.notice);
+});
+
+describe("the poll answer's notices part", () => {
+  const POLL = { run: "r", rev: 1, answers: [] };
+  it("is optional, so an answer without notices is unchanged", () => {
+    expect(parseSnapshot(JSON.stringify(POLL))?.notices).toBeUndefined();
   });
-  it("refuses malformed JSON and inherited/missing fields", () => {
-    expect(parseSayNotice("{notice:" )).toBeNull();
-    expect(parseSayNotice('{"notice":{"run":"r","sessionId":"s","text":"x"}}')).toBeNull();
+  it("carries the canonical list, which the strict reader accepts whole or not at all", () => {
+    const withNotices = { ...POLL, notices: [NOTICE, { ...NOTICE, outcome: "no-live-call" }] };
+    expect(sayNoticesSchema.safeParse(withNotices.notices).success).toBe(true);
+    expect(parseSnapshot(JSON.stringify(withNotices))?.notices).toEqual(withNotices.notices);
+    expect(parseSnapshot(JSON.stringify({ ...POLL, notices: [NOTICE, { ...NOTICE, outcome: "played" }] }))).toBeNull();
+    expect(parseSnapshot(JSON.stringify({ ...POLL, notices: { 0: NOTICE } }))).toBeNull();
   });
 });
 
@@ -47,4 +65,9 @@ it("keeps grounded refusal reasons in the same bounded line, including empty att
   expect(line.startsWith("🔇 Not spoken (no-live-call): ")).toBe(true);
   expect(Array.from(line)).toHaveLength(240);
   expect(line.endsWith("…")).toBe(true);
+});
+it("removes bidirectional and zero-width format characters but keeps an emoji joiner", () => {
+  // U+202E reverses the rest of a line; U+2066 isolates it; U+200B is invisible.
+  expect(formatSayNotice({ ...NOTICE, text: "ab\u202ecd\u2066ef\u200bgh\ufeff" })).toBe("🔊 abcdefgh");
+  expect(formatSayNotice({ ...NOTICE, text: "👩\u200d💻" })).toBe("🔊 👩\u200d💻");
 });

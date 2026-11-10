@@ -1,26 +1,29 @@
 /**
- * Transient, session-addressed say outcomes for the vox mod's display. These records are neither
- * agent capability results nor state/command answers: they exist only on an active HTTP response,
- * never in a replay queue or event log. The bridge run identifies origin, not a replay cursor.
+ * Transient display hand-offs for the session that spoke: what the bridge did with a `say` call,
+ * carried once on that session's own poll answer. These records are neither agent capability
+ * results nor bridge state nor command answers: they have no sequence or cursor, are never
+ * replayed, and exist only until the bound session's plugin collects them or a few seconds pass.
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
 import { z } from "zod";
 
-/** Reasons the bound session can truthfully display after the bridge receives an attempt. */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "invalid-input"] as const;
+/**
+ * What the bridge did with an attributable `say` call. `sent` is the handoff to an open voice
+ * transport, never confirmed playout or display; `no-live-call` means no call could accept it.
+ */
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call"] as const;
 export type SayNoticeOutcome = (typeof SAY_NOTICE_OUTCOMES)[number];
 
-/** Strict wire record; sent is transport handoff, not playout or presentation acknowledgement. */
+/** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. */
 export const sayNoticeSchema = z.strictObject({
-  run: z.string().min(1),
   sessionId: z.string().min(1),
   text: z.string(),
   outcome: z.enum(SAY_NOTICE_OUTCOMES),
 });
 export type SayNotice = z.infer<typeof sayNoticeSchema>;
 
-/** A mod's exact session identity, independent of surface command and snapshot cursors. */
-export const sayNoticeRequestSchema = z.strictObject({ sessionId: z.string().min(1) });
-/** Null means this request ended without a notice; it conveys no past or future outcome. */
-export const sayNoticeResponseSchema = z.strictObject({ notice: sayNoticeSchema.nullable() });
-export type SayNoticeResponse = z.infer<typeof sayNoticeResponseSchema>;
+/**
+ * The poll answer's `notices` part: transient display hand-offs for the caller's own session,
+ * oldest first. Present only on the bound session's plugin poll and only when non-empty.
+ */
+export const sayNoticesSchema = z.array(sayNoticeSchema);

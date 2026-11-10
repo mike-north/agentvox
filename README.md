@@ -224,11 +224,13 @@ Claude's work in the first session carries on.
   voice model speak a reply as short as can be while giving you what you need to understand and decide, at most six sentences. Nothing else Claude writes is ever spoken.
 - **Reply outcomes stay visible.** With the bridge and vox plugin updated, a reply received from
   the bound session can leave a dim chat line: `🔊` for text handed to the voice transport, or
-  `🔇 Not spoken (<reason>):` for a refusal. This is not confirmation that audio played. The line
-  is shortened to 240 Unicode code points. It is best effort: bridge-down, disconnected-plugin
-  and request-turnover gaps leave no line, while the tool's normal result is unchanged. These
-  notices add no model messages or replay history; Claude Code also mirrors `ui.log` notices in
-  its own debug logging. Agent Vox adds no notice files or event-log text.
+  `🔇 Not spoken (no-live-call):` when no call could take it. This is not confirmation that audio
+  played. The line is shortened to 240 characters. Refused input shows no line (the tool's result
+  carries the error). The bridge hands each line over on the plugin's next one-second poll and
+  keeps it for at most three seconds, so a line is lost when the bridge is down or the plugin does
+  not poll in time, and is never shown late. These notices add no request, model message or
+  replay history; Claude Code also mirrors `ui.log` notices in its own debug logging. Agent Vox
+  adds no notice files or event-log text.
 - **The bridge never gets in the way.** If it is not running, the hooks and `vox say` fail fast
   and Claude Code carries on as normal.
 

@@ -1,5 +1,6 @@
 /**
- * Bridge-origin notices use a real loopback listener and both actual agent entry points.
+ * Bridge-origin notices use a real loopback listener, the real poll route and both actual agent
+ * entry points.
  * Expected records derive from the spoken-reply notice specification, not captured output.
  * @see ../../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
@@ -53,10 +54,17 @@ function bind(sessionId: string | null = CALLER): void {
     label: "notice fixture", cwd: dir, interrupt: { kind: "none" } });
 }
 
-/** Headers resolve only when the server has admitted an active notice request. */
-function listen(sessionId = CALLER, signal?: AbortSignal): Promise<Response> {
-  const url = `${base}/api/surface/say-notice?${new URLSearchParams({ sessionId }).toString()}`;
-  return fetch(url, signal === undefined ? {} : { signal });
+/**
+ * One snapshot poll as a surface makes it. A control surface naming its session collects that
+ * session's notices; `session: null` sends no header, as an older plugin would.
+ */
+async function poll(session: string | null = CALLER, role = "control"): Promise<{ notices?: unknown; raw: Record<string, unknown> }> {
+  const query = new URLSearchParams({ host: "claude-code", role, surfaceId: "notice-band" });
+  const response = await fetch(`${base}/api/surface/snapshot?${query.toString()}`,
+    session === null ? {} : { headers: { "x-agentvox-session-id": session } });
+  expect(response.status).toBe(200);
+  const raw = await response.json() as Record<string, unknown>;
+  return { notices: raw["notices"], raw };
 }
 
 /** Performs one real MCP or CLI call with exactly the same attempted text. */
@@ -150,152 +158,110 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+const sent = (text: string) => ({ sessionId: CALLER, text, outcome: "sent" });
+const refused = (text: string) => ({ sessionId: CALLER, text, outcome: "no-live-call" });
+
 describe.each(["mcp", "cli"] as const)("%s say notices", (via) => {
   beforeEach(async () => {
     if (via === "mcp") await Promise.all([clientFor(CALLER), clientFor(OTHER)]);
   });
-  it("emits the exact handoff text only to the active bound waiter", async () => {
+  it("hands the exact handoff text to the bound session's next poll, once", async () => {
     expect((await startCall(base, { clientId: "notice-page" })).status).toBe(200);
-    const response = await listen();
     await say(via);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text: TEXT, outcome: "sent" } });
+    expect((await poll()).notices).toEqual([sent(TEXT)]);
+    expect((await poll()).notices).toBeUndefined();
   });
   it("reports no-live-call from the same bridge outcome on both surfaces", async () => {
-    const response = await listen();
     await say(via);
-    expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text: TEXT, outcome: "no-live-call" } });
+    expect((await poll()).notices).toEqual([refused(TEXT)]);
   });
   it("never routes another caller's text into the bound session", async () => {
-    const response = await listen();
     await say(via, "Another session's private reply.", OTHER);
-    expect(await response.json()).toEqual({ notice: null });
+    expect((await poll()).notices).toBeUndefined();
   });
-});
-
-describe.each(["mcp", "cli"] as const)("%s say notices beyond the handoff", (via) => {
-  // A refusal counts only when the bridge received the call. The CLI leaves the voice model's token
-  // budget to the bridge, so its refusal is shown as invalid-input with the attempted text. The MCP
-  // host enforces the same shared schema before any request, so the bridge never sees that call
-  // and nothing is shown; the tool result is its existing error in both cases.
-  it("shows invalid-input only where the bridge itself refused, and leaves the tool result unchanged", async () => {
+  // Input a surface or the bridge refuses shows no line on either surface; the tool result is the
+  // existing error. The CLI leaves the voice model's token budget to the bridge and the MCP host
+  // enforces it first; neither produces a notice.
+  it("shows nothing for refused input and leaves the tool result unchanged", async () => {
     if (via === "mcp") await clientFor(CALLER);
-    const response = await listen();
     const result = await sayResult(via, PUNCTUATION_AT_CAP);
     if (via === "cli") {
-      expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER,
-        text: PUNCTUATION_AT_CAP, outcome: "invalid-input" } });
       const refusal = sayTooManyTokensMessage(estimateSayTokens(PUNCTUATION_AT_CAP));
       expect(result).toEqual({ code: 2, out: "", err: `vox: ${refusal}\n` });
     } else {
-      expect(await response.json()).toEqual({ notice: null });
       expect(result.code).toBe(1);
     }
+    expect((await poll()).notices).toBeUndefined();
   });
   it("produces no notice and keeps the not-running result when the bridge is down", async () => {
     const port = await unusedPort();
     const result = await sayResult(via, "Nobody is listening.", port);
     expect(result).toEqual({ code: 0, out: via === "cli" ? `${bridgeNotRunningMessage(Number(port))}\n`
       : bridgeNotRunningMessage(Number(port)), err: "" });
-    // The running bridge, which never saw the call, has nothing to show a later listener.
-    expect(await (await listen()).json()).toEqual({ notice: null });
+    expect((await poll()).notices).toBeUndefined();
   });
 });
 
-it("ends an unanswered request with no notice after its bounded hold", async () => {
-  const started = Date.now();
-  const response = await listen();
-  expect(await response.json()).toEqual({ notice: null });
-  const heldMs = Date.now() - started;
-  expect(heldMs).toBeGreaterThanOrEqual(700);
-  expect(heldMs).toBeLessThan(2000);
+it("hands several replies over together, oldest first, and then nothing", async () => {
+  for (const text of ["First.", "Second.", "Third."]) await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text });
+  expect((await poll()).notices).toEqual([refused("First."), refused("Second."), refused("Third.")]);
+  expect((await poll()).notices).toBeUndefined();
 });
-// Bug guard: the mod used to open one request per tick, so replies arriving between requests were
-// dropped. A client that opens the next request as soon as each ends hears every reply.
-it("delivers every reply to a client that re-opens its request as each one ends", async () => {
-  for (const text of ["First.", "Second.", "Third.", "Fourth."]) {
-    const response = await listen();
-    await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text });
-    expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text, outcome: "no-live-call" } });
-  }
+it("keeps the poll answer exactly as before when no notice is held", async () => {
+  const { raw } = await poll();
+  expect(Object.keys(raw).sort()).toEqual(["answers", "rev", "run", "state"]);
 });
-
-it("does not replay an attempt that happened without a waiter", async () => {
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Before connection." });
-  const response = await listen();
-  expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ notice: null });
+it("leaves the notice for the bound session's own poll when another caller polls first", async () => {
+  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Mine." });
+  expect((await poll(null)).notices).toBeUndefined();
+  expect((await poll(OTHER)).notices).toBeUndefined();
+  expect((await poll("")).notices).toBeUndefined();
+  for (const role of ["media", "remote-media", "launcher"]) expect((await poll(CALLER, role)).notices).toBeUndefined();
+  expect((await poll()).notices).toEqual([refused("Mine.")]);
 });
-it("admits one waiter, rejects a second, and consumes only one new attempt", async () => {
-  const first = await listen();
-  expect(first.headers.get("cache-control")).toBe("no-store");
-  const second = await listen();
-  expect(second.status).toBe(409);
-  await second.text();
+it("does not replay a notice to a poll that comes after it was collected, or hold one nobody asked for", async () => {
   await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Once." });
-  expect(await first.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text: "Once.", outcome: "no-live-call" } });
-  expect(await (await listen()).json()).toEqual({ notice: null });
+  await poll();
+  await postJson(`${base}/api/tools/say`, { sessionId: OTHER, text: "Not mine." });
+  expect((await poll()).notices).toBeUndefined();
 });
-it("discards a disconnected waiter's opportunity and has no replay", async () => {
-  const controller = new AbortController();
-  const first = await listen(CALLER, controller.signal);
-  const body = first.text();
-  controller.abort();
-  await expect(body).rejects.toThrow();
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "While disconnected." });
-  expect(await (await listen()).json()).toEqual({ notice: null });
-});
-it.each([OTHER, CALLER, null])("an explicit rebind to %s cancels the old request", async (next) => {
-  const first = await listen();
+it.each([OTHER, CALLER, null])("an explicit rebind to %s drops what was held", async (next) => {
+  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Before rebind." });
   bind(next);
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "After rebind." });
-  expect(await first.json()).toEqual({ notice: null });
+  expect((await poll(CALLER)).notices).toBeUndefined();
+  expect((await poll(next ?? "none")).notices).toBeUndefined();
 });
-it("refuses unknown callers, unknown bindings and mismatched request sessions", async () => {
-  const other = await listen(OTHER);
-  expect(await other.json()).toEqual({ notice: null });
-  bind(null);
-  expect(await (await listen()).json()).toEqual({ notice: null });
-});
-it("does not attribute a say with a missing caller to a known bound session", async () => {
-  const response = await listen();
+it("holds nothing for a missing caller or an unbound bridge", async () => {
   await postJson(`${base}/api/tools/say`, { text: "Unknown sender." });
-  expect(await response.json()).toEqual({ notice: null });
+  expect((await poll()).notices).toBeUndefined();
+  bind(null);
+  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "No session bound." });
+  expect((await poll()).notices).toBeUndefined();
 });
-it("reports an attributable bridge validation refusal without changing the HTTP error", async () => {
-  const response = await listen();
-  const rejected = await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "   " });
-  expect(rejected.status).toBe(400);
-  expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text: "   ", outcome: "invalid-input" } });
+it("shows nothing for a request the bridge itself refuses", async () => {
+  expect((await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "   " })).status).toBe(400);
+  expect((await poll()).notices).toBeUndefined();
 });
-it("shutdown releases an active request without a notice", async () => {
-  const response = await listen();
-  const body = response.json();
-  await server.close();
-  expect(await body).toEqual({ notice: null });
+it("keeps no route for notices beyond the poll", async () => {
+  const response = await fetch(`${base}/api/surface/say-notice?sessionId=${CALLER}`);
+  expect(response.status).toBe(404);
+  await response.text();
 });
-it("rejects malformed or ambiguous queries without changing snapshot semantics", async () => {
-  for (const query of ["", "sessionId=", "sessionId=a&extra=x", "sessionId=a&sessionId=b"]) {
-    const response = await fetch(`${base}/api/surface/say-notice?${query}`);
-    expect(response.status).toBe(400);
-    await response.text();
-  }
-  const response = await fetch(`${base}/api/surface/snapshot?host=claude-code&role=control&surfaceId=b`);
-  const raw: unknown = await response.json();
-  expect(raw).toMatchObject({ answers: [], state: { session: { id: CALLER } } });
-  expect(raw).not.toHaveProperty("notice");
+it("still enforces the loopback Host guard on the poll that carries notices", async () => {
+  const path = "/api/surface/snapshot?host=claude-code&role=control&surfaceId=b";
+  expect((await getWithHost(base, path, "foreign.example")).status).toBe(403);
 });
 
 /** One live bridge response and its independently specified visible line for engine integration. */
 interface EngineExample {
   readonly name: string;
-  readonly response: string;
+  readonly notices: unknown;
   readonly line: string;
 }
 
 /**
- * Loads byte-for-byte current plugin modules into the real engine test dispatcher. HTTP responder
- * fixtures are real responses captured above; model-history recording remains the kit's, not a
+ * Loads byte-for-byte current plugin modules into the real engine test dispatcher. poll
+ * notices are the real bridge's, captured above; model-history recording remains the kit's, not a
  * fabricated session.messages API. No host session, transcript or live port is accessed.
  */
 async function runEngine(examples: readonly EngineExample[], injectModelRow = false): Promise<{ code: number; output: string }> {
@@ -322,8 +288,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     test(sample.name + " through bridge -> vox -> ui.log (" + surface + ")", async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
       const engine = standIn(on, ${JSON.stringify(CALLER)}, idleState(${JSON.stringify(CALLER)}));
-      engine.bridge.run = ${JSON.stringify(server.stateStore.run)};
-      engine.bridge.nextNoticeBody = sample.response;
+      engine.bridge.nextNotices = sample.notices as unknown[];
       const session = mock.session(on);
       const lines: string[] = [];
       on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
@@ -358,53 +323,23 @@ it("real MCP and CLI bridge outcomes reach actual vox ui.log on both engine surf
   await clientFor(CALLER);
   const examples: EngineExample[] = [];
   for (const via of ["mcp", "cli"] as const) {
-    const response = await listen();
     await say(via);
-    examples.push({ name: `${via} refusal`, response: await response.text(), line: "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀" });
+    examples.push({ name: `${via} refusal`, notices: (await poll()).notices, line: "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀" });
   }
   expect((await startCall(base, { clientId: "engine-notice-page" })).status).toBe(200);
   for (const via of ["mcp", "cli"] as const) {
-    const response = await listen();
     await say(via);
-    examples.push({ name: `${via} handoff`, response: await response.text(), line: "🔊 Tests passed. Ready. 😀" });
+    examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "🔊 Tests passed. Ready. 😀" });
   }
   const result = await runEngine(examples);
   expect(result.code, result.output).toBe(0);
 });
 
 it("a real-bridge engine probe rejects a mutation that adds a model-visible notice row", async () => {
-  const response = await listen();
   await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Done." });
-  const result = await runEngine([{ name: "model-input guard", response: await response.text(),
+  const result = await runEngine([{ name: "model-input guard", notices: (await poll()).notices,
     line: "🔇 Not spoken (no-live-call): Done." }], true);
   expect(result.code, result.output).toBe(1);
   expect(result.output).toContain("unexpected model row");
   expect(result.output).toContain("Expected: []");
-});
-
-
-it("keeps notice reads behind loopback Host and Origin guards", async () => {
-  const path = `/api/surface/say-notice?sessionId=${CALLER}`;
-  expect((await getWithHost(base, path, "foreign.example")).status).toBe(403);
-  const response = await fetch(base + path, { headers: { origin: "https://foreign.example" } });
-  expect(response.status).toBe(403);
-  await response.text();
-});
-
-
-it("validation errors cannot carry another or unknown caller's text to the bound waiter", async () => {
-  const response = await listen();
-  for (const sessionId of [OTHER, null]) {
-    const rejected = await postJson(`${base}/api/tools/say`, { sessionId, text: "private".repeat(200) });
-    expect(rejected.status).toBe(400);
-  }
-  expect(await response.json()).toEqual({ notice: null });
-});
-it("unparseable or non-text payloads create no invented notice", async () => {
-  const response = await listen();
-  const malformed = await fetch(`${base}/api/tools/say`, { method: "POST", headers: { "content-type": "application/json" }, body: "{" });
-  expect(malformed.status).toBe(400);
-  await malformed.text();
-  expect((await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: 12 })).status).toBe(400);
-  expect(await response.json()).toEqual({ notice: null });
 });

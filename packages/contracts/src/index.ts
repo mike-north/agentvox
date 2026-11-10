@@ -125,9 +125,7 @@ export { CORRELATION_ID_NAMES, correlationIdsSchema, type CorrelationIds } from 
 export {
   SAY_NOTICE_OUTCOMES,
   sayNoticeSchema,
-  sayNoticeRequestSchema,
-  sayNoticeResponseSchema,
+  sayNoticesSchema,
   type SayNotice,
   type SayNoticeOutcome,
-  type SayNoticeResponse,
 } from "./say-notice.js";

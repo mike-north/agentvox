@@ -26,6 +26,7 @@
  * @see ../../../packages/contracts/src/surface-commands.ts
  * @see ../../../packages/server/src/http/surface-polling.ts
  */
+import { SAY_NOTICE_OUTCOMES, type SayNotice } from "./say-notices";
 
 /** The port the local bridge listens on: packages/server's default, the only one the band uses. */
 export const BRIDGE_PORT = 7331;
@@ -162,6 +163,8 @@ export interface PollingSnapshot {
   readonly state?: BridgeState;
   /** Every answer for this surface above the caller's `seen`, oldest first. */
   readonly answers: readonly PollingAnswer[];
+  /** Transient say notices for the caller's own session; handed over once and never replayed. */
+  readonly notices?: readonly SayNotice[];
 }
 
 /** What a poll tells the bridge it already holds; omitted entirely on a first poll. */
@@ -395,6 +398,11 @@ export const REJECTED_SHAPE: Shape = {
   },
 };
 
+/** The shape of one say notice; its keys and outcomes are pinned in `say-notices.spec.ts`. */
+export const SAY_NOTICE_SHAPE: Shape = {
+  object: { sessionId: "string", text: "string", outcome: { enum: SAY_NOTICE_OUTCOMES } },
+};
+
 /** The shape of a {@link PollingSnapshot}, its answers' envelopes checked by {@link isAnswerEnvelope}. */
 const SNAPSHOT_SHAPE: Shape = {
   object: {
@@ -402,7 +410,7 @@ const SNAPSHOT_SHAPE: Shape = {
     rev: "count",
     answers: { array: { object: { seq: "count", envelope: "unknown" } } },
   },
-  optional: { state: BRIDGE_STATE_SHAPE },
+  optional: { state: BRIDGE_STATE_SHAPE, notices: { array: SAY_NOTICE_SHAPE } },
 };
 
 /** Whether `value` is a plain JSON object (not an array, not null). */

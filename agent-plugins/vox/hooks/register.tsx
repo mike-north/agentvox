@@ -46,9 +46,9 @@
  * cannot tell a press from any local process that claims the `control` role, so this is the
  * band's own guarantee.
  *
- * A separate bounded HTTP read receives ephemeral say outcomes for this exact bound session and
- * writes each as one dim `$.ui.log` line. That display adds no model message or persisted notice;
- * missing connections lose notices rather than queueing text. See ./say-notices.ts.
+ * The poll also carries, once, the bridge's say outcomes for this exact session (it names itself
+ * in a header), and each is written as one dim `$.ui.log` line. That display adds no request, model
+ * message or persisted notice; a notice the poll misses is lost, not replayed. See ./say-notices.ts.
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
@@ -68,7 +68,7 @@ import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
-import { SAY_NOTICE_MIN_HELD_MS, SAY_NOTICE_PATH, formatSayNotice, parseSayNotice } from "./say-notices";
+import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
 import {
   createBridgeHttp,
   curlArgv,
@@ -275,8 +275,6 @@ interface BandLink {
   pollsStarted: number;
   /** Whether a poll is in flight; one at a time, so a slow bridge cannot stack them. */
   polling: boolean;
-  /** One independent transient request, so waiting for a notice cannot hold up state or claims. */
-  noticeWaiting: boolean;
   /** Whether requests reach the bridge by `$.http.fetch` or by `curl`; see `fetchBridge`. */
   readonly http: BridgeHttp;
   /** The clock turning the spinner, running only while the band shows something under way. */
@@ -507,9 +505,11 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const cursor: PollCursor | null =
       link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
     let snapshot = null;
+    // Read before the request: the session this poll speaks for is the one its notices belong to.
+    const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1" },
+        headers: { "x-agentvox-call-drop": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -539,6 +539,13 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     }
     link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
+    // Say notices ride this poll, once: draw those for this session, still the one that polled.
+    for (const notice of snapshot.notices ?? []) {
+      if (notice.sessionId === pollSession && link.held.state.session?.id === pollSession &&
+        (await $.session.id()) === pollSession) {
+        $.ui.log(formatSayNotice(notice));
+      }
+    }
     for (const { seq, envelope } of snapshot.answers) {
       if (seq <= link.seen) continue;
       link.seen = seq;
@@ -564,42 +571,6 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
   } finally {
     link.polling = false;
     await publish($, link);
-  }
-}
-
-/**
- * Keeps one notice request open for as long as this session is bound, so a reply the bridge
- * receives at any moment finds a waiting request. The bridge holds each request briefly and
- * keeps no notice between requests, so the next one is opened as soon as the last one ends. Only
- * one is ever in flight, and it shares nothing with state polls or claims. A request that ends
- * early with no notice (an unbound or just-rebound session, or a refusal) is not renewed
- * here: the tick starts the loop again, so a bridge that answers at once is never spun on.
- * A late answer must still belong to this session and bridge run, even after a resume or a newer
- * state poll.
- */
-async function receiveSayNotices($: EngineInterface, link: BandLink): Promise<void> {
-  if (link.noticeWaiting) return;
-  link.noticeWaiting = true;
-  try {
-    for (;;) {
-      if (!link.reachable || link.held?.state.session?.id == null) return;
-      const sessionId = await $.session.id();
-      if (link.held?.state.session?.id !== sessionId) return;
-      const url = `${BRIDGE_ORIGIN}${SAY_NOTICE_PATH}?${new URLSearchParams({ sessionId })}`;
-      const startedAt = await $.clock.now();
-      const res = await fetchBridge($, link, url, {});
-      const notice = res.ok ? parseSayNotice(res.text) : null;
-      if (notice !== null && notice.sessionId === sessionId && await $.session.id() === sessionId &&
-        link.reachable && link.held?.state.session?.id === sessionId && link.held.run === notice.run) {
-        $.ui.log(formatSayNotice(notice));
-      }
-      const heldFor = (await $.clock.now()) - startedAt;
-      if (!res.ok || (notice === null && heldFor < SAY_NOTICE_MIN_HELD_MS)) return;
-    }
-  } catch {
-    // Display loss is accepted when the bridge or host cannot answer; speech is never retried.
-  } finally {
-    link.noticeWaiting = false;
   }
 }
 
@@ -1170,7 +1141,6 @@ export const register: Register = (on) => {
     lastPollAt: null,
     pollsStarted: 0,
     polling: false,
-    noticeWaiting: false,
     http: createBridgeHttp(),
     spinner: null,
   };
@@ -1268,7 +1238,6 @@ export const register: Register = (on) => {
     $.clock.every(TICK_MS, () => {
       void tick($, link);
       void claim();
-      void receiveSayNotices($, link);
     });
     return next(e);
   });
