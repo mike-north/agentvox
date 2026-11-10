@@ -98,8 +98,13 @@ describe("the request's speech", () => {
     expect(requestAudioCheck(audio).ok).toBe(false);
   });
 
-  it("still fails the fallback tone on a phone page, voiced from the first packet on", () => {
-    expect(speechFollowedSilence(streamOf(speech(700)), REQUEST_AUDIO["phone-link"].minSilentMs)).toBe(false);
+  // The fallback tone as a run recorded it: a short quiet opening, then sound from 720 ms after the
+  // first packet. That is under the phone page's required 2 s of silence, so it must still fail.
+  it("still fails the fallback tone on a phone page, with sound starting 720 ms after the first packet", () => {
+    const audio = streamOf([...RECORDED_OPENING, ...silence(16), ...speech(700)]);
+    const start = sustainedVoiceStart(audio.voicedAt);
+    expect(start === null ? null : start.ms - (audio.firstPacketMs ?? 0)).toBe(720);
+    expect(speechFollowedSilence(audio, REQUEST_AUDIO["phone-link"].minSilentMs)).toBe(false);
   });
 
   it("gives the phone page a pause that outlasts the slowest mailbox exchange seen, with the required silence to spare", () => {
