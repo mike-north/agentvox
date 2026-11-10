@@ -165,6 +165,7 @@ const facts: MutableFacts = {
   muted: false,
   speaking: null,
   needsAudioTap: false,
+  microphoneProblem: null,
   error: linkSpentOnLoad ? new LinkSpentError().message : null,
   bridge: isLocal ? { stream: "waiting", state: null } : null,
   page: "active",
@@ -964,6 +965,9 @@ const voice = new VoiceClient(
     },
     onMicrophone: (microphone) => {
       update({ microphone });
+    },
+    onMicrophoneProblem: (microphoneProblem) => {
+      update({ microphoneProblem });
     },
     onPeer: (peer) => {
       update({ peer });
