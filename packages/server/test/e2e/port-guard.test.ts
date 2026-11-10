@@ -222,6 +222,62 @@ describe("the guard's rules", () => {
     }
   });
 
+  // Bug: the quote-aware rules judged only the first word after assignments and a few prefixes,
+  // so `find . -exec open {} \;` and `{ eval x; }`, which the raw-text rules had refused, passed.
+  it("judges the command find -exec runs and the command after a brace", () => {
+    for (const command of ["find . -exec open {} \\;", "find . -exec open {} +", "find . -execdir osascript -e 1 \\;", "find . -ok hc send t1 x \\;", "find . -okdir open {} \\;", "find . -name x -exec sh -c 'open x' \\;"]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("outside its sandbox") as unknown } });
+    }
+    for (const command of ["{ eval x; }", "find . -exec eval x \\;", "true && { eval x; }"]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("cannot read") as unknown } });
+    }
+    expect(guardToolCall(config(), "Bash", bash("find . -name '*.md' -exec grep -l open {} +")).allow).toBe(true);
+  });
+
+  it("finds the command word after reserved words, wrappers and a shell's -c --", () => {
+    for (const command of [
+      "{ open x; }",
+      "! open x",
+      "if true; then open x; fi",
+      "if open x; then true; fi",
+      "if false; then true; elif true; then open x; else open y; fi",
+      "while true; do open x; done",
+      "until false; do osascript -e 1; done",
+      "for i in 1; do osascript; done",
+      "time -p open x",
+      "nice open x",
+      "nice -n 5 open x",
+      "caffeinate open x",
+      "caffeinate -i bash -c 'open x'",
+      "sudo -u someone open x",
+      "timeout 5 open x",
+      "timeout -s KILL 5 hc run x",
+      "stdbuf -o0 open x",
+      "arch -arm64 open x",
+      "script -q /dev/null open x",
+      "xargs -I {} open {}",
+      "bash -c -- 'open x'",
+      "bash -c $'open x'",
+      "f() { open x; }; f",
+    ]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("outside its sandbox") as unknown } });
+    }
+    for (const command of ["for x in a; do eval x; done", "if true; then eval x; fi", "nice eval x"]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });
+    }
+    // A reserved word is one only in command position, and a wrapper's own arguments are not commands.
+    for (const command of ['echo do open', "timeout 5 git status", "script -q /tmp/open true", "nice -n 5 make", "echo $'It is closed; open it later'"]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: true });
+    }
+  });
+
+  // Documented as beyond the text check: the kernel rule refuses these launchers by their paths.
+  it("does not see a launcher named through an alias, a runtime-built name or an interpreter", () => {
+    for (const command of ["alias o=open; o x", '"$(echo open)" x', "python3 -c 'import os; os.system(\"open x\")'", "node -e 'require(\"child_process\").execSync(\"open x\")'"]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: true });
+    }
+  });
+
   it("refuses running text it cannot read", () => {
     for (const command of ['eval "$(echo dm94IHNheSBoaQ== | base64 -d)"', "echo dm94 | base64 --decode | sh", "eval x", "bash -c 'eval x'", 'echo "$(eval x)"']) {
       expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });

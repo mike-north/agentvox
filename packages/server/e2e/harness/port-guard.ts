@@ -18,8 +18,15 @@
  *    clients, `open`, `osascript`, `launchctl`, `agtermctl`): what those start does not inherit
  *    the kernel rule below.
  *    These two rules read the command line as the shell splits it, so a word inside quoted text
- *    (`vox say "It is closed; open it later"`) is not a command; a command line whose quotes do
- *    not balance is read by its raw text instead;
+ *    (`vox say "It is closed; open it later"`) is not a command. They judge the command word of
+ *    each simple command: the first word after a separator (`;`, `&`, `|`, a parenthesis, a
+ *    newline) or inside a `$(…)` or backtick substitution, once variable assignments, the reserved
+ *    words `{ ! if then elif else while until do time`, and the prefixes `builtin command exec
+ *    env nohup xargs nice caffeinate sudo timeout stdbuf arch script` (with their options and
+ *    leading arguments) are skipped. They also judge the script of a shell's `-c` (`sh -c`,
+ *    `bash -c -- …`) and each command of `find -exec`, `-execdir`, `-ok` and `-okdir`. Quoting with
+ *    `'…'`, `"…"`, `$'…'` and backslashes is undone first, so `'open' x` and `o''pen x` are read as
+ *    `open x`. A command line whose quotes do not balance is read by its raw text instead;
  *  - runs `vox` on the command line, when the run checks the `say` MCP tool alone;
  *  - writes a file (Write, Edit, NotebookEdit) outside the session's own folder, or names the
  *    user's Claude Code config (`.claude/`, `.claude.json`) in a Bash command: the session runs in
@@ -29,7 +36,11 @@
  *
  * It reads the tool input's text, so what the input does not spell out is beyond it: a port
  * computed from parts, loopback written as a number, a script written earlier and run by name, a
- * variable's name or a path assembled from parts, a command name split by quotes. The second layer
+ * variable's name or a path assembled from parts. For the launcher and hidden-text rules that
+ * includes: a function or an alias that names a launcher in an earlier command (`alias o=open`
+ * then `o x`); a command name built when the line runs (`"$(echo open)" x`); an interpreter's own
+ * exec (`python3 -c`, `node -e`, `perl -e`); a wrapper or reserved word not listed above; and an
+ * open quote before the launcher (`bash -c 'open x`), which the shell itself would refuse. The second layer
  * is the kernel rule of `scripts/test-sandboxed.sh`, which the session and every process it starts
  * run under: it refuses every connection to 7331 and the probe port, however the address was
  * spelled, refuses running the launchers above by their paths, and refuses connecting to Herdr's
@@ -152,8 +163,44 @@ const EXEC_CLEARED = /(?<![\w.-])exec(?:\s+-[a-z]+)*\s+-[a-z]*c/;
  */
 const OUTSIDE_LAUNCHERS = new Set(["hc", "herdr", "herdr-core", "herdr-app", "herdr-agent", "open", "osascript", "launchctl", "agtermctl"]);
 
-/** Commands that run their arguments as another command, so the command word comes after them. */
-const COMMAND_PREFIXES = new Set(["builtin", "command", "env", "exec", "nohup", "time", "xargs"]);
+/**
+ * How a prefix that runs its arguments as another command is read: the options that take a
+ * separate argument, and how many plain arguments come before the command (`timeout 5 open x`,
+ * `script -q /dev/null open x`). Any other word starting with `-` is an option on its own.
+ */
+interface PrefixShape {
+  readonly optionsWithArgument: readonly string[];
+  readonly leadingArguments: number;
+}
+
+/**
+ * Commands that run their arguments as another command, so the command word comes after them:
+ * the shell's own (`builtin`, `command`, `exec`) and the common wrappers.
+ */
+const COMMAND_PREFIXES: ReadonlyMap<string, PrefixShape> = new Map([
+  ["builtin", { optionsWithArgument: [], leadingArguments: 0 }],
+  ["command", { optionsWithArgument: [], leadingArguments: 0 }],
+  ["exec", { optionsWithArgument: ["-a"], leadingArguments: 0 }],
+  ["env", { optionsWithArgument: ["-C", "-P", "-S", "-u", "--chdir", "--split-string", "--unset"], leadingArguments: 0 }],
+  ["nohup", { optionsWithArgument: [], leadingArguments: 0 }],
+  ["xargs", { optionsWithArgument: ["-E", "-I", "-J", "-L", "-P", "-R", "-S", "-a", "-d", "-n", "-s"], leadingArguments: 0 }],
+  ["nice", { optionsWithArgument: ["-n"], leadingArguments: 0 }],
+  ["caffeinate", { optionsWithArgument: ["-t", "-w"], leadingArguments: 0 }],
+  ["sudo", { optionsWithArgument: ["-C", "-D", "-R", "-T", "-U", "-g", "-h", "-p", "-r", "-t", "-u"], leadingArguments: 0 }],
+  ["timeout", { optionsWithArgument: ["-k", "-s", "--kill-after", "--signal"], leadingArguments: 1 }],
+  ["stdbuf", { optionsWithArgument: ["-e", "-i", "-o"], leadingArguments: 0 }],
+  ["arch", { optionsWithArgument: [], leadingArguments: 0 }],
+  ["script", { optionsWithArgument: ["-T", "-t"], leadingArguments: 1 }],
+]);
+
+/**
+ * Reserved words after which the next word is again in command position (`{ open x; }`,
+ * `if …; then open x; fi`, `! open x`), and `time`, the keyword (with its `-p`).
+ */
+const COMMAND_KEYWORDS = new Set(["!", "{", "do", "elif", "else", "if", "then", "time", "until", "while"]);
+
+/** `find`'s actions whose arguments, up to `;` or `+`, are a command it runs. */
+const FIND_EXEC_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
 /** Shells whose `-c` argument is a command line of its own. */
 const SHELLS = new Set(["bash", "dash", "ksh", "sh", "zsh"]);
@@ -218,6 +265,19 @@ function simpleCommands(text: string): SimpleCommand[] | null {
         inWord = true;
       }
       i++;
+    } else if (c === "$" && text[i + 1] === "'") {
+      // ANSI-C quoting: `$'open x'` is the text `open x`, with backslash escapes.
+      let j = i + 2;
+      for (; j < text.length && text[j] !== "'"; j++) {
+        if (text[j] === "\\") {
+          const next = text[j + 1] ?? "";
+          word += next === "n" ? "\n" : next === "t" ? "\t" : next;
+          j++;
+        } else word += text[j] ?? "";
+      }
+      if (j >= text.length) return null;
+      inWord = true;
+      i = j;
     } else if (c === "'") {
       const close = text.indexOf("'", i + 1);
       if (close < 0) return null;
@@ -267,42 +327,90 @@ function programName(word: string): string {
   return word.slice(word.lastIndexOf("/") + 1);
 }
 
+/** A variable assignment word, `NAME=value` or `NAME+=value`. */
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+
 /**
- * The command a simple command runs, and the index of its word: after any variable assignments
- * and any prefix that runs its arguments (`env`, `xargs`, `command` and the like, with their
- * options and, for `env`, its assignments). Null for assignments alone.
+ * The command a simple command runs, and the index of its word: after any variable assignments,
+ * any reserved word that leaves the next word in command position ({@link COMMAND_KEYWORDS}), and
+ * any prefix that runs its arguments ({@link COMMAND_PREFIXES}, with its options, its leading
+ * arguments and, for `env`, its assignments). Null when no word is left.
  */
 function commandWord(command: SimpleCommand): { name: string; at: number } | null {
-  const assignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
   let i = 0;
-  while (i < command.length && assignment.test(command[i] ?? "")) i++;
   while (i < command.length) {
-    const name = programName(command[i] ?? "");
-    if (!COMMAND_PREFIXES.has(name)) return { name, at: i };
+    const word = command[i] ?? "";
+    if (ASSIGNMENT.test(word)) {
+      i++;
+      continue;
+    }
+    if (COMMAND_KEYWORDS.has(word)) {
+      i++;
+      if (word === "time" && command[i] === "-p") i++;
+      continue;
+    }
+    const name = programName(word);
+    const shape = COMMAND_PREFIXES.get(name);
+    if (shape === undefined) return { name, at: i };
     i++;
-    while (i < command.length && ((command[i] ?? "").startsWith("-") || (name === "env" && assignment.test(command[i] ?? "")))) i++;
+    while (i < command.length) {
+      const option = command[i] ?? "";
+      if (option === "--") {
+        i++;
+        break;
+      }
+      if (option.startsWith("-")) i += shape.optionsWithArgument.includes(option) ? 2 : 1;
+      else if (name === "env" && ASSIGNMENT.test(option)) i++;
+      else break;
+    }
+    i += shape.leadingArguments;
   }
   return null;
 }
 
 /**
- * Every simple command `text` runs, those a shell's `-c` argument runs included (`sh -c 'open x'`),
- * or null if any part does not parse.
+ * The commands one simple command runs besides itself: a shell's `-c` script (`sh -c 'open x'`,
+ * `bash -c -- 'open x'`), and each command `find` runs for an `-exec`, `-execdir`, `-ok` or
+ * `-okdir` action. Null if a script does not parse.
+ */
+function commandsWithin(command: SimpleCommand): SimpleCommand[] | null {
+  const run = commandWord(command);
+  if (run === null) return [];
+  if (SHELLS.has(run.name)) {
+    const flag = command.findIndex((w, k) => k > run.at && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w));
+    if (flag < 0) return [];
+    const script = command[flag + 1] === "--" ? command[flag + 2] : command[flag + 1];
+    return script === undefined ? [] : commandsRun(script);
+  }
+  if (run.name === "find") {
+    const within: SimpleCommand[] = [];
+    for (let k = run.at + 1; k < command.length; k++) {
+      if (!FIND_EXEC_ACTIONS.has(command[k] ?? "")) continue;
+      let end = k + 1;
+      while (end < command.length && command[end] !== ";" && command[end] !== "+") end++;
+      const action = command.slice(k + 1, end);
+      const nested = commandsWithin(action);
+      if (nested === null) return null;
+      within.push(action, ...nested);
+      k = end;
+    }
+    return within;
+  }
+  return [];
+}
+
+/**
+ * Every simple command `text` runs, with those each runs within it ({@link commandsWithin}), or
+ * null if any part does not parse.
  */
 function commandsRun(text: string): SimpleCommand[] | null {
   const top = simpleCommands(text);
   if (top === null) return null;
   const all: SimpleCommand[] = [];
   for (const command of top) {
-    all.push(command);
-    const run = commandWord(command);
-    if (run === null || !SHELLS.has(run.name)) continue;
-    const flag = command.findIndex((w, k) => k > run.at && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w));
-    const script = flag < 0 ? undefined : command[flag + 1];
-    if (script === undefined) continue;
-    const nested = commandsRun(script);
-    if (nested === null) return null;
-    all.push(...nested);
+    const within = commandsWithin(command);
+    if (within === null) return null;
+    all.push(command, ...within);
   }
   return all;
 }
