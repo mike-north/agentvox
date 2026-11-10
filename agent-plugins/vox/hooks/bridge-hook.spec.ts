@@ -13,9 +13,11 @@
  *   as the hook's output; PermissionRequest decisions use `hookSpecificOutput.decision`)
  */
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { firstPromptHookResponse, pluginCopyFor, unusedPort } from "./testing/hook-harness";
@@ -65,23 +67,40 @@ interface Ran {
   readonly stdout: string;
   readonly stderr: string;
   readonly status: number | null;
+  /** The error code the payload write met, if any; EPIPE means the script exited without reading. */
+  readonly stdinError: string | undefined;
 }
 
-/** Runs the script for `hook` with `payload` on stdin against a bridge on `toPort`. */
-async function runHook(toPort: number, hook: string, payload: string, seconds = 5): Promise<Ran> {
+/**
+ * Runs the script for `hook` with `payload` on stdin against a bridge on `toPort`. A write error on
+ * stdin is recorded, not thrown: a script that exits early closes the pipe, which is what the
+ * "reads all of its input" tests look for.
+ */
+async function runHook(
+  toPort: number,
+  hook: string,
+  payload: string,
+  seconds = 5,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Ran> {
   const copy = pluginCopyFor(toPort);
   dirs.push(copy.root);
   return new Promise((resolve, reject) => {
-    const child = spawn("bash", [copy.script, hook, String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("/bin/bash", [copy.script, hook, String(seconds)], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let stdinError: string | undefined;
     child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
     child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+    child.stdin.on("error", (err: NodeJS.ErrnoException) => (stdinError ??= err.code));
     child.once("error", reject);
-    child.once("close", (status) => resolve({ stdout, stderr, status }));
+    child.once("close", (status) => resolve({ stdout, stderr, status, stdinError }));
     child.stdin.end(payload);
   });
 }
+
+/** Larger than any pipe buffer, so a script that exits before reading is certain to break the pipe. */
+const LARGE_PAYLOAD = `{"tool_response":"${"x".repeat(2_000_000)}"}`;
 
 describe("bridge-hook.sh with a bridge answering", () => {
   it("posts the payload unchanged to the hook's endpoint as JSON", async () => {
@@ -96,7 +115,7 @@ describe("bridge-hook.sh with a bridge answering", () => {
 
     const ran = await runHook(port, "permission-request", '{"session_id":"s1","tool_name":"Bash"}');
 
-    expect(ran).toEqual({ stdout: ALLOW, stderr: "", status: 0 });
+    expect(ran).toEqual({ stdout: ALLOW, stderr: "", status: 0, stdinError: undefined });
     expect(seen.map((s) => s.path)).toEqual(["/hooks/permission-request"]);
   });
 
@@ -107,7 +126,7 @@ describe("bridge-hook.sh with a bridge answering", () => {
     const cutOff = await runHook(port, "permission-request", "{}", 1);
 
     expect(waited.stdout).toBe(ALLOW);
-    expect(cutOff).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect(cutOff).toMatchObject({ stdout: "", stderr: "", status: 0 });
   });
 
   it.each([
@@ -123,7 +142,7 @@ describe("bridge-hook.sh with a bridge answering", () => {
 
     const ran = await runHook(port, "user-prompt-submit", '{"prompt":"hi"}');
 
-    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0 });
   });
 });
 
@@ -131,14 +150,44 @@ describe("bridge-hook.sh with no bridge", () => {
   it("prints nothing and exits 0", async () => {
     const ran = await runHook(await unusedPort(), "stop", "{}");
 
-    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0 });
   });
 
   it("exits 0 without a hook name", async () => {
     const ran = await runHook(port, "", "{}");
 
-    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0 });
     expect(seen).toEqual([]);
+  });
+});
+
+/**
+ * Bug: the script exited before reading standard input when it had no hook name (and when `curl`
+ * could not run), so a payload bigger than the pipe's buffer was written into a closed pipe and
+ * the writer got EPIPE. The vitest run then failed on an unhandled write error.
+ */
+describe("bridge-hook.sh reads all of its input before any exit", () => {
+  it("with no hook name (bug: EPIPE writing a large payload)", async () => {
+    const ran = await runHook(port, "", LARGE_PAYLOAD);
+
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0, stdinError: undefined });
+  });
+
+  it("with no curl to run (bug: EPIPE writing a large payload)", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "vox-nocurl-"));
+    dirs.push(bin);
+    symlinkSync("/bin/cat", join(bin, "cat"));
+
+    const ran = await runHook(port, "stop", LARGE_PAYLOAD, 5, { PATH: bin });
+
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0, stdinError: undefined });
+    expect(seen).toEqual([]);
+  });
+
+  it("with no bridge", async () => {
+    const ran = await runHook(await unusedPort(), "stop", LARGE_PAYLOAD);
+
+    expect(ran).toMatchObject({ stdout: "", stderr: "", status: 0, stdinError: undefined });
   });
 });
 

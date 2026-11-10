@@ -22,18 +22,23 @@
 # bridge separately. The request is independent of personal curl settings: `-q` ignores curlrc, and
 # no proxy may carry this loopback-only traffic. The payload stays on stdin, out of the arguments.
 #
+# It reads all of standard input before any exit, including the early ones (no hook name, no
+# `curl` to run), so whoever writes the payload never meets a closed pipe. Claude Code 2.1.322
+# tolerates a hook that exits without reading (it logs the broken pipe and the hook still
+# succeeds), so this guards other writers and other versions rather than that engine.
+#
 # Exit status: always 0.
 
 ORIGIN="http://127.0.0.1:7331"
 
 hook="${1:-}"
 seconds="${2:-5}"
-[ -n "${hook}" ] || exit 0
+[ -n "${hook}" ] || { cat >/dev/null 2>&1; exit 0; }
 
 # The status follows the body on its own line, so the body can be passed through byte for byte.
 answer=$(curl -q -sS --noproxy '*' --max-time "${seconds}" -X POST \
   -H 'content-type: application/json' --data-binary @- \
-  -w '\n%{http_code}' "${ORIGIN}/hooks/${hook}" 2>/dev/null) || exit 0
+  -w '\n%{http_code}' "${ORIGIN}/hooks/${hook}" 2>/dev/null) || { cat >/dev/null 2>&1; exit 0; }
 
 status="${answer##*$'\n'}"
 body="${answer%$'\n'*}"
