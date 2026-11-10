@@ -40,7 +40,9 @@ describe("delivery states", () => {
     expect(deliveryStateSchema.parse(state)).toBe(state);
   });
 
-  it.each(["superseded", "posted", "stalled"])("rejects %s, which is not a delivery state", (state) => {
+  // `unfinished` is only how a request ended (the session went away mid-turn), never a state a
+  // request in flight is in.
+  it.each(["superseded", "posted", "stalled", "unfinished"])("rejects %s, which is not a delivery state", (state) => {
     expect(deliveryStateSchema.safeParse(state).success).toBe(false);
   });
 });

@@ -348,6 +348,38 @@ describe("bridgeStateSchema", () => {
     expect(bridgeStateSchema.safeParse(state).success).toBe(false);
   });
 
+  it("accepts a last request that may not have finished, its session having gone away mid-turn", () => {
+    const state: BridgeState = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "unfinished" } } };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+  });
+
+  it("refuses a request in flight that is unfinished, which is only how a request ends", () => {
+    const state = { ...LIVE_STATE, agent: { requests: [{ id: "item_1", delivery: "unfinished" }], lastEnded: null } };
+    expect(bridgeStateSchema.safeParse(state).success).toBe(false);
+  });
+
+  it.each(["withdrawn", "handed-over"] as const)("accepts the session a call moved from, with its request %s there", (status) => {
+    const state: BridgeState = {
+      ...LIVE_STATE,
+      agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "item_9", status } },
+    };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+    expect(bridgeStateSchema.parse({ ...state, agent: { ...state.agent, movedFrom: null } }).agent.movedFrom).toBeNull();
+  });
+
+  it("accepts a state with no movedFrom at all, as older bridges send", () => {
+    const state: BridgeState = { ...LIVE_STATE, agent: { requests: [], lastEnded: null } };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+  });
+
+  it("refuses a movedFrom without the session's label or what the move did, or with fields the contract lacks", () => {
+    const movedFrom = (value: unknown) => ({ ...LIVE_STATE, agent: { requests: [], lastEnded: null, movedFrom: value } });
+    expect(bridgeStateSchema.safeParse(movedFrom({ request: "item_9", status: "withdrawn" })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(movedFrom({ label: "a", request: "item_9" })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(movedFrom({ label: "a", request: "item_9", status: "lost" })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(movedFrom({ label: "a", request: "item_9", status: "withdrawn", cwd: "/x" })).success).toBe(false);
+  });
+
   it("refuses a last-ended request that has not ended", () => {
     const state = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "delivered" } } };
     expect(bridgeStateSchema.safeParse(state).success).toBe(false);

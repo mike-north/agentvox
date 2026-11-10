@@ -1,11 +1,12 @@
 /**
  * Tests for the per-request delivery ledger: every spoken request has its own state, window and
- * turn, and ends `answered` or `undelivered` (Task 26 of the architecture plan). Expected times
- * are written by hand from a fixed clock; no test reads the real one.
+ * turn, and ends `answered`, `undelivered`, `unfinished` or `stopped-following` (Task 26 of the architecture
+ * plan). Expected times are written by hand from a fixed clock; no test reads the real one.
  *
  * Legal progress is `queued → delivered → taken-up → answered`, with `undelivered` terminal from
  * any nonterminal state. Only a turn's end answers its requests, so a request never becomes
- * `answered` from `queued` or `delivered`.
+ * `answered` from `queued` or `delivered`. `stopped-following` ends only a taken-up request: the
+ * agent has it, and the bridge stopped following it at a re-bind, so it is never `undelivered`.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 26", "cannot follow" item 15)
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
@@ -335,6 +336,74 @@ describe("RequestLedger: ending a request", () => {
     ledger.delivered("c");
     expect(ledger.openForTurn(7).map((r) => r.id)).toEqual(["a", "b"]);
     expect(ledger.openForTurn(9)).toEqual([]);
+  });
+});
+
+describe("RequestLedger: stopping following a request the agent has", () => {
+  it("ends a taken-up request stopped-following, cancelling its window and keeping its turn", () => {
+    const { ledger, seen, clock } = setup();
+    ledger.queue("a");
+    ledger.takenUp("a", 3);
+    const window = handle();
+    ledger.setWindow("a", window);
+    clock.set(1_500);
+    expect(ledger.stopFollowing("a")).toBe(true);
+    expect(ledger.inFlight()).toEqual([]);
+    expect(window.cancelled()).toBe(1);
+    expect(ledger.lastEnded()).toMatchObject({ id: "a", state: "stopped-following", turn: 3 });
+    expect(seen.at(-1)).toEqual({ id: "a", state: "stopped-following", at: 1_500 });
+  });
+
+  it("stops following a delivered request its adapter could not take back, with no turn", () => {
+    const { ledger, seen } = setup();
+    ledger.queue("d");
+    ledger.delivered("d");
+    expect(ledger.stopFollowing("d")).toBe(true);
+    expect(ledger.inFlight()).toEqual([]);
+    expect(ledger.lastEnded()).toMatchObject({ id: "d", state: "stopped-following", turn: null });
+    expect(seen.at(-1)).toMatchObject({ id: "d", state: "stopped-following" });
+  });
+
+  it("refuses a queued request, which was never handed over, and an unknown id", () => {
+    const { ledger } = setup();
+    ledger.queue("q");
+    expect(ledger.stopFollowing("q")).toBe(false);
+    expect(ledger.stopFollowing("unknown")).toBe(false);
+    expect(ledger.inFlight().map((r) => [r.id, r.state])).toEqual([["q", "queued"]]);
+  });
+
+  it("is terminal: a late answer or undeliver cannot rewrite it", () => {
+    const { ledger } = setup();
+    ledger.queue("a");
+    ledger.takenUp("a", 1);
+    ledger.stopFollowing("a");
+    expect(ledger.answer("a")).toBe(false);
+    expect(ledger.undeliver("a")).toBe(false);
+    expect(ledger.stopFollowing("a")).toBe(false);
+    expect(ledger.lastEnded()?.state).toBe("stopped-following");
+  });
+});
+
+describe("RequestLedger: a request whose session went away mid-turn", () => {
+  it("ends a taken-up request unfinished, keeping its turn, and refuses any later ending", () => {
+    const { ledger } = setup();
+    ledger.queue("a");
+    ledger.takenUp("a", 2);
+    expect(ledger.unfinish("a")).toBe(true);
+    expect(ledger.inFlight()).toEqual([]);
+    expect(ledger.lastEnded()).toMatchObject({ id: "a", state: "unfinished", turn: 2 });
+    expect(ledger.answer("a")).toBe(false);
+    expect(ledger.undeliver("a")).toBe(false);
+  });
+
+  it("refuses a request not taken up, which never reached the agent", () => {
+    const { ledger } = setup();
+    ledger.queue("q");
+    ledger.queue("d");
+    ledger.delivered("d");
+    expect(ledger.unfinish("q")).toBe(false);
+    expect(ledger.unfinish("d")).toBe(false);
+    expect(ledger.inFlight().map((r) => r.state)).toEqual(["queued", "delivered"]);
   });
 });
 

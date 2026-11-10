@@ -287,15 +287,45 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   session is busy, so a request queued behind a running turn is not reported lost), or refused or
   lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
   flight.
+- `unfinished`: the agent had taken the request up, then its session went away before the turn
+  ended. Surfaces say it may not have finished, as the voice agent does; it is never reported as
+  not received (Mike, 2026-11-10).
+- `stopped-following`: the bridge was re-bound to a session after the agent took the request up,
+  or after the previous binding's adapter handed it over beyond recall (claimed by the plugin, or
+  posted to the inbox), so the agent runs it after its current work. The agent has it and carries
+  on with it in that session; the bridge no longer follows it, since the re-bind was the user's
+  doing. A call that can still hear about it gets a silent note; a move to another session ends the
+  call before the bind, so there is none. It is the bridge's own record, not a state any surface is
+  shown, and it is never reported as `undelivered`, which means the agent did not receive the
+  request (Mike, 2026-11-10).
 
-Every request ends `answered` or `undelivered` explicitly; none is closed by being forgotten.
-**Requests queue.** A request spoken while another is in flight is handed over too and waits its
-turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
-id, each with its own confirmation window, and matches each delivery signal to its request by id.
-A `say` belongs to the request whose turn is running (the most recently taken-up one in the
-current turn), never to a request still waiting; a `say` in a turn with no spoken request belongs
-to none. The router on `main` keeps one in-flight request and forgets the earlier one's
-confirmation, so this is a behavior change, not a restatement.
+At a re-bind the router ends the previous binding's requests through that binding's own adapter,
+still open: a request it can take back (an offer no plugin claimed) is withdrawn and ends
+`undelivered`; one it already handed over ends `stopped-following`. Only then does the previous
+adapter close.
+
+Every request ends `answered`, `undelivered`, `unfinished` or `stopped-following` explicitly; none is closed by
+being forgotten (`stopped-following` is the bridge's own record; the others are delivery states
+surfaces are shown). The last request a surface is shown as ended belongs to the current binding:
+a newly bound session starts with none, and binding the same session again keeps its own. When a
+move to another session leaves the previous session's last request not yet started there, the new
+binding reports that once, by the previous session's label and with what the move did with it
+(`agent.movedFrom`, `status`):
+
+- `withdrawn`: the band and page warn that Claude did not receive it in that session.
+- `handed-over`: the band and page say plainly, as no warning, that it is still with that session
+  and Claude picks it up there after its current work.
+  The first call that is ready shows it, and that call's voice agent is told silently, including
+  that a handed-over request's result appears only in that session's terminal, never on this call.
+  It clears when that call ends, when a request is made in the new session, or at the next bind; a
+  call that ends before it is ready leaves it for the next (Mike, 2026-11-10).
+  **Requests queue.** A request spoken while another is in flight is handed over too and waits its
+  turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
+  id, each with its own confirmation window, and matches each delivery signal to its request by id.
+  A `say` belongs to the request whose turn is running (the most recently taken-up one in the
+  current turn), never to a request still waiting; a `say` in a turn with no spoken request belongs
+  to none. The router on `main` keeps one in-flight request and forgets the earlier one's
+  confirmation, so this is a behavior change, not a restatement.
 
 The claim stays the only hand-out of a request. Where the bound band streams, the bridge sends it a
 payload-free `request.offered` surface event and the band claims at once instead of waiting for

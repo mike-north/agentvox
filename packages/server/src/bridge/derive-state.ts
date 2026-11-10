@@ -22,6 +22,7 @@ import type {
   CallPlacement,
   DeliveryState,
   EndedDelivery,
+  MovedFrom,
   VoiceSetting,
 } from "@agtvox/contracts";
 
@@ -45,6 +46,8 @@ export interface BridgeStateInput {
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
   readonly lastEndedRequest: { readonly id: string; readonly delivery: EndedDelivery } | null;
+  /** The session the call moved from, when the move left its last request not received. */
+  readonly movedFrom: MovedFrom | null;
   readonly pendingPermission: { readonly requestId: string; readonly toolName: string; readonly description: string } | null;
   readonly pendingLink: { readonly id: string; readonly expiresAt: string } | null;
   /** Whether remote links are configured (the bridge has a mailbox). */
@@ -83,6 +86,10 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         input.lastEndedRequest === null
           ? null
           : { id: input.lastEndedRequest.id, delivery: input.lastEndedRequest.delivery },
+      movedFrom:
+        input.movedFrom === null
+          ? null
+          : { label: input.movedFrom.label, request: input.movedFrom.request, status: input.movedFrom.status },
     },
     permission:
       pendingPermission === null

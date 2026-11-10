@@ -245,6 +245,14 @@ export interface EventCatalogue {
    * the voice model was told when one could hear it. `durMs` is the time since the handover.
    */
   "request.undelivered": { readonly reason: UndeliveredReason; readonly sinceHandoverMs: number };
+  /**
+   * The bridge stopped following a request the session has, because it was re-bound (`reason`):
+   * Claude has the request and carries on with it in that session, so this is not
+   * `request.undelivered`. `turn` took it up; null when it was handed over (claimed by the plugin,
+   * or posted to the inbox) and waits behind Claude's current work. `durMs` is the time since the
+   * handover.
+   */
+  "request.stopped-following": { readonly reason: "re-bound"; readonly turn: number | null; readonly sinceHandoverMs: number };
   /** The session went away while the request's turn was running. */
   "request.session-gone": NoData;
   /** The call ended while the request was in flight; it stays tracked, but nothing more about it is spoken. */

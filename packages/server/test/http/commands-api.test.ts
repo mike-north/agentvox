@@ -505,7 +505,7 @@ describe("the bridge state the server publishes", () => {
       call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,
-      agent: { requests: [], lastEnded: null },
+      agent: { requests: [], lastEnded: null, movedFrom: null },
       permission: null,
       remoteLink: null,
       features: { remoteLinks: false, voice: { missing: [] } },

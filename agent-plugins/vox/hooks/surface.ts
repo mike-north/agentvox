@@ -65,18 +65,20 @@ export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
 export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
 /** How far a spoken request's delivery has got. */
-export const DELIVERY_STATES = [
-  "queued",
-  "delivered",
-  "taken-up",
-  "answered",
-  "undelivered",
-] as const;
+export const DELIVERY_STATES = ["queued", "delivered", "taken-up", "answered", "undelivered"] as const;
 export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
-/** How a spoken request ended. */
-export const ENDED_DELIVERIES = ["answered", "undelivered"] as const;
+/** How a spoken request ended; `unfinished` (its session went away mid-turn) only ever ends one. */
+export const ENDED_DELIVERIES = ["answered", "undelivered", "unfinished"] as const;
 export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
+
+/**
+ * What a move to another session did with that session's last request Claude had not started:
+ * `withdrawn` (it never runs there) or `handed-over` (Claude there picks it up after its current
+ * work).
+ */
+export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
+export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
 
 /** Why the bridge did not apply a command. */
 export const REJECT_REASONS = [
@@ -120,7 +122,13 @@ export interface BridgeState {
   readonly agent: {
     /** Every spoken request not yet in a terminal state, oldest first. */
     readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
+    /** The last request that ended in this binding; null for a newly bound session. */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
+    /**
+     * The session the call moved from, when the move left its last request never having reached
+     * Claude there; null otherwise, and absent from older bridges.
+     */
+    readonly movedFrom?: { readonly label: string; readonly request: string; readonly status: MovedRequestStatus } | null;
   };
   /** The permission question the session is holding for a spoken answer. */
   readonly permission: {
@@ -375,6 +383,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
         requests: { array: { object: { id: "string", delivery: { enum: DELIVERY_STATES } } } },
         lastEnded: { nullable: { object: { id: "string", delivery: { enum: ENDED_DELIVERIES } } } },
       },
+      optional: { movedFrom: { nullable: { object: { label: "string", request: "string", status: { enum: MOVED_REQUEST_STATUSES } } } } },
     },
     permission: {
       nullable: { object: { id: "string", toolName: "string", description: "string" } },

@@ -341,18 +341,26 @@ function isClaudeWorking(f: CallFacts): boolean {
 
 /**
  * Reads only the bridge's published `agent` state. Requests queue and only a turn's Stop answers
- * them, so the oldest in-flight request sets the line and later ones are counted. An `undelivered`
- * end is kept as a warning until a later request enters flight; an answered end says nothing.
+ * them, so the oldest in-flight request sets the line and later ones are counted. With nothing in
+ * flight, a last request that ended `undelivered` or `unfinished` is kept as a warning until a
+ * later request enters flight, and so is one the move from another session withdrew there
+ * (`movedFrom`, named by that session); one the move left handed over there is a plain note that
+ * it waits in that session. An answered end says nothing.
  */
 function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
   const state = f.bridge?.stream === "open" ? f.bridge.state : null;
   if (state === null) return null;
-  const { requests, lastEnded } = state.agent;
+  const { requests, lastEnded, movedFrom } = state.agent;
   const oldest = requests[0];
   if (oldest === undefined) {
-    return lastEnded?.delivery === "undelivered"
-      ? { tone: "problem", text: "Claude did not receive the last request" }
-      : null;
+    if (lastEnded?.delivery === "undelivered") return { tone: "problem", text: "Claude did not receive the last request" };
+    if (lastEnded?.delivery === "unfinished") return { tone: "problem", text: "The last request may not have finished" };
+    if (movedFrom?.status === "withdrawn") return { tone: "problem", text: `Claude did not receive the last request in ${movedFrom.label}` };
+    // Nothing went wrong: the request waits in the session the call moved from.
+    if (movedFrom?.status === "handed-over") {
+      return { tone: "pending", text: `Your last request is still with ${movedFrom.label}: Claude picks it up there after its current work` };
+    }
+    return null;
   }
   const later = requests.length - 1;
   const more = later > 0 ? ` · ${String(later)} more queued` : "";
@@ -364,7 +372,7 @@ function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
     case "taken-up":
       return { tone: "working", text: `Claude is working${more}` };
     default:
-      // `answered` and `undelivered` are terminal and never listed in `requests`.
+      // `answered`, `undelivered` and `unfinished` are terminal and never listed in `requests`.
       return null;
   }
 }

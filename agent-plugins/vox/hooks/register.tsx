@@ -366,8 +366,15 @@ function healthOf(state: BridgeState, receipt: ReceiptEvidence | null): VoiceSta
   const session = state.session;
   if (session === null) return null;
   if (!session.reachable) return { text: "Claude's session isn't answering", known: true };
-  if (state.agent.requests.length === 0 && state.agent.lastEnded?.delivery === "undelivered") {
-    return { text: "Claude didn't receive your last request", known: true };
+  if (state.agent.requests.length === 0) {
+    const ended = state.agent.lastEnded?.delivery;
+    if (ended === "undelivered") return { text: "Claude didn't receive your last request", known: true };
+    // Claude had it, then its session went away mid-turn: it was received, perhaps not finished.
+    if (ended === "unfinished") return { text: "Your last request may not have finished", known: true };
+    // A move from another session withdrew that session's last request there, so it never ran;
+    // named by the label the band shows that session by elsewhere.
+    const moved = state.agent.movedFrom;
+    if (moved?.status === "withdrawn") return { text: `Claude didn't receive your last request in ${moved.label}`, known: true };
   }
   if (
     state.agent.requests.some(
@@ -377,6 +384,16 @@ function healthOf(state: BridgeState, receipt: ReceiptEvidence | null): VoiceSta
     return { text: "Can't tell yet whether Claude is receiving your requests", known: false };
   }
   return null;
+}
+
+/**
+ * The note for a request the move from another session left handed over there: nothing went wrong,
+ * so it is no health warning. Shown only with nothing in flight here, like the warnings.
+ */
+function requestElsewhereOf(state: BridgeState): string | null {
+  const moved = state.agent.movedFrom;
+  if (state.agent.requests.length > 0 || moved?.status !== "handed-over") return null;
+  return `Your last request is still with ${moved.label}: Claude picks it up there after its current work`;
 }
 
 /** What the band draws for `link`, seen from the session `sessionId`. */
@@ -401,6 +418,7 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
       pendingTool: null,
       remoteLink: "none",
       health: null,
+      requestElsewhere: null,
       ...press,
     };
   }
@@ -417,6 +435,7 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     pendingTool: state.permission?.toolName ?? null,
     remoteLink: remoteLinkOf(state),
     health: boundHere ? healthOf(state, link.receipt) : null,
+    requestElsewhere: boundHere ? requestElsewhereOf(state) : null,
     ...press,
   };
 }
@@ -897,6 +916,8 @@ const ELSEWHERE_PHONE = "📞";
 /** Permission and remote-device marks describe what needs attention alongside call state. */
 const PERMISSION = "✋";
 const REMOTE = "📱";
+/** A request of this call's that waits in another session: a note, drawn dim, not a warning. */
+const ELSEWHERE_REQUEST = "📨";
 /** Always available: opens the words for everything on the band, without needing hover. */
 const HELP = "ℹ️";
 
@@ -1131,6 +1152,9 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
         ? { key: "health", face: WARNING, words: s.health.text }
         : { key: "health", face: UNKNOWN, tone: "cyan", words: s.health.text },
     );
+  }
+  if (s.requestElsewhere !== null) {
+    marks.push({ key: "elsewhere", face: ELSEWHERE_REQUEST, tone: "dim", words: s.requestElsewhere });
   }
   // A phone opening a link that waits during this call takes the call over; say so.
   if (s.remoteLink === "joined")

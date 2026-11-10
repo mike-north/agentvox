@@ -22,6 +22,7 @@ const LIVE: VoiceStatus = {
   pendingTool: null,
   remoteLink: "none",
   health: null,
+  requestElsewhere: null,
   calling: null,
   question: null,
   callError: null,

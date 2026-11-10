@@ -14,6 +14,8 @@
 import {
   COMMAND_NAMES,
   DELIVERY_STATES as CANONICAL_DELIVERY_STATES,
+  ENDED_DELIVERIES as CANONICAL_ENDED_DELIVERIES,
+  MOVED_REQUEST_STATUSES as CANONICAL_MOVED_REQUEST_STATUSES,
   REJECT_REASONS as CANONICAL_REJECT_REASONS,
   SURFACE_ROLES as CANONICAL_SURFACE_ROLES,
   bridgeEnvelopeSchema,
@@ -32,6 +34,8 @@ import {
   BAND_COMMAND_NAMES,
   BRIDGE_STATE_SHAPE,
   DELIVERY_STATES,
+  ENDED_DELIVERIES,
+  MOVED_REQUEST_STATUSES,
   REJECTED_SHAPE,
   REJECT_REASONS,
   SURFACE_ROLES,
@@ -148,6 +152,8 @@ describe("the band's surface mirror", () => {
   it("names the canonical reject reasons and delivery states", () => {
     expect(REJECT_REASONS).toEqual(CANONICAL_REJECT_REASONS);
     expect(DELIVERY_STATES).toEqual(CANONICAL_DELIVERY_STATES);
+    expect(ENDED_DELIVERIES).toEqual(CANONICAL_ENDED_DELIVERIES);
+    expect(MOVED_REQUEST_STATUSES).toEqual(CANONICAL_MOVED_REQUEST_STATUSES);
   });
 
   it("describes every bridge state field and enum value the canonical schema has", () => {
@@ -173,6 +179,15 @@ describe("the band's surface mirror", () => {
         ...FULL_STATE,
         agent: { requests: [{ id: "r-1", delivery: "superseded" }], lastEnded: null },
       },
+      // `unfinished` ends a request; a request in flight is never in it.
+      { ...FULL_STATE, agent: { requests: [{ id: "r-1", delivery: "unfinished" }], lastEnded: null } },
+      { ...FULL_STATE, agent: { requests: [], lastEnded: { id: "r-1", delivery: "unfinished" } } },
+      ...["withdrawn", "handed-over", "lost"].map((status) => ({
+        ...FULL_STATE,
+        agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-1", status } },
+      })),
+      { ...FULL_STATE, agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-1" } } },
+      { ...FULL_STATE, agent: { requests: [], lastEnded: null, movedFrom: null } },
       { ...FULL_STATE, session: { ...FULL_STATE.session, token: "fake-token" } },
       { ...FULL_STATE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "lapsed" } } },
       { ...FULL_STATE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "started" } } },

@@ -69,7 +69,9 @@ export interface DelegatedRequest {
  * The states a spoken request moves through on its way to an answer: `queued` (waiting for the
  * session), `delivered` (handed to it), `taken-up` (the session started on it), `answered` (the
  * agent replied) or `undelivered` (it never reached the session). Spoken requests queue, and none
- * is ever superseded by a later one, so there is no state for that.
+ * is ever superseded by a later one, so there is no state for that. A request that ends because
+ * its session went away mid-turn is reported only as how it ended (`EndedDelivery`), never as a
+ * request in flight.
  */
 export const DELIVERY_STATES = ["queued", "delivered", "taken-up", "answered", "undelivered"] as const;
 export type DeliveryState = (typeof DELIVERY_STATES)[number];

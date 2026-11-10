@@ -57,8 +57,36 @@ export type CallPhase = "idle" | "connecting" | "live" | "ending";
 /** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
 export type CallMedia = "laptop" | "phone";
 
-/** How a spoken request ended: the agent replied, or it never reached the session. */
-export type EndedDelivery = "answered" | "undelivered";
+/**
+ * How a spoken request ended: the agent replied (`answered`), it never reached the session
+ * (`undelivered`), or the session took it up and then went away before its turn ended, so it may
+ * not have finished (`unfinished`). Only `lastEnded` reports these; a request in flight is never
+ * in one.
+ */
+export const ENDED_DELIVERIES = ["answered", "undelivered", "unfinished"] as const;
+export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
+
+/**
+ * What a move to another session did with the previous session's last spoken request that Claude
+ * had not started there: `withdrawn`, taken back before the session received it, so it never runs
+ * there; or `handed-over`, already with the session (claimed by its plugin, or posted to its
+ * inbox), so Claude there picks it up after its current work and only that session's terminal
+ * shows the result.
+ */
+export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
+export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
+
+/**
+ * The session the call last moved from, when the move left its last spoken request not yet started
+ * there: the session's label, as surfaces name it, the request's id, and what the move did with it
+ * ({@link MovedRequestStatus}). This is the one sign of that request on the new session; a request
+ * Claude there had already started is not reported, since its session has it and shows it.
+ */
+export interface MovedFrom {
+  readonly label: string;
+  readonly request: string;
+  readonly status: MovedRequestStatus;
+}
 
 /** The agent session the bridge is bound to, as surfaces show it. */
 export interface BridgeSessionState {
@@ -123,8 +151,18 @@ export interface BridgeState {
   readonly agent: {
     /** Every spoken request not yet in a terminal state, oldest first (they queue). */
     readonly requests: readonly RequestInFlight[];
-    /** The most recent request that ended, so a surface can say "not received" after the fact. */
+    /**
+     * The most recent request that ended while the bridge was bound to this session, so a surface
+     * can say "not received" after the fact; null for a newly bound session. A request of an
+     * earlier binding is never reported here, however it ended.
+     */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
+    /**
+     * Set by a move from another session that left its last request not yet started there (see
+     * {@link MovedFrom}), and cleared once a request is made here, the next call here ends, or the
+     * bridge is bound again; null otherwise. Absent from older bridges.
+     */
+    readonly movedFrom?: MovedFrom | null;
   };
   /** The permission question the session is holding for a spoken answer; null when none. */
   readonly permission: { readonly id: string; readonly toolName: string; readonly description: string } | null;
@@ -158,7 +196,11 @@ export const bridgeStateSchema = z.strictObject({
     .nullable(),
   agent: z.strictObject({
     requests: z.array(z.strictObject({ id: z.string(), delivery: deliveryStateSchema })).readonly(),
-    lastEnded: z.strictObject({ id: z.string(), delivery: z.enum(["answered", "undelivered"]) }).nullable(),
+    lastEnded: z.strictObject({ id: z.string(), delivery: z.enum(ENDED_DELIVERIES) }).nullable(),
+    movedFrom: z
+      .strictObject({ label: z.string(), request: z.string(), status: z.enum(MOVED_REQUEST_STATUSES) })
+      .nullable()
+      .exactOptional(),
   }),
   permission: z.strictObject({ id: z.string(), toolName: z.string(), description: z.string() }).nullable(),
   remoteLink: z.strictObject({ id: z.string(), expiresAt: z.string() }).nullable().exactOptional(),

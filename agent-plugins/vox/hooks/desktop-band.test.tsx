@@ -164,6 +164,105 @@ for (const surface of ["terminal", "desktop"] as const) {
 }
 
 for (const surface of ["terminal", "desktop"] as const) {
+  test(`a new call here, after moving the call from a session still working on a request, starts with no warning (${surface})`, async ($, on) => {
+    // Pins how the band draws a move: the call in another session ended while Claude worked on a
+    // request there, then Call here re-bound the bridge, which starts this session with no last
+    // request (the bridge's own tests in packages/server/test/server-delivery.test.ts pin that).
+    // The band's first line on the new call then carries no warning.
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const elsewhere = liveState("other", {
+      agent: { requests: [{ id: "item_working", delivery: "taken-up" }], lastEnded: null },
+    });
+    const engine = standIn(on, "here", elsewhere);
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    // The call there ends; Claude is still working on the request in that session.
+    engine.bridge.change({ call: { phase: "idle", media: null, placement: null } });
+    await clock.advance(1000);
+    // Call here: the bridge re-binds to this session and the call comes up.
+    const here = liveState("here");
+    engine.bridge.change({
+      session: here.session,
+      call: { phase: "idle", media: null, placement: { id: "call-5", status: "waiting" } },
+      agent: { requests: [], lastEnded: null },
+    });
+    await clock.advance(1000);
+    engine.bridge.change({ call: here.call });
+    await clock.advance(1000);
+
+    const status = engine.stored("status") as VoiceStatus;
+    expect(status.call).toBe("live");
+    expect(status.boundHere).toBe(true);
+    expect(status.health).toBeNull();
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const drawn = JSON.stringify(await ui.drawn());
+    expect(drawn).not.toContain("didn't receive");
+    expect(drawn).not.toContain("⚠️");
+    await ui.unmount();
+  });
+}
+
+for (const surface of ["terminal", "desktop"] as const) {
+  test(`a request whose session went away mid-turn may not have finished, never "didn't receive" (${surface})`, async ($, on) => {
+    // Regression: the band said Claude didn't receive a request it had taken up before its
+    // session died; the voice already said it may not have finished.
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, "here", liveState("here", { agent: { requests: [], lastEnded: { id: "cut", delivery: "unfinished" } } }));
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    expect((engine.stored("status") as VoiceStatus).health).toEqual({ text: "Your last request may not have finished", known: true });
+  });
+
+  test(`a move that withdrew the other session's last request warns once, naming that session (${surface})`, async ($, on) => {
+    // Regression: after the move the new session's band had no sign at all of the lost request.
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(
+      on,
+      "here",
+      liveState("here", { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "lost", status: "withdrawn" } } }),
+    );
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    expect((engine.stored("status") as VoiceStatus).health).toEqual({
+      text: "Claude didn't receive your last request in other-repo",
+      known: true,
+    });
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect(JSON.stringify(await ui.drawn())).toContain("⚠️");
+    await ui.unmount();
+    // The bridge clears it once that call ends or a request is made here; the band follows.
+    engine.bridge.change({ agent: { requests: [], lastEnded: null, movedFrom: null } });
+    await clock.advance(1000);
+    expect((engine.stored("status") as VoiceStatus).health).toBeNull();
+  });
+
+  test(`a move that left the other session's last request handed over there says so plainly, with no warning (${surface})`, async ($, on) => {
+    // Regression: the band warned "Claude didn't receive your last request in other-repo" for a
+    // request that session's plugin had claimed, and that Claude there runs after its current work.
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(
+      on,
+      "here",
+      liveState("here", { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "held", status: "handed-over" } } }),
+    );
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    const status = engine.stored("status") as VoiceStatus;
+    expect(status.health).toBeNull();
+    expect(status.requestElsewhere).toBe("Your last request is still with other-repo: Claude picks it up there after its current work");
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const drawn = JSON.stringify(await ui.drawn());
+    expect(drawn).toContain("📨");
+    expect(drawn).not.toContain("⚠️");
+    expect(drawn).not.toContain("didn't receive");
+    await ui.unmount();
+    engine.bridge.change({ agent: { requests: [], lastEnded: null, movedFrom: null } });
+    await clock.advance(1000);
+    expect((engine.stored("status") as VoiceStatus).requestElsewhere).toBeNull();
+  });
+}
+
+for (const surface of ["terminal", "desktop"] as const) {
   test(`marks reveal full explanations only on terminal hover (${surface})`, async ($, on) => {
     seedBand(on, {
       ...LIVE,

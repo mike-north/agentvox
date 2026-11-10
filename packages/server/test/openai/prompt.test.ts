@@ -55,6 +55,14 @@ describe("buildInstructions", () => {
     expect(text).toContain(label);
   });
 
+  it("promises no spoken result for a request left in another session when the call moved", () => {
+    // The fixed instructions never speak of another session's requests: a moved request's only
+    // guidance is the silent fact the router sends, which says its result appears only in that
+    // session's terminal. Nothing here may let the model promise to report it on this call.
+    expect(text).not.toMatch(/another (Claude Code )?session|other session|moved here|call moved/iu);
+    expect(text).not.toMatch(/\b(I'll|I will) (tell|let) you (know )?when|let you know when|come back to you/iu);
+  });
+
   it("describes the backend as Claude Code in the project at its cwd", () => {
     expect(text).toContain(
       "Claude Code, a coding agent working in the project agentvox at /Users/ada/code/agentvox",
