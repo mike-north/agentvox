@@ -147,6 +147,12 @@ export interface AgentVoxServerOptions {
    */
   readonly platform?: NodeJS.Platform;
   /**
+   * Awaited once the TCP port listens and before the private socket is checked: the window in
+   * which a refusal can still close the port again. For tests that hold a client in that window;
+   * nothing in the bridge sets it.
+   */
+  readonly beforePrivateSocket?: (tcpPort: number) => Promise<void>;
+  /**
    * Reads the voice settings again, as they are now: the `.env` the bridge loads, under the
    * shell's values. Called only when a call, with none up, finds a setting missing or follows a
    * start OpenAI refused over them (401 or 403), so fixing `.env` and pressing Call again is
@@ -934,10 +940,10 @@ export class AgentVoxServer {
    * Starts both listeners and resolves with the TCP port: `127.0.0.1:<port>` and the private socket
    * `~/.agentvox/run/<port>.sock`, both serving the same routes.
    *
-   * The socket is named after the TCP port, so its checks run first when the port is fixed, before
-   * anything is exposed; with port 0 (an OS-assigned port, for tests) they run once the port is
-   * known. A taken TCP port rejects as it always has. A refused socket (see `private-socket.ts`)
-   * rejects with a `PrivateSocketRefusal`, and the TCP listener, if already up, is closed
+   * The socket is named after the TCP port, so TCP binds first and the socket's checks run once the
+   * port is held. A taken TCP port rejects as it always has. A refused socket (see
+   * `private-socket.ts`) rejects with a `PrivateSocketRefusal`, and the TCP listener, already up,
+   * is closed (with its connections)
    * first, so a refused bridge leaves nothing listening. On Windows there is no socket and the
    * bridge runs on TCP alone, as before; `doctor` is where that is said (an ordinary start shows
    * nothing new).
@@ -967,12 +973,18 @@ export class AgentVoxServer {
     }
     if (host === null) return port;
     try {
+      await this.#opts.beforePrivateSocket?.(port);
       const socketPath = await preparePrivateSocket(host, port);
       const socketServer = this.#router.createServer("socket");
       await listenPrivately(socketServer, socketPath);
       this.#socketHttp = socketServer;
       this.#socketPath = socketPath;
     } catch (err) {
+      // `server.close()` settles only once every connection has ended, and neither it nor
+      // `closeAllConnections()` ends an upgraded (WebSocket) one, so a page that reconnected in
+      // this window would hold the refusal back forever. End the connections first.
+      this.#http?.closeAllConnections();
+      this.#surfaces.close();
       await closeServer(this.#http);
       this.#http = null;
       this.#port = null;

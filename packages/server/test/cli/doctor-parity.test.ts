@@ -241,6 +241,8 @@ describe("doctor on both agent surfaces", () => {
         },
         mailboxStore: fakeStore().store,
         publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+        // The same home both surfaces run with, so they find this bridge's private socket.
+        home,
         presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
       });
       port = await server.listen();

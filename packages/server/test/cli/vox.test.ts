@@ -95,8 +95,6 @@ const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
  * configuration lines `doctor` adds, and tsx is still found.
  */
 const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-/** An empty home directory for subprocesses that read `~/.agentvox/.env`. */
-const DOCTOR_HOME = mkdtempSync(join(tmpdir(), "vox-cli-home-"));
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
@@ -995,14 +993,6 @@ describe("vox usage", () => {
  * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
  * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
  */
-/**
- * `vox start` records its events: the terminal shows each as a human line that starts with the
- * full UTC instant, the level, the source and the kind, and the events directory gets the same
- * event as one JSON line in the UTC day's file, under the bridge's run id.
- *
- * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
- * @see https://jsonlines.org/
- */
 // Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
 // bridge guard's preload in the child; the default 5 s leaves no margin.
 describe("vox link", { timeout: 15_000 }, () => {
@@ -1261,8 +1251,8 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   ): Promise<RunResult> =>
     run(["doctor", ...args], {
       command: installFixture({ built: true }),
-      // A throwaway HOME: doctor reads ~/.agentvox/.env, and a test must never see the real one.
-      env: { ...NODE_ENV_FOR_SOURCES, HOME: DOCTOR_HOME, ...env },
+      // The throwaway HOME the fake bridge's socket lives under; doctor reads ~/.agentvox/.env there, never the real one.
+      env: { ...NODE_ENV_FOR_SOURCES, HOME: TEST_HOME, ...env },
     });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
@@ -2142,6 +2132,14 @@ describe("vox start refusing an unsafe private socket", () => {
   });
 });
 
+/**
+ * `vox start` records its events: the terminal shows each as a human line that starts with the
+ * full UTC instant, the level, the source and the kind, and the events directory gets the same
+ * event as one JSON line in the UTC day's file, under the bridge's run id.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
+ * @see https://jsonlines.org/
+ */
 // Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
 // bridge guard's preload in the child; the default 5 s leaves no margin.
 describe("vox start records its events", { timeout: 15_000 }, () => {

@@ -3,7 +3,7 @@
  * bridge listens on beside its TCP port, so terminal callers can reach it through a directory only
  * the user can enter.
  *
- * Responsibilities: deciding, before the bridge binds, whether the socket can be bound safely —
+ * Responsibilities: deciding, before the bridge binds its socket, whether the socket can be bound safely —
  * `~/.agentvox` and `~/.agentvox/run` belong to the user and are private, the path fits the
  * platform's limit, and any file already at the path is a stale socket rather than a live bridge
  * or something else — and binding it so the file is created owner-only. Every refusal is a
@@ -219,7 +219,7 @@ function unchecked(shown: string, why: string): PrivateSocketRefusal {
  * connection: a stale file from a bridge that did not stop cleanly, removed. A socket that cannot
  * be checked, because the connect or the inspection fails for any other reason: refused and left
  * in place, since it may belong to a live bridge. Anything that is not a socket is the user's own
- * file and is refused rather than deleted.
+ * file and is refused rather than deleted. Call only while holding the bridge's TCP port.
  */
 export async function clearStaleSocket(path: string, connectTo: ConnectToSocket = connect): Promise<void> {
   const shown = `~/${BRIDGE_RUN_DIR}/${path.slice(dirname(path).length + 1)}`;
@@ -266,7 +266,8 @@ export async function refuseIfBridgeAnswers(path: string, connectTo: ConnectToSo
 /**
  * Runs every check for the socket of the bridge whose page is on `port`, in the order that makes
  * each one meaningful: the state directory before the run directory inside it, the path's length
- * before touching the path, the stale file last. Resolves with the path to bind.
+ * before touching the path, the stale file last. Resolves with the path to bind. Call only while
+ * holding the bridge's TCP port.
  */
 export async function preparePrivateSocket(host: PrivateSocketHost, port: number): Promise<string> {
   const path = bridgeSocketPath(host.home, port);

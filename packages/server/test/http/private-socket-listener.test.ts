@@ -121,7 +121,12 @@ afterEach(async () => {
 });
 
 /** A bridge with its own home and an empty page directory holding only `index.html`. */
-function bridge(home: string, port = 0, platform?: NodeJS.Platform): AgentVoxServer {
+function bridge(
+  home: string,
+  port = 0,
+  platform?: NodeJS.Platform,
+  beforePrivateSocket?: (tcpPort: number) => Promise<void>,
+): AgentVoxServer {
   const publicDir = join(privateHome(), "public");
   mkdirSync(publicDir);
   writeFileSync(join(publicDir, "index.html"), "<!doctype html><title>page</title>");
@@ -130,6 +135,7 @@ function bridge(home: string, port = 0, platform?: NodeJS.Platform): AgentVoxSer
     publicDir,
     home,
     ...(platform === undefined ? {} : { platform }),
+    ...(beforePrivateSocket === undefined ? {} : { beforePrivateSocket }),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   servers.push(server);
@@ -291,6 +297,44 @@ describe("start-up refusals", () => {
       expect(tcpListeners()).toBe(before);
     });
   });
+
+  it("settles a refusal even when a page's WebSocket upgraded while the TCP port was up (refusal must not hang on an upgraded connection)", async () => {
+    const home = join(privateHome(), "h".repeat(120));
+    mkdirSync(home);
+    const held: ReturnType<typeof connect>[] = [];
+    // In the window between TCP listening and the socket refusal, a page upgrades a WebSocket and
+    // never closes it.
+    const holdUpgrade = (port: number): Promise<void> => {
+      return new Promise((resolve, reject) => {
+        const socket = connect(port, "127.0.0.1");
+        held.push(socket);
+        socket.once("error", reject);
+        socket.once("data", (chunk: Buffer) => {
+          expect(chunk.toString("utf8").split("\r\n")[0]).toContain("101");
+          resolve();
+        });
+        socket.write(
+          "GET /api/surface HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        );
+      });
+    };
+    const server = bridge(home, 0, undefined, holdUpgrade);
+    try {
+      const outcome = await Promise.race([
+        server.listen().then(
+          () => "listened",
+          (e: unknown) => (e as PrivateSocketRefusal).reason,
+        ),
+        new Promise<string>((resolve) => setTimeout(() => {
+            resolve("hung");
+          }, 5_000)),
+      ]);
+      expect(outcome).toBe("path-too-long");
+    } finally {
+      for (const socket of held) socket.destroy();
+    }
+  }, 15_000);
 
   it("refuses with 'already running' when a bridge answers on the port's socket, and leaves that bridge serving", async () => {
     const first = await started();
