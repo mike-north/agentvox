@@ -107,7 +107,8 @@ A `say` without the call's reply token is refused with `reply-token-refused`, af
 filter and the no-live-call check, and before the rules above.
 
 - **Lifecycle:** one token per call. The bridge mints it when the call starts and retires it at
-  hang-up, when the call is replaced, and on re-bind. Any number of replies may use it.
+  hang-up, when the call is replaced, and on a bind to another session; binding the same session
+  again keeps it. Any number of replies may use it.
 - **Delivery:** the plugin appends it silently to the main conversation at call start (and again
   after a compaction or `/clear`), and every request envelope carries it again. The voice model
   still greets on its own as soon as the call connects.
