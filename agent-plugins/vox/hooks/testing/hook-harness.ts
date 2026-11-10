@@ -72,15 +72,25 @@ function isolatedEnv(configDir: string): NodeJS.ProcessEnv {
 }
 
 /** Runs one headless prompt in `copy` and returns the first prompt hook's response, then stops. */
-export function firstPromptHookResponse(copy: { root: string; plugin: string }): Promise<HookResponse> {
+export function firstPromptHookResponse(
+  copy: { root: string; plugin: string },
+  settings?: object,
+): Promise<HookResponse> {
   const configDir = join(copy.root, "config");
   mkdirSync(configDir);
+  const settingsArgs: string[] = [];
+  if (settings !== undefined) {
+    const file = join(copy.root, "settings.json");
+    writeFileSync(file, JSON.stringify(settings));
+    settingsArgs.push("--settings", file);
+  }
   return new Promise((resolveResponse, reject) => {
     const child = spawn(
       "claude",
       [
         "-p", "hi",
         "--setting-sources", "",
+        ...settingsArgs,
         "--plugin-dir", copy.plugin,
         "--output-format", "stream-json",
         "--verbose",
