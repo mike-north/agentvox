@@ -21,6 +21,7 @@ import type { BoundSession } from "../src/claude/bound-session.js";
 import type { PresenceProbe } from "../src/claude/session-presence.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { AgentVoxServer } from "../src/server.js";
+import { privateHome } from "./support/private-home.js";
 
 const SESSION_ID = "sess-resumed";
 
@@ -57,6 +58,7 @@ async function start(oldSocket: string, lookUp: (sessionId: string) => Promise<B
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     emit: (event) => {
       events.push({ kind: event.kind, data: event.data });
     },

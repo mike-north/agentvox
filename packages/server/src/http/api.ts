@@ -1,7 +1,8 @@
 /**
  * The server's JSON API under `/api/*` for the terminal side: `GET /api/health` (the bridge is up,
- * and its version, which `vox doctor` and the launcher read), the `say` tool endpoint that
- * Claude reaches through the stdio MCP server or the `vox` shell command, and
+ * and its version and run, which `vox doctor` and the launcher read; the run lets `doctor` tell
+ * whether the bridge on the TCP port and the one on the private socket are the same process), the
+ * `say` tool endpoint that Claude reaches through the stdio MCP server or the `vox` shell command, and
  * `POST /api/reply-token`, where the bound session's plugin fetches the live call's reply token
  * and the hidden row that hands it to the main conversation. Everything that reads
  * or controls the bridge's state goes through the surface contract instead (the WebSocket at
@@ -64,6 +65,8 @@ export interface ApiDeps {
    * session's exact id while a call is live; anything else answers both null.
    */
   readonly replyToken: (sessionId: string) => ReplyTokenAnswer;
+  /** This bridge process's run id, as its state snapshot names it. */
+  readonly run: string;
 }
 
 const replyTokenRequestSchema = z.strictObject({ sessionId: z.string().min(1) });
@@ -132,7 +135,7 @@ export function registerLocalPost(
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
-    sendJson(res, 200, { ok: true, ...readPackageIdentity() });
+    sendJson(res, 200, { ok: true, ...readPackageIdentity(), run: deps.run });
   });
 
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {

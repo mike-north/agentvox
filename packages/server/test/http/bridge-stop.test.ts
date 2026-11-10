@@ -15,12 +15,13 @@ import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Router } from "../../src/http/router.js";
+import { Router, type Listener } from "../../src/http/router.js";
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { privateHome } from "../support/private-home.js";
 import { getWithHost, postJson, startCall } from "./helpers.js";
 
 /** When true, a new voice transport ignores `session.close` until {@link Voice.releaseClose}, holding a hang-up in "ending". */
@@ -73,8 +74,8 @@ beforeEach(async () => {
   serverSockets = new Set();
   // eslint-disable-next-line @typescript-eslint/unbound-method -- re-invoked below with the router as `this`
   const realCreateServer = Router.prototype.createServer;
-  vi.spyOn(Router.prototype, "createServer").mockImplementation(function (this: Router) {
-    const http = realCreateServer.call(this);
+  vi.spyOn(Router.prototype, "createServer").mockImplementation(function (this: Router, listener: Listener) {
+    const http = realCreateServer.call(this, listener);
     http.on("connection", (socket) => serverSockets.add(socket));
     return http;
   });
@@ -86,6 +87,7 @@ beforeEach(async () => {
   onExit = () => undefined;
   server = new AgentVoxServer({
     run: "stop-test-run",
+    home: privateHome(),
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: dir,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -424,7 +426,7 @@ describe("POST /api/bridge/stop", () => {
 
 describe("a bridge built without an exit", () => {
   it("has no stop route", async () => {
-    const bare = new AgentVoxServer({ run: "bare", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
+    const bare = new AgentVoxServer({ run: "bare", home: privateHome(), config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
     const url = `http://127.0.0.1:${String(await bare.listen())}/api/bridge/stop`;
     try {
       expect((await postJson(url, {}).catch(() => ({ status: 404 }))).status).toBe(404);

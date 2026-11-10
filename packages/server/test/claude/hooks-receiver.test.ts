@@ -45,7 +45,7 @@ async function start(permissionHoldMs: number, throwing = false): Promise<void> 
     },
     permissionHoldMs,
   });
-  server = router.createServer();
+  server = router.createServer("tcp");
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
   baseUrl = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
 }
@@ -397,7 +397,7 @@ async function withHookServer(
 ): Promise<void> {
   const router = new Router(opts.maxBodyBytes === undefined ? {} : { maxBodyBytes: opts.maxBodyBytes });
   registerHookRoutes(router, { isBoundSession: (id) => id === BOUND, onEvent: () => undefined, ...deps });
-  const own = router.createServer();
+  const own = router.createServer("tcp");
   if (opts.onResponse !== undefined) {
     const onResponse = opts.onResponse;
     own.prependListener("request", (_req, res: ServerResponse) => {
@@ -644,7 +644,7 @@ describe("B7: the bound-session check sees the payload's working directory", () 
       },
       onEvent: () => undefined,
     });
-    const own = router.createServer();
+    const own = router.createServer("tcp");
     await new Promise<void>((ready) => own.listen(0, "127.0.0.1", ready));
     try {
       const port = (own.address() as AddressInfo).port;

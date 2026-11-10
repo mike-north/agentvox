@@ -20,6 +20,7 @@ import { UNHEARD_TRIGGER_GRACE_MS } from "../src/core/delegation-router.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { startCall } from "./http/helpers.js";
+import { privateHome } from "./support/private-home.js";
 
 /** A sideband the test drives: it records what the bridge sends and lets the test emit events. */
 class ScriptedSideband implements SidebandLike {
@@ -69,6 +70,7 @@ beforeEach(async () => {
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
+    home: privateHome(),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
       createSession: () =>

@@ -48,6 +48,7 @@ beforeEach(async () => {
       onEvent(call);
       return "sent";
     },
+    run: "r_test01",
   });
   server = await listen(router);
 });

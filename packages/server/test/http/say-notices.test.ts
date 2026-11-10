@@ -21,6 +21,7 @@ import { bridgeNotRunningMessage } from "../../src/bridge-port.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { PUNCTUATION_AT_CAP } from "../say-texts.js";
 import { getWithHost, postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -149,6 +150,7 @@ beforeEach(async () => {
   server = new AgentVoxServer({
     mintReplyToken: () => TEST_REPLY_TOKEN, run: "notice-test-run", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false,
     openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" }, publicDir: dir,
+    home: privateHome(),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     liveSessionDeps: { createSession: () => Promise.resolve({ session: { id: "notice-live" },
       transport: { type: "webrtc", sdp: "v=0 fake answer" } }), connect: () => new Voice() } });

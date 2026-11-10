@@ -53,6 +53,8 @@ beforeEach(async () => {
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    // The bridge's home is the one both surfaces run with, so they find its private socket.
+    home,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   port = await server.listen();
@@ -127,7 +129,10 @@ describe("doctor on both agent surfaces", () => {
     expect(cli.stderr).toBe("");
     expect(cli.stdout).toBe(`${mcp}\n`);
     expect(mcp).toBe(
-      `Agent Vox bridge on port ${String(port)}\nRun: ${server.stateStore.run}, revision ${String(server.stateStore.rev)}\n` +
+      `Agent Vox bridge on port ${String(port)}\n` +
+        // Both listeners are this bridge: the TCP port, and the socket answering with the same run.
+        `Listeners: TCP 127.0.0.1:${String(port)} and the private socket ~/.agentvox/run/${String(port)}.sock\n` +
+        `Run: ${server.stateStore.run}, revision ${String(server.stateStore.rev)}\n` +
         `Version: ${readPackageVersion()}\n` +
         "Call: idle\nSession: proj (claude-code), id s-42, reachable, no activity yet\n" +
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
@@ -236,6 +241,8 @@ describe("doctor on both agent surfaces", () => {
         },
         mailboxStore: fakeStore().store,
         publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+        // The same home both surfaces run with, so they find this bridge's private socket.
+        home,
         presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
       });
       port = await server.listen();

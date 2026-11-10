@@ -134,8 +134,16 @@ async function both(extraEnv: Record<string, string> = {}): Promise<{ cli: Await
 
 const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured";
 
+/**
+ * The report's opening lines. The fake bridge listens on TCP only, as a bridge without a private
+ * socket does, so the listeners line says there is none.
+ */
 function head(version: string): string {
-  return `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision 12\nVersion: ${version}\n`;
+  return (
+    `Agent Vox bridge on port ${String(port)}\n` +
+    `Listeners: TCP 127.0.0.1:${String(port)} only; there is no private socket at ~/.agentvox/run/${String(port)}.sock (bridges older than this vox have none)\n` +
+    `Run: run-test-1, revision 12\nVersion: ${version}\n`
+  );
 }
 
 describe("doctor reading a newer bridge's snapshot", () => {

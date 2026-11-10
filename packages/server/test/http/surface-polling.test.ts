@@ -27,6 +27,7 @@ import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/op
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { getWithHost, listen, postJson, type RunningServer } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "page-1" };
@@ -94,6 +95,7 @@ describe("the polling surface transport", () => {
     server = new AgentVoxServer({
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home: privateHome(),
       liveSessionDeps: liveDeps,
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     });
@@ -279,6 +281,7 @@ describe("remoteLink.mint over the two answer modes", () => {
         mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" },
       },
       publicDir,
+      home: privateHome(),
       mailboxStore: fakeStore().store,
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     });

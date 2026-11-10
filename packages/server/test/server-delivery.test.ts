@@ -22,6 +22,7 @@ import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/opena
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
+import { privateHome } from "./support/private-home.js";
 
 const SESSION_ID = "sess-delivery";
 
@@ -123,6 +124,7 @@ beforeEach(async () => {
       openaiProjectId: "test-project",
     },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
     liveSessionDeps: deps,
     emit: (event) => {
       eventKinds.push(event.kind);

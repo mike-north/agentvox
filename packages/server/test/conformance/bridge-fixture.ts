@@ -14,6 +14,7 @@ import type { MailboxTimings } from "../../src/mailbox/mailbox.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import type { EventSink } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { privateHome } from "../support/private-home.js";
 
 /** What a bridge needs beyond its port: remote links over a fake store, and where events go. */
 export interface BridgeExtras {
@@ -109,6 +110,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
     publicDir,
+    home: privateHome(),
     liveSessionDeps: fakeOpenAi(sidebands),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),

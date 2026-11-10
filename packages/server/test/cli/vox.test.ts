@@ -13,11 +13,12 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -49,6 +50,7 @@ import {
   SAY_RESULT_TEXT,
   SAY_TOKEN_BUDGET,
   estimateSayTokens,
+  bridgeSocketPath,
   sayTooLongMessage,
   sayTooManyTokensMessage,
   type CommandArgs,
@@ -79,7 +81,8 @@ import {
   MIXED_ONE_OVER_BUDGET,
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
-import { listen, type RunningServer } from "../http/helpers.js";
+import { listen, listenPrivately, type RunningServer, type RunningSocket } from "../http/helpers.js";
+import { privateHome } from "../support/private-home.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
@@ -91,8 +94,6 @@ const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
  * configuration lines `doctor` adds, and tsx is still found.
  */
 const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-/** An empty home directory for subprocesses that read `~/.agentvox/.env`. */
-const DOCTOR_HOME = mkdtempSync(join(tmpdir(), "vox-cli-home-"));
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
@@ -103,8 +104,15 @@ const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
  * no test writes into the developer's own `~/.agentvox/events`.
  */
 const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
+/**
+ * The home every `vox` these tests run sees, unless a case gives its own: a throwaway directory,
+ * so a bridge's private socket (`~/.agentvox/run/<port>.sock`) is never bound, probed or removed at
+ * the real user's path. A child with no `HOME` would fall back to the account's real home.
+ */
+const TEST_HOME = privateHome();
 const NODE_ENV_FOR_SOURCES = {
   PATH: NODE_PATH,
+  HOME: TEST_HOME,
   NODE_OPTIONS: `--import ${TSX_URL}`,
   VOX_EVENTS_DIR: EVENTS_DIR,
 };
@@ -115,6 +123,8 @@ interface RunResult {
 }
 
 let server: RunningServer;
+/** The fake bridge's private socket, beside its TCP port. */
+let privateSocket: RunningSocket;
 let events: SayCall[];
 let port: number;
 /** What the fake bridge reports it did with each `say` call. */
@@ -211,6 +221,7 @@ beforeEach(async () => {
       events.push(e);
       return sayOutcome;
     },
+    run: "run-test-1",
   });
   // The real surface command route and dispatcher (with its real allow list), fake handlers.
   const dispatcher = new CommandDispatcher({
@@ -225,9 +236,13 @@ beforeEach(async () => {
   });
   server = await listen(router);
   port = Number(new URL(server.baseUrl).port);
+  // The same router on the private socket the bridge would bind beside that port, under the
+  // throwaway home every `vox` here runs with, as the real bridge serves both listeners.
+  privateSocket = await listenPrivately(router, TEST_HOME, port);
 });
 
 afterEach(async () => {
+  await privateSocket.close();
   await server.close();
 });
 
@@ -248,6 +263,7 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
       detached: opts.timeoutMs !== undefined,
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+        HOME: TEST_HOME,
         VOX_PORT: String(port),
         CLAUDE_CODE_SESSION_ID: "s-42",
         ...opts.env,
@@ -1234,13 +1250,16 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   ): Promise<RunResult> =>
     run(["doctor", ...args], {
       command: installFixture({ built: true }),
-      // A throwaway HOME: doctor reads ~/.agentvox/.env, and a test must never see the real one.
-      env: { ...NODE_ENV_FOR_SOURCES, HOME: DOCTOR_HOME, ...env },
+      // The throwaway HOME the fake bridge's socket lives under; doctor reads ~/.agentvox/.env there, never the real one.
+      env: { ...NODE_ENV_FOR_SOURCES, HOME: TEST_HOME, ...env },
     });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
+  // Both listeners answer as one bridge: the socket's health names the snapshot's run.
   const header = (rev = 12): string =>
-    `Agent Vox bridge on port ${String(port)}\nRun: run-test-1, revision ${String(rev)}\nVersion: ${readPackageVersion()}\n`;
+    `Agent Vox bridge on port ${String(port)}\n` +
+    `Listeners: TCP 127.0.0.1:${String(port)} and the private socket ~/.agentvox/run/${String(port)}.sock\n` +
+    `Run: run-test-1, revision ${String(rev)}\nVersion: ${readPackageVersion()}\n`;
 
   it("reports an idle, unbound bridge field by field, and exits 0", async () => {
     const res = await doctor();
@@ -1855,7 +1874,8 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
     const bridgePort = await freePort();
-    const work = mkdtempSync(join(tmpdir(), "agentvox-call-path-"));
+    // A short prefix: the bridge's socket under this HOME must fit the platform's path limit.
+    const work = mkdtempSync(join(tmpdir(), "vox-cp-"));
     const home = join(work, "home");
     mkdirSync(home);
     const pidFile = join(work, "vox.pid");
@@ -1907,6 +1927,207 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
 
     expect(new URL(address).searchParams.get("user")).toBe("علی\u200cرضا");
     expect(stderr).not.toContain("not used");
+  });
+});
+
+/**
+ * The private socket's start-up refusals, through the real `vox start`: a run directory that is
+ * not private, a symlinked one, a home whose socket path is too long, and a bridge already on the
+ * port. Each exits 1 with the design's message and leaves nothing listening; each case has its own
+ * throwaway home and a free port, never the real user's socket or 7331.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-09-local-trust.md ("Failure modes")
+ */
+describe("vox start refusing an unsafe private socket", () => {
+  /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
+  function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
+    const child = spawn(
+      installFixture({ built: true }),
+      [
+        "start",
+        "--port",
+        String(bridgePort),
+        "--no-open",
+        "--socket",
+        join(mkdtempSync(join(tmpdir(), "agentvox-sock-")), "absent.sock"),
+        "--session-id",
+        "uat-session",
+        "--cwd",
+        mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
+      ],
+      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, HOME: home, VOX_USER_NAME: "" } },
+    );
+    const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+    const stop = async (): Promise<void> => {
+      if (child.exitCode === null) child.kill("SIGTERM");
+      await exited;
+    };
+    return new Promise((resolve) => {
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c: Buffer) => {
+        stdout += c.toString("utf8");
+        if (stdout.includes("companion page: ")) resolve({ started: true, code: null, stderr, pid: child.pid, stop });
+      });
+      child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+      void exited.then((code) => {
+        resolve({ started: false, code, stderr, pid: child.pid, stop });
+      });
+    });
+  }
+
+  /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
+  function mkdirWithMode(dir: string, mode: number): void {
+    const previous = process.umask(0);
+    try {
+      mkdirSync(dir, { mode });
+    } finally {
+      process.umask(previous);
+    }
+  }
+
+  /** Whether anything accepts a TCP connection on `bridgePort`. */
+  function listening(bridgePort: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = connect(bridgePort, "127.0.0.1");
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => {
+        resolve(false);
+      });
+    });
+  }
+
+  const RUN_DIR_REFUSAL =
+    "Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).";
+
+  it("exits 1 for a run directory others can read, saying how to fix it, and listens on nothing", async () => {
+    const home = privateHome();
+    mkdirWithMode(join(home, ".agentvox"), 0o700);
+    mkdirWithMode(join(home, ".agentvox", "run"), 0o755);
+    const bridgePort = await freePort();
+    const res = await start(home, bridgePort);
+    expect(res.started).toBe(false);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain(RUN_DIR_REFUSAL);
+    expect(await listening(bridgePort)).toBe(false);
+  });
+
+  it("exits 1 for a run directory that is a symlink", async () => {
+    const home = privateHome();
+    mkdirWithMode(join(home, ".agentvox"), 0o700);
+    mkdirWithMode(join(home, "elsewhere"), 0o700);
+    symlinkSync(join(home, "elsewhere"), join(home, ".agentvox", "run"));
+    const res = await start(home, await freePort());
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain(RUN_DIR_REFUSAL);
+  });
+
+  it("exits 1 when the socket path in the home folder is too long for this system", async () => {
+    const home = join(privateHome(), "h".repeat(120));
+    mkdirSync(home);
+    const res = await start(home, await freePort());
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("Agent Vox won't start: the socket path in your home folder is too long for this system.");
+  });
+
+  it("exits 1 saying Agent Vox is already running when a bridge holds the port's socket, and leaves it serving", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const first = await start(home, bridgePort);
+    try {
+      expect(first.started).toBe(true);
+      const second = await start(home, bridgePort);
+      expect(second.started).toBe(false);
+      expect(second.code).toBe(1);
+      expect(second.stderr).toContain("Agent Vox is already running.");
+      expect(await listening(bridgePort)).toBe(true);
+    } finally {
+      await first.stop();
+    }
+  });
+
+  // Regression (B2): on macOS a live bridge whose listen queue is full refuses connections exactly
+  // as a dead one does, so a second start on its port took the socket for stale and unlinked it
+  // before the port could stop it. A stopped process (SIGSTOP) is a bridge that cannot accept.
+  it("leaves a stalled bridge its socket when a second start finds its listen queue full", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const path = join(home, ".agentvox", "run", `${String(bridgePort)}.sock`);
+    const first = await start(home, bridgePort);
+    const held: Socket[] = [];
+    try {
+      expect(first.started).toBe(true);
+      if (first.pid === undefined) throw new Error("no pid");
+      process.kill(first.pid, "SIGSTOP");
+      // Hold connections open until one is refused: the queue is then full.
+      let refused = false;
+      for (let i = 0; i < 2_000 && !refused; i += 1) {
+        refused = await new Promise<boolean>((resolve) => {
+          const c = connect(path);
+          held.push(c);
+          c.once("connect", () => { resolve(false); });
+          c.once("error", () => { resolve(true); });
+        });
+      }
+      expect(refused).toBe(true);
+
+      const second = await start(home, bridgePort);
+
+      expect(second.started).toBe(false);
+      expect(second.code).toBe(1);
+      expect(lstatSync(path).isSocket()).toBe(true);
+    } finally {
+      for (const c of held) c.destroy();
+      if (first.pid !== undefined) process.kill(first.pid, "SIGCONT");
+      await first.stop();
+    }
+  }, 30_000);
+
+  // Regression (B1): a start that could not connect to a live bridge's socket deleted it.
+  it("exits 1, leaving the file alone, when it cannot check the port's socket", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const path = join(home, ".agentvox", "run", `${String(bridgePort)}.sock`);
+    mkdirWithMode(join(home, ".agentvox"), 0o700);
+    mkdirWithMode(join(home, ".agentvox", "run"), 0o700);
+    // A listening socket whose mode-000 file this process may not connect to (EACCES).
+    const holder = createServer();
+    const previous = process.umask(0o777);
+    try {
+      await new Promise<void>((resolve) => holder.listen(path, resolve));
+    } finally {
+      process.umask(previous);
+    }
+    try {
+      const res = await start(home, bridgePort);
+      expect(res.started).toBe(false);
+      expect(res.code).toBe(1);
+      expect(res.stderr).toContain(
+        `Agent Vox won't start: it can't tell whether a running Agent Vox owns ~/.agentvox/run/${String(bridgePort)}.sock (EACCES), so it left the file alone.`,
+      );
+      expect(lstatSync(path).isSocket()).toBe(true);
+      expect(await listening(bridgePort)).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
+    }
+  });
+
+  it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const res = await start(home, bridgePort);
+    try {
+      expect(res.started).toBe(true);
+      expect(res.stderr).not.toContain("won't start");
+      expect(lstatSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`)).isSocket()).toBe(true);
+    } finally {
+      await res.stop();
+    }
+    // A clean stop removes the socket.
+    expect(existsSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`))).toBe(false);
   });
 });
 
@@ -2074,21 +2295,26 @@ describe("vox stop", () => {
       { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" } },
     );
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+    const socketPath = bridgeSocketPath(TEST_HOME, bridgePort);
     try {
       for (let i = 0; i < 300; i++) {
         const up = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`).then(
           (r) => r.ok,
           () => false,
         );
-        if (up) break;
+        // The socket binds just after TCP, so wait for both listeners.
+        if (up && existsSync(socketPath)) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      expect(existsSync(socketPath)).toBe(true);
 
       const res = await stop([], bridgePort);
 
       expect(res).toEqual({ code: 0, stdout: `Agent Vox stopped (port ${String(bridgePort)}).\n`, stderr: "" });
       await expect(fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
       expect(await exited).toBe(0);
+      // A bridge stopped through vox stop closes both listeners, so it leaves no socket file for the next start to clear.
+      expect(existsSync(socketPath)).toBe(false);
     } finally {
       child.kill("SIGTERM");
     }

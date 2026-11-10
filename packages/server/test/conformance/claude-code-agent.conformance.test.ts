@@ -323,7 +323,7 @@ class ClaudeCodeHarness implements AgentHarness {
       delivered: (report) => adapter.delivered(report),
       dropped: (report) => adapter.dropped(report),
     });
-    registerApiRoutes(http, { replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)) });
+    registerApiRoutes(http, { replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
     const composition: Composition = {
       adapter,
       router,

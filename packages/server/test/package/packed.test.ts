@@ -24,6 +24,10 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { privateHome } from "../support/private-home.js";
+
+/** A bridge run id, as the correlation contract defines it: `r_` and six hex characters. */
+const RUN_ID = expect.stringMatching(/^r_[0-9a-f]{6}$/) as unknown;
 
 const run = promisify(execFile);
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -186,7 +190,8 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       await new Promise<void>((resolve) => reservation.close(() => { resolve(); }));
       const env = {
         PATH: NODE_PATH,
-        HOME: stale,
+        // A short throwaway home: the bridge's private socket lives under it and must fit the path limit.
+        HOME: privateHome(),
         VOX_PORT: String(port),
         VOX_EVENTS_DIR: join(stale, "events"),
       };
@@ -219,6 +224,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         expect(await health.json()).toEqual({
           ok: true,
           version: manifest.version,
+          run: RUN_ID,
           sourceVersion: "0.99.0",
         });
         await client.connect(
@@ -250,6 +256,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         expect(await (await fetch(healthUrl)).json()).toEqual({
           ok: true,
           version: manifest.version,
+          run: RUN_ID,
         });
         writeFileSync(
           join(stale, "package.json"),
@@ -258,12 +265,14 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         expect(await (await fetch(healthUrl)).json()).toEqual({
           ok: true,
           version: manifest.version,
+          run: RUN_ID,
           sourceVersion: "0.98.0",
         });
         writeFileSync(join(stale, "package.json"), "invalid manifest");
         expect(await (await fetch(healthUrl)).json()).toEqual({
           ok: true,
           version: manifest.version,
+          run: RUN_ID,
         });
       } finally {
         writeFileSync(
