@@ -90,11 +90,10 @@ browser, S3, OpenAI.
      PUT answer; the phone gets the other three). When the resolved AWS credential carries an
      expiry earlier than that, the TTL is shortened to it and a warning is logged, since a
      presigned URL dies with the credential that signed it. No credential at all fails the mint
-     with a clear error. Two more URLs, GET `status` and PUT `control`, live for
-     `STATUS_URL_TTL_MS` (12 hours, likewise cut to the credential's life), since the phone uses
-     them for the whole call;
-   - seals the phone's URLs, JSON `{ "offer": <PUT url>, "answer": <GET url>, "status": <GET url>,
-"control": <PUT url> }` (all four required),
+     with a clear error. The call-time URLs are not signed at mint: they belong to the phone
+     whose offer is accepted, and are signed when the bridge answers it (step 4);
+   - seals the phone's set-up URLs, JSON `{ "offer": <PUT url>, "answer": <GET url> }` (both
+     required, nothing else allowed),
      under the key with AAD `"<id>/routes"`, and uploads the self-contained companion page to
      `calls/<id>/index.html` (`Content-Type: text/html`) with the sealed routes in a
      `<meta name="voice-mailbox-routes">` tag. Each mint uploads its own page copy, so the
@@ -103,7 +102,7 @@ browser, S3, OpenAI.
      `{ "user": <name> }` sealed with AAD `"<id>/caller"` in a `<meta name="voice-mailbox-caller">`
      tag, so the phone's call addresses the same person;
    - builds the link: the signed GET of `index.html` with a fragment
-     `#m=3.<id>.<base64url 32-byte key>` (version 3 since the offer and answer slots carry attempts and the reply key; a page copy of another version fails closed). Keeping the URLs out of the fragment shrinks the link
+     `#m=4.<id>.<base64url 32-byte key>` (version 4 since the call-time routes and the call key travel only in the claimant answer; a page copy of another version fails closed). Keeping the URLs out of the fragment shrinks the link
      from about 1,800 to about 500 characters, so its QR code can be scanned off a screen;
    - starts polling GET `offer` once a second until the link expires;
    - returns the link to the caller, which shows it (text + copy button on the local page, a
@@ -125,12 +124,20 @@ browser, S3, OpenAI.
    attempt, and the page sends one offer per attempt.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
    page (`createVoiceSession({ sdpOffer, clientId, userName })` with the owner recorded as the mailbox rather than an
-   event-stream client), seals `{ sdp }` under the offer's `replyKey` with AAD
-   `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
+   event-stream client), signs the call-time URLs, GET `status` and PUT `control`, for
+   `STATUS_URL_TTL_MS` (12 hours, cut to the credential's life like the others, since the phone
+   uses them for the whole call), mints a fresh 256-bit call key, seals
+   `{ sdp, call: { key: <call key>, status: <GET url>, control: <PUT url> } }` under the offer's
+   `replyKey` with AAD `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
 <base64url> } }` sealed under the link key with AAD `"<id>/answer"`, PUTs that to the answer URL,
-   and stops polling. Any further offer object is ignored. Every holder of the link can open the
+   and stops polling. It overwrites the offer with an empty object as soon as it has read it:
+   the offer opens under the link key and carries the reply key, so, left in the bucket, it would
+   give anyone who holds the link and can read the bucket the call's channel. Any further offer
+   object is ignored. Every holder of the link can open the
    outer layer and see which phone and attempt it answers; only the phone that sent the offer can
-   read the SDP. If a laptop page holds a call when the
+   read the SDP and the call's channel. The link is therefore a credential for joining only: once
+   a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
+   opens or forges them. If a laptop page holds a call when the
    offer arrives, the bridge hands it over first: it tells that page the call moved (the page
    shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
    then answers the phone, whose new session is briefed with the retained conversation like any
@@ -147,7 +154,8 @@ browser, S3, OpenAI.
    polling (restarted, asleep, or past the TTL) and the page says so and stops.
    **The call-time objects.** While the phone holds the call the mailbox is its surface
    transport, a `stored` one, carrying the shared state and answers through two objects
-   overwritten in place, both sealed under the link key. No command is ever read from the bucket.
+   overwritten in place, both sealed under the call key from the claimant answer, never the link
+   key. No command is ever read from the bucket.
    - The bridge rewrites `calls/<id>/status` with `{ run, rev, state, acks }` sealed under AAD
      `"<id>/status"` whenever its state changes and at least every `STATUS_HEARTBEAT_MS`
      (5 seconds), and once more after the call ends. `state` is the shared bridge state as the
@@ -165,7 +173,9 @@ browser, S3, OpenAI.
      `call.hangUp`, as the phone's own surface `{ host: "phone", role: "remote-media", id:
 <mailbox id> }`, so a mute and a hang-up written between two polls are both applied. A
      command the bridge rejects stays unapplied, so stating it again retries it. An object that
-     does not open as a desired state, a command envelope included, is ignored and logged once.
+     does not open under the call key as a desired state (one sealed under the link key, or a
+     command envelope) is ignored and logged once, by why it failed, never by its contents. A
+     replayed object of the phone's own, with a `seq` at or below the last applied, does nothing.
    - `acks` answers the newest applied object: `{ seq, rev, outcomes }`, where the state at `rev`
      reflects everything the phone stated up to `seq`, and `outcomes` holds by command name the
      shared ack or rejection of each command it gave rise to (none when it changed nothing). The
@@ -178,8 +188,19 @@ browser, S3, OpenAI.
 
 6. **End.** The call ends when the phone states `call: "ended"` (its End button, which also
    sends `session.close`), the peer connection drops, or the
-   laptop's Disconnect runs. The mailbox objects expire by lifecycle rule (one day) and are not
-   touched again.
+   laptop's Disconnect runs. The bridge writes the status once more with the ended call, keeps it
+   for `ENDED_STATUS_KEPT_MS` (20 seconds, enough for the phone's 15-second bounded read of how its
+   call ended plus one poll), then overwrites it with an empty object, so the call's last state
+   (session label, directory and id) does not stay readable through its URL for the hours that URL
+   lives. On a versioned bucket an overwrite only adds a version: the earlier ones stay readable
+   with `s3:GetObjectVersion` (which the bridge's policy does not grant) until the lifecycle
+   rule's `NoncurrentVersionExpiration` removes them, about a day. The same holds for the consumed
+   offer. A bridge
+   that stops overwrites it at once and waits up to `STOP_ERASE_WAIT_MS` (2 seconds) for that, and
+   for an offer erasure still in flight, to land before its `close()` resolves; a bridge that
+   crashes leaves the last status, sealed under the call key, to the lifecycle rule. A failed
+   erasure is logged as `mailbox.erase-failed` with its slot. The other mailbox objects expire by lifecycle rule (one day)
+   and are not touched again.
 
 Mailbox mode is selected on the page by the presence of a valid `#m` fragment. Local mode is
 everything else. The old relay probe (`/api/relay`), session codes and the `?code=` query are
@@ -190,11 +211,12 @@ gone.
 AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
 Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
 `"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status` or `control`,
-so an offer cannot be replayed as an answer or across mailboxes. The answer slot may instead
+so an offer cannot be replayed as an answer or across mailboxes. `routes`, `caller`, `offer` and
+`answer` are sealed under the link key; `status` and `control` under the call key. The answer slot may instead
 contain the strict mailbox-wide cancellation variant `{ "cancelled": true }`, sealed with the same
 link key and answer AAD. This variant carries no SDP or claimant fields. The inner layer of an accepted
 answer is sealed under the offer's reply key with AAD `"<mailbox id>/claimant-answer/<attempt>"`,
-so it cannot be moved to another mailbox or replayed as another attempt's. Plaintext is UTF-8 JSON;
+and carries the call key and the call-time URLs, so it cannot be moved to another mailbox or replayed as another attempt's. Plaintext is UTF-8 JSON;
 a sealed layer inside another is carried as base64url text.
 
 ## Bridge configuration
@@ -207,8 +229,9 @@ a sealed layer inside another is carried as base64url text.
   No list, no delete.
 - Bucket setup (documented in the README, done once by the user): Block Public Access on; a CORS
   rule allowing `GET`, `PUT`, `HEAD` with `*` origins (the page's origin is the bucket's own
-  presigned URL host, and the fetches carry no credentials); a lifecycle rule expiring `calls/`
-  after one day.
+  presigned URL host, and the fetches carry no credentials); lifecycle rules expiring `calls/`
+  after one day, including noncurrent versions (`NoncurrentVersionExpiration`) and the expired
+  delete markers a versioned bucket keeps (`ExpiredObjectDeleteMarker`).
 - New constants in `packages/server/src/mailbox/`: `MAILBOX_URL_TTL_MS = 15 * 60_000`,
   `OFFER_POLL_MS = 1000`, `ANSWER_POLL_MS = 1000`, `ANSWER_WAIT_MS = 60_000`.
 

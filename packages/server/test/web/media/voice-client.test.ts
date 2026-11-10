@@ -166,6 +166,8 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     const minted = z.object({ type: z.literal("ack"), result: z.object({ link: z.string() }) }).parse(await command("remoteLink.mint"));
     const phone = await openOnPhone(fake, minted.result.link);
     await phone.exchange("v=0 fake-phone", "phone-test");
+    const channel = phone.call();
+    if (channel === null) throw new Error("the bridge's accepted answer must carry the call's channel");
     const session = new PageSession({ now: () => 1_000 });
     session.handle({ type: "loaded", remote: true, linkSpent: false });
     const timers = new Set<{ fn: () => void; ms: number }>();
@@ -202,7 +204,7 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     let unavailable = false;
     const readStore = storeFetch(fake);
     connection = new MailboxConnection({
-      link: phone.link,
+      call: channel,
       fetchFn: (input, init) => unavailable ? Promise.reject(new Error("mailbox unavailable")) : readStore(input, init),
       // No periodic poll runs until the test allows it. Media therefore closes before that poll.
       setTimer: (fn, ms) => {
@@ -225,7 +227,7 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     await vi.waitFor(async () => {
       const bytes = fake.objects.get(`calls/${phone.link.id}/status`);
       if (bytes === undefined) throw new Error("final status not written yet");
-      expect((await openMailboxState(phone.link.key, phone.link.id, bytes)).state.call.phase).toBe("idle");
+      expect((await openMailboxState(channel.callKey, channel.id, bytes)).state.call.phase).toBe("idle");
     });
     expect(followed).toHaveLength(1);
     unavailable = outcome === "unavailable";

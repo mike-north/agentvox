@@ -329,8 +329,17 @@ export interface EventCatalogue {
   "mailbox.abort-failed": { readonly error: string };
   /** Publishing the bridge's status to the phone failed (logged once per call). */
   "mailbox.status-write-failed": { readonly error: string };
-  /** The phone's control object was unusable (logged once per call). */
+  /**
+   * The phone's control object was unusable (logged once per call): it did not open under the
+   * call key, as anything another holder of the link writes does not, or it was not a desired
+   * state. `error` is why, never the object's contents.
+   */
   "mailbox.controls-ignored": { readonly error: string };
+  /**
+   * Erasing a slot from the bucket failed, so what it held stays there sealed: an ended call's
+   * last status (`slot: "status"`) or a consumed offer (`slot: "offer"`).
+   */
+  "mailbox.erase-failed": { readonly slot: "status" | "offer"; readonly error: string };
 
   // ------------------------------------------------------------ surface commands
   /**

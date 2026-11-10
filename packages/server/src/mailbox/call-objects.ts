@@ -14,7 +14,11 @@
  *   identity, so the laptop never takes instructions from the bucket. `seq` is the phone's own
  *   counter, not the bridge's `rev`.
  *
- * Both are sealed under the link key, so the bucket sees only ciphertext. Every seal draws a fresh
+ * Both are sealed under the call key, never the link key. The bridge mints a call key for each
+ * call it answers and sends it, with the two objects' presigned URLs, only inside the claimant
+ * answer, which only the phone whose offer was accepted can open (see `CallRoutes` in `link.ts`).
+ * Another holder of the same link therefore cannot read the call's state, and nothing it writes
+ * opens as the phone's desired state. The bucket sees only ciphertext. Every seal draws a fresh
  * nonce, so even a rewrite of an unchanged object changes its bytes: that is how the phone tells a
  * heartbeat rewrite from a laptop that went quiet, without a field for it.
  *
@@ -73,22 +77,29 @@ export const DESIRED_STATE_SCHEMA = z.strictObject({
 /** The phone's statement of what it wants, as both ends handle it. */
 export type DesiredState = z.infer<typeof DESIRED_STATE_SCHEMA>;
 
-/** Seals the bridge's object for mailbox `id` under the link key. */
-export function sealMailboxState(key: Uint8Array, id: string, object: MailboxState): Promise<Uint8Array> {
-  return seal(key, statusAad(id), JSON.stringify(object));
+/** Seals the bridge's object for mailbox `id` under the call key. */
+export function sealMailboxState(callKey: Uint8Array, id: string, object: MailboxState): Promise<Uint8Array> {
+  return seal(callKey, statusAad(id), JSON.stringify(object));
 }
 
-/** Opens the bridge's object; throws when it does not open for this mailbox's status role or is not one. */
-export async function openMailboxState(key: Uint8Array, id: string, body: Uint8Array): Promise<MailboxState> {
-  return MAILBOX_STATE_SCHEMA.parse(JSON.parse(await open(key, statusAad(id), body)));
+/**
+ * Opens the bridge's object; throws when it does not open under the call key for this mailbox's
+ * status role, or is not one.
+ */
+export async function openMailboxState(callKey: Uint8Array, id: string, body: Uint8Array): Promise<MailboxState> {
+  return MAILBOX_STATE_SCHEMA.parse(JSON.parse(await open(callKey, statusAad(id), body)));
 }
 
-/** Seals the phone's desired state for mailbox `id` under the link key. */
-export function sealDesiredState(key: Uint8Array, id: string, desired: DesiredState): Promise<Uint8Array> {
-  return seal(key, controlAad(id), JSON.stringify(desired));
+/** Seals the phone's desired state for mailbox `id` under the call key. */
+export function sealDesiredState(callKey: Uint8Array, id: string, desired: DesiredState): Promise<Uint8Array> {
+  return seal(callKey, controlAad(id), JSON.stringify(desired));
 }
 
-/** Opens the phone's desired state; throws when it does not open for this mailbox's control role or is not one. */
-export async function openDesiredState(key: Uint8Array, id: string, body: Uint8Array): Promise<DesiredState> {
-  return DESIRED_STATE_SCHEMA.parse(JSON.parse(await open(key, controlAad(id), body)));
+/**
+ * Opens the phone's desired state; throws when it does not open under the call key for this
+ * mailbox's control role, or is not one. A body sealed under the link key, as any other holder of
+ * the link could make, does not open.
+ */
+export async function openDesiredState(callKey: Uint8Array, id: string, body: Uint8Array): Promise<DesiredState> {
+  return DESIRED_STATE_SCHEMA.parse(JSON.parse(await open(callKey, controlAad(id), body)));
 }

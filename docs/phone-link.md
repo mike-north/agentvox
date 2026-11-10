@@ -61,8 +61,10 @@ mailbox requests.
 aws s3api put-bucket-cors --bucket <bucket> --cors-configuration file://cors.json
 ```
 
-Save this lifecycle rule as `lifecycle.json` and apply it, so leftover call objects disappear
-after a day:
+Save these lifecycle rules as `lifecycle.json` and apply them, so leftover call objects disappear
+after about a day. The first rule expires current objects and, on a versioned bucket, the older
+versions the bridge's overwrites leave behind. The second clears the delete markers that expiry
+leaves on a versioned bucket. Both are harmless on a bucket without versioning.
 
 ```json
 {
@@ -71,11 +73,20 @@ after a day:
       "ID": "expire-calls",
       "Status": "Enabled",
       "Filter": { "Prefix": "calls/" },
-      "Expiration": { "Days": 1 }
+      "Expiration": { "Days": 1 },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 1 }
+    },
+    {
+      "ID": "remove-expired-delete-markers",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "calls/" },
+      "Expiration": { "ExpiredObjectDeleteMarker": true }
     }
   ]
 }
 ```
+
+S3 applies lifecycle rules in a daily pass, so "a day" can run a little longer.
 
 ```bash
 aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
@@ -90,11 +101,23 @@ Treat a phone link like a password for your agent session:
   pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
   place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
   exposed.
+- **Once your phone has joined, the link gives nobody else anything.** The link only lets a
+  phone join. The call's status and controls go only to the phone that joined, inside the sealed
+  answer only that phone can open. Someone else who opened the same link cannot see the call's
+  state (your session's name, folder or permission questions), and cannot mute or hang up your
+  call. A later call uses a new link and new keys.
 - **Write access to the bucket is the same as call access.** The phone runs the page that is
   stored in the bucket. Anyone or anything that can write to `calls/*` can replace that page
   after the link is minted and take the link's key when you open it. Sealing protects the offer
   and answer from people who can only read the bucket; it does not protect you from people who
   can write to it.
+- **Read access to the bucket, together with the link, is also call access.** The phone's offer
+  opens with the link's key and carries the key that protects the call's own channel. The bridge
+  overwrites the offer as soon as it has read it, so the current object holds it only for the
+  second or so before your call is answered. Someone who holds the link and can read the bucket
+  at that moment can follow and steer your call. On a versioned bucket the overwritten offer
+  stays as an older version until the lifecycle rule removes it, about a day, and anyone who can
+  read object versions and holds the link can follow and steer the call for as long as it lasts.
 
 So keep the bucket to yourself:
 
@@ -107,6 +130,12 @@ So keep the bucket to yourself:
   in the page's presigned URL, which makes the link load that exact version and no other; the
   bridge does not add the version id to the link yet, so today versioning gives you the record,
   not the pin.
+- **With versioning on, an overwrite does not erase.** The bridge erases the phone's offer and
+  the call's last status by overwriting them with an empty object. On a versioned bucket each
+  overwrite only adds a new version: what was there before stays readable to anyone with
+  `s3:GetObjectVersion` until the lifecycle rule's `NoncurrentVersionExpiration` removes it,
+  about a day. The bridge's own policy does not grant that permission. Keep it as narrow as write
+  access: no identity other than you should be able to read object versions in this bucket.
 
 ## Bridge configuration
 
@@ -166,11 +195,24 @@ bind or tool routes.
 - **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
   and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
   at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
+- **The call belongs to the phone that joined, not to the link.** The bridge gives that phone,
+  and only that phone, a fresh key for the call and the addresses of the call's status and
+  controls, sealed under a key only its offer carried. The page copy every holder of the link
+  can open has no route to them. The bridge ignores a control object that does not open under the
+  call's key and logs that it did, without its contents. About 20 seconds after the call ends,
+  the bridge overwrites the call's status with nothing, so its last state (session name, folder
+  and id) can no longer be read through its address, which stays valid for 12 hours. On a
+  versioned bucket the earlier states stay as older versions until the lifecycle rule removes
+  them, about a day (see "The link is a credential"). A bridge you stop
+  during a call, or in those 20 seconds, overwrites it before it exits, waiting up to 2 seconds.
+  If the bridge crashes, the last status stays until the bucket's lifecycle rule removes it,
+  sealed so only the phone that joined can open it.
 - **Bucket write access is call access.** An attacker with write access to the bucket cannot read
   audio, or the offer or answer, from what is stored. They can, however, replace the page for a
   call that has been minted but not yet opened, and that page can take the link's key and with it
-  the call. Read-only access, or only the ability to withhold or delete objects, is limited to
-  denial of service. This is why the bucket should have a single writer (see "The link is a
+  the call. Read-only access without the link, or only the ability to withhold or delete
+  objects, is limited to denial of service; read access with the link is call access while an
+  offer waits to be answered (see "The link is a credential"). This is why the bucket should have a single writer (see "The link is a
   credential").
 - **A leaked link is a taken call.** Whoever opens it first takes the call and can speak to your
   agent until hang-up; the bar then shows `remote page joined` and **Disconnect** ends it. Share

@@ -7,8 +7,8 @@
  * host, so the key stays between the two endpoints. The link is kept this short so it fits a QR
  * code a phone can scan off a laptop screen.
  *
- * The presigned URLs the phone needs (PUT the offer, GET the answer, and during the call GET the
- * bridge's live status and PUT its own controls, such as mute) are not in the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
+ * The presigned URLs the phone needs to set the call up (PUT the offer, GET the answer) are not in
+ * the link. Each mint uploads its own copy of the page, so the bridge seals the URLs under the
  * link's key and embeds them in that copy as a `<meta>` tag ({@link ROUTES_META_NAME}); the page
  * opens them with the key from its fragment. The bucket therefore still holds only ciphertext.
  *
@@ -20,10 +20,14 @@
  * stays as short as the QR code needs.
  *
  * The call set-up slots are sealed in two layers. The phone's offer and the bridge's answer are
- * sealed under the link key, which every holder of the link has; the answer's secret part (the SDP,
- * and later a reconnect claim) is sealed again under a reply key that only the offer carried
- * (AAD role `claimant-answer`, bound to the mailbox and the attempt), so only the phone that asked
- * can read it.
+ * sealed under the link key, which every holder of the link has; the answer's secret part is
+ * sealed again under a reply key that only the offer carried (AAD role `claimant-answer`, bound to
+ * the mailbox and the attempt), so only the phone that asked can read it. That part holds the SDP,
+ * later a reconnect claim, and the call's own channel ({@link CallRoutes}): the presigned URLs of
+ * the call-time objects and the call key that seals them. A link is a credential for joining
+ * only: every holder can open the page copy and the outer answer, but none of them carries a
+ * route or a key the call itself uses, so once a phone has joined, the link gives nobody else a
+ * way to follow or steer that call.
  *
  * Like `crypto.ts` this module is isomorphic: no `node:` imports and no `Buffer`.
  */
@@ -37,10 +41,11 @@ export const FRAGMENT_PARAM = "m";
 /**
  * Current link format version; decoding rejects any other value so format changes fail closed.
  * Version 3 carries attempts, the phone's reply key and the claimant-answer layer in the offer and
- * answer slots, so a page copy minted for version 2 cannot read a version 3 answer and must not
- * try.
+ * answer slots. Version 4 moves the call-time routes out of the page copy and into the claimant
+ * answer, with the call key that seals the call-time objects, so a page copy minted for version 3
+ * cannot follow a version 4 call and must not try.
  */
-export const LINK_VERSION = 3;
+export const LINK_VERSION = 4;
 
 /**
  * How many attempts a link accepts, on both ends. The bridge stops polling a link once it has
@@ -62,30 +67,43 @@ export interface LinkTicket {
   readonly v: typeof LINK_VERSION;
   /** Unguessable mailbox identifier; also scopes the AAD of every sealed body. */
   readonly id: string;
-  /** AES-256 key (`KEY_BYTES` bytes) that seals the routes, the offer and the answer. */
+  /** AES-256 key (`KEY_BYTES` bytes) that seals the routes, the caller, the offer and the outer answer. */
   readonly key: Uint8Array;
 }
 
-/** The presigned URLs a phone uses for the exchange, sealed into its copy of the page. */
+/**
+ * The presigned URLs a phone uses to set a call up, sealed into its copy of the page. Every holder
+ * of the link can open them, so they reach nothing the call uses once it is up.
+ */
 export interface MailboxRoutes {
   /** Presigned HTTPS URL the phone PUTs its sealed offer to. */
   readonly offerPutUrl: string;
   /** Presigned HTTPS URL the phone GETs the sealed answer from. */
   readonly answerGetUrl: string;
-  /**
-   * Presigned HTTPS URL the phone GETs the bridge's sealed `{ run, rev, state, acks }` from while
-   * the call is up (see `call-objects.ts`).
-   */
-  readonly statusGetUrl: string;
-  /**
-   * Presigned HTTPS URL the phone PUTs its sealed desired state `{ seq, muted, call }` to during
-   * the call (see `call-objects.ts`).
-   */
-  readonly controlPutUrl: string;
 }
 
-/** Everything a phone needs to take part in one call's mailbox exchange. */
+/** Everything a phone needs to offer for a call through the mailbox. */
 export type MailboxLink = LinkTicket & MailboxRoutes;
+
+/**
+ * The channel of one answered call, which only the phone whose offer was accepted holds: it
+ * arrives inside the claimant answer, sealed under that offer's reply key. The bridge mints a
+ * fresh call key per answered call; it seals both call-time objects (see `call-objects.ts`), so
+ * neither opens, nor is either accepted, under the link key.
+ */
+export interface CallRoutes {
+  /** The mailbox the call was set up through; scopes the AAD of both call-time objects. */
+  readonly id: string;
+  /** AES-256 key (`KEY_BYTES` bytes) that seals the bridge's status and the phone's desired state. */
+  readonly callKey: Uint8Array;
+  /**
+   * Presigned HTTPS URL the phone GETs the bridge's sealed `{ run, rev, state, acks }` from while
+   * the call is up.
+   */
+  readonly statusGetUrl: string;
+  /** Presigned HTTPS URL the phone PUTs its sealed desired state `{ seq, muted, call }` to during the call. */
+  readonly controlPutUrl: string;
+}
 
 function isHttpsUrl(value: string): boolean {
   try {
@@ -97,12 +115,13 @@ function isHttpsUrl(value: string): boolean {
 
 const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
 
-/** Wire shape of the sealed routes JSON; `offer`/`answer`/`status` are the short on-the-wire names. */
-const routesPayloadSchema = z.object({
+/**
+ * Wire shape of the sealed routes JSON; `offer`/`answer` are the short on-the-wire names. Strict,
+ * so a page copy can never carry a call-time route to every holder of the link.
+ */
+const routesPayloadSchema = z.strictObject({
   offer: httpsUrlSchema,
   answer: httpsUrlSchema,
-  status: httpsUrlSchema,
-  control: httpsUrlSchema,
 });
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
@@ -145,12 +164,7 @@ export function routesAad(id: string): string {
 
 /** Seals `routes` under the ticket's key, as base64url text for the page's `<meta>` tag. */
 export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Promise<string> {
-  const json = JSON.stringify({
-    offer: routes.offerPutUrl,
-    answer: routes.answerGetUrl,
-    status: routes.statusGetUrl,
-    control: routes.controlPutUrl,
-  });
+  const json = JSON.stringify({ offer: routes.offerPutUrl, answer: routes.answerGetUrl });
   return toBase64Url(await seal(ticket.key, routesAad(ticket.id), json));
 }
 
@@ -160,14 +174,8 @@ export async function sealRoutes(ticket: LinkTicket, routes: MailboxRoutes): Pro
  */
 export async function openRoutes(ticket: LinkTicket, sealed: string): Promise<MailboxLink> {
   const json = await open(ticket.key, routesAad(ticket.id), fromBase64Url(sealed));
-  const { offer, answer, status, control } = routesPayloadSchema.parse(JSON.parse(json));
-  return {
-    ...ticket,
-    offerPutUrl: offer,
-    answerGetUrl: answer,
-    statusGetUrl: status,
-    controlPutUrl: control,
-  };
+  const { offer, answer } = routesPayloadSchema.parse(JSON.parse(json));
+  return { ...ticket, offerPutUrl: offer, answerGetUrl: answer };
 }
 
 /**
@@ -229,7 +237,8 @@ export function answerAad(id: string): string {
 
 /**
  * AAD binding a sealed body to the status role of mailbox `id`, so a status cannot be replayed as
- * an answer or moved to another mailbox.
+ * an answer or moved to another mailbox. Status bodies are sealed under the call key, not the
+ * link key.
  */
 export function statusAad(id: string): string {
   return `${id}/status`;
@@ -237,7 +246,8 @@ export function statusAad(id: string): string {
 
 /**
  * AAD binding a sealed body to the control role of mailbox `id`, so the phone's desired state cannot be
- * replayed as an offer or moved to another mailbox.
+ * replayed as an offer or moved to another mailbox. Control bodies are sealed under the call key,
+ * not the link key.
  */
 export function controlAad(id: string): string {
   return `${id}/control`;
@@ -312,14 +322,34 @@ export const ANSWER_SCHEMA = z.union([
 export type MailboxAnswer = z.infer<typeof ANSWER_SCHEMA>;
 
 /**
- * Plaintext of the inner layer of an accepted answer, sealed under the offer's reply key: the SDP
- * answer that opens the call, and the reconnect credential for a link its first phone claims
- * (absent until the bridge mints claims).
+ * Wire shape of the call's channel inside the claimant answer ({@link CallRoutes}): the call key
+ * as base64url, and the status GET and control PUT URLs under their short names.
  */
-export const CLAIMANT_ANSWER_SCHEMA = z.object({ sdp: z.string().min(1), claim: keyTextSchema.optional() });
+const callChannelSchema = z.strictObject({ key: keyTextSchema, status: httpsUrlSchema, control: httpsUrlSchema });
+
+/**
+ * Plaintext of the inner layer of an accepted answer, sealed under the offer's reply key: the SDP
+ * answer that opens the call, the call's channel (`call`, see {@link CallRoutes}), and the
+ * reconnect credential for a link its first phone claims (absent until the bridge mints claims).
+ */
+export const CLAIMANT_ANSWER_SCHEMA = z.object({
+  sdp: z.string().min(1),
+  call: callChannelSchema,
+  claim: keyTextSchema.optional(),
+});
 
 /** The part of an accepted answer only the phone that sent the offer can read. */
 export type ClaimantAnswer = z.infer<typeof CLAIMANT_ANSWER_SCHEMA>;
+
+/** The call's channel as it travels in a {@link ClaimantAnswer}. */
+export function callChannelOf(routes: CallRoutes): ClaimantAnswer["call"] {
+  return { key: toBase64Url(routes.callKey), status: routes.statusGetUrl, control: routes.controlPutUrl };
+}
+
+/** The {@link CallRoutes} of mailbox `id` that a claimant answer carries. */
+export function callRoutesOf(id: string, answer: ClaimantAnswer): CallRoutes {
+  return { id, callKey: fromBase64Url(answer.call.key), statusGetUrl: answer.call.status, controlPutUrl: answer.call.control };
+}
 
 /**
  * AAD binding the claimant answer to mailbox `id` and the offer's `attempt`, so an inner layer

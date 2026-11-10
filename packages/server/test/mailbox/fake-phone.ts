@@ -4,12 +4,26 @@
  * `mailbox-connection.ts`), with `fetch` answered from the {@link FakeStore} and its poll timers
  * run {@link TIME_SCALE} times faster, so a call is set up and followed in milliseconds.
  *
- * It holds no secret of its own beyond what any holder of the link holds: it reads the link's
- * fragment and the sealed routes in the page copy the bridge uploaded, exactly as a phone does.
+ * It starts with no secret beyond what any holder of the link holds: it reads the link's fragment
+ * and the sealed routes in the page copy the bridge uploaded, exactly as a phone does. Only an
+ * accepted exchange gives it the call's own channel, as it gives a real phone. A phone that never
+ * joined is given, for its call connection, the strongest channel a link holder could build: the
+ * call-time objects' paths, which the fake store serves without checking any signature, and the
+ * link key. A real holder has no presigned URL to them at all, so this fake is more capable than
+ * any real one, and the bridge must still neither tell it the call's state nor act on its writes.
  */
-import { CONTROL_POLL_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
 import { open, seal } from "../../src/mailbox/crypto.js";
-import { OFFER_SCHEMA, offerAad, ROUTES_META_NAME, decodeLink, openRoutes, type LinkTicket, type MailboxLink } from "../../src/mailbox/link.js";
+import {
+  OFFER_SCHEMA,
+  offerAad,
+  ROUTES_META_NAME,
+  decodeLink,
+  openRoutes,
+  type CallRoutes,
+  type LinkTicket,
+  type MailboxLink,
+} from "../../src/mailbox/link.js";
 import { MailboxConnection } from "../../src/web/mailbox-connection.js";
 import { mailboxExchange, type PollTimers } from "../../src/web/mailbox-transport.js";
 import type { BridgeFollower } from "../../src/web/transport-types.js";
@@ -23,6 +37,7 @@ export const FAST_MAILBOX_TIMINGS: MailboxTimings = {
   offerPollMs: OFFER_POLL_MS / TIME_SCALE,
   statusHeartbeatMs: STATUS_HEARTBEAT_MS / TIME_SCALE,
   controlPollMs: CONTROL_POLL_MS / TIME_SCALE,
+  endedStatusKeptMs: ENDED_STATUS_KEPT_MS / TIME_SCALE,
 };
 
 /** The fake phone's clock, running {@link TIME_SCALE} times faster, so staleness keeps pace too. */
@@ -51,9 +66,12 @@ export function storeFetch(fake: FakeStore): typeof fetch {
     const key = keyOf(url);
     if (init?.method === "PUT") {
       const body = init.body;
-      if (body instanceof Uint8Array) fake.objects.set(key, Uint8Array.from(body));
-      else if (body instanceof ArrayBuffer) fake.objects.set(key, new Uint8Array(body));
+      let bytes: Uint8Array;
+      if (body instanceof Uint8Array) bytes = Uint8Array.from(body);
+      else if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
       else return Promise.reject(new Error("the fake phone PUTs bytes only"));
+      fake.objects.set(key, bytes);
+      fake.writes.push({ key, body: bytes });
       return Promise.resolve(new Response(null, { status: 200 }));
     }
     const object = fake.objects.get(key);
@@ -75,8 +93,23 @@ export interface FakePhone {
   readonly link: MailboxLink;
   /** Trades `sdp` for the bridge's answer through the mailbox, as `clientId`; rejects as the page would. */
   readonly exchange: (sdp: string, clientId: string) => Promise<string>;
-  /** The phone's call connection to the bridge, not yet started. */
+  /** The call channel the accepted answer gave this phone; null until an exchange is accepted. */
+  readonly call: () => CallRoutes | null;
+  /**
+   * The phone's call connection to the bridge, not yet started: on its accepted channel, or, for a
+   * phone that never joined, on the link holder's channel (see the module comment).
+   */
   readonly connect: (follower: BridgeFollower) => MailboxConnection;
+}
+
+/** The most a holder of `link` can aim at the call-time objects: their paths, unsigned, and the link key. */
+function holderChannel(link: MailboxLink): CallRoutes {
+  return {
+    id: link.id,
+    callKey: link.key,
+    statusGetUrl: `https://fake.s3/calls/${link.id}/status`,
+    controlPutUrl: `https://fake.s3/calls/${link.id}/control`,
+  };
 }
 
 /** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
@@ -100,12 +133,18 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   };
   // Links minted by a launcher name no user; the phone's offer then names none either.
   const sdpExchange = mailboxExchange(link, null, fetchFn, FAST_TIMERS);
+  let call: CallRoutes | null = null;
   return {
     link,
-    exchange: async (sdp, clientId) => (await sdpExchange(sdp, clientId, new AbortController().signal)).sdp,
+    exchange: async (sdp, clientId) => {
+      const accepted = await sdpExchange(sdp, clientId, new AbortController().signal);
+      call = accepted.call;
+      return accepted.sdp;
+    },
+    call: () => call,
     connect: (follower) =>
       new MailboxConnection({
-        link,
+        call: call ?? holderChannel(link),
         ...follower,
         fetchFn,
         now: fastNow,

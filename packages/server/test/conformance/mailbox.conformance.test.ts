@@ -13,7 +13,7 @@
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDesiredState, sealDesiredState, type DesiredState } from "../../src/mailbox/call-objects.js";
-import type { MailboxLink } from "../../src/mailbox/link.js";
+import type { CallRoutes } from "../../src/mailbox/link.js";
 import { LinkSpentError, LinkTakenError } from "../../src/web/mailbox-transport.js";
 import { openOnPhone } from "../mailbox/fake-phone.js";
 import { makeMailboxHarness, PHONE, PHONE_CLIENT_ID, type MailboxHarness } from "./mailbox-harness.js";
@@ -26,11 +26,18 @@ const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-
 /** How long "nothing more happens" waits: several of the fast bridge's polls. */
 const QUIET_MS = 300;
 
-/** The phone's desired state as it now sits in the bucket. */
-async function desiredIn(harness: MailboxHarness, link: MailboxLink): Promise<DesiredState> {
-  const body = harness.fake.objects.get(`calls/${link.id}/control`);
+/** The channel the bridge's accepted answer gave the phone holding the call. */
+function channelOf(harness: MailboxHarness): CallRoutes {
+  const call = harness.call().phone.call();
+  if (call === null) throw new Error("the phone holds no call channel");
+  return call;
+}
+
+/** The phone's desired state as it now sits in the bucket, opened under the call key. */
+async function desiredIn(harness: MailboxHarness, call: CallRoutes): Promise<DesiredState> {
+  const body = harness.fake.objects.get(`calls/${call.id}/control`);
   if (body === undefined) throw new Error("no desired state yet");
-  return openDesiredState(link.key, link.id, body);
+  return openDesiredState(call.callKey, call.id, body);
 }
 
 describe("mailbox transport: cases of its own", () => {
@@ -55,9 +62,9 @@ describe("mailbox transport: cases of its own", () => {
     phone.send({ type: "command", id: "mute", name: "call.setMuted", args: { muted: true } });
     phone.send({ type: "command", id: "hang-up", name: "call.hangUp", args: {} });
     // Both writes land before the bridge reads again; the newest object carries both facts.
-    const { link } = harness.call().phone;
+    const call = channelOf(harness);
     await vi.waitFor(async () => {
-      expect(await desiredIn(harness, link)).toEqual({ seq: 2, muted: true, call: "ended" });
+      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: true, call: "ended" });
     });
     release();
 
@@ -78,20 +85,20 @@ describe("mailbox transport: cases of its own", () => {
     await phone.next("state");
     const band = await harness.connect(BAND);
     await band.next("state");
-    const { link } = harness.call().phone;
+    const call = channelOf(harness);
 
     // A mute and an unmute between two polls: the bridge reads only the unmute (seq 2).
     const release = harness.holdDesiredStateReads();
     phone.send({ type: "command", id: "mute", name: "call.setMuted", args: { muted: true } });
     phone.send({ type: "command", id: "unmute", name: "call.setMuted", args: { muted: false } });
     await vi.waitFor(async () => {
-      expect(await desiredIn(harness, link)).toEqual({ seq: 2, muted: false, call: "up" });
+      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: false, call: "up" });
     });
     release();
     await phone.next("ack", (a) => a.commandId === "unmute");
 
     // The mute's write, delivered late by the storage layer: older than what the bridge applied.
-    harness.fake.objects.set(`calls/${link.id}/control`, await sealDesiredState(link.key, link.id, { seq: 1, muted: true, call: "up" }));
+    harness.fake.objects.set(`calls/${call.id}/control`, await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up" }));
     await expect(band.next("state", (s) => s.state.muted, QUIET_MS)).rejects.toThrow();
     expect(harness.server().stateStore.state.muted).toBe(false);
   });

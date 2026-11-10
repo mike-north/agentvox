@@ -15,19 +15,20 @@ import type { BridgeState } from "@agtvox/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { openDesiredState, sealMailboxState, type DesiredState, type MailboxState } from "../../src/mailbox/call-objects.js";
 import { seal } from "../../src/mailbox/crypto.js";
-import { statusAad, type MailboxLink } from "../../src/mailbox/link.js";
+import { statusAad, type CallRoutes } from "../../src/mailbox/link.js";
 import type { LinkState } from "../../src/web/bridge-connection.js";
 import { MailboxConnection, STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
 
-const LINK: MailboxLink = {
-  v: 3,
+/** The accepted call's channel, as the claimant answer delivers it. */
+const CALL: CallRoutes = {
   id: "mailbox-1",
-  key: new Uint8Array(32).fill(4),
-  offerPutUrl: "https://bucket.example/calls/m1/offer?sig=put",
-  answerGetUrl: "https://bucket.example/calls/m1/answer?sig=get",
+  callKey: new Uint8Array(32).fill(4),
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
   controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
 };
+
+/** The link key of the same mailbox, which every holder of the link has. */
+const LINK_KEY = new Uint8Array(32).fill(5);
 
 const LIVE: BridgeState = {
   call: { phase: "live", media: "phone", placement: null },
@@ -84,12 +85,12 @@ function fakeMailbox(): {
   const fetchFn = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     requests.push({ method, url });
-    if (method === "PUT" && url === LINK.controlPutUrl) {
+    if (method === "PUT" && url === CALL.controlPutUrl) {
       if (putStatus !== null) return new Response(null, { status: putStatus });
       control = new Uint8Array(await new Response(init?.body).arrayBuffer());
       return new Response(null, { status: 200 });
     }
-    if (method === "GET" && url === LINK.statusGetUrl) {
+    if (method === "GET" && url === CALL.statusGetUrl) {
       return status === null ? new Response(null, { status: 404 }) : new Response(status.slice(), { status: 200 });
     }
     return new Response(null, { status: 400 });
@@ -98,12 +99,12 @@ function fakeMailbox(): {
     fetchFn,
     requests,
     writeState: async (object) => {
-      status = await sealMailboxState(LINK.key, LINK.id, object);
+      status = await sealMailboxState(CALL.callKey, CALL.id, object);
     },
     writeRaw: (body) => {
       status = body;
     },
-    desired: async () => (control === null ? null : openDesiredState(LINK.key, LINK.id, control)),
+    desired: async () => (control === null ? null : openDesiredState(CALL.callKey, CALL.id, control)),
     failPuts: (s) => {
       putStatus = s;
     },
@@ -125,7 +126,7 @@ function connected(): {
   const states: { state: BridgeState; rev: number; run: string }[] = [];
   const links: LinkState[] = [];
   const connection = new MailboxConnection({
-    link: LINK,
+    call: CALL,
     onState: (state, rev, run) => {
       states.push({ state, rev, run });
     },
@@ -162,7 +163,7 @@ describe("following the bridge's state", () => {
       expect(h.states).toEqual([{ state: LIVE, rev: 3, run: "r_1" }]);
     });
     expect(h.links).toEqual(["connecting", "open"]);
-    expect(h.mailbox.requests[0]).toEqual({ method: "GET", url: LINK.statusGetUrl });
+    expect(h.mailbox.requests[0]).toEqual({ method: "GET", url: CALL.statusGetUrl });
   });
 
   it("polls every few seconds, reporting a newer revision and ignoring an older straggler", async () => {
@@ -184,9 +185,19 @@ describe("following the bridge's state", () => {
     const h = connected();
     h.connection.start();
     await h.connection.settled();
-    h.mailbox.writeRaw(await seal(LINK.key, `${LINK.id}/answer`, JSON.stringify(object(1))));
+    h.mailbox.writeRaw(await seal(CALL.callKey, `${CALL.id}/answer`, JSON.stringify(object(1))));
     await h.poll();
-    h.mailbox.writeRaw(await seal(LINK.key, statusAad(LINK.id), JSON.stringify({ seq: 1, status: {} })));
+    h.mailbox.writeRaw(await seal(CALL.callKey, statusAad(CALL.id), JSON.stringify({ seq: 1, status: {} })));
+    await h.poll();
+    expect(h.states).toEqual([]);
+    expect(h.links).toEqual(["connecting"]);
+  });
+
+  it("ignores a status sealed under the link key: only the call key, which only the accepted phone holds, opens it", async () => {
+    const h = connected();
+    h.connection.start();
+    await h.connection.settled();
+    h.mailbox.writeRaw(await sealMailboxState(LINK_KEY, CALL.id, object(1)));
     await h.poll();
     expect(h.states).toEqual([]);
     expect(h.links).toEqual(["connecting"]);
@@ -244,7 +255,7 @@ describe("stating what the phone wants", () => {
     await vi.waitFor(async () => {
       expect(await h.mailbox.desired()).toEqual({ seq: 1, muted: true, call: "up" });
     });
-    expect(h.mailbox.requests.find((r) => r.method === "PUT")?.url).toBe(LINK.controlPutUrl);
+    expect(h.mailbox.requests.find((r) => r.method === "PUT")?.url).toBe(CALL.controlPutUrl);
     let settled = false;
     void outcome.then(() => (settled = true));
     await h.poll();
@@ -433,7 +444,7 @@ describe("final state after media closes between phone polls", () => {
     let aborted = false;
     let gets = 0;
     const connection = new MailboxConnection({
-      link: LINK, onState: () => undefined, onLink: () => undefined,
+      call: CALL, onState: () => undefined, onLink: () => undefined,
       setTimer: clock.setTimer, now: clock.now,
       fetchFn: (_url, init) => {
         gets += 1;

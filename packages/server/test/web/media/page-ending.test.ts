@@ -341,8 +341,8 @@ it("shows browser-local device names through the real page entry and erases them
 
 
 it.each(["before opening", "while polling"] as const)("a sealed cancellation %s releases real page media and removes Start", async (when) => {
-  const ticket = { v: 3, id: "cancellation-mailbox", key: new Uint8Array(32).fill(7) } as const;
-  const routes = await sealRoutes(ticket, { offerPutUrl: "https://fake.s3/offer", answerGetUrl: "https://fake.s3/answer", statusGetUrl: "https://fake.s3/status", controlPutUrl: "https://fake.s3/control" });
+  const ticket = { v: 4, id: "cancellation-mailbox", key: new Uint8Array(32).fill(7) } as const;
+  const routes = await sealRoutes(ticket, { offerPutUrl: "https://fake.s3/offer", answerGetUrl: "https://fake.s3/answer" });
   const cancelled = await seal(ticket.key, answerAad(ticket.id), '{"cancelled":true}');
   let noticeAvailable = when === "before opening";
   const answerReads: RequestInit[] = [];

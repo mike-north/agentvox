@@ -841,13 +841,19 @@ export class AgentVoxServer {
     return focusPage(`http://127.0.0.1:${String(this.#port)}`, execRunCommand);
   }
 
+  /**
+   * Stops the bridge: its adapter, mailbox, live call, surfaces and listener. Resolves once the
+   * listener has closed and the mailbox's erasures have landed or its short wait has run out, so a
+   * caller that exits the process right after leaves no phone call's state in the bucket.
+   */
   async close(): Promise<void> {
     this.#sayNotices.close();
     this.#clearCallNotices();
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
     this.#adapter?.close();
-    this.#mailbox?.stop();
+    // The mailbox erases a phone call's last status as it stops; the process may exit right after.
+    const erasing = this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#surfaces.close();
     const http = this.#http;
@@ -858,6 +864,7 @@ export class AgentVoxServer {
         });
       });
     }
+    await erasing;
   }
 
   /**
