@@ -123,7 +123,11 @@ export interface BridgeState {
   readonly agent: {
     /** Every spoken request not yet in a terminal state, oldest first (they queue). */
     readonly requests: readonly RequestInFlight[];
-    /** The most recent request that ended, so a surface can say "not received" after the fact. */
+    /**
+     * The most recent request that ended while the bridge was bound to this session, so a surface
+     * can say "not received" after the fact; null for a newly bound session. A request of an
+     * earlier binding is never reported here, however it ended.
+     */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
   };
   /** The permission question the session is holding for a spoken answer; null when none. */

@@ -11,6 +11,10 @@
  * Invariants:
  *  - Progress is `queued → delivered → taken-up → answered`; `undelivered` is terminal from any
  *    nonterminal state. Requests queue, and none is ever superseded by a later one.
+ *  - `stopped-following` is terminal from `taken-up` only: the agent has the request, but the
+ *    bridge no longer follows it (it was re-bound to a session), so it will see no answer. It is
+ *    never `undelivered`, which means the request did not reach the session. It is the bridge's own
+ *    bookkeeping: no surface is shown it, so it is not one of the contract's delivery states.
  *  - Only a started turn answers: `answer` needs `taken-up`, so a `say` or a delivery report can
  *    never end a request that the agent has not started on.
  *  - A terminal request cannot change, and a late report cannot move a request backward. Every
@@ -26,12 +30,22 @@
  */
 import type { DeliveryState } from "@agtvox/contracts";
 
+/**
+ * Every state the ledger records: the contract's delivery states, which surfaces are shown, plus
+ * `stopped-following`, the bridge-only ending of a request it stopped following after the agent
+ * took it up.
+ */
+export type RequestState = DeliveryState | "stopped-following";
+
+/** The states a request ends in; once in one, it never changes. */
+export type EndedState = "answered" | "undelivered" | "stopped-following";
+
 /** How many ended requests the ledger remembers, unless configured otherwise. */
 export const DEFAULT_HISTORY_LIMIT = 50;
 
 /** One step of a request's delivery, and when (epoch milliseconds from the ledger's clock) it happened. */
 export interface RequestTransition {
-  readonly state: DeliveryState;
+  readonly state: RequestState;
   readonly at: number;
 }
 
@@ -43,7 +57,7 @@ export interface RequestTransition {
  */
 export interface RequestRecord {
   readonly id: string;
-  readonly state: DeliveryState;
+  readonly state: RequestState;
   readonly handedOverAt: number;
   readonly transitions: readonly RequestTransition[];
   readonly turn: number | null;
@@ -66,7 +80,7 @@ export interface RequestLedgerOptions {
 /** The ledger's mutable entry for one request; never leaves the module. */
 interface Entry {
   readonly id: string;
-  state: DeliveryState;
+  state: RequestState;
   readonly handedOverAt: number;
   readonly transitions: RequestTransition[];
   turn: number | null;
@@ -152,6 +166,18 @@ export class RequestLedger {
     return true;
   }
 
+  /**
+   * `taken-up → stopped-following`: the agent has the request, but the bridge stops following it,
+   * so no answer for it will be seen. False for any other state or an unknown id: a request not yet
+   * taken up has not been shown to have reached the agent, and ends `undelivered` instead.
+   */
+  stopFollowing(requestId: string): boolean {
+    const entry = this.#inFlight.get(requestId);
+    if (entry?.state !== "taken-up") return false;
+    this.#end(entry, "stopped-following");
+    return true;
+  }
+
   /** Attaches the request's confirmation window, cancelling any earlier one. False once terminal. */
   setWindow(requestId: string, handle: WindowHandle): boolean {
     const entry = this.#inFlight.get(requestId);
@@ -202,7 +228,7 @@ export class RequestLedger {
     return latest === null ? null : snapshot(latest);
   }
 
-  #advance(entry: Entry, state: DeliveryState, at: number): void {
+  #advance(entry: Entry, state: RequestState, at: number): void {
     const transition: RequestTransition = { state, at };
     entry.state = state;
     entry.transitions.push(transition);
@@ -210,7 +236,7 @@ export class RequestLedger {
   }
 
   /** Makes `entry` terminal: cancels its window, moves it to history, then reports the transition. */
-  #end(entry: Entry, state: "answered" | "undelivered"): void {
+  #end(entry: Entry, state: EndedState): void {
     entry.window?.cancel();
     entry.window = null;
     this.#inFlight.delete(entry.id);

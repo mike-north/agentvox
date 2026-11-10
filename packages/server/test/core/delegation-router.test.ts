@@ -442,6 +442,56 @@ describe("DelegationRouter", () => {
     });
   });
 
+  describe("a re-bind is a boundary for the last request (bug: another session's request reported as not received)", () => {
+    it("starts the newly bound session with no last request after one answered in the previous session", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("check the build", 100, 600));
+      await h.router.onDelegation(delegation("d_a", 700));
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_a" });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Built." });
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
+
+      h.router.onSessionBound();
+
+      expect(h.router.lastEndedRequest()).toBeNull();
+      // A request that ends in the new binding is its last one again.
+      h.router.onInputTranscript(inputDelta("run the tests", 5_000, 5_600));
+      await h.router.onDelegation(delegation("d_b", 5_700));
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_b" });
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Passed." });
+      expect(h.router.lastEndedRequest()).toEqual({ id: "d_b", delivery: "answered" });
+    });
+
+    it("stops following a request the previous session took up, without calling it undelivered or reporting it", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("build the demo", 100, 600));
+      await h.router.onDelegation(delegation("d_a", 700));
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_a" });
+      h.nowMs += 2_000;
+      h.voice.length = 0;
+
+      h.router.onSessionBound();
+
+      expect(h.router.requestsInFlight()).toEqual([]);
+      expect(h.router.lastEndedRequest()).toBeNull();
+      expect(h.events.map((e) => e.kind)).not.toContain("request.undelivered");
+      expect(h.events).toContainEqual(
+        expect.objectContaining({
+          level: "info",
+          kind: "request.stopped-following",
+          ids: expect.objectContaining({ request: "d_a" }) as unknown,
+          data: { reason: "re-bound", turn: 1, sinceHandoverMs: 2_000 },
+        }),
+      );
+      // Claude has it, so nothing is withdrawn and nothing asks the user to send it again.
+      expect(h.withdrawn).toEqual([]);
+      expect(h.voice).toHaveLength(1);
+      expect(h.voice[0]).toMatchObject({ kind: "thinking", delegationId: "d_a" });
+      expect(h.voice[0]?.content).toContain("carries on with it in its own terminal");
+      expect(h.voice[0]?.content).not.toMatch(/may not have run|send it again/);
+    });
+  });
+
   it("ignores non-client delegations", async () => {
     const h = harness();
     await h.router.onDelegation({ ...delegation("d_r", 100), delegation: { id: "d_r", target: "responses", type: "delegation" } });
@@ -1996,7 +2046,8 @@ describe("DelegationRouter", () => {
       h.router.onSessionBound();
       expect(h.withdrawn).toEqual([]);
       expect(inFlightIds(h)).toEqual([]);
-      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", delegationId: "d_1" });
+      // Claude has it, so the voice model is told silently, never asked to offer it again.
+      expect(h.voice.at(-1)).toMatchObject({ kind: "thinking", delegationId: "d_1" });
     });
 
     it("B3/B6: binding another session releases a pending permission to the terminal", () => {
@@ -2658,7 +2709,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
   });
 
   describe("the session changing ends every open request separately", () => {
-    it("a re-bind undelivers each open request and tells the voice about each", async () => {
+    it("a re-bind stops following a taken-up request, undelivers one not taken up, and tells the voice about each", async () => {
       const h = harness();
       await speak(h, "d_a");
       await speak(h, "d_b");
@@ -2668,16 +2719,21 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       h.router.onSessionBound();
 
       expect(h.router.requestsInFlight()).toEqual([]);
-      expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => [e.ids?.request, (e.data as { reason: string }).reason])).toEqual([
+      expect(h.events.filter((e) => e.kind === "request.stopped-following").map((e) => [e.ids?.request, (e.data as { reason: string }).reason])).toEqual([
         ["d_a", "re-bound"],
+      ]);
+      expect(h.events.filter((e) => e.kind === "request.undelivered").map((e) => [e.ids?.request, (e.data as { reason: string }).reason])).toEqual([
         ["d_b", "re-bound"],
       ]);
       // Only the request not yet taken up can still be withdrawn from the old session.
       expect(h.withdrawn).toEqual(["d_b"]);
+      // The one Claude has is a silent note; the one that may not have run is said aloud.
       expect(h.voice.map((v) => [v.kind, v.delegationId])).toEqual([
-        ["commentary", "d_a"],
+        ["thinking", "d_a"],
         ["commentary", "d_b"],
       ]);
+      // The newly bound session starts with no last request, though two ended at the bind.
+      expect(h.router.lastEndedRequest()).toBeNull();
       expect(armedWindows(h)).toEqual([]);
     });
 
@@ -3609,7 +3665,7 @@ describe("honest rejoin background", () => {
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "old_outstanding" });
     h.router.onSessionBound();
     expect(h.router.requestsInFlight()).toEqual([]);
-    expect(h.router.lastEndedRequest()).toEqual({ id: "old_outstanding", delivery: "undelivered" });
+    expect(h.router.lastEndedRequest()).toBeNull();
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "OLD LATE STOP" });
     h.router.onAgentEvent({ kind: "turn.started", requestId: null });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "NEW UNQUOTABLE RESULT" });

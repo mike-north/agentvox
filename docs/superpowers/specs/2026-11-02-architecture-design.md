@@ -287,8 +287,15 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   session is busy, so a request queued behind a running turn is not reported lost), or refused or
   lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
   flight.
+- `stopped-following`: the bridge was re-bound to a session after the agent took the request up.
+  The agent has it and carries on with it in the previous session; the bridge no longer follows
+  it, tells the voice agent so silently, and shows the user nothing, since they moved the call on
+  purpose. It is the bridge's own record, not a state any surface is shown, and it is never
+  reported as `undelivered`, which means the agent did not receive the request (Mike, 2026-11-10).
 
-Every request ends `answered` or `undelivered` explicitly; none is closed by being forgotten.
+Every request ends `answered`, `undelivered` or `stopped-following` explicitly; none is closed by
+being forgotten. The last request a surface is shown as ended belongs to the current binding: a
+newly bound session starts with none.
 **Requests queue.** A request spoken while another is in flight is handed over too and waits its
 turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
 id, each with its own confirmation window, and matches each delivery signal to its request by id.

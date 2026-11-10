@@ -245,6 +245,12 @@ export interface EventCatalogue {
    * the voice model was told when one could hear it. `durMs` is the time since the handover.
    */
   "request.undelivered": { readonly reason: UndeliveredReason; readonly sinceHandoverMs: number };
+  /**
+   * The bridge stopped following a request the session had taken up, because it was re-bound
+   * (`reason`): Claude has the request and carries on with it in that session, so this is not
+   * `request.undelivered`. `turn` took it up; `durMs` is the time since the handover.
+   */
+  "request.stopped-following": { readonly reason: "re-bound"; readonly turn: number; readonly sinceHandoverMs: number };
   /** The session went away while the request's turn was running. */
   "request.session-gone": NoData;
   /** The call ended while the request was in flight; it stays tracked, but nothing more about it is spoken. */

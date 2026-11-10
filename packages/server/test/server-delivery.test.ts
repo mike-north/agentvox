@@ -535,8 +535,12 @@ describe("placing a call from another session while Claude works on a spoken req
     expect(eventKinds).not.toContain("interrupt.requested");
     expect(eventKinds).not.toContain("interrupt.sent");
     expect(inboxLines).toEqual([]);
-    // The bridge stops following the request rather than pretend it finished.
-    expect(state().agent.lastEnded).toEqual({ id: "d_busy", delivery: "undelivered" });
+    // The bridge stops following the request rather than pretend it finished, and the newly bound
+    // session reports neither it nor a false "undelivered" for it.
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    expect(eventKinds).toContain("request.stopped-following");
+    expect(eventKinds).not.toContain("request.undelivered");
 
     // Claude finishes its turn in that session; the bridge acknowledges and ignores the hook.
     const stopped = await postJson(`${baseUrl}/hooks/stop`, {
@@ -546,5 +550,31 @@ describe("placing a call from another session while Claude works on a spoken req
     });
     expect(stopped).toEqual({ status: 200, body: {} });
     expect(state().session?.id).toBe("sess-other");
+  });
+
+  it("starts the newly bound session with no last request when the call ended while Claude worked on one in the other session", async () => {
+    // Regression: after the call in session A ended with a request taken up there, Call in session
+    // B published A's request as B's last one, ended "undelivered", and B's band warned that Claude
+    // had not received it, though Claude in A had it and was working on it.
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_working", "build the demo");
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    const submitted = await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: request.text });
+    expect(submitted.status).toBe(200);
+    expect(state().agent.requests).toEqual([{ id: "d_working", delivery: "taken-up" }]);
+
+    // The call ends (the page closed it) while Claude is still working in A.
+    sideband.close();
+    await eventually(() => (eventKinds.includes("request.voice-ended") ? true : undefined));
+
+    // Call in session B: nothing is up, so it is placed at once and the bridge re-binds to B.
+    expect(await fromBand("call.place", { sessionId: "sess-other" }, "p1")).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+    expect(state().session?.id).toBe("sess-other");
+
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    // The request reached Claude in A; the bridge only stopped following it.
+    expect(eventKinds).not.toContain("request.undelivered");
+    expect(eventKinds).toContain("request.stopped-following");
   });
 });

@@ -36,8 +36,9 @@
  *  - Spoken requests queue; none replaces another. Each is handed over the moment it is spoken
  *    (once the user's turn has ended, when the delegation fell inside it, or once its words have
  *    arrived, when none had; see {@link SpeechSettleTimings}) and tracked by id in the delivery ledger
- *    (`bridge/request-ledger.ts`) until it ends `answered` or `undelivered`. Nothing is superseded
- *    or forgotten, not even when the call ends.
+ *    (`bridge/request-ledger.ts`) until it ends `answered` or `undelivered`, or, when the bridge
+ *    is re-bound after the session took it up, `stopped-following`: the session has it, and the
+ *    bridge no longer follows it. Nothing is superseded or forgotten, not even when the call ends.
  *  - Every word the user said reaches exactly one request: a fragment that arrives after its
  *    request was cut goes to the next one, never nowhere. A delegation that brings no words of its
  *    own, close to a turn whose words a request still in flight claimed, is that request delegated
@@ -46,7 +47,10 @@
  *    none arrive, the voice model is asked to have the user repeat it.
  *  - A delegation belongs to the binding it arrived in: one still waiting for the user's turn to
  *    end when the bridge is re-bound is never handed to the session bound since, and the voice
- *    model is told it may not have run, as for a request in flight at the re-bind.
+ *    model is told it may not have run, as for a request in flight at the re-bind that the session
+ *    had not taken up.
+ *  - The last request a binding reports ended in that binding: a newly bound session starts with
+ *    none, so no request of the previous session, nor how the re-bind ended it, reaches its state.
  *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
  *    the desktop app may drop it unseen), so the router waits for the session to report the
  *    request taken up (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
@@ -112,7 +116,7 @@ import type {
   VoiceCommand,
 } from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
-import { RequestLedger, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
+import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
@@ -383,11 +387,22 @@ export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 
 /**
 /**
- * What the voice model is told about a request the bridge stops following because it was re-bound
- * to a session: whether it was in flight there or still waiting to be handed over, it may not run.
+ * What the voice model is told about a request the bridge gives up on because it was re-bound to
+ * a session before the session took the request up: whether it was in flight there or still
+ * waiting to be handed over, it may not run.
  */
 function reboundTell(user: string): string {
   return `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${user} and offer to send it again.`;
+}
+
+/**
+ * What the voice model is told, silently, about a request the session had already taken up when
+ * the bridge was re-bound: Claude has it and carries on with it there, but nothing more about it
+ * will come through this call. Background only, since the user moved the call on purpose; it lets
+ * the model answer "did that finish?" truthfully instead of waiting for a result that will not come.
+ */
+function stoppedFollowingNote(user: string): string {
+  return `Background only, nothing to say now. Agent Vox was attached to another Claude Code session, so it no longer follows this request. Claude already had it and carries on with it in its own terminal; its result will not come through this call. Mention it only if ${user} asks about it.`;
 }
 
 /**
@@ -414,7 +429,15 @@ function progressNote(summary: string, userName: string): string {
   return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${step}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
 }
 
-/** The ledger transitions recorded as their own event; `undelivered` is recorded with its reason instead. */
+/** Whether `state` ends a request: it is then out of flight for good. */
+function isEnded(state: RequestTransition["state"]): state is EndedState {
+  return state === "answered" || state === "undelivered" || state === "stopped-following";
+}
+
+/**
+ * The ledger transitions recorded as their own event; `undelivered` and `stopped-following` are
+ * recorded with their reason instead.
+ */
 const TRANSITION_EVENTS = {
   queued: "request.queued",
   delivered: "request.delivered",
@@ -462,6 +485,12 @@ export class DelegationRouter {
    * change of binding belongs to the previous one.
    */
   #bindings = 0;
+  /**
+   * The request that ended most recently in the current binding, and how: what the bridge state's
+   * `agent.lastEnded` shows. Null once the bridge is bound again, so the newly bound session never
+   * reports a request of the previous one.
+   */
+  #lastEndedInBinding: { readonly id: string; readonly delivery: EndedDelivery } | null = null;
   /**
    * Unheard replies due to be offered again, held while a permission waits for the user's answer
    * like any reply; offered once it is settled.
@@ -579,14 +608,16 @@ export class DelegationRouter {
    * the bridge state's `agent.requests` shows.
    */
   requestsInFlight(): readonly { id: string; delivery: DeliveryState }[] {
-    return this.#ledger.inFlight().map((r) => ({ id: r.id, delivery: r.state }));
+    // A request in flight is never in an ending state; the guard only narrows the type.
+    return this.#ledger.inFlight().flatMap((r) => (r.state === "stopped-following" ? [] : [{ id: r.id, delivery: r.state }]));
   }
 
-  /** The spoken request that ended most recently and how it ended, or null when none has. */
+  /**
+   * The spoken request that ended most recently in the current binding and how it ended, or null
+   * when none has since the bridge was last bound.
+   */
   lastEndedRequest(): { id: string; delivery: EndedDelivery } | null {
-    const last = this.#ledger.lastEnded();
-    if (last === null || (last.state !== "answered" && last.state !== "undelivered")) return null;
-    return { id: last.id, delivery: last.state };
+    return this.#lastEndedInBinding;
   }
 
   /**
@@ -1005,9 +1036,10 @@ export class DelegationRouter {
   /**
    * The bridge was bound to a session (possibly another one, possibly the same one again). What
    * the router knew about the previous binding no longer holds: its busy state and turn are not
-   * the new session's, every request in flight there ends undelivered (each one not yet taken up
-   * is withdrawn, and the voice model is told about each), and a permission held for it goes to
-   * that session's terminal. Nothing said before the bind, by the user or the voice model, is
+   * the new session's; a request the session there had taken up ends `stopped-following` (Claude
+   * has it, and the voice model is told so silently); one it had not ends undelivered, withdrawn,
+   * and the voice model is told it may not have run; and a permission held for it goes to that
+   * session's terminal. The newly bound session starts with no last request. Nothing said before the bind, by the user or the voice model, is
    * carried into the new session's requests or recap. A disconnected conversation keeps observing
    * the gap in the new binding, with none of the previous binding's facts or quotation eligibility.
    */
@@ -1021,14 +1053,19 @@ export class DelegationRouter {
     this.#bindings += 1;
     this.#forgetTurn();
     for (const record of this.#ledger.inFlight()) {
-      const takenUp = record.state === "taken-up";
+      if (record.state === "taken-up") {
+        this.#stopFollowing(record);
+        continue;
+      }
       this.#undeliver(record.id, {
         reason: "re-bound",
-        why: takenUp ? "no longer followed after a re-bind" : `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound`,
-        withdraw: !takenUp,
+        why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound`,
+        withdraw: true,
         tell: reboundTell(this.#user().name),
       });
     }
+    // What the previous binding's requests came to is that binding's; the new one starts clean.
+    this.#lastEndedInBinding = null;
     // A phrase still waiting for a transcript was spoken for the previous binding, and so were
     // the replies still being followed, and everything said so far: none of it reaches a request
     // or a recap for the session bound now.
@@ -1173,20 +1210,21 @@ export class DelegationRouter {
 
   /** Records a ledger transition as its event, timed from the handover, and republishes status. */
   #onTransition(record: RequestRecord, transition: RequestTransition): void {
-    if (transition.state === "answered" || transition.state === "undelivered") {
+    if (isEnded(transition.state)) {
       if (this.#recapRequests.delete(record.id) && this.#gap !== null) {
         if (transition.state === "answered") this.#gap.requestsEnded += 1;
         else if (record.turn === null) this.#gap.notTakenUp += 1;
         else this.#gap.trackingLost += 1;
       }
-    }
-    if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
-    if (transition.state === "answered" || transition.state === "undelivered") {
       this.#earlyOutcomeWords.end(record.id);
       this.#toldQueued.delete(record.id);
+      // A request the bridge stopped following is not a delivery outcome any surface is shown.
+      if (transition.state !== "stopped-following") this.#lastEndedInBinding = { id: record.id, delivery: transition.state };
     }
+    if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
     this.#statusChanged();
-    if (transition.state === "undelivered") return; // recorded by #undeliver, with its reason
+    // Recorded by #undeliver and #stopFollowing, each with its reason.
+    if (transition.state === "undelivered" || transition.state === "stopped-following") return;
     const durMs = transition.at - record.handedOverAt;
     const ids = { request: record.id };
     switch (transition.state) {
@@ -1303,6 +1341,26 @@ export class DelegationRouter {
       return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. Tell ${name} Claude has finished and the answer is in the terminal; do not describe its outcome.`;
     }
     return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${name} Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.`;
+  }
+
+  /**
+   * Ends `record`, which the session took up, `stopped-following` because the bridge was re-bound:
+   * Claude has it and goes on with it in the previous session, and the bridge no longer follows it.
+   * Nothing is withdrawn (it already reached the session), and the voice model is told silently.
+   */
+  #stopFollowing(record: RequestRecord): void {
+    const sinceHandoverMs = this.#msSinceHandover(record);
+    if (!this.#ledger.stopFollowing(record.id)) return;
+    this.#emit({
+      level: "info",
+      kind: "request.stopped-following",
+      msg: `taken up in turn ${String(record.turn ?? 0)}; no longer followed after a re-bind, and still with Claude in that session`,
+      ids: { request: record.id },
+      data: { reason: "re-bound", turn: record.turn ?? 0, sinceHandoverMs },
+      durMs: sinceHandoverMs,
+    });
+    this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name));
+    this.#outlivedCall.delete(record.id);
   }
 
   /**
