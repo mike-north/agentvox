@@ -1,6 +1,6 @@
 /**
- * Claude Code's own events as the bridge first hears them, normalized from hook payloads, MCP
- * tool calls and the session's own plugin: the input of the Claude Code adapter (`adapter.ts`),
+ * Claude Code's own events as the bridge first hears them, normalized from hook payloads and the
+ * session's own plugin: the input of the Claude Code adapter (`adapter.ts`),
  * which translates them into the agent contract's data-only `AgentEvent`s.
  *
  * Not a contract: a `permission_request` carries `resolve`, a live callback that releases the
@@ -10,9 +10,9 @@
 import type { PermissionDecision } from "@agtvox/contracts";
 
 /**
- * Events originating from the bound Claude Code session, normalized from hook payloads, MCP tool
- * calls and the session's own plugin. `sessionId` is null when the source could not identify its
- * session.
+ * Events originating from the bound Claude Code session, normalized from hook payloads and the
+ * session's own plugin. A `say` tool call is not one of them: it is a `SayCall` (`http/api.ts`), which only
+ * the bridge's token-checking path accepts.
  */
 export type ClaudeEvent =
   | {
@@ -63,12 +63,6 @@ export type ClaudeEvent =
       readonly sessionId: string;
       readonly notificationType: string;
       readonly message: string;
-    }
-  | {
-      readonly kind: "say";
-      readonly sessionId: string | null;
-      /** Text Claude wants spoken: guided to six sentences at most, bounded only by `SAY_MAX_CHARS`. */
-      readonly text: string;
     }
   /**
    * A prompt entered the session (its UserPromptSubmit hook): a turn starts, or a message joins

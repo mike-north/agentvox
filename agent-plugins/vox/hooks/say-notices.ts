@@ -6,7 +6,7 @@
  */
 
 /** The outcomes a notice can report; pinned to the shared contract by say-notices.spec.ts. */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "reply-token-refused"] as const;
 /** The record's keys, exactly; pinned to the shared contract by say-notices.spec.ts. */
 export const SAY_NOTICE_KEYS = ["sessionId", "text", "outcome"] as const;
 /** The header naming this plugin's own session, which asks the bridge for that session's notices. */

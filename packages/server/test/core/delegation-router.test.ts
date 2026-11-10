@@ -18,7 +18,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../../src/observability/event-log.js";
-import type { CorrelationIds } from "@agtvox/contracts";
+import { SAY_RESULT_TEXT, type CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 import {
   DEFAULT_BUSY_SILENCE_MS,
@@ -26,6 +26,7 @@ import {
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
+  MAX_HELD_SAYS,
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
@@ -265,6 +266,15 @@ function progressNoteFor(summary: string, who = "the user"): string {
   return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${summary}. That is a step, not the result, and the work is not finished. Mention it only if ${who} asks how it is going, and then in your own words.`;
 }
 
+/** An obviously fake reply token of the real shape: vrt_ and 32 base64url characters. */
+const FAKE_TOKEN = `vrt_${"T".repeat(31)}1`;
+
+/**
+ * A trace of a token long enough to matter: `vrt_` and 8 or more token characters, so a token cut
+ * short anywhere past its eighth character is caught as well as a whole one.
+ */
+const TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{8,}/u;
+
 function toolUsed(summary: string): AgentEvent {
   return { kind: "tool.used", toolName: "Edit", summary };
 }
@@ -434,7 +444,7 @@ describe("DelegationRouter", () => {
     it("does not count Claude speaking as proof the request arrived (B1)", async () => {
       const h = harness();
       await delegate(h);
-      h.router.onAgentEvent({ kind: "say", text: "On it." });
+      h.router.acceptSay("On it.");
       expect(confirmTimer(h)).toBeDefined();
       expect(inFlightIds(h)).toContain("d_1");
     });
@@ -450,6 +460,18 @@ describe("DelegationRouter", () => {
       expect(last?.content).toContain("a Stop stands");
       // Nothing to withdraw: the session already took the request off the bridge.
       expect(h.withdrawn).toEqual([]);
+    });
+
+    // The reason is cut to 120 characters before it reaches the voice model, without a mask
+    // first: the mask on the way out must still take a token that the cut ran through.
+    it("masks a reply token that a dropped request's reason was cut through", async () => {
+      const h = harness();
+      await delegate(h);
+      h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: `${"x".repeat(90)} ${FAKE_TOKEN} quoted back` });
+      const content = h.voice.at(-1)?.content ?? "";
+      // Cut at 119 characters, then an ellipsis: 28 of the token's characters, masked.
+      expect(content).toContain(`(${"x".repeat(90)} vrt_…)`);
+      expect(content).not.toMatch(TOKEN_IN_TEXT);
     });
 
     it("ignores a drop reported for some other request", async () => {
@@ -613,7 +635,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.voiceUp = false;
-    h.router.onAgentEvent({ kind: "say", text: "Test reply." });
+    h.router.acceptSay("Test reply.");
     expect(h.events.filter((e) => e.kind === "request.said")).toEqual([]);
     expect(h.events.some((e) => e.kind === "voice.command.dropped")).toBe(true);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Test reply." });
@@ -627,7 +649,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.voice.length = 0;
-    h.router.onAgentEvent({ kind: "say", text: "Three files, all TypeScript." });
+    h.router.acceptSay("Three files, all TypeScript.");
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "```json\n{...}\n```" });
     expect(h.voice[0]).toEqual({ kind: "commentary", delegationId: "d_1", content: "Three files, all TypeScript." });
     expect(h.voice[1]).toMatchObject({ kind: "thinking", delegationId: "d_1" });
@@ -734,7 +756,7 @@ describe("DelegationRouter", () => {
     it("does not mark a mid-turn say as the result while the turn is still running", async () => {
       const h = await working();
       h.voice.length = 0;
-      h.router.onAgentEvent({ kind: "say", text: "Should it go before or after the cost principle?" });
+      h.router.acceptSay("Should it go before or after the cost principle?");
       expect(h.voice).toEqual([
         { kind: "commentary", delegationId: "d_1", content: "Should it go before or after the cost principle?" },
       ]);
@@ -757,6 +779,91 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/describe the outcome only as far as that excerpt shows it/);
       expect(note).not.toMatch(/it is done/);
     });
+
+    // Regression: the excerpt of a silent turn's final text went to the voice model unmasked, so a
+    // reply that narrated the reply token (say, after a refused `say`) put it in the model's
+    // context. Reply-token spec: the token is never sent to the voice model.
+    it("masks a reply token in a silent turn's excerpt", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: `The say with ${FAKE_TOKEN} was refused.` });
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toContain('It begins: "The say with vrt_… was refused."');
+      expect(note).not.toMatch(TOKEN_IN_TEXT);
+    });
+
+    // The excerpt is Claude's text and the voice model may repeat it, so like a `say` it must not
+    // carry a phrase the bridge acts on when the model speaks it.
+    it.each([
+      ["the hang-up phrase", "Hanging up the old listener first, then the tests pass."],
+      ["the stop phrase", "Stopping Claude now would lose the edits, so I left it running."],
+      ["a phrase with its word break hidden", "Hanging\u200Bup the listener."],
+    ])("leaves out a silent turn's excerpt that holds %s", async (_name, finalText) => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText });
+      expect(h.voice).toHaveLength(1);
+      const note = h.voice[0]?.content ?? "";
+      expect(note).not.toMatch(/It begins/);
+      expect(note).not.toMatch(/hanging|stopping/i);
+      expect(note).toMatch(/the answer is in the terminal; do not describe its outcome/);
+    });
+
+    // Regression: the excerpt was cut to 300 characters before the token was masked, so a token
+    // running over the cut left its first characters in the note.
+    it("masks a reply token that runs over the excerpt's cut", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: `${"x".repeat(280)} ${FAKE_TOKEN} was refused.` });
+      const note = h.voice[0]?.content ?? "";
+      // Unmasked, the text is 330 characters and the cut lands 14 characters into the token; masked
+      // first, it is 299 and nothing is cut.
+      expect(note).toContain(`It begins: "${"x".repeat(280)} vrt_… was refused."`);
+      expect(note).not.toMatch(TOKEN_IN_TEXT);
+    });
+
+    it("leaves out a silent turn's excerpt that holds the pending permission's codeword", async () => {
+      const h = await working();
+      h.router.onAgentEvent(permissionEvent("p-cw", []));
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Approving maple would finish it." });
+      const notes = h.voice.map((v) => v.content).filter((c) => c.includes("finished its turn"));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).not.toMatch(/It begins|maple/);
+    });
+
+    it("keeps a silent turn's excerpt whose words only resemble a trigger phrase", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Hanging upload retries are fixed." });
+      expect(h.voice[0]?.content ?? "").toContain('It begins: "Hanging upload retries are fixed."');
+    });
+
+    it("masks a reply token in a progress step", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed(`ran vox say --reply-token ${FAKE_TOKEN} Done.`));
+      expect(h.voice).toHaveLength(1);
+      expect(h.voice[0]?.content ?? "").toContain("--reply-token vrt_… Done.");
+      expect(h.voice[0]?.content ?? "").not.toMatch(TOKEN_IN_TEXT);
+    });
+  });
+
+  // Regression: a permission for a `vox say` Bash call put the command, token and all, in the
+  // question and the instructions sent to the voice model.
+  it("masks a reply token in every append about a permission request", () => {
+    const h = harness();
+    const decisions: PermissionDecision[] = [];
+    heldDecisions.set("p-token", decisions);
+    h.router.onAgentEvent({
+      kind: "permission.requested",
+      id: "p-token",
+      toolName: "Bash",
+      description: `run vox say --reply-token ${FAKE_TOKEN} Tests pass.`,
+    });
+    expect(h.voice.length).toBeGreaterThanOrEqual(2);
+    for (const append of h.voice) expect(append.content).not.toMatch(TOKEN_IN_TEXT);
+    expect(h.voice.map((v) => v.content).join("\n")).toContain("--reply-token vrt_… Tests pass.");
   });
 
   it("ignores Claude turns that were not delegated by voice", () => {
@@ -874,7 +981,7 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_1", 700));
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent(toolUsed("read src/a.ts"));
-      h.router.onAgentEvent({ kind: "say", text: "Three files." });
+      h.router.acceptSay("Three files.");
       h.router.onAgentEvent(stop("Here they are"));
       expectEvent(h, "info", "request.tool-used", { request: "d_1" }, { summary: "read src/a.ts" });
       expectEvent(h, "info", "request.said", { request: "d_1" }, { chars: 12, earlierTurn: false });
@@ -916,7 +1023,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("list the files", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
-      h.router.onAgentEvent({ kind: "say", text: "Done with the earlier task." });
+      h.router.acceptSay("Done with the earlier task.");
       expectEvent(h, "info", "request.said", { request: "d_1" }, { earlierTurn: true }, {
         msg: 'say from an earlier turn, before the request entered: "Done with the earlier task."',
       });
@@ -1484,7 +1591,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d-first" });
       h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`" });
       await say(h, "also lint it", "d-second", 5_000); // inbox path, dropped by the host
-      h.router.onAgentEvent({ kind: "say", text: "Tests pass." });
+      h.router.acceptSay("Tests pass.");
       h.router.onAgentEvent(stopHook("Tests pass."));
       expect(lapseWindow(h)).toBe(true); // the idle window after the first request's turn
       expect(h.withdrawn).toEqual(["d-second"]);
@@ -1500,7 +1607,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onAgentEvent({ kind: "turn.started", requestId: null });
       await say(h, "list the files", "d_1", 100);
-      h.router.onAgentEvent({ kind: "say", text: "Earlier answer." });
+      h.router.acceptSay("Earlier answer.");
       h.router.onAgentEvent(stopHook("Earlier work done."));
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent(stopHook("a.ts and b.ts"));
@@ -1513,7 +1620,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       await say(h, "list the files", "d_1", 100);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
-      h.router.onAgentEvent({ kind: "say", text: "Two files." });
+      h.router.acceptSay("Two files.");
       h.router.onAgentEvent(stopHook());
       expect(lapseWindow(h)).toBe(false);
       expect(undelivered(h)).toEqual([]);
@@ -1907,7 +2014,7 @@ describe("what the voice model said", () => {
       offset_ms: 700,
       delegation: { id: "item_1", target: "client", type: "delegation" },
     });
-    h.router.onAgentEvent({ kind: "say", text: "Found the secret files." });
+    h.router.acceptSay("Found the secret files.");
     h.router.onOutputTranscript(outputDelta("Sure, the secret files. ", 800, 1200));
     const said = h.events.find((e) => e.kind === "voice.said");
     expect(said?.data).toEqual({ chars: 23 });
@@ -1954,7 +2061,6 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
 
   const takenUp = (requestId: string | null): AgentEvent => ({ kind: "turn.started", requestId });
   const stop = (finalText = "Done."): AgentEvent => ({ kind: "turn.finished", finalText });
-  const say = (text: string): AgentEvent => ({ kind: "say", text });
 
   /** The kinds of the ledger's transition events for `id`, in order. */
   function transitions(h: Harness, id: string): string[] {
@@ -1992,7 +2098,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     h.router.onAgentEvent(takenUp("d_a"));
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("The parser is fixed."));
+    h.router.acceptSay("The parser is fixed.");
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." }]);
     // Answer at Stop: the say leaves A taken up.
     expect(h.router.requestsInFlight()).toEqual([
@@ -2005,7 +2111,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
 
     h.router.onAgentEvent(takenUp("d_b"));
-    h.router.onAgentEvent(say("Docs updated."));
+    h.router.acceptSay("Docs updated.");
     expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_b", content: "Docs updated." });
     h.router.onAgentEvent(stop());
 
@@ -2021,10 +2127,10 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     const h = harness();
     await speak(h, "d_a");
     h.router.onAgentEvent(takenUp("d_a"));
-    h.router.onAgentEvent(say("Which branch should I use?"));
+    h.router.acceptSay("Which branch should I use?");
     expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
     h.router.onAgentEvent(toolUsed("edited parser.ts"));
-    h.router.onAgentEvent(say("Done on main."));
+    h.router.acceptSay("Done on main.");
     expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
 
     h.router.onAgentEvent(stop());
@@ -2092,7 +2198,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     ]);
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("Both done."));
+    h.router.acceptSay("Both done.");
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_b", content: "Both done." }]);
     expect(h.router.requestsInFlight()).toHaveLength(2);
 
@@ -2111,7 +2217,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     await speak(h, "d_a");
     await speak(h, "d_b");
     h.router.onAgentEvent(takenUp("d_a"));
-    h.router.onAgentEvent(say("Parser fixed."));
+    h.router.acceptSay("Parser fixed.");
     h.router.onAgentEvent(stop());
     expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
     // B's window restarted when A's turn ended (it may have been queued behind it).
@@ -2135,7 +2241,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     await speak(h, "d_a");
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("Earlier work is done."));
+    h.router.acceptSay("Earlier work is done.");
 
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: "Earlier work is done." }]);
     expect(h.events.find((e) => e.kind === "request.said")?.data).toEqual({ chars: 21, earlierTurn: true });
@@ -2327,7 +2433,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       h.router.onVoiceStarted(2_000_000, null);
       h.voice.length = 0;
 
-      h.router.onAgentEvent(say("Parser fixed."));
+      h.router.acceptSay("Parser fixed.");
       h.router.onAgentEvent(stop());
       armedWindows(h)[0]?.fn();
 
@@ -2451,7 +2557,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     h.router.onInputTranscript(inputDelta("Tidy up the helper.", 1000, 2000));
     await h.router.onDelegation(delegation("d_1", 2500));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
-    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.acceptSay("I renamed the helper and the parser tests pass now.");
     h.router.onOutputTranscript(
       outputDelta("Claude says the helper is renamed and the parser tests are passing. Want the old name kept as an alias?", 3000, 6000),
     );
@@ -2468,7 +2574,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
 
   it("forgets Claude's say texts when the conversation is ended", async () => {
     const h = harness();
-    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.acceptSay("I renamed the helper and the parser tests pass now.");
     h.router.endConversation();
     h.router.onOutputTranscript(outputDelta("The helper is renamed and the parser tests are passing.", 1000, 3000));
     h.router.onInputTranscript(inputDelta("Good, now the docs.", 4000, 5000));
@@ -2568,7 +2674,7 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onInputTranscript(inputDelta("Done noted locked in added saved fixed", 200, 300));
     h.router.onAgentEvent(toolUsed("fixed the code"));
-    h.router.onAgentEvent({ kind: "say", text: "Done" }); // earlier turn, not this request
+    h.router.acceptSay("Done"); // earlier turn, not this request
     expect(candidates(h)).toEqual([]);
     h.router.onOutputTranscript(outputDelta("noted. ", 400, 500));
     expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_1"]);
@@ -2599,12 +2705,12 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
     await queue(h, "d_2", 300);
-    h.router.onAgentEvent({ kind: "say", text: "Done" });
+    h.router.acceptSay("Done");
     h.router.onOutputTranscript(outputDelta("Done. ", 500, 600));
     expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_2"]);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done" });
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_2" });
-    h.router.onAgentEvent({ kind: "say", text: "Saved" });
+    h.router.acceptSay("Saved");
     h.router.onOutputTranscript(outputDelta("Saved. ", 700, 800));
     expect(candidates(h)).toHaveLength(1);
   });
@@ -2646,7 +2752,7 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
     h.router.onOutputTranscript(outputDelta("Done ", 200, 300));
-    h.router.onAgentEvent({ kind: "say", text: "Now reporting" });
+    h.router.acceptSay("Now reporting");
     h.router.onOutputTranscript(outputDelta("saved. ", 400, 500));
     expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
   });
@@ -2660,7 +2766,7 @@ describe("early outcome word diagnostics", () => {
     expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
     h.router.onOutputTranscript(outputDelta("saved", 400, 500));
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
-    h.router.onAgentEvent({ kind: "say", text: "Reporting" });
+    h.router.acceptSay("Reporting");
     h.timers.filter((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled).at(-1)?.fn();
     expect(candidates(h)).toHaveLength(1);
   });
@@ -2738,7 +2844,7 @@ describe("honest rejoin background", () => {
 
   it("includes gap endings, never Stop, tool, voice or rejected say text", async () => {
     const h = await gapWithRequest();
-    h.router.onSay("OFFLINE RESULT");
+    h.router.acceptSay("OFFLINE RESULT");
     h.router.onOutputTranscript(outputDelta("VOICE RESULT", 500, 600));
     h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "TOOL RESULT" });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "STOP RESULT" });
@@ -2777,10 +2883,10 @@ describe("honest rejoin background", () => {
   it("quotes accepted say as earlier context, never proof it was heard or a gap result", () => {
     const h = harness();
     h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onSay("Accepted words");
+    h.router.acceptSay("Accepted words");
     h.router.onVoiceEnded();
     h.voiceUp = false;
-    h.router.onSay("Rejected words");
+    h.router.acceptSay("Rejected words");
     const text = resume(h);
     expect(text).toContain('Claude previously supplied to say: "Accepted words"');
     expect(text).not.toMatch(/Rejected words|you said|you heard/);
@@ -2789,7 +2895,7 @@ describe("honest rejoin background", () => {
   it.each(["end", "rebind"])("%s clears facts and quote eligibility without clearing delivery tracking", async (boundary) => {
     const h = await gapWithRequest();
     h.voiceUp = true;
-    h.router.onSay("Old accepted say");
+    h.router.acceptSay("Old accepted say");
     h.voiceUp = false;
     if (boundary === "end") h.router.endConversation();
     else h.router.onSessionBound();
@@ -2860,7 +2966,7 @@ describe("honest rejoin background", () => {
     h.router.onVoiceStarted(h.nowMs, null);
     h.router.onVoiceEnded();
     expect(resume(h)).toBe("");
-    h.router.onSay("Live-call words");
+    h.router.acceptSay("Live-call words");
     h.router.onVoiceReady();
     expect(h.voice.filter((v) => v.kind === "instructions")).toHaveLength(0);
     h.router.onAgentEvent({ kind: "turn.started", requestId: null });
@@ -2886,7 +2992,7 @@ describe("honest rejoin background", () => {
   it("rebind keeps the gap open for fresh work but discards old facts, outstanding eligibility and say", async () => {
     const h = harness();
     h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onSay("OLD BINDING SAY");
+    h.router.acceptSay("OLD BINDING SAY");
     h.router.onInputTranscript(inputDelta("old work", 100, 200));
     await h.router.onDelegation(delegation("old_answered", 300));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "old_answered" });
@@ -2913,7 +3019,9 @@ describe("honest rejoin background", () => {
  * The bridge's own checks on spoken consent, which hold however the voice model was steered.
  * A verdict, a stop or a hang-up counts only once the user has spoken since the model could last
  * have been steered without them (the pending question, or the call's start). Text from outside
- * the bridge enters the permission's appends bounded, and never beside the codeword.
+ * the bridge enters the permission's appends bounded, and never beside the codeword. `say` text
+ * never carries a trigger phrase or the pending codeword, and while a permission waits for the
+ * user's answer Claude's replies are held, not spoken, and play in order once it is settled.
  */
 describe("spoken consent the bridge enforces itself", () => {
   /** Timers armed to wait for a late transcript of the user's answer. */
@@ -3238,6 +3346,131 @@ describe("spoken consent the bridge enforces itself", () => {
       h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}. `, 2000, 2500));
       for (const t of graceTimers(h)) t.fn();
       expect(h.events.map((e) => e.kind)).not.toContain("hangup.scheduled");
+    });
+  });
+
+  describe("say never carries a trigger phrase or the pending codeword", () => {
+    it.each([
+      ["the stop phrase", `Done. ${STOP_PHRASE}.`],
+      ["the stop phrase in other case and punctuation", "stopping, claude... NOW"],
+      ["the hang-up phrase", `${HANG_UP_PHRASE}.`],
+      ["the hang-up phrase inside a sentence", "I am hanging up the old config."],
+    ])("refuses text containing %s, and sends nothing", (_name, text) => {
+      const h = harness();
+      expect(h.router.acceptSay(text)).toBe("contains-trigger-phrase");
+      expect(h.voice).toEqual([]);
+      expect(h.events.map((e) => e.kind)).toContain("request.say-refused");
+    });
+
+    it("refuses text containing the pending permission's codeword", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const before = h.voice.length;
+      expect(h.router.acceptSay("Please confirm aloud: Maple.")).toBe("contains-trigger-phrase");
+      expect(h.voice).toHaveLength(before);
+    });
+
+    it("speaks ordinary text, and words that only resemble a phrase", () => {
+      const h = harness();
+      expect(h.router.acceptSay("The tests pass. I stopped the watcher and hung the banner.")).toBe("sent");
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", content: "The tests pass. I stopped the watcher and hung the banner." });
+    });
+
+    it("speaks the codeword's words once no permission is pending", () => {
+      const h = harness();
+      expect(h.router.acceptSay("The maple theme is in.")).toBe("sent");
+    });
+  });
+
+  describe("say is held while a permission waits for the user's answer", () => {
+    it("holds the reply, sends nothing, and plays it after the verdict", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      const fates: unknown[] = [];
+      const before = h.voice.length;
+      expect(h.router.acceptSay("The build passed.", (fate) => fates.push(fate))).toBe("held-for-permission");
+      expect(h.voice).toHaveLength(before);
+      expect(fates).toEqual([]);
+      h.router.onInputTranscript(inputDelta("yes", 4000, 4500));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", content: "The build passed." });
+      expect(fates).toEqual([{ kind: "sent" }]);
+    });
+
+    it.each([
+      ["the hold expires", (h: Harness) => { h.timers.find((t) => t.ms === 20_000 && !t.cancelled)?.fn(); }],
+      ["Claude Code stops waiting", (h: Harness) => { h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" }); }],
+      ["the session goes away", (h: Harness) => { goneAway(h); }],
+    ])("plays held replies in order when %s", (_name, settle) => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      h.router.acceptSay("First.");
+      h.router.acceptSay("Second.");
+      settle(h);
+      const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      expect(said.slice(-2)).toEqual(["First.", "Second."]);
+      expect(h.router.pendingPermission()).toBeNull();
+    });
+
+    it("holds at most four replies and refuses the next one", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      for (let i = 1; i <= 4; i++) expect(h.router.acceptSay(`Reply ${String(i)}.`)).toBe("held-for-permission");
+      expect(h.router.acceptSay("Reply 5.")).toBe("hold-full");
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+      const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      expect(said).not.toContain("Reply 5.");
+      expect(said.slice(-4)).toEqual(["Reply 1.", "Reply 2.", "Reply 3.", "Reply 4."]);
+    });
+
+    it("names the hold's real size in the refusal Claude and the shell read for a full hold", () => {
+      // The refusal spells the limit as a word, in the shared result text that `vox say` copies;
+      // this ties that word to the limit the router enforces.
+      const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+      expect(SAY_RESULT_TEXT["hold-full"]).toContain(`Not spoken: ${String(words[MAX_HELD_SAYS])} replies are already waiting`);
+    });
+
+    it("drops held replies when the call ends, never speaking them in a later call", () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, null);
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Held reply.", (fate) => fates.push(fate));
+      h.router.onVoiceEnded();
+      expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }]);
+      h.router.onVoiceStarted(h.nowMs + 60_000, null);
+      h.router.onVoiceReady();
+      expect(h.voice.some((c) => c.content.includes("Held reply."))).toBe(false);
+      expect(h.events.map((e) => e.kind)).toContain("request.say-dropped");
+      expect(h.events.filter((e) => e.kind === "request.said")).toEqual([]);
+    });
+
+    it("drops held replies on a re-bind, since they were the previous session's", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Old session's reply.", (fate) => fates.push(fate));
+      h.router.onSessionBound();
+      expect(fates).toEqual([{ kind: "dropped", reason: "re-bound" }]);
+      expect(h.voice.some((c) => c.content === "Old session's reply.")).toBe(false);
+    });
+
+    it("drops a held reply the voice transport refuses when it is due", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Held reply.", (fate) => fates.push(fate));
+      h.voiceUp = false;
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+      expect(fates).toEqual([{ kind: "dropped", reason: "no-live-call" }]);
+    });
+
+    it("refuses a trigger phrase rather than holding it", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      expect(h.router.acceptSay(`${HANG_UP_PHRASE}.`)).toBe("contains-trigger-phrase");
     });
   });
 

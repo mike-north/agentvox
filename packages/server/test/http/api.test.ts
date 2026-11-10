@@ -16,7 +16,7 @@ import {
   sayTooManyTokensMessage,
   type SayOutcome,
 } from "@agtvox/contracts";
-import { registerApiRoutes } from "../../src/http/api.js";
+import { registerApiRoutes, type SayCall } from "../../src/http/api.js";
 import { Router } from "../../src/http/router.js";
 import {
   DIGITS_AT_CAP,
@@ -27,11 +27,10 @@ import {
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
 import { listen, postJson, type RunningServer } from "./helpers.js";
-import type { ClaudeEvent } from "../../src/claude/events.js";
 
 interface Harness {
   readonly server: RunningServer;
-  readonly events: ClaudeEvent[];
+  readonly events: SayCall[];
   readonly overrides: {
     /** What the server reports it did with a `say` call; `sent` when unset. */
     sayOutcome?: SayOutcome;
@@ -41,10 +40,11 @@ interface Harness {
 let h: Harness;
 
 beforeEach(async () => {
-  const events: ClaudeEvent[] = [];
+  const events: SayCall[] = [];
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
+    replyToken: () => ({ token: null, handoff: null }),
     say: (e) => {
       events.push(e);
       return overrides.sayOutcome ?? "sent";
@@ -116,7 +116,7 @@ describe("POST /api/tools/say", () => {
     const res = await postJson(url("/api/tools/say"), { text: "All done.", sessionId: "s-1" });
 
     expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
-    expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text: "All done." }]);
+    expect(h.events).toEqual([{ sessionId: "s-1", text: "All done." }]);
   });
 
   it("B2: answers a call the server did not speak with that outcome, as a success", async () => {
@@ -130,7 +130,7 @@ describe("POST /api/tools/say", () => {
   it("uses a null session id when none is given", async () => {
     await postJson(url("/api/tools/say"), { text: "Hi." });
 
-    expect(h.events).toEqual([{ kind: "say", sessionId: null, text: "Hi." }]);
+    expect(h.events).toEqual([{ sessionId: null, text: "Hi." }]);
   });
 
   it("accepts exactly 900 characters and rejects 901", async () => {
@@ -214,7 +214,7 @@ describe("tool endpoints with form-encoded bodies (the vox shell command)", () =
     const res = await postForm("/api/tools/say", { text, sessionId: "s-1" });
 
     expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
-    expect(h.events).toEqual([{ kind: "say", sessionId: "s-1", text }]);
+    expect(h.events).toEqual([{ sessionId: "s-1", text }]);
   });
 
   it("validates form fields with the same rules as JSON", async () => {
@@ -255,7 +255,7 @@ describe("registerApiRoutes mounted on its own, without the router's request-wid
         return standIn;
       },
     } as unknown as Router;
-    registerApiRoutes(standIn, { say: () => "sent" });
+    registerApiRoutes(standIn, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent" });
     return handlers;
   }
 

@@ -27,7 +27,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, bridgePortFromEnv, isConnectionFailure } from "../bridge-port.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema } from "@agtvox/contracts";
+import { doctorInputSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
@@ -81,6 +81,9 @@ export async function callBridge(
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
+    // A say refused for its reply token is an outcome like not-bound-session, not a failure: the
+    // bridge answers it with 403 only so that clients too old to know it still show its text.
+    if (response.status === 403 && isTokenRefusal(detail)) return textResult(SAY_RESULT_TEXT["reply-token-refused"]);
     return textResult(`Agent Vox rejected the call (${String(response.status)}): ${detail}`, true);
   }
   return textResult(SAY_RESULT_TEXT[await sayOutcomeOf(response)]);
@@ -96,6 +99,15 @@ async function sayOutcomeOf(response: Response): Promise<keyof typeof SAY_RESULT
   return parsed.success ? parsed.data.outcome : "sent";
 }
 
+/** Whether a rejection's body is the bridge's reply-token refusal. */
+function isTokenRefusal(detail: string): boolean {
+  try {
+    return sayTokenRefusalSchema.safeParse(JSON.parse(detail)).success;
+  } catch {
+    return false;
+  }
+}
+
 /** Builds the MCP server with its tool registered against `target`. */
 export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = fetch): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
@@ -105,10 +117,11 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
     {
       title: "Say aloud",
       description:
-        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text.",
+        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text. Pass replyToken: the reply token from the latest Agent Vox message in this conversation.",
       inputSchema: sayInputSchema,
     },
-    ({ text }) => callBridge("say", { text }, target, fetchImpl),
+    ({ text, replyToken }) =>
+      callBridge("say", { text, ...(replyToken === undefined ? {} : { replyToken }) }, target, fetchImpl),
   );
 
   server.registerTool(

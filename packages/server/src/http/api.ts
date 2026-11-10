@@ -1,7 +1,9 @@
 /**
  * The server's JSON API under `/api/*` for the terminal side: `GET /api/health` (the bridge is up,
- * and its version, which `vox doctor` and the launcher read) and the `say` tool endpoint that
- * Claude reaches through the stdio MCP server or the `vox` shell command. Everything that reads
+ * and its version, which `vox doctor` and the launcher read), the `say` tool endpoint that
+ * Claude reaches through the stdio MCP server or the `vox` shell command, and
+ * `POST /api/reply-token`, where the bound session's plugin fetches the live call's reply token
+ * and the hidden row that hands it to the main conversation. Everything that reads
  * or controls the bridge's state goes through the surface contract instead (the WebSocket at
  * `/api/surface`, the polling snapshot and `POST /api/surface/commands`): there is no second
  * state or control route here.
@@ -21,10 +23,9 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import { sayShape, type SayOutcome } from "@agtvox/contracts";
+import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, type RequestContext, type Router } from "./router.js";
-import type { ClaudeEvent } from "../claude/events.js";
 
 /** Thrown when a call cannot start because voice is unavailable by configuration (e.g. no API key). */
 export class VoiceUnavailableError extends Error {
@@ -34,8 +35,22 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
-/** A `say` tool call: the text to speak and the Claude Code session asking (null: unknown). */
-export type SayCall = Extract<ClaudeEvent, { kind: "say" }>;
+/**
+ * A `say` tool call (MCP server or shell command): the text to speak and the Claude Code session
+ * asking. Its own type, not an agent or hook event, so the only way to speak is the server's `say`
+ * path, which checks the call's reply token.
+ */
+export interface SayCall {
+  /** The asking session, null when the caller could not identify it. */
+  readonly sessionId: string | null;
+  /** Text Claude wants spoken: guided to six sentences at most, bounded only by `SAY_MAX_CHARS`. */
+  readonly text: string;
+  /**
+   * The reply token the call carried, absent when it carried none. Checked by the bridge, never
+   * logged or forwarded.
+   */
+  readonly replyToken?: string;
+}
 
 /** Everything the API needs from the rest of the server. */
 export interface ApiDeps {
@@ -44,7 +59,14 @@ export interface ApiDeps {
    * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
    */
   readonly say: (call: SayCall) => SayOutcome;
+  /**
+   * The live call's reply token and its call-start row for `sessionId`, which must be the bound
+   * session's exact id while a call is live; anything else answers both null.
+   */
+  readonly replyToken: (sessionId: string) => ReplyTokenAnswer;
 }
+
+const replyTokenRequestSchema = z.strictObject({ sessionId: z.string().min(1) });
 
 const sessionIdField = z.string().nullish();
 
@@ -116,7 +138,24 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
-    const outcome = deps.say({ kind: "say", sessionId: parsed.value.sessionId ?? null, text: parsed.value.text });
+    const { sessionId, text, replyToken } = parsed.value;
+    const outcome = deps.say({
+      sessionId: sessionId ?? null,
+      text,
+      ...(replyToken === undefined ? {} : { replyToken }),
+    });
+    // A refusal for the token is a 403 whose error is the outcome's text: a client too old to know
+    // the outcome reads any 200 as sent, but shows a rejection's body.
+    if (outcome === "reply-token-refused") {
+      sendJson(res, 403, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
+      return;
+    }
     sendJson(res, 200, { ok: true, outcome });
+  });
+
+  registerLocalPost(router, "/api/reply-token", async (res, ctx) => {
+    const parsed = await parseBody(replyTokenRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    sendJson(res, 200, deps.replyToken(parsed.value.sessionId));
   });
 }

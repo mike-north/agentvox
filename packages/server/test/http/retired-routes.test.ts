@@ -79,7 +79,13 @@ describe("what replaced them", () => {
   it("serves the snapshot as the diagnostic read of the live bridge", async () => {
     const res = await fetch(`${base}${SURFACE_SNAPSHOT_PATH}?${SNAPSHOT_QUERY}`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ run: server.stateStore.run, rev: 0, state: server.stateStore.state, answers: [] });
+    expect(await res.json()).toEqual({
+        run: server.stateStore.run,
+        rev: 0,
+        // A client that did not ask for the state extensions gets the call without them.
+        state: { ...server.stateStore.state, call: { phase: "idle", media: null, placement: null } },
+        answers: [],
+      });
   });
 
   it("refuses the snapshot to a foreign Host and to a cross-site page", async () => {

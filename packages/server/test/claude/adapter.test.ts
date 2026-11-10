@@ -142,7 +142,7 @@ describe("ClaudeCodeAdapter", () => {
         text: [
           "[agentvox · request d_1] Spoken request from Ada:",
           '"Run the tests"',
-          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.",
+          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.",
         ].join("\n"),
       });
       expect(h.adapter.claim(BOUND)).toBeNull();
@@ -166,7 +166,7 @@ describe("ClaudeCodeAdapter", () => {
           "[agentvox · request d_1] Spoken request from Ada:",
           'Voice agent: "Which suite?"',
           'Ada: "The integration one."',
-          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.",
+          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.",
         ].join("\n"),
       });
     });
@@ -175,7 +175,7 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       await h.adapter.post(spoken("d_1", "check the build"));
       expect(h.inbox).toEqual([
-        '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.',
+        '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.',
       ]);
       expect(h.adapter.claim(BOUND)).toBeNull();
       expect(h.logged.map((e) => e.kind)).toEqual(["inbox.post.done", "request.posted", "request.plugin-attached"]);
@@ -463,15 +463,15 @@ describe("ClaudeCodeAdapter", () => {
   describe("say", () => {
     it("records the actual refused voice handoff as no-live-call", () => {
       const h = harness();
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: BOUND, text: "Test reply." }, () => false)).toBe("no-live-call");
+      expect(h.adapter.acceptSay({ sessionId: BOUND, text: "Test reply." }, () => "no-live-call")).toBe("no-live-call");
       expect(h.logged.find((e) => e.kind === "tool.say.received")).toMatchObject({ data: { outcome: "no-live-call" } });
       expect(h.events).toEqual([]);
     });
     it("speaks a say from the bound session, or one naming no session", () => {
       const h = harness();
       h.activeRequest = "d_1";
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: BOUND, text: "Found three files." }, () => true)).toBe("sent");
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: null, text: "Done." }, () => true)).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: BOUND, text: "Found three files." }, () => "sent")).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: null, text: "Done." }, () => "sent")).toBe("sent");
       expect(h.events).toEqual([]);
       expect(h.logged.filter((e) => e.kind === "tool.say.received").map((e) => [e.ids, e.data])).toEqual([
         [{ request: "d_1", session: BOUND }, { chars: 18, outcome: "sent" }],
@@ -481,7 +481,7 @@ describe("ClaudeCodeAdapter", () => {
 
     it("does not speak a say from another session", () => {
       const h = harness();
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "not mine" }, () => { throw new Error("must not send"); })).toBe("not-bound-session");
+      expect(h.adapter.acceptSay({ sessionId: OTHER, text: "not mine" }, () => { throw new Error("must not send"); })).toBe("not-bound-session");
       expect(h.events).toEqual([]);
       expect(h.logged.find((e) => e.kind === "tool.say.received")).toMatchObject({
         ids: { session: OTHER },
@@ -491,7 +491,7 @@ describe("ClaudeCodeAdapter", () => {
 
     it("speaks any say while the bound session's id is unknown, without adopting an id", () => {
       const h = harness({ ...SESSION, sessionId: null });
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "hello" }, () => true)).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: OTHER, text: "hello" }, () => "sent")).toBe("sent");
       expect(h.adapter.describe().session.id).toBeNull();
     });
   });

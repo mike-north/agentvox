@@ -648,7 +648,7 @@ export class MailboxService {
         remote.dirty = false;
         const change = this.#opts.state();
         const body = await sealMailboxState(remote.callKey, remote.id, {
-          ...change, state: visibleState(change.state, "remote-media", remote.callDrop), acks: remote.acks,
+          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
         });
         if (isSilenced(remote)) return;
         try {

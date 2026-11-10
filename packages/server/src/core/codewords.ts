@@ -9,7 +9,9 @@
  * 40 of them, under 1% of the space, where a single list of two dozen words fit in one reply.
  * That bound is per reply. What keeps a listing from approving anything while the user is silent
  * is the bridge's rule that a verdict needs the user's own speech after the question; once the
- * user has said anything, a listed phrase can still approve, at the odds above.
+ * user has said anything, a listed phrase can still approve, at the odds above. A `say` cannot
+ * name the pending codeword itself: such text is refused (`triggers.ts`), and a reply that arrives
+ * while a permission waits is held until it is settled, so no reply is read out during the question.
  *
  * Words are common, two or three syllables, and phonetically distinct within each list. Short
  * words a transcriber might split or hear as other words ("icy" as "I see") are left out, as are

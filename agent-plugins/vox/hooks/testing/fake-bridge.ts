@@ -100,6 +100,23 @@ export interface FakeBridge {
   duringPoll: (() => void) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
   readonly claims: { id: string; text: string }[];
+  /**
+   * What `POST /api/reply-token` answers: a status and body, as the bridge's route would (its
+   * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
+   */
+  replyToken: { status: number; body: unknown };
+  /** Runs while the bridge serves the next `POST /api/reply-token`, then clears: a change mid-request. */
+  duringReplyToken: (() => void) | null;
+  /**
+   * When true, the next `POST /api/reply-token` (by fetch) is answered, with what {@link replyToken}
+   * held when it arrived, only once the test calls {@link releaseReplyToken}; then clears. Lets a
+   * test run polls while an ask is in flight.
+   */
+  holdReplyToken: boolean;
+  /** Delivers every held `POST /api/reply-token` answer, oldest first. */
+  releaseReplyToken(): void;
+  /** The token-number opt-in header of every snapshot poll, in order; undefined where the poll sent none. */
+  readonly pollTokenGenerationHeaders: (string | undefined)[];
   /** Every request the band made, in order. */
   readonly hits: Hit[];
   /** Moves the state on by one revision. */
@@ -165,6 +182,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   const answers = new Map<string, (PollingAnswer & { surfaceId: string })[]>();
   const lastSeq = new Map<string, number>();
   const commandSender = new Map<string, string>();
+  /** The held `POST /api/reply-token` answers, each delivered by calling it (see `holdReplyToken`). */
+  const heldReplyTokens: (() => void)[] = [];
 
   const bridge: FakeBridge = {
     run: "run-1",
@@ -177,6 +196,13 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollSessionHeaders: [],
     duringPoll: null,
     claims: [],
+    replyToken: { status: 404, body: { error: "not found" } },
+    duringReplyToken: null,
+    holdReplyToken: false,
+    releaseReplyToken() {
+      for (const release of heldReplyTokens.splice(0)) release();
+    },
+    pollTokenGenerationHeaders: [],
     hits: [],
     respond: (posted) => {
       const rev = bridge.rev;
@@ -292,6 +318,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
         return { value: { status: 200, ok: true, headers: {}, text: bridge.pollBody } };
       }
       bridge.pollSessionHeaders.push(headers["x-agentvox-session-id"]);
+      bridge.pollTokenGenerationHeaders.push(headers["x-agentvox-token-generation"]);
       const during = bridge.duringPoll;
       bridge.duringPoll = null;
       during?.();
@@ -319,6 +346,12 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       const posted = body as Posted;
       commandSender.set(posted.command.id, posted.surface.id);
       return posted.answer === "poll" ? json(202, { ok: true }) : json(200, bridge.respond(posted));
+    }
+    if (url.pathname === "/api/reply-token") {
+      const during = bridge.duringReplyToken;
+      bridge.duringReplyToken = null;
+      during?.();
+      return json(bridge.replyToken.status, bridge.replyToken.body);
     }
     if (url.pathname === "/api/requests/claim") {
       return json(200, { request: bridge.claims.shift() ?? null });
@@ -357,7 +390,14 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return { deny: engine.fetchRefusal };
     }
     const sent = Object.fromEntries(Object.entries(e.init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
-    return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
+    const served = serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
+    if (!bridge.holdReplyToken || new URL(e.url).pathname !== "/api/reply-token") return served;
+    bridge.holdReplyToken = false;
+    return new Promise<typeof served>((resolve) => {
+      heldReplyTokens.push(() => {
+        resolve(served);
+      });
+    });
   });
   return engine;
 }

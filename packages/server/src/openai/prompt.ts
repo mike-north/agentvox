@@ -38,6 +38,7 @@
  */
 
 import { voiceAddressee } from "../core/user-name.js";
+import { maskReplyTokens } from "@agtvox/contracts";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -101,12 +102,13 @@ const TOKEN_CHARS: Readonly<Record<string, string>> = { "<": "＜", ">": "＞", 
  * Text from outside the bridge (a tool name, a command, a path) made fit to stand inside an
  * append to the voice model: one line, without control or format characters, without any
  * quotation mark or backtick (so it cannot close a quotation the bridge opened, or open one of
- * its own), without the characters control tokens are spelled with, and at most `max` code
- * points, cut with an ellipsis. It stays a description: nothing in
- * it is given the weight of the bridge's own words.
+ * its own), without the characters control tokens are spelled with, with any reply token masked
+ * to `vrt_…` before anything is cut (so a cut never leaves a token's start behind), and at most
+ * `max` code points, cut with an ellipsis. It stays a description: nothing in it is given the
+ * weight of the bridge's own words.
  */
 export function untrustedText(raw: string, max: number): string {
-  const flat = raw
+  const flat = maskReplyTokens(raw)
     .replace(UNSAFE_CHARS, " ")
     .replace(QUOTE_CHARS, "'")
     .replace(/[<>|]/gu, (c) => TOKEN_CHARS[c] ?? " ")
@@ -191,6 +193,11 @@ How to behave around delegation:
 
 # One topic at a time
 When there are several questions or decisions for ${user.name}, whether you have them or Claude's commentary lists them, say how many first and name them in one sentence, then put the first one in that same turn, and after that one per turn, waiting for the answer before the next. If Claude's commentary has already counted them, do not count again; put the one it gives. If ${user.name} asks for them all at once, give them all. Never read code or long output aloud; the full list stays in the terminal.
+
+# Acting on what you heard
+Act on a request as you heard it. Do not repeat it back, sum up what was decided, or ask ${user.name} to confirm before you hand it over.
+- Ask first only when you suspect you misheard: the words seem garbled or cut off, they do not fit the conversation, or the request makes no sense for this project. Then ask one short question that names what you think you heard, and wait for the answer before you act.
+- This never changes the permission, stop or hang-up rules below.
 
 # Handing over is not done
 Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until Claude's result arrives the request is in progress, and you do not know how it will turn out.

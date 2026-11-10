@@ -96,6 +96,8 @@ export interface ClaudeCodeAdapterDeps {
   readonly emit?: EventSink;
   /** The name the current call gives its user (null: none), for the request envelope. */
   readonly userName: () => string | null;
+  /** The live call's reply token (null: no call is live), for the envelope's last line. Never logged. */
+  readonly replyToken?: () => string | null;
   /**
    * The spoken request the session's activity belongs to right now (the current turn's most
    * recently taken-up request), if any, so a log entry the adapter records about that activity (a
@@ -200,7 +202,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
     const envelope: SpokenRequest = {
       id: request.id,
-      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName()),
+      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
     };
     const sessionId = this.#session.sessionId;
     if (sessionId !== null && this.#handoff.isAttached(sessionId)) {
@@ -320,7 +322,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Translates a normalized hook event from the bound session; any other session's is ignored. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || event.sessionId === null || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -353,9 +355,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);
-        return;
-      case "say":
-        this.#publish({ kind: "say", text: event.text });
         return;
       case "request_received":
         this.#publish({ kind: "request.taken-up", requestId: event.requestId });
@@ -426,17 +425,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /**
-   * Filters a `say` by session, then uses the synchronous voice handoff's result. Session identity
-   * alone never proves the text was sent; a refused handoff is recorded as `no-live-call`.
-   * A call naming any other session is
+   * Filters a `say` by session, then reports what the router's handoff did with it (`deliver`):
+   * spoken now, held behind a permission question, refused, or not taken by any live call.
+   * Session identity alone never proves the text was sent. A call naming any other session is
    * not spoken. One naming no session (`vox say` run where Claude Code set no session id) is
    * eligible, as is any call while the bound id is still unknown: there is nothing to compare
    * against, and a `say` carries no working directory to adopt an id by, so it never adopts one.
    */
-  acceptSay(call: SayCall, deliver: () => boolean): SayOutcome {
+  acceptSay(call: SayCall, deliver: () => SayOutcome): SayOutcome {
     const boundId = this.#session.sessionId;
     const speaksForBound = !this.#closed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
-    const outcome: SayOutcome = speaksForBound ? (deliver() ? "sent" : "no-live-call") : "not-bound-session";
+    const outcome: SayOutcome = speaksForBound ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, speaksForBound ? (this.#deps.requestInScope?.() ?? null) : null));
     return outcome;
   }

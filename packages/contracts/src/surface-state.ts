@@ -107,6 +107,14 @@ export interface BridgeState {
     readonly placement: CallPlacement | null;
     /** Last unexpected end, until the next call, placement, hang-up or bind. Absent on older bridges. */
     readonly dropped?: CallDropReason;
+    /**
+     * Which reply token the call holds, by number: how many tokens this bridge run has minted,
+     * never the token itself. It changes exactly when the token does (a new or replacing call, a
+     * bind to another session), so the bound session's plugin knows to fetch and hand over the new
+     * one even when the call never stops being live. Sent only to a client that asks for it, since
+     * older clients validate a strict state; absent from older bridges.
+     */
+    readonly tokenGeneration?: number;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -135,6 +143,7 @@ export const bridgeStateSchema = z.strictObject({
     media: z.enum(["laptop", "phone"]).nullable(),
     placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
+    tokenGeneration: z.number().int().min(0).exactOptional(),
   }),
   muted: z.boolean(),
   session: z

@@ -17,6 +17,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { TEST_REPLY_TOKEN } from "../http/helpers.js";
 
 /** A sideband the test drives: it lets the test emit server events and closes on request. */
 class FakeSideband implements SidebandLike {
@@ -55,6 +56,7 @@ let events: EmitInput<EventKind>[];
 /** Builds the bridge under test; `logTranscript: false` is the `VOX_LOG_TRANSCRIPT=off` policy. */
 function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
   return new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
     config: {
       ...DEFAULT_CONFIG,
       port: 0,
@@ -181,7 +183,7 @@ describe("the hops that were silent", () => {
     const url = await baseUrl();
     // A say belongs to the turn that took the request up (architecture plan, Task 27).
     expect(await postJson(`${url}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "[agentvox · request item_1] list the files" })).toBe(200);
-    expect(await postJson(`${url}/api/tools/say`, { text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
     const received = events.filter((e) => e.kind === "tool.say.received");
     expect(received).toEqual([
       expect.objectContaining({ level: "info", src: "tool", ids: expect.objectContaining({ request: "item_1", session: SESSION_ID }) as unknown, data: { chars: 18, outcome: "sent" } }) as unknown,
@@ -192,7 +194,7 @@ describe("the hops that were silent", () => {
     await handOverRequest();
     const url = await baseUrl();
     // Mike's Q2 answer (queue): a request still waiting behind a turn is never a say's target.
-    expect(await postJson(`${url}/api/tools/say`, { text: "Earlier work done.", sessionId: SESSION_ID })).toBe(200);
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Earlier work done.", sessionId: SESSION_ID })).toBe(200);
     const received = events.filter((e) => e.kind === "tool.say.received");
     expect(received).toHaveLength(1);
     expect(received[0]?.ids).not.toHaveProperty("request");

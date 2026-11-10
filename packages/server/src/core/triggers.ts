@@ -84,6 +84,157 @@ export function detectTrigger(
 }
 
 /**
+ * Letters from other scripts that read as a Latin letter, keyed by the letter they imitate:
+ * Cyrillic and Greek capitals and small letters, and Latin forms Unicode does not fold (dotless i,
+ * script g). Capitals and small letters are mapped apart, since a capital and its small letter can
+ * imitate different Latin letters (Greek `Η` reads as H, `η` as n).
+ */
+const LOOKALIKES: Readonly<Record<string, string>> = {
+  // Cyrillic capitals
+  А: "A", В: "B", Е: "E", І: "I", Ј: "J", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Т: "T",
+  У: "Y", Х: "X", Ѕ: "S", Һ: "H", Ӏ: "I", Ԛ: "Q", Ԝ: "W", Ү: "Y",
+  // Cyrillic small letters
+  а: "a", в: "b", г: "r", е: "e", і: "i", ј: "j", к: "k", м: "m", н: "h", о: "o", п: "n", р: "p",
+  с: "c", т: "t", у: "y", х: "x", ь: "b", ѕ: "s", һ: "h", ԁ: "d", ԛ: "q", ԝ: "w", ӏ: "l", ү: "y",
+  // Greek capitals
+  Α: "A", Β: "B", Ε: "E", Ζ: "Z", Η: "H", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T",
+  Υ: "Y", Χ: "X", Ϲ: "C",
+  // Greek small letters
+  α: "a", γ: "y", ε: "e", η: "n", ι: "i", κ: "k", ν: "v", ο: "o", ρ: "p", τ: "t", υ: "u", χ: "x",
+  ω: "w", ϲ: "c",
+  // Latin letters Unicode does not fold to a-z
+  ı: "i", ɡ: "g", ɑ: "a", ɩ: "i",
+};
+const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
+
+/** A letter a to z: what every trigger phrase and codeword is spelled with. */
+const PLAIN_LETTER = /^[a-z]$/u;
+
+/** A letter of the Latin script outside a to z (small capitals, ŋ, ɢ, ø, ß and the like). */
+const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
+
+/**
+ * Kana, kanji, hangul and bopomofo (with the marks those scripts share, such as the prolonged
+ * sound mark ー): letters no Latin letter is mistaken for, from scripts written without spaces
+ * between words. Script extensions, not scripts, so that the marks the scripts share count too.
+ */
+const NO_LOOKALIKE_SCRIPT = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Bopomofo}`;
+
+/**
+ * A run of letters from {@link NO_LOOKALIKE_SCRIPT}, or a run of anything else: how a visible
+ * word is cut into words, so that a Latin word inside a Japanese, Chinese or Korean clause stands
+ * on its own.
+ */
+const SCRIPT_RUN = new RegExp(`[${NO_LOOKALIKE_SCRIPT}]+|[^${NO_LOOKALIKE_SCRIPT}]+`, "gu");
+
+/** One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. */
+const NO_LOOKALIKE_LETTER = new RegExp(`^[${NO_LOOKALIKE_SCRIPT}]$`, "u");
+
+/** One letter or digit as heard, and whether it may stand for any letter (see {@link heardWords}). */
+interface HeardLetter {
+  readonly letter: string;
+  readonly free: boolean;
+}
+
+/**
+ * Text as a listener would hear it read aloud, for matching: compatibility forms folded (fullwidth
+ * letters, ligatures), accents and other combining marks dropped, lookalike letters from Cyrillic
+ * and Greek read as the Latin letter they imitate, and every run of anything that is not a letter
+ * or digit (spaces, punctuation, hyphens, and invisible format characters such as zero-width
+ * spaces, soft hyphens and joiners) taken as a word break. Lower-cased words, in order, letter by
+ * letter.
+ *
+ * A letter outside a to z that the map does not know is `free`: it may stand for any letter. That
+ * holds always for a Latin letter (small capitals, ŋ), and for a letter from another script when
+ * the word it is written in, as written and before any mapping, also holds a letter a to z.
+ * Lookalikes are many and scattered across scripts (Armenian օ, Cherokee Ꮋ, Lisu ꓑ), so this
+ * catches the word a voice could read as the phrase without listing every lookalike: a word that
+ * mixes Latin with another script, or uses Latin letters English does not, is not something Claude
+ * needs to say. A word written wholly in another script has no free letters, so ordinary text in
+ * that script is matched exactly after mapping, never by its length alone; deciding "mixed" after
+ * mapping would count a Russian word as mixed. "The word as written" ends only at a visible
+ * break: an invisible format character inside it ("Ꮋ\u200Banging") splits it for matching but not
+ * for deciding whether it mixes scripts.
+ *
+ * Kana, kanji and hangul are never free, and a run of them is a word of its own (see
+ * {@link NO_LOOKALIKE_SCRIPT}). No Latin letter is mistaken for one, and Japanese and Chinese put
+ * no space between words, so a Latin word inside such a clause ("そのコードを見たClaudeの感想")
+ * would otherwise make the whole clause one mixed word, every kana and kanji in it free, and the
+ * clause a match for any phrase of its length. Cut out as its own word, the Latin word is matched
+ * like any other, lookalikes and all ("すぐにhanging upします" still reads as the phrase), and
+ * the kana and kanji around it match nothing.
+ *
+ * A format character inside a word is invisible on the page but may or may not split the word for
+ * a transcriber, so it is a break here, and the matcher below also tries the words around a break
+ * joined. That is why this does not reuse the user name's filter for models, which keeps the
+ * joiners a name is spelled with.
+ *
+ * Dropping combining marks is belt and braces: a mark left in would be a word break, and joining
+ * the words around it already reads "Hangíng" as "hanging".
+ */
+function heardWords(text: string): HeardLetter[][] {
+  const written = text.normalize("NFKC").normalize("NFD").replace(/\p{Mn}/gu, "");
+  return written
+    .split(/[^\p{L}\p{N}\p{Cf}]+/u)
+    .flatMap((visible) => {
+      const mixed = /[A-Za-z]/u.test(visible);
+      return visible
+        .split(/\p{Cf}+/u)
+        .flatMap((piece) => piece.match(SCRIPT_RUN) ?? [])
+        .map((word) =>
+          Array.from(word.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
+            letter,
+            free:
+              !PLAIN_LETTER.test(letter) &&
+              /^\p{L}$/u.test(letter) &&
+              !NO_LOOKALIKE_LETTER.test(letter) &&
+              (mixed || OTHER_LATIN_LETTER.test(letter)),
+          })),
+        );
+    })
+    .filter((word) => word.length > 0);
+}
+
+/** Whether `heard` (one word, or words joined across a break) reads as `target`, letter by letter. */
+function readsAs(heard: readonly HeardLetter[], target: readonly string[]): boolean {
+  return heard.length === target.length && heard.every((h, i) => h.letter === target[i] || h.free);
+}
+
+/**
+ * True when `text` contains a phrase the bridge acts on when the voice model speaks it: the stop or
+ * hang-up phrase, or `codeword` (the pending permission's, null when none is pending), which is
+ * all an approval or denial adds to its verb. Text Claude asks the voice model to speak is refused
+ * when this holds, so reading a reply aloud can never be what stops Claude, ends the call or
+ * settles a permission.
+ *
+ * It matches what would be heard, not what is typed: in any case, punctuation or spacing, through
+ * fullwidth letters, accents, Cyrillic or Greek lookalike letters, and a word that mixes Latin
+ * letters with another script's or holds Latin letters outside a to z (see {@link heardWords}), and
+ * with word breaks moved, hidden or missing ("Hang-ing up", "Hang\u200Bing up",
+ * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase. The phrase's
+ * ends must still fall on word ends, so "stopped" or "hung" never match; a phrase inside a longer
+ * sentence does. Not caught: a phrase split across two separate says, and a word written wholly in
+ * lookalikes from a script other than Cyrillic or Greek.
+ */
+export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
+  const words = heardWords(text);
+  const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
+  return phrases.some((phrase) => {
+    const target = heardWords(phrase)
+      .flat()
+      .map((h) => h.letter);
+    for (let start = 0; start < words.length; start++) {
+      const joined: HeardLetter[] = [];
+      for (let end = start; end < words.length && joined.length < target.length; end++) {
+        joined.push(...(words[end] ?? []));
+        if (readsAs(joined, target)) return true;
+      }
+    }
+    return false;
+  });
+}
+
+/**
  * Sentence terminator (plus any closing quote/bracket) that is followed by whitespace. Requiring
  * the whitespace keeps "3.5" and "foo.ts" intact; a terminator at the very end of the buffer is
  * held back because the next delta might continue the token.

@@ -20,6 +20,7 @@ const QUIET: BridgeStateInput = {
   callPhase: "idle",
   callMedia: null,
   placement: null,
+  tokenGeneration: 0,
   muted: false,
   requests: [],
   lastEndedRequest: null,
@@ -32,7 +33,7 @@ const QUIET: BridgeStateInput = {
 describe("deriveBridgeState", () => {
   it("maps a quiet, unbound bridge", () => {
     expect(deriveBridgeState(QUIET)).toEqual({
-      call: { phase: "idle", media: null, placement: null },
+      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null },
@@ -49,7 +50,7 @@ describe("deriveBridgeState", () => {
 
   it("maps a phone-owned live call", () => {
     const state = deriveBridgeState({ ...QUIET, callPhase: "live", callMedia: "phone" });
-    expect(state.call).toEqual({ phase: "live", media: "phone", placement: null });
+    expect(state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 0 });
   });
 
   it("maps a bound session with its platform, reachability and activity", () => {

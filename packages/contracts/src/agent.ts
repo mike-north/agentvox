@@ -124,7 +124,7 @@ export const agentDescriptionSchema = z.strictObject({
  *  - `turn.started`: the agent began a turn; `requestId` is the spoken request it was started
  *    for, or null for a prompt the user typed.
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
- *    assigned to the turn; a `say` never does.
+ *    assigned to the turn; a spoken reply never does.
  *  - `tool.used`: the agent used a tool, with a one-line summary.
  *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
  *    under `id`, or the hold ended without a verdict from the bridge.
@@ -133,9 +133,11 @@ export const agentDescriptionSchema = z.strictObject({
  *    prompt that must be answered in the terminal, `other` for everything else.
  *  - `agent.changed`: the agent's description changed (reachability, first activity, adopted
  *    session).
- *  - `say`: the agent spoke text meant for the call; it may be followed by more work.
  *  - `request.taken-up`: the session started on a delivered request.
  *  - `request.dropped`: the session refused a request it had claimed, and why.
+ *
+ * A spoken reply is not an event. It reaches the call only through the bridge's `say` route, which
+ * checks the live call's reply token, so no adapter can make the call speak by emitting.
  */
 export type AgentEvent =
   | { readonly kind: "turn.started"; readonly requestId: string | null }
@@ -146,7 +148,6 @@ export type AgentEvent =
   | { readonly kind: "agent.idle"; readonly reason: string }
   | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
   | { readonly kind: "agent.changed"; readonly description: AgentDescription }
-  | { readonly kind: "say"; readonly text: string }
   | { readonly kind: "request.taken-up"; readonly requestId: string }
   | { readonly kind: "request.dropped"; readonly requestId: string; readonly reason: string };
 
@@ -160,7 +161,6 @@ export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),
   z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
   z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),
-  z.strictObject({ kind: z.literal("say"), text: z.string() }),
   z.strictObject({ kind: z.literal("request.taken-up"), requestId: z.string() }),
   z.strictObject({ kind: z.literal("request.dropped"), requestId: z.string(), reason: z.string() }),
 ]);

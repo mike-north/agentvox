@@ -9,9 +9,11 @@ import { z } from "zod";
 
 /**
  * What the bridge did with an attributable `say` call. `sent` is the handoff to an open voice
- * transport, never confirmed playout or display; `no-live-call` means no call could accept it.
+ * transport, never confirmed playout or display; `no-live-call` means no call could accept it;
+ * `reply-token-refused` means a call was live but the say did not carry its reply token, so
+ * something in the session tried to speak and was stopped.
  */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "reply-token-refused"] as const;
 export type SayNoticeOutcome = (typeof SAY_NOTICE_OUTCOMES)[number];
 
 /** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. */

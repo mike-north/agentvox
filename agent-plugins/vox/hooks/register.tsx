@@ -69,6 +69,7 @@ import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
 import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
+import { REPLY_TOKEN_URL, callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
 import {
   createBridgeHttp,
   curlArgv,
@@ -279,6 +280,34 @@ interface BandLink {
   readonly http: BridgeHttp;
   /** The clock turning the spinner, running only while the band shows something under way. */
   spinner: Timer | null;
+  /** The reply-token handoff to this session's main conversation; see {@link handOverToken}. */
+  readonly token: TokenHandoff;
+}
+
+/**
+ * Where the band stands in handing the live call's reply token to this session's main
+ * conversation. A row is owed once per token the band sees a live call bound here hold (`new`): a
+ * new call, a call replaced in place (the phone taking over), a bind to another session and back.
+ * It is owed again after the main conversation is compacted (`again`), since the summary drops it.
+ */
+interface TokenHandoff {
+  /** The session the band last saw bound here with a call live; null while it sees no such call. */
+  seen: string | null;
+  /**
+   * The public number of the token that call held when last seen (`call.tokenGeneration`); null
+   * while no such call is seen, or from a bridge that does not send it (which then hands over
+   * once per call it sees go live, as before).
+   */
+  generation: number | null;
+  /** Whether a call-start row is owed, and whether one already appended for this token counts. */
+  owed: "new" | "again" | null;
+  /** Whether a request for the row is in flight; one at a time. */
+  asking: boolean;
+  /**
+   * The row appended last, kept in memory only (never stored or drawn), so that seeing the same
+   * call again after a missed poll does not append its row twice.
+   */
+  appendedRow: string | null;
 }
 
 /** Which remote-link wording the state calls for, where remote links are configured. */
@@ -509,7 +538,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -527,6 +556,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.seen = 0;
       link.pending.clear();
       link.press.question = null;
+      link.token.seen = null;
     }
     if (snapshot.state !== undefined) {
       link.held = { run: snapshot.run, rev: snapshot.rev, state: snapshot.state };
@@ -539,6 +569,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     }
     link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
+    observeTokenCall(link.token, link.held.state, pollSession);
     // Say notices ride this poll, once: draw those for this session, still the one that polled.
     for (const notice of snapshot.notices ?? []) {
       if (notice.sessionId === pollSession && link.held.state.session?.id === pollSession &&
@@ -571,6 +602,58 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
   } finally {
     link.polling = false;
     await publish($, link);
+  }
+}
+
+/**
+ * Notes, from a fresh snapshot, whether a call-start row is owed: one is owed each time the band
+ * sees a live call bound to `sessionId` hold a token it has not handed over, either because it
+ * starts seeing such a call (a new call, a re-bind here, a new session id after `/clear`) or
+ * because the call's token number changed while it stayed live (a replacing call, the phone
+ * taking over). None is owed while it sees no such call. A poll that failed changes nothing.
+ */
+function observeTokenCall(token: TokenHandoff, state: BridgeState, sessionId: string): void {
+  const seen = state.call.phase === "live" && state.session?.id === sessionId ? sessionId : null;
+  const generation = seen === null ? null : (state.call.tokenGeneration ?? null);
+  if (seen === null) token.owed = null;
+  else if (seen !== token.seen || generation !== token.generation) token.owed = "new";
+  token.seen = seen;
+  token.generation = generation;
+}
+
+/**
+ * Hands the live call's reply token to this session's main conversation, when a row is owed: asks
+ * the bridge for the call-start row and appends it as a hidden row (`$.session.append`, stored
+ * `isMeta`, no turn, never a subagent's conversation). A bridge without the route (404), one with
+ * no live call for this session, and a malformed answer each end the attempt with nothing drawn; an
+ * unreachable bridge leaves the row owed for the next tick. Nothing is appended if the session
+ * moved on while the band asked.
+ * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md ("How the mod gets the token")
+ */
+async function handOverToken($: EngineInterface, link: BandLink): Promise<void> {
+  const { token } = link;
+  const owed = token.owed;
+  const sessionId = token.seen;
+  const generation = token.generation;
+  if (owed === null || sessionId === null || token.asking) return;
+  token.asking = true;
+  try {
+    const res = await fetchBridge($, link, REPLY_TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId }),
+    });
+    // A token seen to change while the band asked is still owed: the answer may predate it.
+    if (token.owed === owed && token.generation === generation) token.owed = null;
+    const row = res.ok ? callStartRow(res.text) : null;
+    if (row === null || (owed === "new" && row === token.appendedRow)) return;
+    if (token.seen !== sessionId || (await $.session.id()) !== sessionId) return;
+    token.appendedRow = row;
+    await $.session.append({ message: { type: "user", content: [{ type: "text", text: row }] } });
+  } catch {
+    // The bridge went away mid-request, or the session refused the row; a later tick decides again.
+  } finally {
+    token.asking = false;
   }
 }
 
@@ -1143,6 +1226,7 @@ export const register: Register = (on) => {
     polling: false,
     http: createBridgeHttp(),
     spinner: null,
+    token: { seen: null, generation: null, owed: null, asking: false, appendedRow: null },
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
   // envelope reached this session (posted directly, or relayed by another session). The full
@@ -1152,7 +1236,12 @@ export const register: Register = (on) => {
   // desktop's "Message from another session" label reports any body that fits its cap as
   // expanded, so there the flag does not mean ctrl+o. Only a row typed or posted directly keeps
   // its full text in the expanded view.
-  on("ui.render", { component: "UserMessage" }, ($, e, next) => {
+  //
+  // A reply token in any row (the call-start row, an envelope's token line) is drawn masked, in the
+  // compact and the expanded view alike; the model still reads the row as stored.
+  on("ui.render", { component: "UserMessage" }, ($, raw, next) => {
+    const text = maskReplyTokens(raw.props.text);
+    const e = text === raw.props.text ? raw : { ...raw, props: { ...raw.props, text } };
     if (e.props.isExpanded && e.props.from === undefined) return next(e);
     const spoken = spokenRequest(e.props.text);
     const { Box, Text } = $.ui.resolve(e);
@@ -1167,6 +1256,8 @@ export const register: Register = (on) => {
       );
     }
     const other = ENVELOPE_RE.exec(e.props.text);
+    // The call-start row is hidden: the engine decides whether it is drawn at all, masked.
+    if (other?.groups?.["kind"] === "call") return next(e);
     if (other?.groups !== undefined) {
       return (
         <Box>
@@ -1177,6 +1268,57 @@ export const register: Register = (on) => {
       );
     }
     return next(e);
+  });
+
+  // A tool row that carries a reply token (`say`'s `replyToken`, `vox say --reply-token` in a
+  // Bash command) draws it masked; the call itself, and what the model reads, keep it.
+  on("ui.render", { component: "ToolUse" }, (_$, e, next) => {
+    const input = maskReplyTokensIn(e.props.input);
+    const output = maskReplyTokensIn(e.props.output);
+    if (input === e.props.input && output === e.props.output) return next(e);
+    return next({ ...e, props: { ...e.props, input, ...(output === undefined ? {} : { output }) } });
+  });
+
+  // Claude's own reply text can narrate the token ("I'll pass vrt_… with the say") although the
+  // etiquette forbids it; it is drawn masked, and the model's stored reply keeps what it wrote.
+  on("ui.render", { component: "AssistantMessage" }, (_$, e, next) => {
+    const text = maskReplyTokens(e.props.text);
+    if (text === e.props.text) return next(e);
+    return next({ ...e, props: { ...e.props, text } });
+  });
+
+  // A folded run of calls draws one line, which can show the calls' own input and output, and a
+  // rewrite of the calls does not change that line. So a group holding a token is masked and also
+  // unfolded: each call then draws as its own tool row, which the hook above masks.
+  on("ui.render", { component: "ToolGroup" }, (_$, e, next) => {
+    const calls = e.props.calls.map((call) => {
+      const input = maskReplyTokensIn(call.input);
+      const output = maskReplyTokensIn(call.output);
+      if (input === call.input && output === call.output) return call;
+      return { ...call, input, ...(output === undefined ? {} : { output }) };
+    });
+    if (calls.every((call, i) => call === e.props.calls[i])) return next(e);
+    return next({ ...e, props: { ...e.props, calls, isExpanded: true } });
+  });
+
+  // A standalone tool row's result is its own block, and it is the text the model read: a failed
+  // `vox say` whose error echoes its command carries the token there. It is drawn masked too,
+  // keeping the result's shape so the tool's own renderer still reads it; the stored result keeps it.
+  on("ui.render", { component: "ToolResult" }, (_$, e, next) => {
+    const output = maskReplyTokensIn(e.props.output);
+    if (output === e.props.output) return next(e);
+    return next({ ...e, props: { ...e.props, output } });
+  });
+
+  // The summary of a main-conversation compaction drops the call-start row: it is owed again.
+  // A subagent's compaction, a skipped one and a precompute change nothing in the main conversation.
+  on("session.compact", async (_$, e, next) => {
+    const result = await next(e);
+    if (e.agentId === undefined && e.trigger !== "precompute" && result.skip === undefined &&
+      link.token.seen !== null) {
+      link.token.owed = "again";
+    }
+    return result;
   });
 
   on("session.start", async ($, e, next) => {
@@ -1238,6 +1380,7 @@ export const register: Register = (on) => {
     $.clock.every(TICK_MS, () => {
       void tick($, link);
       void claim();
+      void handOverToken($, link);
     });
     return next(e);
   });

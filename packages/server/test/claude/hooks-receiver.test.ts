@@ -587,6 +587,20 @@ describe("summarizeToolUse", () => {
     expect(summarizeToolUse(tool, input)).toBe(expected);
   });
 
+  // Regression: the token was masked only after the command was cut to one short line, so a cut
+  // inside the token left its start behind. Masked first, the words after it still fit.
+  it("masks a reply token before cutting the command, so the words after it survive", () => {
+    const token = `vrt_${"T".repeat(31)}1`;
+    expect(summarizeToolUse("Bash", { command: `cd /x/proj && vox say --reply-token ${token} "Tests pass."` })).toBe(
+      'ran `cd /x/proj && vox say --reply-token vrt_… "Tests pass."`',
+    );
+    expect(describeToolRequest("Bash", { command: `env vox say \\\n  --reply-token ${token} "Done."` })).toBe(
+      'run `env vox say \\ --reply-token vrt_… "Done."`',
+    );
+    expect(summarizeToolUse("Grep", { pattern: `${token}|other` })).toBe("searched for vrt_…|other");
+    expect(summarizeToolUse("Edit", { file_path: `/x/${token}/notes.md` })).toBe("edited vrt_…/notes.md");
+  });
+
   it("tolerates a non-object tool_input", () => {
     expect(summarizeToolUse("Bash", "oops")).toBe("ran a command");
     expect(summarizeToolUse("Edit", null)).toBe("edited a file");

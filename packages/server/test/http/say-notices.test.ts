@@ -20,7 +20,7 @@ import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session
 import { bridgeNotRunningMessage } from "../../src/bridge-port.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { PUNCTUATION_AT_CAP } from "../say-texts.js";
-import { getWithHost, postJson, startCall } from "./helpers.js";
+import { getWithHost, postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
 
 const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -67,19 +67,22 @@ async function poll(session: string | null = CALLER, role = "control"): Promise<
   return { notices: raw["notices"], raw };
 }
 
-/** Performs one real MCP or CLI call with exactly the same attempted text. */
+/**
+ * One real MCP or CLI `say` with exactly the same attempted text, from `sessionId`, carrying the
+ * live call's reply token as Claude sends it.
+ */
 async function say(via: "mcp" | "cli", text = TEXT, sessionId = CALLER): Promise<unknown> {
   const port = new URL(base).port;
   if (via === "cli") {
     // Variables, a pipe and redirected output must not affect notice text or attribution.
     const file = join(dir, "cli-result.txt");
-    const result = await exec("bash", ["-c", 'reply=$1; printf "%s" "$reply" | bash "$2" say > "$3"',
-      "--", text, BIN, file], { env: { ...process.env, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: sessionId } });
+    const result = await exec("bash", ["-c", 'reply=$1; printf "%s" "$reply" | bash "$2" say --reply-token "$4" > "$3"',
+      "--", text, BIN, file, TEST_REPLY_TOKEN], { env: { ...process.env, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: sessionId } });
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
     return readFile(file, "utf8");
   }
-  return (await clientFor(sessionId)).callTool({ name: "say", arguments: { text } });
+  return (await clientFor(sessionId)).callTool({ name: "say", arguments: { text, replyToken: TEST_REPLY_TOKEN } });
 }
 
 /** Starts the MCP host before opening a bounded notice window; startup is not delivery latency. */
@@ -143,7 +146,8 @@ async function unusedPort(): Promise<string> {
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vox-notice-"));
-  server = new AgentVoxServer({ run: "notice-test-run", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false,
+  server = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN, run: "notice-test-run", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false,
     openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" }, publicDir: dir,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     liveSessionDeps: { createSession: () => Promise.resolve({ session: { id: "notice-live" },
@@ -203,7 +207,7 @@ describe.each(["mcp", "cli"] as const)("%s say notices", (via) => {
 });
 
 it("hands several replies over together, oldest first, and then nothing", async () => {
-  for (const text of ["First.", "Second.", "Third."]) await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text });
+  for (const text of ["First.", "Second.", "Third."]) await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text });
   expect((await poll()).notices).toEqual([refused("First."), refused("Second."), refused("Third.")]);
   expect((await poll()).notices).toBeUndefined();
 });
@@ -212,7 +216,7 @@ it("keeps the poll answer exactly as before when no notice is held", async () =>
   expect(Object.keys(raw).sort()).toEqual(["answers", "rev", "run", "state"]);
 });
 it("leaves the notice for the bound session's own poll when another caller polls first", async () => {
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Mine." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Mine." });
   expect((await poll(null)).notices).toBeUndefined();
   expect((await poll(OTHER)).notices).toBeUndefined();
   expect((await poll("")).notices).toBeUndefined();
@@ -220,26 +224,26 @@ it("leaves the notice for the bound session's own poll when another caller polls
   expect((await poll()).notices).toEqual([refused("Mine.")]);
 });
 it("does not replay a notice to a poll that comes after it was collected, or hold one nobody asked for", async () => {
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Once." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Once." });
   await poll();
-  await postJson(`${base}/api/tools/say`, { sessionId: OTHER, text: "Not mine." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: OTHER, text: "Not mine." });
   expect((await poll()).notices).toBeUndefined();
 });
 it.each([OTHER, CALLER, null])("an explicit rebind to %s drops what was held", async (next) => {
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Before rebind." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Before rebind." });
   bind(next);
   expect((await poll(CALLER)).notices).toBeUndefined();
   expect((await poll(next ?? "none")).notices).toBeUndefined();
 });
 it("holds nothing for a missing caller or an unbound bridge", async () => {
-  await postJson(`${base}/api/tools/say`, { text: "Unknown sender." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Unknown sender." });
   expect((await poll()).notices).toBeUndefined();
   bind(null);
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "No session bound." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "No session bound." });
   expect((await poll()).notices).toBeUndefined();
 });
 it("shows nothing for a request the bridge itself refuses", async () => {
-  expect((await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "   " })).status).toBe(400);
+  expect((await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "   " })).status).toBe(400);
   expect((await poll()).notices).toBeUndefined();
 });
 it("keeps no route for notices beyond the poll", async () => {
@@ -336,7 +340,7 @@ it("real MCP and CLI bridge outcomes reach actual vox ui.log on both engine surf
 });
 
 it("a real-bridge engine probe rejects a mutation that adds a model-visible notice row", async () => {
-  await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text: "Done." });
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Done." });
   const result = await runEngine([{ name: "model-input guard", notices: (await poll()).notices,
     line: "🔇 Not spoken (no-live-call): Done." }], true);
   expect(result.code, result.output).toBe(1);

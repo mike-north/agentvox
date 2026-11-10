@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall } from "./http/helpers.js";
+import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
 
 const SESSION_ID = "sess-delivery";
@@ -114,6 +114,7 @@ beforeEach(async () => {
     connect: () => sideband,
   };
   server = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
     config: {
       ...DEFAULT_CONFIG,
       port: 0,
@@ -371,7 +372,7 @@ describe("queued spoken requests through the assembled bridge", () => {
     await eventually(() => (published().requests[0]?.delivery === "delivered" ? true : undefined));
     await hook("user-prompt-submit", { prompt: "[agentvox · request d_drop] Test request." });
     sideband.close();
-    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: SESSION_ID })).toEqual({
+    expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply.", sessionId: SESSION_ID })).toEqual({
       status: 200, body: { ok: true, outcome: "no-live-call" },
     });
     expect(published().requests).toEqual([{ id: "d_drop", delivery: "taken-up" }]);
@@ -395,7 +396,7 @@ describe("queued spoken requests through the assembled bridge", () => {
     ]);
 
     await hook("user-prompt-submit", { prompt: '[agentvox · request d_a] Spoken request from the user:\n"fix the parser"' });
-    expect((await postJson(`${baseUrl}/api/tools/say`, { text: "Parser fixed.", sessionId: SESSION_ID })).status).toBe(200);
+    expect((await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Parser fixed.", sessionId: SESSION_ID })).status).toBe(200);
     expect(commentary()).toContainEqual(["d_a", "Parser fixed."]);
     expect(published().requests).toEqual([
       { id: "d_a", delivery: "taken-up" },
