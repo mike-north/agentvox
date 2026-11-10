@@ -11,6 +11,8 @@
  * Invariants:
  *  - Progress is `queued → delivered → taken-up → answered`; `undelivered` is terminal from any
  *    nonterminal state. Requests queue, and none is ever superseded by a later one.
+ *  - `unfinished` is terminal from `taken-up` only: the agent had the request, then its session
+ *    went away before the turn ended, so it may not have finished. It is never `undelivered`.
  *  - `stopped-following` is terminal from `taken-up` only: the agent has the request, but the
  *    bridge no longer follows it (it was re-bound to a session), so it will see no answer. It is
  *    never `undelivered`, which means the request did not reach the session. It is the bridge's own
@@ -38,7 +40,7 @@ import type { DeliveryState } from "@agtvox/contracts";
 export type RequestState = DeliveryState | "stopped-following";
 
 /** The states a request ends in; once in one, it never changes. */
-export type EndedState = "answered" | "undelivered" | "stopped-following";
+export type EndedState = "answered" | "undelivered" | "unfinished" | "stopped-following";
 
 /** How many ended requests the ledger remembers, unless configured otherwise. */
 export const DEFAULT_HISTORY_LIMIT = 50;
@@ -163,6 +165,18 @@ export class RequestLedger {
     const entry = this.#inFlight.get(requestId);
     if (entry === undefined) return false;
     this.#end(entry, "undelivered");
+    return true;
+  }
+
+  /**
+   * `taken-up → unfinished`: the agent had the request, but its session went away before the turn
+   * that took it up ended, so it may not have finished. False for any other state or an unknown
+   * id: a request not yet taken up never reached the agent, and ends `undelivered` instead.
+   */
+  unfinish(requestId: string): boolean {
+    const entry = this.#inFlight.get(requestId);
+    if (entry?.state !== "taken-up") return false;
+    this.#end(entry, "unfinished");
     return true;
   }
 

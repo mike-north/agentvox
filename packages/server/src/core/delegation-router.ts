@@ -50,7 +50,8 @@
  *    model is told it may not have run, as for a request in flight at the re-bind that the session
  *    had not taken up.
  *  - The last request a binding reports ended in that binding: a newly bound session starts with
- *    none, so no request of the previous session, nor how the re-bind ended it, reaches its state.
+ *    none, so no request of the previous session, nor how the re-bind ended it, reaches its state,
+ *    not even in a state published while the bind is under way.
  *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
  *    the desktop app may drop it unseen), so the router waits for the session to report the
  *    request taken up (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
@@ -111,6 +112,7 @@ import type {
   AgentEvent,
   DeliveryState,
   EndedDelivery,
+  MovedFrom,
   PermissionDecision,
   SurfaceEventBody,
   VoiceCommand,
@@ -397,12 +399,25 @@ function reboundTell(user: string): string {
 
 /**
  * What the voice model is told, silently, about a request the session had already taken up when
- * the bridge was re-bound: Claude has it and carries on with it there, but nothing more about it
- * will come through this call. Background only, since the user moved the call on purpose; it lets
- * the model answer "did that finish?" truthfully instead of waiting for a result that will not come.
+ * the bridge was re-bound: Claude has it and carries on with it in that session's terminal, and
+ * the bridge no longer follows it. Background only, since the re-bind was the user's own doing.
+ * True whether the bridge was bound to another session or to the same one again: a reply about the
+ * request may still come (the same session), or never through this call (another one), and either
+ * way it comes without the request's context.
  */
 function stoppedFollowingNote(user: string): string {
-  return `Background only, nothing to say now. Agent Vox was attached to another Claude Code session, so it no longer follows this request. Claude already had it and carries on with it in its own terminal; its result will not come through this call. Mention it only if ${user} asks about it.`;
+  return `Background only, nothing to say now. Agent Vox has stopped following this request. Claude already had it and goes on with it in its session's terminal; any reply about it may come without the request's context. Mention it only if ${user} asks about it.`;
+}
+
+/**
+ * What the next call's voice model is told, silently, when the move to this session left the
+ * previous session's last request not received: it was withdrawn there and will not run. Background
+ * only (the band and page already show it once); it lets the model answer if asked. The label is a
+ * session's name from outside the bridge, so it goes in as a description only.
+ */
+function movedFromNote(label: string, user: string): string {
+  const session = untrustedText(label, MAX_ACTION_DESCRIPTION_CHARS);
+  return `Background only, nothing to say now. Before this call, ${user}'s last spoken request in another Claude Code session, ${session}, did not reach Claude: it was withdrawn when the call moved here, so it will not run there. Mention it only if ${user} asks about it.`;
 }
 
 /**
@@ -431,7 +446,7 @@ function progressNote(summary: string, userName: string): string {
 
 /** Whether `state` ends a request: it is then out of flight for good. */
 function isEnded(state: RequestTransition["state"]): state is EndedState {
-  return state === "answered" || state === "undelivered" || state === "stopped-following";
+  return state === "answered" || state === "undelivered" || state === "unfinished" || state === "stopped-following";
 }
 
 /**
@@ -487,10 +502,23 @@ export class DelegationRouter {
   #bindings = 0;
   /**
    * The request that ended most recently in the current binding, and how: what the bridge state's
-   * `agent.lastEnded` shows. Null once the bridge is bound again, so the newly bound session never
-   * reports a request of the previous one.
+   * `agent.lastEnded` shows. Null once the bridge is bound to another session, so the newly bound
+   * session never reports a request of the previous one, not even in a state published mid-bind.
    */
   #lastEndedInBinding: { readonly id: string; readonly delivery: EndedDelivery } | null = null;
+  /**
+   * True while a bind to another session ends the previous binding's requests: how they end is
+   * that binding's, so none of them becomes the new session's last request.
+   */
+  #closingBinding = false;
+  /**
+   * The session the call last moved from, when the move left its last request not received there
+   * (withdrawn, so it never runs): what the bridge state's `agent.movedFrom` shows, and what the
+   * next call's voice model is told. `callSeen` once a call has started since; that call's end
+   * clears it, as does a request made in this binding or another bind. `told` once that call's
+   * voice model has had the fact.
+   */
+  #movedFrom: { readonly label: string; readonly request: string; callSeen: boolean; told: boolean } | null = null;
   /**
    * Unheard replies due to be offered again, held while a permission waits for the user's answer
    * like any reply; offered once it is settled.
@@ -618,6 +646,14 @@ export class DelegationRouter {
    */
   lastEndedRequest(): { id: string; delivery: EndedDelivery } | null {
     return this.#lastEndedInBinding;
+  }
+
+  /**
+   * The session the call moved from and its last request, when that request never reached Claude
+   * there; null otherwise.
+   */
+  movedFrom(): MovedFrom | null {
+    return this.#movedFrom === null ? null : { label: this.#movedFrom.label, request: this.#movedFrom.request };
   }
 
   /**
@@ -960,6 +996,7 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     this.#recapActive = true;
     this.#recapSent = false;
+    if (this.#movedFrom !== null) this.#movedFrom.callSeen = true;
   }
 
   /**
@@ -969,6 +1006,10 @@ export class DelegationRouter {
    * the context into whatever the user says next.
    */
   onVoiceReady(): void {
+    const moved = this.#movedFrom;
+    if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, this.#user().name) })) {
+      moved.told = true;
+    }
     if (this.#recapSent) return;
     const requests = this.#ledger.inFlight().filter((r) => this.#recapRequests.has(r.id));
     const recap = buildRecap({
@@ -1028,22 +1069,28 @@ export class DelegationRouter {
     this.#releasePermissionToTerminal("the call ended");
     this.#dropHeldSays("call-ended");
     this.#splitter.flush();
+    // Shown on the first call after the move; this was it.
+    if (this.#movedFrom?.callSeen === true) this.#movedFrom = null;
     this.#statusChanged();
   }
 
   // ---------------------------------------------------------------- server → router
 
   /**
-   * The bridge was bound to a session (possibly another one, possibly the same one again). What
+   * The bridge was bound to a session: another one, or the same one again (`sameSession`). What
    * the router knew about the previous binding no longer holds: its busy state and turn are not
-   * the new session's; a request the session there had taken up ends `stopped-following` (Claude
+   * the new binding's; a request the session there had taken up ends `stopped-following` (Claude
    * has it, and the voice model is told so silently); one it had not ends undelivered, withdrawn,
    * and the voice model is told it may not have run; and a permission held for it goes to that
-   * session's terminal. The newly bound session starts with no last request. Nothing said before the bind, by the user or the voice model, is
-   * carried into the new session's requests or recap. A disconnected conversation keeps observing
-   * the gap in the new binding, with none of the previous binding's facts or quotation eligibility.
+   * session's terminal. Another session starts with no last request, and no state published
+   * during the bind shows it one of the previous session's; the same session keeps its own. When
+   * a move to another session leaves the previous session's last request not received, the new
+   * binding records it as {@link movedFrom}, by the previous session's label.
+   * Nothing said before the bind, by the user or the voice model, is carried into the new
+   * binding's requests or recap. A disconnected conversation keeps observing the gap in the new
+   * binding, with none of the previous binding's facts or quotation eligibility.
    */
-  onSessionBound(): void {
+  onSessionBound(binding: { readonly sameSession: boolean; readonly previousLabel: string | null }): void {
     const observingGap = this.#gap !== null;
     this.#clearRecap();
     if (observingGap) this.#gap = { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
@@ -1052,20 +1099,37 @@ export class DelegationRouter {
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
     this.#bindings += 1;
     this.#forgetTurn();
-    for (const record of this.#ledger.inFlight()) {
-      if (record.state === "taken-up") {
-        this.#stopFollowing(record);
-        continue;
-      }
-      this.#undeliver(record.id, {
-        reason: "re-bound",
-        why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound`,
-        withdraw: true,
-        tell: reboundTell(this.#user().name),
-      });
+    // What another session's requests came to is that session's: the new binding starts clean,
+    // before any of them ends and the state is republished.
+    if (!binding.sameSession) {
+      this.#lastEndedInBinding = null;
+      this.#closingBinding = true;
     }
-    // What the previous binding's requests came to is that binding's; the new one starts clean.
-    this.#lastEndedInBinding = null;
+    let notReceived: string | null = null;
+    try {
+      for (const record of this.#ledger.inFlight()) {
+        if (record.state === "taken-up") {
+          this.#stopFollowing(record);
+          continue;
+        }
+        notReceived = record.id;
+        this.#undeliver(record.id, {
+          reason: "re-bound",
+          why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound`,
+          withdraw: true,
+          tell: reboundTell(this.#user().name),
+        });
+      }
+    } finally {
+      this.#closingBinding = false;
+    }
+    if (!binding.sameSession) {
+      this.#movedFrom =
+        notReceived === null || binding.previousLabel === null
+          ? null
+          : { label: binding.previousLabel, request: notReceived, callSeen: false, told: false };
+      this.#statusChanged();
+    }
     // A phrase still waiting for a transcript was spoken for the previous binding, and so were
     // the replies still being followed, and everything said so far: none of it reaches a request
     // or a recap for the session bound now.
@@ -1084,9 +1148,9 @@ export class DelegationRouter {
 
   /**
    * The bound session is no longer reachable (its process exited or its inbox socket is gone).
-   * Its turn is over, and no confirmation or Stop will come from it: every request in flight there
-   * ends undelivered at once, each one not yet taken up withdrawn, and the voice model is told
-   * about each.
+   * Its turn is over, and no confirmation or Stop will come from it: a request it had taken up
+   * ends `unfinished` (it may not have finished), one it had not ends undelivered and withdrawn,
+   * and the voice model is told about each.
    */
   #onSessionUnreachable(): void {
     this.#sessionBusy = false;
@@ -1100,12 +1164,11 @@ export class DelegationRouter {
           ids: { request: record.id },
           data: {},
         });
-        this.#undeliver(record.id, {
-          reason: "session-gone",
-          why: "the session went away before its turn ended",
-          withdraw: false,
-          tell: `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`,
-        });
+        // Claude had it, so it is not "not received": it may not have finished.
+        if (this.#ledger.unfinish(record.id)) {
+          this.#voiceAbout(record.id, "commentary", `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`);
+          this.#outlivedCall.delete(record.id);
+        }
       } else {
         this.#undeliver(record.id, {
           reason: "session-gone",
@@ -1219,12 +1282,18 @@ export class DelegationRouter {
       this.#earlyOutcomeWords.end(record.id);
       this.#toldQueued.delete(record.id);
       // A request the bridge stopped following is not a delivery outcome any surface is shown.
-      if (transition.state !== "stopped-following") this.#lastEndedInBinding = { id: record.id, delivery: transition.state };
+      if (transition.state !== "stopped-following" && !this.#closingBinding) {
+        this.#lastEndedInBinding = { id: record.id, delivery: transition.state };
+      }
     }
-    if (transition.state === "queued") this.#earlyOutcomeWords.begin(record.id);
+    if (transition.state === "queued") {
+      this.#earlyOutcomeWords.begin(record.id);
+      // A request made here is now the last one to report on.
+      this.#movedFrom = null;
+    }
     this.#statusChanged();
-    // Recorded by #undeliver and #stopFollowing, each with its reason.
-    if (transition.state === "undelivered" || transition.state === "stopped-following") return;
+    // Recorded by #undeliver and #stopFollowing, each with its reason, and as request.session-gone.
+    if (transition.state === "undelivered" || transition.state === "stopped-following" || transition.state === "unfinished") return;
     const durMs = transition.at - record.handedOverAt;
     const ids = { request: record.id };
     switch (transition.state) {

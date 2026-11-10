@@ -111,6 +111,7 @@ export {
   type CallPhase,
   type CallPlacement,
   type EndedDelivery,
+  type MovedFrom,
   type RequestInFlight,
   type VoiceSetting,
 } from "./surface-state.js";

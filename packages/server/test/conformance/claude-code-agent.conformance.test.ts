@@ -337,7 +337,7 @@ class ClaudeCodeHarness implements AgentHarness {
       if (event.kind === "permission.requested") composition.permissionsAnnounced += 1;
       router.onAgentEvent(event);
     });
-    router.onSessionBound();
+    router.onSessionBound({ sameSession: false, previousLabel: null });
     router.onVoiceStarted(T0, null);
     this.#composition = composition;
   }

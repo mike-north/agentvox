@@ -536,6 +536,8 @@ export class AgentVoxServer {
     // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
     // name a session the new adapter ignores.
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
+    // The session the call moves from, by the name surfaces already show for it.
+    const previousLabel = this.#adapter?.session.label ?? null;
     this.#unsubscribeAdapter?.();
     this.#adapter?.close();
     // A placement belongs to the session that placed it.
@@ -554,7 +556,7 @@ export class AgentVoxServer {
     this.#unsubscribeAdapter = adapter.events.subscribe((event) => {
       this.#onAgentEvent(event);
     });
-    this.#delegation.onSessionBound();
+    this.#delegation.onSessionBound({ sameSession, previousLabel });
     // The previous session's token dies with its binding; a call still live gets a fresh one for
     // the newly bound session, which its plugin or its next spoken request hands over. Binding the
     // same session again (a resume in a new process, a repeated bind) keeps the token: that
@@ -1159,6 +1161,7 @@ export class AgentVoxServer {
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),
+      movedFrom: this.#delegation.movedFrom(),
       pendingPermission: this.#delegation.pendingPermission(),
       pendingLink: this.#mailbox?.status().pending ?? null,
       remoteLinksConfigured: this.#mailbox !== null,

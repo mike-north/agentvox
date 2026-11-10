@@ -578,6 +578,33 @@ describe("deriveCallView requestDelivery", () => {
     });
   });
 
+  it("says, in problem tone, that a request whose session went away mid-turn may not have finished", () => {
+    // Regression: it read "did not receive", though Claude had the request when its session died.
+    expect(viewWith([], { id: "r-9", delivery: "unfinished" }).requestDelivery).toEqual({
+      tone: "problem",
+      text: "The last request may not have finished",
+    });
+  });
+
+  it("names the session the call moved from when its last request never reached Claude there", () => {
+    const moved = { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8" } } };
+    expect(viewWith([], null, moved).requestDelivery).toEqual({
+      tone: "problem",
+      text: "Claude did not receive the last request in other-repo",
+    });
+  });
+
+  it("does not blame the session the call moved to for a request lost in the one it left", () => {
+    const moved: BridgeState = {
+      ...withSession({ activitySeen: false }),
+      agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8" } },
+    };
+    expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: moved } }, "session")).toMatchObject({
+      state: "on",
+      description: "Claude session: agentvox, connected",
+    });
+  });
+
   it("keeps the warning only until a later request is in flight", () => {
     expect(viewWith(["queued"], { id: "r-9", delivery: "undelivered" }).requestDelivery?.tone).toBe("pending");
   });

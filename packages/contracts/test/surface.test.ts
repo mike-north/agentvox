@@ -348,6 +348,32 @@ describe("bridgeStateSchema", () => {
     expect(bridgeStateSchema.safeParse(state).success).toBe(false);
   });
 
+  it("accepts a last request that may not have finished, its session having gone away mid-turn", () => {
+    const state: BridgeState = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "unfinished" } } };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+  });
+
+  it("accepts the session a call moved from, with its request that never reached Claude", () => {
+    const state: BridgeState = {
+      ...LIVE_STATE,
+      agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "item_9" } },
+    };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+    expect(bridgeStateSchema.parse({ ...state, agent: { ...state.agent, movedFrom: null } }).agent.movedFrom).toBeNull();
+  });
+
+  it("accepts a state with no movedFrom at all, as older bridges send", () => {
+    const state: BridgeState = { ...LIVE_STATE, agent: { requests: [], lastEnded: null } };
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
+  });
+
+  it("refuses a movedFrom without the session's label, or with fields the contract lacks", () => {
+    const noLabel = { ...LIVE_STATE, agent: { requests: [], lastEnded: null, movedFrom: { request: "item_9" } } };
+    const extra = { ...LIVE_STATE, agent: { requests: [], lastEnded: null, movedFrom: { label: "a", request: "item_9", cwd: "/x" } } };
+    expect(bridgeStateSchema.safeParse(noLabel).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(extra).success).toBe(false);
+  });
+
   it("refuses a last-ended request that has not ended", () => {
     const state = { ...LIVE_STATE, agent: { requests: [], lastEnded: { id: "item_1", delivery: "delivered" } } };
     expect(bridgeStateSchema.safeParse(state).success).toBe(false);

@@ -1,6 +1,6 @@
 /**
  * Tests for the per-request delivery ledger: every spoken request has its own state, window and
- * turn, and ends `answered`, `undelivered` or `stopped-following` (Task 26 of the architecture
+ * turn, and ends `answered`, `undelivered`, `unfinished` or `stopped-following` (Task 26 of the architecture
  * plan). Expected times are written by hand from a fixed clock; no test reads the real one.
  *
  * Legal progress is `queued → delivered → taken-up → answered`, with `undelivered` terminal from
@@ -377,6 +377,29 @@ describe("RequestLedger: stopping following a request the agent has", () => {
     expect(ledger.undeliver("a")).toBe(false);
     expect(ledger.stopFollowing("a")).toBe(false);
     expect(ledger.lastEnded()?.state).toBe("stopped-following");
+  });
+});
+
+describe("RequestLedger: a request whose session went away mid-turn", () => {
+  it("ends a taken-up request unfinished, keeping its turn, and refuses any later ending", () => {
+    const { ledger } = setup();
+    ledger.queue("a");
+    ledger.takenUp("a", 2);
+    expect(ledger.unfinish("a")).toBe(true);
+    expect(ledger.inFlight()).toEqual([]);
+    expect(ledger.lastEnded()).toMatchObject({ id: "a", state: "unfinished", turn: 2 });
+    expect(ledger.answer("a")).toBe(false);
+    expect(ledger.undeliver("a")).toBe(false);
+  });
+
+  it("refuses a request not taken up, which never reached the agent", () => {
+    const { ledger } = setup();
+    ledger.queue("q");
+    ledger.queue("d");
+    ledger.delivered("d");
+    expect(ledger.unfinish("q")).toBe(false);
+    expect(ledger.unfinish("d")).toBe(false);
+    expect(ledger.inFlight().map((r) => r.state)).toEqual(["queued", "delivered"]);
   });
 });
 

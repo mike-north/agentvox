@@ -483,6 +483,39 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(newInboxLines).toEqual([]);
   });
 
+  it("never publishes a revision that pairs the new session with the old session's last request", async () => {
+    // Regression: the bind ended the old session's requests one by one, publishing each ending
+    // with the new session already in place, before it cleared the last request.
+    expect(await claim()).toBeNull(); // the old plugin attaches
+    speakAndDelegate("d_old", "run the tests");
+    await eventually(() => (state().agent.requests.some((r) => r.id === "d_old") ? true : undefined));
+    const revisions: { session: string | null; lastEnded: string | null }[] = [];
+    const stop = server.stateStore.subscribe(({ state: published }) => {
+      revisions.push({ session: published.session?.id ?? null, lastEnded: published.agent.lastEnded?.id ?? null });
+    });
+
+    rebind();
+    stop();
+
+    expect(eventKinds).toContain("request.undelivered");
+    expect(revisions.length).toBeGreaterThan(0);
+    expect(revisions.filter((r) => r.lastEnded === "d_old")).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+  });
+
+  it("keeps the session's own last request when the same session is bound again", async () => {
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_own", "run the tests");
+    await eventually(() => (state().agent.requests.some((r) => r.id === "d_own") ? true : undefined));
+
+    // The same session, bound again (a resume in a new process, a repeated bind).
+    server.bindSession({ sessionId: SESSION_ID, socketPath: newSocketPath, token: null, label: "delivery-test", cwd: null, interrupt: { kind: "none" } });
+
+    // Withdrawn from this very session, which never took it up: still this session's to report.
+    expect(state().session?.id).toBe(SESSION_ID);
+    expect(state().agent.lastEnded).toEqual({ id: "d_own", delivery: "undelivered" });
+  });
+
   it("delivers a later request by exactly one path of the new session", async () => {
     rebind();
     speakAndDelegate("d_new", "check the build");
@@ -573,8 +606,29 @@ describe("placing a call from another session while Claude works on a spoken req
 
     expect(state().agent.requests).toEqual([]);
     expect(state().agent.lastEnded).toBeNull();
-    // The request reached Claude in A; the bridge only stopped following it.
+    // The request reached Claude in A; the bridge only stopped following it, and says nothing of it.
     expect(eventKinds).not.toContain("request.undelivered");
     expect(eventKinds).toContain("request.stopped-following");
+    expect(state().agent.movedFrom).toBeNull();
+  });
+
+  it("starts the newly bound session with no last request when one in the other session never reached Claude", async () => {
+    // Regression: a request of session A that ended undelivered became B's last request, and B's
+    // band and page reported it as B's own, though B never had it.
+    expect(await claim()).toBeNull(); // A's plugin attaches
+    speakAndDelegate("d_waiting", "and the docs");
+    await eventually(() => (state().agent.requests.some((r) => r.id === "d_waiting") ? true : undefined));
+    sideband.close();
+    await eventually(() => (eventKinds.includes("request.voice-ended") ? true : undefined));
+
+    expect(await fromBand("call.place", { sessionId: "sess-other" }, "p1")).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+
+    expect(state().session?.id).toBe("sess-other");
+    // Truly not received, so it is undelivered; but it was A's, so B's own last request is none,
+    // and B's state names A, by the label surfaces show for it, as where it was lost.
+    expect(eventKinds).toContain("request.undelivered");
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_waiting" });
   });
 });

@@ -24,6 +24,7 @@ const QUIET: BridgeStateInput = {
   muted: false,
   requests: [],
   lastEndedRequest: null,
+  movedFrom: null,
   pendingPermission: null,
   pendingLink: null,
   remoteLinksConfigured: false,
@@ -36,7 +37,7 @@ describe("deriveBridgeState", () => {
       call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,
-      agent: { requests: [], lastEnded: null },
+      agent: { requests: [], lastEnded: null, movedFrom: null },
       permission: null,
       remoteLink: null,
       features: { remoteLinks: false, voice: { missing: [] } },
@@ -84,12 +85,18 @@ describe("deriveBridgeState", () => {
 
   it("passes requests in flight through unchanged, and no ended request as null", () => {
     const state = deriveBridgeState({ ...QUIET, requests: [{ id: "r1", delivery: "delivered" }] });
-    expect(state.agent).toEqual({ requests: [{ id: "r1", delivery: "delivered" }], lastEnded: null });
+    expect(state.agent).toEqual({ requests: [{ id: "r1", delivery: "delivered" }], lastEnded: null, movedFrom: null });
   });
 
   it("passes the last ended request through", () => {
     const state = deriveBridgeState({ ...QUIET, lastEndedRequest: { id: "r0", delivery: "undelivered" } });
     expect(state.agent.lastEnded).toEqual({ id: "r0", delivery: "undelivered" });
+  });
+
+  it("passes the session the call moved from through, and validates against the contract", () => {
+    const state = deriveBridgeState({ ...QUIET, movedFrom: { label: "other-repo", request: "r9" } });
+    expect(state.agent.movedFrom).toEqual({ label: "other-repo", request: "r9" });
+    expect(bridgeStateSchema.parse(state)).toEqual(state);
   });
 
   it("maps a pending permission by its request id", () => {

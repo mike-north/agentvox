@@ -287,15 +287,23 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   session is busy, so a request queued behind a running turn is not reported lost), or refused or
   lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
   flight.
+- `unfinished`: the agent had taken the request up, then its session went away before the turn
+  ended. Surfaces say it may not have finished, as the voice agent does; it is never reported as
+  not received (Mike, 2026-11-10).
 - `stopped-following`: the bridge was re-bound to a session after the agent took the request up.
-  The agent has it and carries on with it in the previous session; the bridge no longer follows
-  it, tells the voice agent so silently, and shows the user nothing, since they moved the call on
-  purpose. It is the bridge's own record, not a state any surface is shown, and it is never
+  The agent has it and carries on with it in that session; the bridge no longer follows it and
+  shows the user nothing, since the re-bind was their doing. A call that can still hear about it
+  gets a silent note; a move to another session ends the call before the bind, so there is none. It is the bridge's own record, not a state any surface is shown, and it is never
   reported as `undelivered`, which means the agent did not receive the request (Mike, 2026-11-10).
 
-Every request ends `answered`, `undelivered` or `stopped-following` explicitly; none is closed by
-being forgotten. The last request a surface is shown as ended belongs to the current binding: a
-newly bound session starts with none.
+Every request ends `answered`, `undelivered`, `unfinished` or `stopped-following` explicitly; none is closed by
+being forgotten (`stopped-following` is the bridge's own record; the others are delivery states
+surfaces are shown). The last request a surface is shown as ended belongs to the current binding:
+a newly bound session starts with none, and binding the same session again keeps its own. When a
+move to another session leaves the previous session's last request not received, the new binding
+reports that once, by the previous session's label (`agent.movedFrom`): its band and page warn on
+the next call, and that call's voice agent is told silently, until the call ends or a request is
+made in the new session (Mike, 2026-11-10).
 **Requests queue.** A request spoken while another is in flight is handed over too and waits its
 turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
 id, each with its own confirmation window, and matches each delivery signal to its request by id.

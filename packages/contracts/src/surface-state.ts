@@ -57,8 +57,22 @@ export type CallPhase = "idle" | "connecting" | "live" | "ending";
 /** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
 export type CallMedia = "laptop" | "phone";
 
-/** How a spoken request ended: the agent replied, or it never reached the session. */
-export type EndedDelivery = "answered" | "undelivered";
+/**
+ * How a spoken request ended: the agent replied, it never reached the session, or the session
+ * took it up and then went away before its turn ended, so it may not have finished.
+ */
+export type EndedDelivery = "answered" | "undelivered" | "unfinished";
+
+/**
+ * The session the call last moved from, when the move left its last spoken request never having
+ * reached Claude there: the session's label, as surfaces name it, and the request's id. A move to
+ * another session ends the previous session's requests; one the session had not taken up is
+ * withdrawn and never runs there, and this is the one sign of it on the new session.
+ */
+export interface MovedFrom {
+  readonly label: string;
+  readonly request: string;
+}
 
 /** The agent session the bridge is bound to, as surfaces show it. */
 export interface BridgeSessionState {
@@ -129,6 +143,12 @@ export interface BridgeState {
      * earlier binding is never reported here, however it ended.
      */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
+    /**
+     * Set by a move from another session that left its last request not received (see
+     * {@link MovedFrom}), and cleared once a request is made here, the next call here ends, or the
+     * bridge is bound again; null otherwise. Absent from older bridges.
+     */
+    readonly movedFrom?: MovedFrom | null;
   };
   /** The permission question the session is holding for a spoken answer; null when none. */
   readonly permission: { readonly id: string; readonly toolName: string; readonly description: string } | null;
@@ -162,7 +182,8 @@ export const bridgeStateSchema = z.strictObject({
     .nullable(),
   agent: z.strictObject({
     requests: z.array(z.strictObject({ id: z.string(), delivery: deliveryStateSchema })).readonly(),
-    lastEnded: z.strictObject({ id: z.string(), delivery: z.enum(["answered", "undelivered"]) }).nullable(),
+    lastEnded: z.strictObject({ id: z.string(), delivery: z.enum(["answered", "undelivered", "unfinished"]) }).nullable(),
+    movedFrom: z.strictObject({ label: z.string(), request: z.string() }).nullable().exactOptional(),
   }),
   permission: z.strictObject({ id: z.string(), toolName: z.string(), description: z.string() }).nullable(),
   remoteLink: z.strictObject({ id: z.string(), expiresAt: z.string() }).nullable().exactOptional(),

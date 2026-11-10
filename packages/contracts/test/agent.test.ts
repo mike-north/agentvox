@@ -31,12 +31,13 @@ import {
 } from "../src/index.js";
 
 describe("delivery states", () => {
-  it("are the five names of the agent contract, in order", () => {
-    expect(DELIVERY_STATES).toEqual(["queued", "delivered", "taken-up", "answered", "undelivered"]);
-    expectTypeOf<DeliveryState>().toEqualTypeOf<"queued" | "delivered" | "taken-up" | "answered" | "undelivered">();
+  it("are the six names of the agent contract, in order", () => {
+    // `unfinished`: the session took the request up, then went away before its turn ended.
+    expect(DELIVERY_STATES).toEqual(["queued", "delivered", "taken-up", "answered", "undelivered", "unfinished"]);
+    expectTypeOf<DeliveryState>().toEqualTypeOf<"queued" | "delivered" | "taken-up" | "answered" | "undelivered" | "unfinished">();
   });
 
-  it.each(["queued", "delivered", "taken-up", "answered", "undelivered"])("accepts %s", (state) => {
+  it.each(["queued", "delivered", "taken-up", "answered", "undelivered", "unfinished"])("accepts %s", (state) => {
     expect(deliveryStateSchema.parse(state)).toBe(state);
   });
 
