@@ -1307,6 +1307,41 @@ describe("MailboxService erasing a consumed offer", () => {
     });
   });
 
+  // Bug: an offer erasure was fired and forgotten, so a bridge stopped just after reading the offer
+  // could exit before the overwrite landed, leaving the reply key in the bucket for the lifecycle
+  // rule's day.
+  it("resolves stop() only once an offer erasure still in flight has landed", async () => {
+    const fake = fakeStore();
+    let eraseStarted = false;
+    let landErase: () => void = () => undefined;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
+      if (key.endsWith("/offer") && body.byteLength === 0) {
+        eraseStarted = true;
+        return new Promise((resolve) => {
+          landErase = () => {
+            void fake.store.putObject(key, body, type).then(resolve);
+          };
+        });
+      }
+      return fake.store.putObject(key, body, type);
+    });
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const { link } = await answeredCall(h);
+    await vi.waitFor(() => {
+      expect(eraseStarted).toBe(true);
+    });
+    expect(h.fake.objects.get(`calls/${link.id}/offer`)?.byteLength).toBeGreaterThan(0);
+    let stopped = false;
+    const stopping = h.service.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(STOP_ERASE_WAIT_MS / 2);
+    expect(stopped).toBe(false);
+    landErase();
+    await stopping;
+    expect(h.fake.objects.get(`calls/${link.id}/offer`)?.byteLength).toBe(0);
+  });
+
   it("logs a failed offer erasure by slot, and still answers the phone", async () => {
     const fake = fakeStore();
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
