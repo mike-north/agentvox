@@ -107,7 +107,7 @@ it("releases microphone, speaker and peer immediately when the bridge has alread
 
 it("regression: terminal-to-phone hang-up remains intentional without a final session event", async () => {
   const session = new PageSession({ now: () => 1_000 });
-  session.handle({ type: "loaded", autostart: false, remote: true, linkSpent: false });
+  session.handle({ type: "loaded", remote: true, linkSpent: false });
   const { voice, channel, observed, stopTrack } = await start((state) => {
     session.handle({ type: "local-call", phase: state === "closing" ? "live" : state });
   });
@@ -167,7 +167,7 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     const phone = await openOnPhone(fake, minted.result.link);
     await phone.exchange("v=0 fake-phone", "phone-test");
     const session = new PageSession({ now: () => 1_000 });
-    session.handle({ type: "loaded", remote: true, autostart: false, linkSpent: false });
+    session.handle({ type: "loaded", remote: true, linkSpent: false });
     const timers = new Set<{ fn: () => void; ms: number }>();
     let checking = false;
     let ordinaryEnd = false;
