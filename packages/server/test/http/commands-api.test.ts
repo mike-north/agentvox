@@ -761,9 +761,8 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
-  // Regression: this test once used a 30 ms real window and passed only if place and Hang up both
-  // finished inside it; on a loaded machine the placement lapsed first and a lapse event was
-  // emitted. The window is now long and the timer is driven by hand, so scheduling cannot matter.
+  // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must
+  // clear it, and a callback that runs anyway must not lapse a hung-up placement.
   it("cancels a waiting placement on Hang up, without calling it lapsed", async () => {
     const WINDOW_MS = 123_456; // distinctive, so only the placement timer is picked out
     placementWaitMs = WINDOW_MS;
