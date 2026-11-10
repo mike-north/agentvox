@@ -81,6 +81,33 @@ after a day:
 aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
 ```
 
+## The link is a credential
+
+Treat a phone link like a password for your agent session:
+
+- **Whoever opens the link first can talk to your agent until hang-up.** They can speak requests
+  to the bound session and answer its permission questions. A link shown on a shared screen,
+  pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
+  place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
+  exposed.
+- **Write access to the bucket is the same as call access.** The phone runs the page that is
+  stored in the bucket. Anyone or anything that can write to `calls/*` can replace that page
+  after the link is minted and take the link's key when you open it. Sealing protects the offer
+  and answer from people who can only read the bucket; it does not protect you from people who
+  can write to it.
+
+So keep the bucket to yourself:
+
+- Use a **dedicated bucket** for Agent Vox, not one that already holds other things, and let
+  **only one identity write to it**: the AWS identity the bridge runs as. Do not attach the
+  bridge's policy to roles or users that other people or automation use.
+- Turn on **object versioning** (`aws s3api put-bucket-versioning --bucket <bucket>
+--versioning-configuration Status=Enabled`). It records every object written under `calls/`,
+  so a replaced page can be spotted and restored. The version id of the page can also be placed
+  in the page's presigned URL, which makes the link load that exact version and no other; the
+  bridge does not add the version id to the link yet, so today versioning gives you the record,
+  not the pin.
+
 ## Bridge configuration
 
 Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
@@ -96,7 +123,7 @@ Press **New remote link** on the local page, or run `vox link` in a terminal, wh
 link and when it expires (`vox link --user Ada` names you on the phone, as a named page does).
 Open the link (or scan the page's QR code) on the phone and the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
 mint another for the next call. The link's `#m=` fragment is its key, so treat it like a
-password until it expires: run `vox link` yourself rather than asking Claude to, so the link
+password until it expires (see "The link is a credential"): run `vox link` yourself rather than asking Claude to, so the link
 stays out of the session's transcript. The phone page tries the link once: after that attempt, whether
 it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
 for a fresh link.
@@ -137,12 +164,14 @@ bind or tool routes.
 - **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
   and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
   at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
-- **A compromised bucket is bounded.** An attacker with the AWS credential can withhold or delete
-  objects (denial of service) and swap the page for a future call, the same ceiling as any
-  static host, narrowed because the page is uploaded fresh per call. They cannot read audio, read
-  the offer or answer, or make the laptop do more than attempt one session with an offer they
-  cannot forge.
-- **A leaked link is a taken call.** Whoever opens it first takes the call; the bar then shows
-  `remote page joined` and **Disconnect** ends it. Share links deliberately.
+- **Bucket write access is call access.** An attacker with write access to the bucket cannot read
+  audio, or the offer or answer, from what is stored. They can, however, replace the page for a
+  call that has been minted but not yet opened, and that page can take the link's key and with it
+  the call. Read-only access, or only the ability to withhold or delete objects, is limited to
+  denial of service. This is why the bucket should have a single writer (see "The link is a
+  credential").
+- **A leaked link is a taken call.** Whoever opens it first takes the call and can speak to your
+  agent until hang-up; the bar then shows `remote page joined` and **Disconnect** ends it. Share
+  links deliberately.
 - **Loopback only locally.** The local API rejects requests whose `Host` is not a loopback name,
   so a hostile web page cannot reach it through DNS rebinding.
