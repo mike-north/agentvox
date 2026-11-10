@@ -234,10 +234,36 @@ describe("containsTriggerPhrase", () => {
       ["Greek capitals", "ΗANGING UP", null],
       ["a word spelled wholly in Cyrillic lookalikes", "Stopping Сlаudе nоw.", null],
       ["a precomposed accent", "Hangíng up.", null],
+      ["Latin small capitals, which NFKC does not fold", "ʜᴀɴɢɪɴɢ ᴜᴘ.", null],
+      ["an Armenian lookalike in a Latin word", "Stօpping Claude now.", null],
+      ["a Cherokee lookalike in a Latin word", "Ꮋanging up.", null],
+      ["a Latin letter English does not use (ŋ)", "Hangiŋg up.", null],
+      ["a Lisu lookalike in the codeword", "Approving ꓑen", "pen"],
+      ["a lookalike letter split off by a zero-width space", "Ꮋ\u200Banging up.", null],
     ];
     for (const [what, text, codeword] of refused) {
       it(`refuses ${what}`, () => {
         expect(containsTriggerPhrase(text, codeword)).toBe(true);
+      });
+    }
+  });
+
+  // A lookalike counts as a letter only in a word that mixes it with letters a to z, or when it is
+  // itself a Latin letter; ordinary words, and words wholly in another script, are matched exactly.
+  describe("passes near-misses and ordinary text in other scripts", () => {
+    const passed: readonly (readonly [string, string, string | null])[] = [
+      ["a past tense", "I stopped the watcher.", null],
+      ["a different verb", "The banner is hung up front.", null],
+      ["the phrase's words apart", "Hang in there, up next is lint.", null],
+      ["a longer word that starts with the phrase", "Hanging upload retries are fixed.", null],
+      ["a Russian sentence of the phrase's word lengths", "Сегодня он.", null],
+      ["an Armenian word of the codeword's length", "Approving բան", "pen"],
+      ["a non-English Latin letter in a word that is not the phrase", "Ørsted is hanging the banner.", null],
+      ["a mixed-script word that differs from the codeword", "Approving ꓑan", "pen"],
+    ];
+    for (const [what, text, codeword] of passed) {
+      it(`passes ${what}`, () => {
+        expect(containsTriggerPhrase(text, codeword)).toBe(false);
       });
     }
   });

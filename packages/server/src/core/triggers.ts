@@ -112,12 +112,16 @@ const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
  * letters, ligatures), accents and other combining marks dropped, lookalike letters from other
  * scripts read as the Latin letter they imitate, and every run of anything that is not a letter or
  * digit (spaces, punctuation, hyphens, and invisible format characters such as zero-width spaces,
- * soft hyphens and joiners) taken as a word break. Lower-cased words, in order.
+ * soft hyphens and joiners) taken as a word break. Lower-cased words, in order. Letters outside
+ * a to z that the map does not know stay as they are, for {@link readsAs} to judge.
  *
  * A format character inside a word is invisible on the page but may or may not split the word for
  * a transcriber, so it is a break here, and the matcher below also tries the words around a break
  * joined. That is why this does not reuse the user name's filter for models, which keeps the
  * joiners a name is spelled with.
+ *
+ * Dropping combining marks is belt and braces: a mark left in would be a word break, and joining
+ * the words around it already reads "Hangíng" as "hanging".
  */
 function heardWords(text: string): string[] {
   const folded = text
@@ -129,6 +133,35 @@ function heardWords(text: string): string[] {
   return folded.split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "");
 }
 
+/** A letter a to z: what every trigger phrase and codeword is spelled with. */
+const PLAIN_LETTER = /^[a-z]$/u;
+
+/** A letter of the Latin script outside a to z (small capitals, ŋ, ɢ, ø, ß and the like). */
+const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
+
+/**
+ * Whether `heard` (one word, or words joined across a break) reads as `target` (a phrase's
+ * letters, a to z). Each letter must match, except that a letter outside a to z the lookalike map
+ * does not know may stand for any letter: always when it is a Latin letter (small capitals,
+ * ŋ), and when it is from another script, if `heard` also holds a letter a to z. Lookalikes are
+ * many and scattered across scripts (Armenian օ, Cherokee Ꮋ, Lisu ꓑ), so this refuses the word a
+ * voice could read as the phrase without listing every lookalike: a word that mixes Latin with
+ * another script, or uses Latin letters English does not, is not something Claude needs to say.
+ * A word written wholly in another script stays exact, so ordinary text in that script never
+ * matches by its length alone.
+ */
+function readsAs(heard: string, target: string): boolean {
+  const letters = Array.from(heard);
+  const wanted = Array.from(target);
+  if (letters.length !== wanted.length) return false;
+  const mixed = letters.some((letter) => PLAIN_LETTER.test(letter));
+  return letters.every((letter, i) => {
+    if (letter === wanted[i]) return true;
+    if (PLAIN_LETTER.test(letter) || !/^\p{L}$/u.test(letter)) return false;
+    return mixed || OTHER_LATIN_LETTER.test(letter);
+  });
+}
+
 /**
  * True when `text` contains a phrase the bridge acts on when the voice model speaks it: the stop or
  * hang-up phrase, or `codeword` (the pending permission's, null when none is pending), which is
@@ -137,22 +170,25 @@ function heardWords(text: string): string[] {
  * settles a permission.
  *
  * It matches what would be heard, not what is typed: in any case, punctuation or spacing, through
- * fullwidth letters, accents, and Cyrillic or Greek lookalike letters, and with word breaks moved,
- * hidden or missing ("Hang-ing up", "Hang\u200Bing up", "Hanging\u200Bup", "hangingup"), since
- * a voice reads each of those as the phrase. The phrase's ends must still fall on word ends, so
- * "stopped" or "hung" never match; a phrase inside a longer sentence does. A phrase split across
- * two separate says is not caught here.
+ * fullwidth letters, accents, Cyrillic or Greek lookalike letters, and a word that mixes Latin
+ * letters with another script's or holds Latin letters outside a to z (see {@link readsAs}), and
+ * with word breaks moved, hidden or missing ("Hang-ing up", "Hang\u200Bing up",
+ * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase. The phrase's
+ * ends must still fall on word ends, so "stopped" or "hung" never match; a phrase inside a longer
+ * sentence does. Not caught: a phrase split across two separate says, and a word written wholly in
+ * lookalikes from a script other than Cyrillic or Greek.
  */
 export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
   const words = heardWords(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
   return phrases.some((phrase) => {
     const target = heardWords(phrase).join("");
+    const targetLength = Array.from(target).length;
     for (let start = 0; start < words.length; start++) {
       let joined = "";
-      for (let end = start; end < words.length && joined.length < target.length; end++) {
+      for (let end = start; end < words.length && Array.from(joined).length < targetLength; end++) {
         joined += words[end] ?? "";
-        if (joined === target) return true;
+        if (readsAs(joined, target)) return true;
       }
     }
     return false;
