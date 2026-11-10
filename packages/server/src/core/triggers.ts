@@ -113,6 +113,23 @@ const PLAIN_LETTER = /^[a-z]$/u;
 /** A letter of the Latin script outside a to z (small capitals, ŋ, ɢ, ø, ß and the like). */
 const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
 
+/**
+ * Kana, kanji, hangul and bopomofo (with the marks those scripts share, such as the prolonged
+ * sound mark ー): letters no Latin letter is mistaken for, from scripts written without spaces
+ * between words. Script extensions, not scripts, so that the marks the scripts share count too.
+ */
+const NO_LOOKALIKE_SCRIPT = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Bopomofo}`;
+
+/**
+ * A run of letters from {@link NO_LOOKALIKE_SCRIPT}, or a run of anything else: how a visible
+ * word is cut into words, so that a Latin word inside a Japanese, Chinese or Korean clause stands
+ * on its own.
+ */
+const SCRIPT_RUN = new RegExp(`[${NO_LOOKALIKE_SCRIPT}]+|[^${NO_LOOKALIKE_SCRIPT}]+`, "gu");
+
+/** One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. */
+const NO_LOOKALIKE_LETTER = new RegExp(`^[${NO_LOOKALIKE_SCRIPT}]$`, "u");
+
 /** One letter or digit as heard, and whether it may stand for any letter (see {@link heardWords}). */
 interface HeardLetter {
   readonly letter: string;
@@ -139,6 +156,14 @@ interface HeardLetter {
  * break: an invisible format character inside it ("Ꮋ\u200Banging") splits it for matching but not
  * for deciding whether it mixes scripts.
  *
+ * Kana, kanji and hangul are never free, and a run of them is a word of its own (see
+ * {@link NO_LOOKALIKE_SCRIPT}). No Latin letter is mistaken for one, and Japanese and Chinese put
+ * no space between words, so a Latin word inside such a clause ("そのコードを見たClaudeの感想")
+ * would otherwise make the whole clause one mixed word, every kana and kanji in it free, and the
+ * clause a match for any phrase of its length. Cut out as its own word, the Latin word is matched
+ * like any other, lookalikes and all ("すぐにhanging upします" still reads as the phrase), and
+ * the kana and kanji around it match nothing.
+ *
  * A format character inside a word is invisible on the page but may or may not split the word for
  * a transcriber, so it is a break here, and the matcher below also tries the words around a break
  * joined. That is why this does not reuse the user name's filter for models, which keeps the
@@ -153,12 +178,19 @@ function heardWords(text: string): HeardLetter[][] {
     .split(/[^\p{L}\p{N}\p{Cf}]+/u)
     .flatMap((visible) => {
       const mixed = /[A-Za-z]/u.test(visible);
-      return visible.split(/\p{Cf}+/u).map((piece) =>
-        Array.from(piece.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
-          letter,
-          free: !PLAIN_LETTER.test(letter) && /^\p{L}$/u.test(letter) && (mixed || OTHER_LATIN_LETTER.test(letter)),
-        })),
-      );
+      return visible
+        .split(/\p{Cf}+/u)
+        .flatMap((piece) => piece.match(SCRIPT_RUN) ?? [])
+        .map((word) =>
+          Array.from(word.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
+            letter,
+            free:
+              !PLAIN_LETTER.test(letter) &&
+              /^\p{L}$/u.test(letter) &&
+              !NO_LOOKALIKE_LETTER.test(letter) &&
+              (mixed || OTHER_LATIN_LETTER.test(letter)),
+          })),
+        );
     })
     .filter((word) => word.length > 0);
 }

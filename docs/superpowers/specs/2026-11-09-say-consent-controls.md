@@ -34,6 +34,11 @@ user has spoken since the question (or the call's start). Two holes stay open:
      large table as a new dependency. A word written wholly in another script has no such
      letters: it is matched exactly after the map, so ordinary Russian or Ukrainian ("Мы идём на
      пляж или нет?") never matches by its length alone;
+   - kana, kanji, hangul and bopomofo never stand for another letter, since no Latin letter is
+     mistaken for one, and a run of them is a word of its own. Japanese and Chinese put no space
+     between words, so without that a Latin word inside a clause ("そのコードを見たClaudeの感想")
+     would make the whole clause one mixed word that matches any phrase of its length. Cut out on
+     its own, the Latin word is matched like any other ("すぐにhanging upします" is refused);
    - word breaks moved, hidden or missing: a hyphen, soft hyphen, zero-width space or joiner inside
      a word or between the words, or the words run together ("hangingup").
 
@@ -121,12 +126,14 @@ notice in the calling session comes at its final fate:
   thinking is drawn (ctrl+o, the desktop app's thinking view), since a plugin cannot redraw
   thinking; how often a summarized thinking block keeps the literal token is not known. It is
   never spoken, never sent to the page, and never written to the event log. The voice model
-  gets it only as `vrt_…`: text from outside the bridge (a permission's description, such as
-  that `vox say` command; a progress step; a turn's excerpt) is masked before it is cut to length,
-  since a cut inside a token leaves its start where no later mask finds it, and every append is
-  masked again on its way out. That mask also takes a token whose `_` is URL-encoded (`vrt%5F…`)
-  and one cut short by an ellipsis. The plugin's drawn rows mask whole tokens only, since it masks
-  before anything is drawn or cut.
+  gets a token written out literally only as `vrt_…`: text from outside the bridge (a
+  permission's description, such as that `vox say` command; a progress step; a turn's excerpt) is
+  masked before it is cut to length, since a cut inside a token leaves its start where no later
+  mask finds it, and every append is masked again on its way out. That mask also takes a token
+  whose `_` is URL-encoded (`vrt%5F…`) and one cut short by an ellipsis. A token encoded some
+  other way, such as a JSON body that escapes its `_` as `\u005f`, is not masked; Claude writes
+  the token as it was given. The plugin's drawn rows mask whole tokens only, since it masks before
+  anything is drawn or cut.
 - **Not a wall against code already running as the user.** Such code can call the bridge
   directly. Local caller authentication is a separate design.
 

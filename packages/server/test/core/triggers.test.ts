@@ -243,6 +243,12 @@ describe("containsTriggerPhrase", () => {
       // Two UTF-16 units each: lengths must be counted in letters, not code units.
       ["Osage letters, outside the Basic Multilingual Plane, in a Latin word", "H\u{104B4}ngin\u{104B4} up.", null],
       ["a Deseret letter, outside the Basic Multilingual Plane, in the codeword", "Approving p\u{10428}n", "pen"],
+      ["Cyrillic lookalikes in a Latin word", "Stopping Сlаudе now.", null],
+      ["a phrase in lookalikes from two scripts, with no letter a to z", "Ѕторріпɡ Сӏаυԁе поԝ.", null],
+      // Japanese puts no space between words: the Latin phrase must still be found inside a clause.
+      ["the hang-up phrase inside a Japanese clause", "すぐにhanging upします。", null],
+      ["the stop phrase inside a Chinese clause", "好的stopping Claude now了", null],
+      ["a lookalike in a Latin word inside a Japanese clause", "了解、Ꮋanging upです", null],
     ];
     for (const [what, text, codeword] of refused) {
       it(`refuses ${what}`, () => {
@@ -270,6 +276,19 @@ describe("containsTriggerPhrase", () => {
       ["a Russian sentence (to the beach or the mountains)", "Едем на пляж или в горы?", null],
       ["a Ukrainian sentence (to the beach only in the evening)", "Ми підемо на пляж лиш увечері.", null],
       ["a Ukrainian sentence (goes to the beach only in summer)", "Він ходить на пляж лиш влітку.", null],
+      // Every word in this window maps at least one letter to a to z, so it is refused only if
+      // "mixed" is decided after the map rather than from the letters as written.
+      ["a Russian sentence whose every word holds a lookalike (let's go to the beach, burn fat)", "Пойдём на пляж, жир сжигать.", null],
+      ["a Bulgarian sentence", "Ние отиваме на плаж или не?", null],
+      ["a Serbian sentence", "Идемо на плажу или у планине?", null],
+      ["a Greek sentence", "Πάμε στην παραλία ή όχι;", null],
+      // Regression: a Latin word inside a clause in a script written without spaces made the whole
+      // clause one mixed word, so every kana and kanji in it matched any letter.
+      ["a Japanese clause of the stop phrase's length holding Claude's name", "そのコードを見たClaudeの感想。", null],
+      ["a Japanese clause of the codeword's length starting with its first letter", "C言語のコードを修正、完了。", "cedar comet"],
+      ["a Japanese clause holding a Latin word", "最新のmainブランチ。", null],
+      ["a Chinese clause holding Claude's name", "我们刚才已经看过的Claude的建议。", null],
+      ["Korean words with Latin ones attached", "Claude가 테스트를 마쳤습니다. hotfix를 적용했어요.", null],
     ];
     for (const [what, text, codeword] of passed) {
       it(`passes ${what}`, () => {

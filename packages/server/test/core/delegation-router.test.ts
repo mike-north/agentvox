@@ -462,6 +462,18 @@ describe("DelegationRouter", () => {
       expect(h.withdrawn).toEqual([]);
     });
 
+    // The reason is cut to 120 characters before it reaches the voice model, without a mask
+    // first: the mask on the way out must still take a token that the cut ran through.
+    it("masks a reply token that a dropped request's reason was cut through", async () => {
+      const h = harness();
+      await delegate(h);
+      h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: `${"x".repeat(90)} ${FAKE_TOKEN} quoted back` });
+      const content = h.voice.at(-1)?.content ?? "";
+      // Cut at 119 characters, then an ellipsis: 28 of the token's characters, masked.
+      expect(content).toContain(`(${"x".repeat(90)} vrt_…)`);
+      expect(content).not.toMatch(TOKEN_IN_TEXT);
+    });
+
     it("ignores a drop reported for some other request", async () => {
       const h = harness();
       await delegate(h);
