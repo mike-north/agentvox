@@ -48,7 +48,8 @@ harness's safety rails (the port guard, the plugin patch, the isolation checks, 
 the port refusal) have unit and integration tests in `test/e2e/`, which run in `pnpm test`.
 
 A scenario is one default-exported object, or an array of variants: the request it speaks, the
-`say` path it checks, what the stand-in does at each step, the tools the scratch session may use
+`say` path it checks, who places the call (the companion page or a phone link), what the stand-in
+does at each step, the tools the scratch session may use
 without asking, and the assertions over the run's evidence. A name on the command line selects a
 file (all its variants) or one variant. Adding a scenario is adding one file.
 
@@ -507,10 +508,36 @@ side of the contract (which note and phrase reach the model), not the real model
 only Tier B could. The phrases are read from the checkout under test (`harness/handover-phrases.ts`),
 so the scenario carries no copy; a checkout without them fails the scenario on its note checks.
 
+## The phone link
+
+`phone-link` (Tier A) places its call the way a phone does, through the bridge's mailbox, with
+LocalStack standing in for S3. It runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (the
+loop refuses an `amazonaws.com` host); without it the runner prints a SKIP line and runs the rest.
+
+- **The bucket.** Each run makes its own versioned bucket, `agentvox-e2e-<random>`, with dummy
+  credentials, and teardown empties it of every version and deletes it; a check says so. Nothing
+  reads `~/.agentvox/.env` or a real bucket.
+- **The store.** The bridge gets the bucket through its `mailbox` config and a store through its
+  `mailboxStore` seam: the checkout's own `createS3Store` over a path-style client aimed at
+  LocalStack when the checkout's store takes a client, and otherwise the harness's store with the
+  same contract. LocalStack on the LAN answers only path-style requests with its certificate, which
+  the macOS keychain trusts and Node does not, so the client trusts the system's authorities. That
+  trust is the harness's; the product is unchanged. Headless Chrome trusts the keychain already.
+- **The link.** The runner mints it in-process through `mintLink` in `link-command.ts`, the
+  surface command `vox link` sends, so the link never reaches a terminal or the session. The
+  scenario gets the page's object key and version, and a way to open the link; never the link.
+  After the run the runner checks that no event, note, check, screen or message to the stand-in
+  holds the link's key.
+- **The checks.** The page the link names is the one the bridge uploaded; when the link names a
+  version, it is the upload's, and a decoy written over the key afterwards does not change what the
+  link serves. A checkout that mints unpinned links still completes, and the report says the link
+  was not pinned. The tab that places the call is the phone page (`agentvox-page` is `remote`)
+  from the run's bucket; `mailbox.answered` names the link's mailbox and the answer object was
+  written; then the branch question runs as in `what-branch`.
+
 ## Scenarios after the slice
 
 In this order, each one file: call start with no turn and a hidden token row; the permission ask
 with consent only after user speech; `say` held during a pending permission; a trigger phrase in
-`say` refused; stop and hang up; `no-live-call` after hang-up; the notice lines; a phone link
-through LocalStack (that one patches the mailbox store with a path-style S3 client, as the reviews
-did, and runs only when an endpoint is exported).
+`say` refused; stop and hang up; `no-live-call` after hang-up; the notice lines. The phone link
+through LocalStack is above.

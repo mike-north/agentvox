@@ -160,6 +160,15 @@ export class HeadlessChrome {
     return new HeadlessChrome(child, page);
   }
 
+  /**
+   * Opens `url` in the tab, replacing whatever page it held. A failure names Chrome's reason and
+   * never the URL, which may carry a secret (a phone link's key fragment).
+   */
+  async navigate(url: string): Promise<void> {
+    const result = (await this.page.send("Page.navigate", { url })) as { errorText?: string };
+    if (result.errorText !== undefined && result.errorText !== "") throw new Error(`chrome: navigation failed: ${result.errorText}`);
+  }
+
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */
   async waitUntil(what: string, expression: string, timeoutMs = 30_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;

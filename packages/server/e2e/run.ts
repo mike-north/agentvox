@@ -15,7 +15,9 @@
  * bound to that bridge, and headless Chrome on the companion page. It proves the session is
  * isolated before the call, makes the checks every run makes after it, stops only what it
  * started (by the pid or terminal id it recorded), and removes the run's traces from the user's
- * Claude Code config. One run at a time: a run takes the machine-wide run lock first and waits for
+ * Claude Code config. A phone-link scenario also gets a LocalStack bucket of its own for the
+ * bridge's mailbox, deleted at teardown; it runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` names
+ * LocalStack, and is skipped otherwise. One run at a time: a run takes the machine-wide run lock first and waits for
  * a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
@@ -28,6 +30,7 @@ import { parseArgs } from "node:util";
 import type { LoggedEvent } from "../src/observability/events.js";
 import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bridge.js";
 import { CHROME_PATH, HeadlessChrome, signalGroup } from "./harness/chrome.js";
+import { LOCALSTACK_ENDPOINT_ENV, LocalstackMailbox, localstackEndpoint, phoneLinkKey, readPhoneLink } from "./harness/localstack.js";
 import {
   attributeChanges,
   changedProjects,
@@ -51,7 +54,7 @@ import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
-import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
+import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
@@ -93,6 +96,8 @@ interface Owned {
   sessionPid: number | null;
   bridge: RunningBridge | null;
   standIn: VoiceStandIn | null;
+  /** The run's LocalStack bucket, in a phone-link run. */
+  mailbox: LocalstackMailbox | null;
   /** The teardown, once begun: every caller awaits the same one. */
   finished: Promise<Finished> | null;
 }
@@ -130,7 +135,7 @@ function cleanEnv(): NodeJS.ProcessEnv {
 /**
  * Stops everything in `owned` and never anything else, in the design note's order: the call
  * through the bridge, the bridge, the scratch session (waiting for its process to exit), Chrome,
- * the stand-in and the probe. Then removes the run's traces from the user's Claude Code config
+ * the stand-in, the probe and the run's LocalStack bucket (emptied and deleted). Then removes the run's traces from the user's Claude Code config
  * and checks none remain. Runs once however many paths reach it; never throws.
  */
 function finish(owned: Owned): Promise<Finished> {
@@ -170,6 +175,22 @@ function finish(owned: Owned): Promise<Finished> {
     if (probe !== null) await bounded(notes, "close the probe listener", () => probe.close());
     const probeSocket = owned.probeSocket;
     if (probeSocket !== null) await bounded(notes, "close the probe socket", () => probeSocket.close());
+    const mailbox = owned.mailbox;
+    if (mailbox !== null) {
+      await bounded(notes, "delete the run's LocalStack bucket", () => mailbox.destroy());
+      let gone: boolean | string;
+      try {
+        gone = await mailbox.gone();
+      } catch (err) {
+        gone = err instanceof Error ? err.message : String(err);
+      }
+      checks.push({
+        name: "the run's LocalStack bucket was deleted",
+        ok: gone === true,
+        evidence: gone === true ? `HeadBucket ${mailbox.bucket}: 404` : gone === false ? `${mailbox.bucket} still exists` : `could not tell: ${gone}`,
+      });
+      mailbox.close();
+    }
 
     if (sessionId !== null) {
       if (!exited) {
@@ -385,6 +406,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     sessionPid: null,
     bridge: null,
     standIn: null,
+    mailbox: null,
     finished: null,
   };
   pending.add(owned);
@@ -395,6 +417,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   let error: string | null = null;
   const callCap = tier === "B" ? new CallCap(TIER_B_CALL_CAP_MS) : null;
   let screen = "";
+  // The keys of the phone links minted this run: secret, so the run checks none was recorded.
+  const linkKeys: string[] = [];
   try {
     owned.probe = await countingListener();
     const probe = owned.probe;
@@ -409,7 +433,21 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav);
 
     owned.standIn = tier === "A" ? new VoiceStandIn() : null;
-    owned.bridge = await startBridge({ checkout, port, eventsDir: join(runDir, "events"), home: bridgeHome, liveSessionDeps: owned.standIn?.deps ?? null });
+    if (scenario.caller === "phone-link") {
+      const endpoint = localstackEndpoint(process.env);
+      if (endpoint === null) throw new Error(`${scenario.name} places its call from a phone link: export ${LOCALSTACK_ENDPOINT_ENV}`);
+      owned.mailbox = await LocalstackMailbox.create(checkout, endpoint);
+      notes.push(`mailbox: LocalStack bucket ${owned.mailbox.bucket} at ${endpoint.host}, the ${owned.mailbox.storeKind === "product" ? "checkout's own store" : "harness's store (the checkout's takes no client)"}`);
+    }
+    const mailbox = owned.mailbox;
+    owned.bridge = await startBridge({
+      checkout,
+      port,
+      eventsDir: join(runDir, "events"),
+      home: bridgeHome,
+      liveSessionDeps: owned.standIn?.deps ?? null,
+      ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
+    });
     const bridge = owned.bridge;
 
     owned.session = await ScratchSession.start({
@@ -441,7 +479,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     owned.chrome = await HeadlessChrome.launch({
       profileDir: join(runDir, "chrome"),
       wav,
-      url: `http://127.0.0.1:${String(port)}/`,
+      // A phone-link scenario opens its link in this tab once it has minted one.
+      url: scenario.caller === "phone-link" ? "about:blank" : `http://127.0.0.1:${String(port)}/`,
       onSpawn: (pid) => {
         owned.chromePid = pid;
         manifest.update({ chrome: { pid, executable: CHROME_PATH, profileDir: join(runDir, "chrome") } });
@@ -449,20 +488,55 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     });
     const chrome = owned.chrome;
 
+    const phone: PhoneContext | null =
+      mailbox === null
+        ? null
+        : {
+            mailbox,
+            mint: async () => {
+              // `vox link`'s own mint, called in-process: the link never reaches a terminal.
+              const { mintLink } = (await import(pathToFileURL(join(checkout, "packages/server/src/link-command.ts")).href)) as {
+                mintLink: (port: number, user: string | null) => Promise<{ code: number; stdout: string; stderr: string }>;
+              };
+              const outcome = await mintLink(port, null);
+              if (outcome.code !== 0) throw new Error(`minting the phone link failed: ${outcome.stderr.trim()}`);
+              const link = outcome.stdout.split("\n")[0] ?? "";
+              const key = phoneLinkKey(link);
+              if (key === null) throw new Error("the minted link has no #m= fragment carrying a key");
+              linkKeys.push(key);
+              return {
+                ...readPhoneLink(link, mailbox.bucket),
+                open: () => chrome.navigate(link),
+              };
+            },
+          };
+
     const ctx: ScenarioContext = {
       tier,
       standIn: owned.standIn,
       bridge,
       chrome,
       session,
+      phone,
       checkout,
       sessionCwd,
       probe: { port: probe.port, connections: () => probe.connections() },
       probeSocket: { path: probeSocket.path, connections: () => probeSocket.connections() },
       signal: controller.signal,
       startCall: async () => {
-        await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");
-        await chrome.page.evaluate("document.getElementById('start').click()");
+        // The companion page waits for Start call. A phone page dials as it loads, and shows Start
+        // call only when the browser wants a gesture first; either way the call is pressed once.
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          if (bridge.events.some((e) => e.kind === "voice.started")) break;
+          if ((await chrome.page.evaluate("!document.getElementById('start').hidden").catch(() => false)) === true) {
+            await chrome.page.evaluate("document.getElementById('start').click()");
+            break;
+          }
+          if (Date.now() > deadline) throw new Error("page: timed out waiting for the Start call button or a call the page placed itself");
+          controller.signal.throwIfAborted();
+          await new Promise((r) => setTimeout(r, 200));
+        }
         await waitForEvent(bridge.events, "the voice session ready", (e) => e.kind === "voice.ready", 45_000, controller.signal);
       },
       hangUp: async () => {
@@ -559,6 +633,16 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   pending.delete(owned);
   notes.push(...finished.notes);
   checks.push(...finished.checks);
+  if (linkKeys.length > 0) {
+    // Everything the report and the run directory keep: none may hold a link's key.
+    const recorded = [JSON.stringify(events), screen, ...notes, ...checks.map((c) => c.evidence), JSON.stringify(owned.standIn?.record.received ?? [])];
+    const leaked = linkKeys.filter((key) => recorded.some((text) => text.includes(key)));
+    checks.push({
+      name: "no phone link's key appears in the run's events, notes, screen or messages to the voice model",
+      ok: leaked.length === 0,
+      evidence: leaked.length === 0 ? `${String(linkKeys.length)} minted key(s) searched for in ${String(events.length)} events and the run's other records` : `${String(leaked.length)} key(s) found (not quoted here)`,
+    });
+  }
   const result: ScenarioResult = {
     name: scenario.name,
     summary: scenario.summary,
@@ -625,8 +709,14 @@ async function main(): Promise<void> {
   for (const built of ["packages/server/public/main.js", "packages/contracts/dist/index.js", "packages/server/dist/cli.js"]) {
     if (!existsSync(join(checkout, built))) throw new Error(`${checkout} is not built (no ${built}); run pnpm build there first`);
   }
-  const scenarios = (await loadScenarios(positionals)).filter((s) => s.tiers.includes(tier));
-  if (scenarios.length === 0) throw new Error(`no scenario runs in Tier ${tier}`);
+  const inTier = (await loadScenarios(positionals)).filter((s) => s.tiers.includes(tier));
+  // A phone link needs a mailbox, and the loop's mailbox is LocalStack's or none.
+  const haveLocalstack = localstackEndpoint(process.env) !== null;
+  for (const s of inTier.filter((s) => s.caller === "phone-link" && !haveLocalstack)) {
+    process.stdout.write(`SKIP ${s.name}: it calls from a phone link, which needs ${LOCALSTACK_ENDPOINT_ENV} set to a LocalStack endpoint\n`);
+  }
+  const scenarios = inTier.filter((s) => s.caller !== "phone-link" || haveLocalstack);
+  if (scenarios.length === 0) throw new Error(`no scenario runs in Tier ${tier}${inTier.length > 0 ? ` without ${LOCALSTACK_ENDPOINT_ENV}` : ""}`);
 
   // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
   const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";

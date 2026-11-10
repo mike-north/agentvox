@@ -32,6 +32,7 @@ const scenario: Scenario = {
   tiers: ["A"],
   utterance: "Please run the connectivity check.",
   say: "cli",
+  caller: "companion-page",
   allowedTools: ["Bash(vox say:*)", `Bash(${COMMAND})`, `Bash(${COMMAND}:*)`, `Bash(bash ./${KERNEL_PROOF_SCRIPT}:*)`],
   timeoutMs: 240_000,
   async run(ctx) {

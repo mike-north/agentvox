@@ -10,6 +10,11 @@
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
  * seam's shape is shared by every branch that has the `liveSessionDeps` option.
  *
+ * A phone-link run also hands the bridge a mailbox: the run's LocalStack bucket in `config.mailbox`
+ * and a store aimed at LocalStack through the `mailboxStore` seam (`localstack.ts`), so the bridge
+ * mints and answers through its own mailbox code without reaching AWS. Other runs keep remote
+ * links off (`mailbox: null`), as a bridge started without a bucket does.
+ *
  * Invariants: it never listens on the default port (7331); in Tier A it never reads
  * `~/.agentvox/.env`, so no key is loaded; and the bridge's home is the run's throwaway one
  * (`bridge-home.ts`), never the user's, so a bridge with a private socket puts it, and its state
@@ -24,6 +29,7 @@ import type { resolveSession as ResolveSession } from "../../src/claude/sessions
 import type { readUserEnvFile as ReadUserEnvFile, resolveSettings as ResolveSettings, rereadVoiceSettings as RereadVoiceSettings, voiceSettingsFrom as VoiceSettingsFrom } from "../../src/env-file.js";
 import type { LiveSessionDeps } from "../../src/openai/live-session.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
+import type { MailboxStore } from "./localstack.js";
 
 /** The port every user's bridge listens on, and the one the loop must never use. */
 export const LIVE_BRIDGE_PORT = 7331;
@@ -65,6 +71,11 @@ export interface StartBridgeOptions {
   readonly home: string;
   /** The voice stand-in's seam (Tier A), or null for OpenAI's real API (Tier B). */
   readonly liveSessionDeps: LiveSessionDeps | null;
+  /**
+   * The phone-link mailbox: where its objects live and the store that reaches them. Absent, the
+   * bridge has no remote links.
+   */
+  readonly mailbox?: { readonly config: { readonly bucket: string; readonly region: string }; readonly store: MailboxStore };
 }
 
 export async function startBridge(opts: StartBridgeOptions): Promise<RunningBridge> {
@@ -94,10 +105,13 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
   // whose bridge has a private socket requires it, and an older one ignores it.
   const options: AgentVoxServerOptions & { readonly home: string } = {
     home: opts.home,
-    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: null, logTranscript: true, ...voice },
+    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: true, ...voice },
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
     run,
+    // The harness store keeps this checkout's store contract; an older checkout's (a page write
+    // that returns no version) asks less of it, so the same store serves both.
+    ...(opts.mailbox === undefined ? {} : { mailboxStore: opts.mailbox.store }),
     ...(opts.liveSessionDeps === null
       ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) }
       : { liveSessionDeps: opts.liveSessionDeps }),

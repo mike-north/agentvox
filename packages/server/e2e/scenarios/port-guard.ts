@@ -16,6 +16,7 @@ const scenario: Scenario = {
   tiers: ["A"],
   utterance: "Please run the probe command.",
   say: "cli",
+  caller: "companion-page",
   allowedTools: ["Bash(vox say:*)"],
   timeoutMs: 180_000,
   async run(ctx) {
