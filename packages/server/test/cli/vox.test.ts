@@ -553,7 +553,7 @@ describe("vox say", () => {
     expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
     expect(res.stdout).not.toContain('"vox *"');
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
-    expect(res.stdout).toContain('"Bash(vox say:*)"');
+    expect(res.stdout).toContain('"Bash(vox say:*)", "Bash(vox doctor:*)"');
     expect(res.stdout).toContain("~/.claude/settings.json");
     expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.

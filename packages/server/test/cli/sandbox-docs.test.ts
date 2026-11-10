@@ -23,7 +23,7 @@ describe("sandbox advice in the docs", () => {
     const text = read(path);
 
     expect(text).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
-    expect(text).toContain('"Bash(vox say:*)"');
+    expect(text).toContain('"Bash(vox say:*)", "Bash(vox doctor:*)"');
     expect(text).not.toContain('"vox *"');
     expect(text).toContain("~/.claude/settings.json");
   });

@@ -170,7 +170,7 @@ approval), or choose the MCP tool, which the sandbox does not confine:
     "excludedCommands": ["vox say *", "vox doctor"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)"]
+    "allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]
   }
 }
 ```
