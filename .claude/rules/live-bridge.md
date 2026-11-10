@@ -21,8 +21,12 @@ and cannot be undone.
    bind or disturb a call. Only a refused connection means no bridge is running: any HTTP answer,
    including a 404 from a bridge older than this checkout, means one is, and it may be carrying a
    call.
-2. **Never stop, kill or restart a running bridge without asking**, even when a rebuild needs it.
+2. **Never stop or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
+   Once the user agrees, stop it with `VOX_PORT=<n> vox stop`, never a signal or a kill composed by
+   hand: `vox stop` refuses while a call is up, and `--hang-up` is the user's call to make, not
+   yours. Never kill by port: listing a port's processes also lists every client connected to
+   the bridge, Claude Code sessions included.
 3. **Do not call or re-bind from another session** (Call, `/vox:voice`, a `call.place` or
    `session.bind` surface command) unless the user asked for it.
 4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for

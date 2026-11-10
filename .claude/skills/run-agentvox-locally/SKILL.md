@@ -63,11 +63,17 @@ tail -n 50 ~/.agentvox/server.log
 
 ## 5. Pick up a change
 
-| Changed                 | Do                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------ |
-| `src/web/` or `public/` | `pnpm build`, reload the page (ends the call; ask first).                            |
-| Other server `src/`     | `pnpm build`, then, **with the user's go-ahead**, stop the bridge and press Call.    |
-| `bin/vox`               | Nothing; the next run uses it.                                                       |
-| The plugin directory    | Reinstall the plugin from the local marketplace and start a new Claude Code session. |
+| Changed                 | Do                                                                                             |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `src/web/` or `public/` | `pnpm build`, reload the page (ends the call; ask first).                                      |
+| Other server `src/`     | `pnpm build`, then, **with the user's go-ahead**, stop the bridge (`vox stop`) and press Call. |
+| `bin/vox`               | Nothing; the next run uses it.                                                                 |
+| The plugin directory    | Reinstall the plugin from the local marketplace and start a new Claude Code session.           |
 
-To stop a bridge (only once the user agreed): `lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it `lsof` also matches every Claude Code session connected to the bridge, and killing those ends them.
+To stop a bridge (only once the user agreed): `vox stop`, with `VOX_PORT` set for a bridge on another
+port. It refuses while a call is up; `vox stop --hang-up` ends the call first, which only the user
+may decide.
+
+Only for a bridge older than `vox stop` (it answers `vox stop` with "cannot be stopped this way"):
+`lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it
+`lsof` also matches every Claude Code session connected to the bridge, and killing those ends them.

@@ -106,6 +106,14 @@ Both are required. GPT-Live refuses to create a session without an explicit proj
 restricted key must allow the `Live (/v1/live)` endpoint. If you kept these in a project `.env`
 before, move them; `vox doctor` names a project `.env` that holds them and is now ignored.
 
+### Stopping the bridge
+
+`vox stop` asks the running bridge to exit and waits until its port is closed; it is the only
+supported way to stop it. If a call is up, starting or placed, it refuses and says so, because
+stopping would cut the conversation; `vox stop --hang-up` ends the call first and then stops. For a
+bridge on another port, set `VOX_PORT`. Do not stop the bridge by signalling whatever listens on the
+port by hand: Claude Code sessions with the plugin enabled also keep connections to it.
+
 ### Choose how Claude speaks: MCP tool or CLI
 
 Claude answers aloud in one of two ways. Both take the same text, with the same 900-character
@@ -298,17 +306,17 @@ longer read, so keep them in `~/.aws/credentials` (the AWS SDK default chain) or
 file is kept readable by you alone; if other users could read it, the bridge narrows it and says
 so. Agent Vox always talks to OpenAI's own API, so `OPENAI_BASE_URL` is ignored.
 
-| Setting              | Purpose                                                                                                                                                                                                           |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                                              |
-| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                                                          |
-| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                                             |
-| `VOX_LOG_TRANSCRIPT` | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                                                   |
-| `VOX_EVENTS_DIR`     | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                                                  |
-| `VOX_PORT`           | Port of the bridge (default `7331`; digits only, 1 to 65535), for the plugin's bridge start, `vox say`, `vox link`, `vox doctor` and the `say` tool. Read from the shell only. See [Another port](#another-port). |
-| `VOX_BIN`            | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                                                                                                           |
-| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                                                                                                   |
-| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                                                                                                              |
+| Setting              | Purpose                                                                                                                                                                                                                       |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                                                          |
+| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                                                                      |
+| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                                                         |
+| `VOX_LOG_TRANSCRIPT` | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                                                               |
+| `VOX_EVENTS_DIR`     | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                                                              |
+| `VOX_PORT`           | Port of the bridge (default `7331`; digits only, 1 to 65535), for the plugin's bridge start, `vox say`, `vox link`, `vox doctor`, `vox stop` and the `say` tool. Read from the shell only. See [Another port](#another-port). |
+| `VOX_BIN`            | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                                                                                                                       |
+| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                                                                                                               |
+| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                                                                                                                          |
 
 `vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
 `--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the

@@ -35,4 +35,12 @@ describe("sandbox advice in the docs", () => {
     expect(text).toMatch(/matches only a single command that\s+begins with `vox`/);
     expect(text).not.toContain("`vox *`");
   });
+
+  it("keeps vox stop out of the recommended exclusion and allow rules, and out of bin/vox's constant", () => {
+    for (const path of ["../../../../README.md", "../../README.md", "../../bin/vox"]) {
+      const text = read(path);
+      expect(text).not.toContain('"vox stop');
+      expect(text).not.toContain("Bash(vox stop");
+    }
+  });
 });

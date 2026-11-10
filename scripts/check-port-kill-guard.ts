@@ -15,6 +15,10 @@
  * The scan is line-based, so a command split across lines by a continuation is not seen. This
  * file and its test hold the bad pattern on purpose and are skipped.
  *
+ * It also holds the other half of the same rule: the documents that tell someone how to stop the
+ * bridge must name `vox stop`, the supported way, so the listener-only `lsof` form stays only as
+ * the fallback for a bridge too old to have it ({@link STOP_GUIDANCE_DOCS}).
+ *
  * Run it with Node's native type stripping: `node scripts/check-port-kill-guard.ts [rootDir]`.
  */
 import { execFileSync } from "node:child_process";
@@ -40,6 +44,24 @@ const PORT_SELECTOR = /tcp:\s*\d|-i\s*:\s*\d|-i\s*tcp\b/i;
 const LISTEN_ONLY = "-sTCP:LISTEN";
 /** The guard's own source and test spell the bad pattern as fixtures. */
 const SELF = /^scripts\/check-port-kill-guard(\.test)?\.ts$/;
+
+/** The documents that say how to stop the bridge, each of which must name `vox stop`. */
+export const STOP_GUIDANCE_DOCS: readonly string[] = [
+  ".claude/skills/run-agentvox-locally/SKILL.md",
+  ".claude/rules/live-bridge.md",
+  "README.md",
+  "packages/server/README.md",
+];
+
+/** Returns the {@link STOP_GUIDANCE_DOCS} under `rootDir` whose text does not name `vox stop`. */
+export async function findDocsWithoutVoxStop(rootDir: string): Promise<string[]> {
+  const missing: string[] = [];
+  for (const doc of STOP_GUIDANCE_DOCS) {
+    const text = await readFile(join(rootDir, doc), "utf8");
+    if (!text.includes("vox stop")) missing.push(doc);
+  }
+  return missing;
+}
 
 /** Finds every unsafe `lsof` port selection in one file's text. */
 export function findUnsafePortKills(file: string, text: string): UnsafePortKill[] {
@@ -81,13 +103,20 @@ export async function scanTrackedFiles(rootDir: string): Promise<UnsafePortKill[
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const root = resolve(process.argv[2] ?? join(import.meta.dirname, ".."));
   const unsafe = await scanTrackedFiles(root);
+  const withoutVoxStop = await findDocsWithoutVoxStop(root);
+  if (withoutVoxStop.length > 0) {
+    console.error("These documents tell people how to stop the bridge but do not name `vox stop`:");
+    for (const doc of withoutVoxStop) console.error(`  ${doc}`);
+  }
   if (unsafe.length > 0) {
     console.error(
       "lsof without -sTCP:LISTEN also matches every client connected to the port (for the bridge, every Claude Code session with the plugin). Use the listener-only form: " +
         SAFE_FORM,
     );
     for (const u of unsafe) console.error(`  ${u.file}:${String(u.line)}  ${u.text}`);
-    process.exit(1);
   }
-  console.log("No lsof port selection matches more than the listener.");
+  if (unsafe.length > 0 || withoutVoxStop.length > 0) process.exit(1);
+  console.log(
+    "No lsof port selection matches more than the listener, and the stop guidance names vox stop.",
+  );
 }

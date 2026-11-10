@@ -48,6 +48,7 @@ import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
+import { registerBridgeRoutes } from "./http/bridge-api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
 import { SurfacePolling } from "./http/surface-polling.js";
 import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
@@ -70,6 +71,7 @@ import type {
   CallMedia,
   CallPhase,
   SayOutcome,
+  StopBridgeResponse,
   SurfaceEventBody,
   SurfaceIdentity,
   SurfaceRole,
@@ -112,6 +114,12 @@ export interface AgentVoxServerOptions {
    * replace it.
    */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /**
+   * Shuts the process down after `POST /api/bridge/stop` agreed to a stop and its answer was
+   * written. Without it the route is not mounted: a bridge nothing can exit from has nothing to
+   * offer (tests that build a bridge without a process behind it).
+   */
+  readonly exit?: () => void;
   /**
    * How long a placed call waits for a page to start it before it lapses, read at each placement;
    * {@link PLACEMENT_WAIT_MS} when omitted (tests shorten it).
@@ -400,7 +408,31 @@ export class AgentVoxServer {
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
       polling,
     });
+    if (opts.exit !== undefined) {
+      registerBridgeRoutes(this.#router, { stop: (options) => this.#decideStop(options), exit: opts.exit });
+    }
     this.#router.serveStatic(opts.publicDir);
+  }
+
+  /**
+   * Decides a person's request to stop the bridge. A call that is up, being set up, ending, or
+   * placed and waiting for its page blocks the stop, since it may be someone's live conversation;
+   * `hangUp` is the person agreeing to end it, and the call is hung up the usual way (so the page,
+   * the phone and the band see it end) before the stop is agreed to. Stops nothing itself.
+   */
+  async #decideStop(options: { readonly hangUp: boolean }): Promise<StopBridgeResponse> {
+    const blocking = (): "connecting" | "live" | "ending" | "placed" | null => {
+      const phase = this.#callPhase();
+      if (phase !== "idle") return phase;
+      return this.#placement?.status === "waiting" ? "placed" : null;
+    };
+    const phase = blocking();
+    if (phase === null) return { ok: true, outcome: "stopping" };
+    if (!options.hangUp) {
+      return { ok: false, outcome: "call-not-idle", phase, session: this.boundSession?.label ?? null };
+    }
+    await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
+    return { ok: true, outcome: "stopping" };
   }
 
   /** The surface contract's published state, with its run and revision. */
