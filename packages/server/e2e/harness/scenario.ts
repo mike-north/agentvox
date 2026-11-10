@@ -16,6 +16,7 @@ import type { LoggedEvent } from "../../src/observability/events.js";
 import type { RunningBridge } from "./bridge.js";
 import type { HeadlessChrome } from "./chrome.js";
 import type { LocalstackMailbox, PhoneLink } from "./localstack.js";
+import type { RequestAudioTiming } from "./run-checks.js";
 import type { SayPath, ScratchSession } from "./scratch-session.js";
 import type { VoiceStandIn } from "./voice-stand-in.js";
 
@@ -71,6 +72,8 @@ export interface ScenarioContext {
   readonly session: ScratchSession;
   /** The phone link's parts in a `phone-link` run; null when the companion page places the call. */
   readonly phone: PhoneContext | null;
+  /** When the request's words play in the fake microphone, for this run's caller. */
+  readonly requestAudio: RequestAudioTiming;
   /** The checkout whose bridge, page, plugin and `vox mcp` run. */
   readonly checkout: string;
   /** The scratch session's working directory: the run's own git repository, on the checkout's branch. */

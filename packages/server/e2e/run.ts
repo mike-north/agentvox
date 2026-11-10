@@ -54,7 +54,7 @@ import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
-import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
+import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
@@ -455,7 +455,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     process.env["VOX_PORT"] = String(port);
     notes.push(`port ${String(port)}, probe port ${String(probe.port)}, probe socket ${probeSocket.path}, run directory ${runDir}`);
     const wav = join(runDir, "request.wav");
-    await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav);
+    await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav, REQUEST_AUDIO[scenario.caller].leadMs);
 
     owned.standIn = tier === "A" ? new VoiceStandIn() : null;
     if (scenario.caller === "phone-link") {
@@ -547,6 +547,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       chrome,
       session,
       phone,
+      requestAudio: REQUEST_AUDIO[scenario.caller],
       checkout,
       sessionCwd,
       probe: { port: probe.port, connections: () => probe.connections() },

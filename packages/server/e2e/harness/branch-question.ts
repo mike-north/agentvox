@@ -31,9 +31,10 @@ export async function askWhichBranch(ctx: ScenarioContext, say: SayPath): Promis
   let request: string;
   if (ctx.standIn !== null) {
     // The request's words (about two seconds of speech) must reach the model before it "hears" them.
-    const voiced = await ctx.standIn.waitForSpeech(50, 30_000);
+    // Allow the pause, then up to 18 s for the call to come up before the words are due.
+    const voiced = await ctx.standIn.waitForSpeech(50, ctx.requestAudio.leadMs + 18_000);
     ctx.check("the request's speech reached the voice model over WebRTC", voiced >= 50, `${String(voiced)} voiced RTP packets received`);
-    const audio = requestAudioCheck(ctx.standIn.record.audio);
+    const audio = requestAudioCheck(ctx.standIn.record.audio, ctx.requestAudio);
     ctx.check(audio.name, audio.ok, audio.evidence);
     ctx.standIn.userSays(BRANCH_QUESTION);
     request = ctx.standIn.delegate();

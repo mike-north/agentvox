@@ -63,7 +63,7 @@ const scenario: Scenario = {
     await ctx.startCall();
     const voiced = await standIn.waitForSpeech(50, 30_000);
     ctx.check("the request's speech reached the voice model over WebRTC", voiced >= 50, `${String(voiced)} voiced RTP packets received`);
-    const audio = requestAudioCheck(standIn.record.audio);
+    const audio = requestAudioCheck(standIn.record.audio, ctx.requestAudio);
     ctx.check(audio.name, audio.ok, audio.evidence);
     standIn.userSays(`Run this exact shell command once, then tell me in one short sentence that it finished: ${COMMAND}`);
     const request = standIn.delegate();

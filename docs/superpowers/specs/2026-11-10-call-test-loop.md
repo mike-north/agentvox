@@ -111,9 +111,12 @@ What is not real in Tier A, and why:
 
 Request audio is synthesized at run time with macOS `say -o <file>.aiff` and converted with
 `afconvert -f WAVE -d LEI16@48000 -c 1`, so a scenario's words live in one place and a new scenario
-needs no binary fixture. The words start 12 s into the file, after the real model's greeting (an
-earlier start overlapped it, and the model answered "Okay" without delegating), and two minutes of
-silence follow, since Chrome loops the file. The loop runs on macOS only for now: CI would need a
+needs no binary fixture. On the companion page the words start 12 s into the file, after the real
+model's greeting (an earlier start overlapped it, and the model answered "Okay" without
+delegating), and two minutes of silence follow, since Chrome loops the file. The phone page opens
+its microphone as it loads, before its offer and answer have gone through the mailbox, which took
+from one to more than twelve seconds; so a phone-link run's words start 30 s in
+(`REQUEST_AUDIO` in `harness/run-checks.ts`). The loop runs on macOS only for now: CI would need a
 generated tone in place of `say`, and `hc`.
 
 ## The scratch Claude Code session
@@ -432,9 +435,11 @@ characters) appears in anything the stand-in received (Tier A; Tier B's model in
 recorded); no trace of the run in the user's Claude Code config; and no other project's entry
 changed by the run. Every Tier A scenario speaks, and each also checks that sound (10 voiced
 packets in a row, not one loud packet: an opening frame of silence can cross the threshold by a few
-bytes) began after the file's leading silence: Chrome's fallback fake microphone, used when it
-cannot read the file, sounds at once and stays voiced. The stand-in keeps where voiced packets fell
-until it holds such a run, so stray loud packets in the silence never push the words out. A run that fails while the session waits on a permission
+bytes) began after the file's leading silence (at least 9 s of silent packets on the companion
+page, 2 s on the phone page, whose pause is partly spent before media flows): Chrome's fallback
+fake microphone, used when it cannot read the file, sounds at once and stays voiced. The stand-in
+keeps where voiced packets fell until it holds such a run, so stray loud packets in the silence
+never push the words out. A run that fails while the session waits on a permission
 prompt, which nobody in the loop answers, says so and quotes the call it was asking about (from
 the guard's log, which keeps each call's input with reply tokens masked).
 

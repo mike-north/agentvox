@@ -6,7 +6,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { describe, expect, it } from "vitest";
-import { SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
+import { REQUEST_AUDIO, SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, requestAudioCheck, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
 import { noteAudioPacket, userSpeechSpan, type AudioRecord } from "../../e2e/harness/voice-stand-in.js";
 import type { GuardRecord } from "../../e2e/harness/port-guard.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
@@ -78,6 +78,34 @@ describe("the request's speech", () => {
 
   it("still fails sound that starts well before the file's words would", () => {
     expect(speechFollowedSilence(streamOf([...silence(100), ...speech(600)]))).toBe(false);
+  });
+
+  // Bug: the phone page opens its microphone as it loads, and media flows only once the mailbox
+  // has carried its offer and answer, so part of the file's pause was gone before the first
+  // packet. A run whose words arrived 6.5 s after its first packet failed as if they were the
+  // fallback tone, and one whose exchange outlasted the 12 s pause never heard the words at all.
+  it("takes words 6.5 s after the first packet for the file's on a phone page, though not on the companion page", () => {
+    const audio = streamOf([...RECORDED_OPENING, ...silence(305), ...speech(90)]);
+    expect(speechFollowedSilence(audio, REQUEST_AUDIO["phone-link"].minSilentMs)).toBe(true);
+    expect(speechFollowedSilence(audio, REQUEST_AUDIO["companion-page"].minSilentMs)).toBe(false);
+  });
+
+  it("judges the request audio check by the timing of the page that placed the call", () => {
+    const audio = streamOf([...RECORDED_OPENING, ...silence(305), ...speech(90)]);
+    const phone = requestAudioCheck(audio, REQUEST_AUDIO["phone-link"]);
+    expect(phone.ok).toBe(true);
+    expect(phone.evidence).toContain("words start 30 s in; at least 2 s of silent packets");
+    expect(requestAudioCheck(audio).ok).toBe(false);
+  });
+
+  it("still fails the fallback tone on a phone page, voiced from the first packet on", () => {
+    expect(speechFollowedSilence(streamOf(speech(700)), REQUEST_AUDIO["phone-link"].minSilentMs)).toBe(false);
+  });
+
+  it("gives the phone page a pause that outlasts the slowest mailbox exchange seen, with the required silence to spare", () => {
+    const slowestExchangeMs = 12_000;
+    const phone = REQUEST_AUDIO["phone-link"];
+    expect(phone.leadMs - slowestExchangeMs).toBeGreaterThanOrEqual(phone.minSilentMs * 2);
   });
 
   it("does not count when nothing voiced arrived, or no run of voiced packets", () => {

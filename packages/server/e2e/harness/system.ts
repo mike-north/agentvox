@@ -177,7 +177,7 @@ export async function countingSocket(path: string): Promise<CountingSocket> {
  * model's own greeting, and a long silence follows: Chrome loops the file, and a real model must
  * hear the request once per call, not again every few seconds.
  */
-export async function synthesizeSpeech(text: string, aiff: string, wav: string): Promise<void> {
-  await exec("say", ["-o", aiff, `[[slnc 12000]] ${text} [[slnc 120000]]`]);
+export async function synthesizeSpeech(text: string, aiff: string, wav: string, leadMs: number): Promise<void> {
+  await exec("say", ["-o", aiff, `[[slnc ${String(leadMs)}]] ${text} [[slnc 120000]]`]);
   await exec("afconvert", ["-f", "WAVE", "-d", "LEI16@48000", "-c", "1", aiff, wav]);
 }
