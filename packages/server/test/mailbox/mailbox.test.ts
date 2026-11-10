@@ -222,7 +222,7 @@ afterEach(() => {
 
 describe("MailboxService.mint", () => {
   it("uploads the page to calls/<id>/index.html as UTF-8 HTML carrying the sealed routes", async () => {
-    const putObject = vi.fn<MailboxStore["putObject"]>(() => Promise.resolve());
+    const putObject = vi.fn<MailboxStore["putObject"]>(() => Promise.resolve(null));
     const fake = fakeStore();
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const minted = await h.service.mint();
@@ -250,6 +250,28 @@ describe("MailboxService.mint", () => {
       pending: { id, expiresAt: "2026-11-01T10:15:00.000Z" },
       remoteLive: false,
     });
+    await h.service.stop();
+  });
+
+  /**
+   * The page's link names the exact version just uploaded, so a later write to `calls/<id>/index.html`
+   * cannot swap the page under the link. On a bucket without versions the link is the plain GET it
+   * has always been.
+   *
+   * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html
+   */
+  it("pins the page's link to the version S3 returned for the upload", async () => {
+    const fake = fakeStore({ versioned: true });
+    const h = harness({ fake });
+    const minted = await h.service.mint();
+    expect(minted.link.startsWith(`https://fake.s3/calls/${minted.id}/index.html?m=GET&ttl=900000&versionId=v1#`)).toBe(true);
+    await h.service.stop();
+  });
+
+  it("mints an unpinned link, with no version in it, when the bucket keeps no versions", async () => {
+    const h = harness({ fake: fakeStore() });
+    const minted = await h.service.mint();
+    expect(minted.link).not.toContain("versionId");
     await h.service.stop();
   });
 
@@ -1291,7 +1313,7 @@ describe("MailboxService erasing an ended call's status", () => {
   it("stops waiting for an erasure that hangs after STOP_ERASE_WAIT_MS", async () => {
     const fake = fakeStore();
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
-      body.byteLength === 0 ? new Promise<void>(() => undefined) : fake.store.putObject(key, body, type),
+      body.byteLength === 0 ? new Promise<string | null>(() => undefined) : fake.store.putObject(key, body, type),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const answered = await answeredCall(h);

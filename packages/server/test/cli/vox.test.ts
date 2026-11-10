@@ -13,7 +13,8 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import {
   chmodSync,
   copyFileSync,
@@ -79,6 +80,8 @@ const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
  * configuration lines `doctor` adds, and tsx is still found.
  */
 const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+/** An empty home directory for subprocesses that read `~/.agentvox/.env`. */
+const DOCTOR_HOME = mkdtempSync(join(tmpdir(), "vox-cli-home-"));
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
@@ -1202,7 +1205,8 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   ): Promise<RunResult> =>
     run(["doctor", ...args], {
       command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, ...env },
+      // A throwaway HOME: doctor reads ~/.agentvox/.env, and a test must never see the real one.
+      env: { ...NODE_ENV_FOR_SOURCES, HOME: DOCTOR_HOME, ...env },
     });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
@@ -1241,6 +1245,93 @@ describe("vox doctor", { timeout: 15_000 }, () => {
       `${header()}Call: live on the phone\nSession: proj (claude-code), id s-42, reachable, activity seen\n` +
         "Requests in flight: none\nPermission: none pending\nRemote links: configured\n",
     );
+  });
+
+  /**
+   * The phone page's pin needs a versioned mailbox bucket. The doctor reads the bucket's versioning
+   * with `GetBucketVersioning` (`GET /<bucket>?versioning`, path-style on an S3-compatible
+   * endpoint) and says so only when the bucket does not keep versions.
+   *
+   * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html
+   */
+  describe("the phone page's pin", () => {
+    let s3: HttpServer;
+    let s3Status: number;
+    let s3Body: string;
+    const requests: string[] = [];
+
+    beforeEach(async () => {
+      s3Status = 200;
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>";
+      requests.length = 0;
+      s3 = createHttpServer((req, res) => {
+        requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
+        res.writeHead(s3Status, { "content-type": "application/xml" }).end(s3Body);
+      });
+      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+    });
+    afterEach(async () => {
+      await new Promise<void>((resolve) => {
+        s3.close(() => {
+          resolve();
+        });
+      });
+    });
+
+    const pinDoctor = (): Promise<RunResult> => {
+      snapshotAnswer = snapshotOf(bridgeState({ features: { remoteLinks: true, voice: { missing: [] } } }));
+      const address = s3.address() as AddressInfo;
+      return doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
+      });
+    };
+
+    it("says in one line, naming the one-time fix, that an unversioned bucket leaves the page unpinned", async () => {
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(requests).toEqual(["GET /pin-test-bucket/?versioning="]);
+      const notes = res.stdout.split("\n").filter((line) => line.includes("object versions"));
+      expect(notes).toEqual([
+        'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")',
+      ]);
+    });
+
+    it("says nothing about the pin when the bucket keeps versions", async () => {
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>";
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(res.stdout).not.toContain("object versions");
+      expect(res.stdout).not.toContain("pinned");
+    });
+
+    it("says it could not read the setting, and what permission it needs, when the bucket refuses", async () => {
+      s3Status = 403;
+      s3Body = "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>";
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("could not read whether the phone link's bucket keeps object versions");
+      expect(res.stdout).toContain("s3:GetBucketVersioning");
+    });
+
+    it("does not look at the bucket when remote links are off", async () => {
+      snapshotAnswer = snapshotOf(bridgeState());
+      const address = s3.address() as AddressInfo;
+      const res = await doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
+      });
+
+      expect(res.code).toBe(0);
+      expect(requests).toEqual([]);
+    });
   });
 
   it("reports two requests in flight by delivery state, and the tool a permission is pending for", async () => {

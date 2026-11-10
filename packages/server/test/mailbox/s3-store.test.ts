@@ -5,7 +5,7 @@
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/ShareObjectPreSignedURL.html
  */
 import { describe, expect, it } from "vitest";
-import { ObjectTooLargeError, storeFromEnv } from "../../src/mailbox/s3-store.js";
+import { ObjectTooLargeError, createS3Store, storeFromEnv } from "../../src/mailbox/s3-store.js";
 import { fakeStore } from "./fake-store.js";
 
 describe("storeFromEnv", () => {
@@ -52,5 +52,31 @@ describe("fakeStore", () => {
     expect(await fakeStore().store.credentialExpiry()).toBeNull();
     const at = new Date("2024-01-15T10:30:00.000Z");
     expect(await fakeStore({ credentialExpiry: at }).store.credentialExpiry()).toEqual(at);
+  });
+});
+
+/**
+ * The real store's presign: a GET given a version id carries it as the `versionId` query
+ * parameter, which is how S3 names an object version; without one it does not. Presigning is
+ * offline, so no bucket is contacted.
+ *
+ * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html (versionId)
+ */
+describe("createS3Store presign", () => {
+  const credentials = { AWS_ACCESS_KEY_ID: "not-real", AWS_SECRET_ACCESS_KEY: "not-real" };
+  const make = () => {
+    for (const [k, v] of Object.entries(credentials)) process.env[k] = v;
+    return createS3Store({ bucket: "b", region: "us-east-1" }, {});
+  };
+
+  it("names the version in a pinned GET and signs it", async () => {
+    const url = new URL(await make().presign("GET", "calls/x/index.html", 60_000, undefined, "ver-1"));
+    expect(url.searchParams.get("versionId")).toBe("ver-1");
+    expect(url.searchParams.get("X-Amz-Signature")).not.toBeNull();
+  });
+
+  it("leaves the version out of an ordinary GET", async () => {
+    const url = new URL(await make().presign("GET", "calls/x/index.html", 60_000));
+    expect(url.searchParams.has("versionId")).toBe(false);
   });
 });

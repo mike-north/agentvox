@@ -12,6 +12,12 @@
  * or any `.env` value; and it names a pending permission's tool but not its description, which
  * can quote a command.
  *
+ * When remote links are configured it also reads whether the mailbox bucket keeps object versions
+ * (`s3:GetBucketVersioning`, with the bucket and region the bridge would use: the shell's, else
+ * `~/.agentvox/.env`'s), since only a versioned bucket lets a phone link pin the page it was minted
+ * for. An unversioned bucket gets one plain line naming the one-time fix; a versioned one adds
+ * nothing.
+ *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
  * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
  * cannot be used, and why, whether or not a bridge answers, since such a name is left out with only
@@ -43,7 +49,14 @@ import { parseArgs } from "node:util";
 import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
-import { configuredUserName, ignoredProjectEnvFiles, userEnvFilePath, userNameSetIn } from "./env-file.js";
+import {
+  configuredUserName,
+  ignoredProjectEnvFiles,
+  readUserEnvFile,
+  userEnvFilePath,
+  userNameSetIn,
+} from "./env-file.js";
+import type { BucketVersioning, S3StoreOptions } from "./mailbox/s3-store.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
@@ -63,7 +76,8 @@ export const DOCTOR_HELP = `Usage:
 
 Reports what the running bridge is doing, without changing anything: the call, the bound
 session and whether it is reachable, the spoken requests in flight, a pending permission and
-whether remote links are configured. It also says when Claude Code's sandbox is on for the
+whether remote links are configured, and, when they are, one line if the phone link's bucket does
+not keep object versions (so its phone page is not pinned). It also says when Claude Code's sandbox is on for the
 command (it can refuse the connection to a running bridge) and when curl is missing (the hooks
 and \`vox say\` need it). It prints no token, link or key.
 
@@ -254,6 +268,40 @@ function configuredNameNotUsed(env: Readonly<Record<string, string | undefined>>
   return configuredUserName(env, fileValue).notUsed;
 }
 
+/** Reads a bucket's versioning setting. */
+type VersioningCheck = (opts: S3StoreOptions, env: NodeJS.ProcessEnv) => Promise<BucketVersioning>;
+
+/**
+ * The real check. The AWS SDK is loaded only when a bucket is actually checked, so `vox` stays
+ * usable (`--help`, `--version`, `say`) in an install that leaves the SDK out.
+ */
+const readBucketVersioning: VersioningCheck = async (opts, env) =>
+  (await import("./mailbox/s3-store.js")).bucketVersioning(opts, env);
+
+/**
+ * The line about the phone page's pin, or null when there is nothing to say: the bucket keeps
+ * versions, or remote links are off. Names the bucket setting and the one-time fix, never a
+ * credential. When the bucket cannot be read the line says so instead of guessing.
+ */
+async function pinLine(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+  check: VersioningCheck,
+): Promise<string | null> {
+  const fromFile = readUserEnvFile(userEnvFilePath(home)).values;
+  const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
+  const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
+  if (bucket === undefined || bucket === "" || region === undefined || region === "") return null;
+  try {
+    const status = await check({ bucket, region }, env);
+    if (status === "Enabled") return null;
+    return 'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")';
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "an error";
+    return `Note: could not read whether the phone link's bucket keeps object versions (${name}); the policy needs s3:GetBucketVersioning on the bucket (docs/phone-link.md, "Pin the phone page")`;
+  }
+}
+
 /**
  * Polls the bridge on `port` once, reads its version, and words what it reports, with a note when
  * the configured `VOX_USER_NAME` (`env`'s, else the settings file's) cannot be used. Never rejects. The report has no trailing
@@ -266,6 +314,7 @@ export async function inspectBridge(
   fetchImpl: typeof fetch = fetch,
   location: InspectLocation = { cwd: process.cwd(), home: homedir() },
   env: Readonly<Record<string, string | undefined>> = process.env,
+  checkVersioning: VersioningCheck = readBucketVersioning,
 ): Promise<InspectOutcome> {
   const [polled, bridgeIdentity] = await Promise.all([
     pollSnapshot(port, fetchImpl),
@@ -279,10 +328,12 @@ export async function inspectBridge(
     return failure([message, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"));
   }
   const { snapshot, raw } = polled;
+  const pin = snapshot.state.features.remoteLinks ? await pinLine(env, location.home, checkVersioning) : null;
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed),
+      ...(pin === null ? [] : [pin]),
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
     ].join("\n"),
