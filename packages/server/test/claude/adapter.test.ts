@@ -142,7 +142,7 @@ describe("ClaudeCodeAdapter", () => {
         text: [
           "[agentvox · request d_1] Spoken request from Ada:",
           '"Run the tests"',
-          "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
+          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
         ].join("\n"),
       });
       expect(h.adapter.claim(BOUND)).toBeNull();
@@ -166,7 +166,7 @@ describe("ClaudeCodeAdapter", () => {
           "[agentvox · request d_1] Spoken request from Ada:",
           'Voice agent: "Which suite?"',
           'Ada: "The integration one."',
-          "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
+          "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
         ].join("\n"),
       });
     });
@@ -175,7 +175,7 @@ describe("ClaudeCodeAdapter", () => {
       const h = harness();
       await h.adapter.post(spoken("d_1", "check the build"));
       expect(h.inbox).toEqual([
-        '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.',
+        '[agentvox · request d_1] Spoken request from the user:\n"check the build"\nReply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.',
       ]);
       expect(h.adapter.claim(BOUND)).toBeNull();
       expect(h.logged.map((e) => e.kind)).toEqual(["inbox.post.done", "request.posted", "request.plugin-attached"]);

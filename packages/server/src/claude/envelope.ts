@@ -26,7 +26,7 @@ export const VOICE_LINE_LABEL = "Voice agent";
  * wording can change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.";
 
 /**
  * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a

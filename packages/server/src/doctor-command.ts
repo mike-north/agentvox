@@ -206,8 +206,11 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
 
 /**
  * The Claude Code settings that take `vox say` and `vox doctor` out of the sandbox, with the allow
- * rule that keeps them from prompting once they are no longer auto-approved. The same pattern is in
- * `bin/vox`'s sandbox message and the READMEs.
+ * rule that keeps `vox say` from prompting once it is no longer auto-approved. This is this
+ * surface's one constant; `bin/vox` carries its own for the shell path, and the READMEs and the
+ * voice-etiquette skill repeat the patterns (a test pins them together). The pattern is narrow on
+ * purpose, so a future agent subcommand stays sandboxed until its pattern is added here, in
+ * `bin/vox`, in both READMEs and in the skill.
  */
 const SANDBOX_SETTINGS =
   '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';

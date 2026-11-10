@@ -54,9 +54,11 @@ NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /vox:voice"
 # commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
 # from a closed port (same exit status 7, same error text), so the bridge may well be running and the
 # message must not say it is not. Led by the fix that keeps the CLI path; the MCP tool is not sandboxed.
-# The settings snippet the message recommends, and the one place its exclusion pattern lives (the
-# doctor line in src/doctor-command.ts and the READMEs carry the same text). The exclusion also
-# removes the sandbox's auto-approval of the command, so the allow rule goes with it.
+# The settings snippet the message recommends: this script's one constant for it (src/doctor-command.ts
+# has the other, and the READMEs and the voice-etiquette skill repeat the patterns; a test pins them
+# together). The exclusion also removes the sandbox's auto-approval of the command, so the allow rule
+# goes with it. The pattern is narrow on purpose: a future agent subcommand stays sandboxed, and
+# fails as `vox say` did, until its pattern is added here and in those places.
 SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
 SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add this to your Claude Code user settings (~/.claude/settings.json): ${SANDBOX_SETTINGS} It exempts only a single command that begins with vox, such as vox say \"<text>\" on its own, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or speak with the vox MCP tool instead (see the README); an organization's managed settings may not allow the exclusion. If Agent Vox really is not running, start it with /vox:voice."
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
@@ -107,7 +109,8 @@ Keep it as short as you can while giving the user what they need to understand a
 Most replies are one or two.
 The text is at most 900 characters once trimmed, counted in Unicode code points (an emoji or an
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
-without an approval prompt each time, allow the permission rule Bash(vox say:*).
+without an approval prompt each time, allow the permission rule Bash(vox say:*). With the Claude Code
+sandbox on, run vox say "<text>" on its own: a pipe, heredoc, prefix or full path stays sandboxed.
 
 The voice model also takes only about 500 tokens of text at once, and digits, punctuation and
 non-Latin scripts or emoji count for more than ordinary words; the bridge refuses text that would

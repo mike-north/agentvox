@@ -555,6 +555,7 @@ describe("vox say", () => {
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
     expect(res.stdout).toContain('"Bash(vox say:*)"');
     expect(res.stdout).toContain("~/.claude/settings.json");
+    expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.
     expect(res.stdout).toMatch(/single command that begins with vox/);
     expect(res.stdout).toMatch(/no VOX_PORT= prefix, full path, pipe, heredoc, && or ;/);
@@ -590,6 +591,12 @@ describe("vox say", () => {
       expect(events).toEqual([]);
     },
   );
+
+  it("help tells Claude to run vox say on its own when the sandbox is on", async () => {
+    const res = await run(["say", "--help"]);
+
+    expect(res.stdout).toMatch(/sandbox on, run vox say "<text>" on its own: a pipe, heredoc, prefix or full path stays sandboxed/);
+  });
 
   it("help says the no-argument form reads stdin until end of file", async () => {
     const res = await run(["say", "--help"]);
