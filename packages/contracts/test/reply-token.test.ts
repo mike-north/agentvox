@@ -9,6 +9,8 @@ import {
   CALL_START_ROW_MAX_CHARS,
   CALL_START_TAG,
   containsReplyToken,
+  MASKED_REPLY_TOKEN,
+  maskReplyTokens,
   REPLY_TOKEN_FIELD_MAX_CHARS,
   REPLY_TOKEN_IN_TEXT,
   REPLY_TOKEN_PATTERN,
@@ -37,6 +39,15 @@ describe("reply token shape", () => {
     expect(containsReplyToken(`token: ${TOKEN}.`)).toBe(true);
     expect(containsReplyToken("vrt_short")).toBe(false);
     expect(`a ${TOKEN} b ${TOKEN}`.replace(REPLY_TOKEN_IN_TEXT, "vrt_…")).toBe("a vrt_… b vrt_…");
+  });
+
+  it("masks every token in a text to vrt_… and leaves token-like near-misses alone", () => {
+    expect(MASKED_REPLY_TOKEN).toBe("vrt_…");
+    expect(maskReplyTokens(`run 'vox say --reply-token ${TOKEN} Tests pass.' then ${TOKEN}`)).toBe(
+      "run 'vox say --reply-token vrt_… Tests pass.' then vrt_…",
+    );
+    expect(maskReplyTokens("vrt_short and vrt_")).toBe("vrt_short and vrt_");
+    expect(maskReplyTokens(`${TOKEN}${TOKEN}`)).toBe("vrt_…vrt_…");
   });
 });
 

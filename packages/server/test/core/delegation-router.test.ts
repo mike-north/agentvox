@@ -266,6 +266,12 @@ function progressNoteFor(summary: string, who = "the user"): string {
   return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${summary}. That is a step, not the result, and the work is not finished. Mention it only if ${who} asks how it is going, and then in your own words.`;
 }
 
+/** An obviously fake reply token of the real shape: vrt_ and 32 base64url characters. */
+const FAKE_TOKEN = `vrt_${"T".repeat(31)}1`;
+
+/** Any reply token inside text (`vrt_` and 32 base64url characters). */
+const TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{32}/u;
+
 function toolUsed(summary: string): AgentEvent {
   return { kind: "tool.used", toolName: "Edit", summary };
 }
@@ -758,6 +764,68 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/describe the outcome only as far as that excerpt shows it/);
       expect(note).not.toMatch(/it is done/);
     });
+
+    // Regression: the excerpt of a silent turn's final text went to the voice model unmasked, so a
+    // reply that narrated the reply token (say, after a refused `say`) put it in the model's
+    // context. Reply-token spec: the token is never sent to the voice model.
+    it("masks a reply token in a silent turn's excerpt", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: `The say with ${FAKE_TOKEN} was refused.` });
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toContain('It begins: "The say with vrt_… was refused."');
+      expect(note).not.toMatch(TOKEN_IN_TEXT);
+    });
+
+    // The excerpt is Claude's text and the voice model may repeat it, so like a `say` it must not
+    // carry a phrase the bridge acts on when the model speaks it.
+    it.each([
+      ["the hang-up phrase", "Hanging up the old listener first, then the tests pass."],
+      ["the stop phrase", "Stopping Claude now would lose the edits, so I left it running."],
+      ["a phrase with its word break hidden", "Hanging\u200Bup the listener."],
+    ])("leaves out a silent turn's excerpt that holds %s", async (_name, finalText) => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText });
+      expect(h.voice).toHaveLength(1);
+      const note = h.voice[0]?.content ?? "";
+      expect(note).not.toMatch(/It begins/);
+      expect(note).not.toMatch(/hanging|stopping/i);
+      expect(note).toMatch(/the answer is in the terminal; do not describe its outcome/);
+    });
+
+    it("keeps a silent turn's excerpt whose words only resemble a trigger phrase", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Hanging upload retries are fixed." });
+      expect(h.voice[0]?.content ?? "").toContain('It begins: "Hanging upload retries are fixed."');
+    });
+
+    it("masks a reply token in a progress step", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed(`ran vox say --reply-token ${FAKE_TOKEN} Done.`));
+      expect(h.voice).toHaveLength(1);
+      expect(h.voice[0]?.content ?? "").toContain("--reply-token vrt_… Done.");
+      expect(h.voice[0]?.content ?? "").not.toMatch(TOKEN_IN_TEXT);
+    });
+  });
+
+  // Regression: a permission for a `vox say` Bash call put the command, token and all, in the
+  // question and the instructions sent to the voice model.
+  it("masks a reply token in every append about a permission request", () => {
+    const h = harness();
+    const decisions: PermissionDecision[] = [];
+    heldDecisions.set("p-token", decisions);
+    h.router.onAgentEvent({
+      kind: "permission.requested",
+      id: "p-token",
+      toolName: "Bash",
+      description: `run vox say --reply-token ${FAKE_TOKEN} Tests pass.`,
+    });
+    expect(h.voice.length).toBeGreaterThanOrEqual(2);
+    for (const append of h.voice) expect(append.content).not.toMatch(TOKEN_IN_TEXT);
+    expect(h.voice.map((v) => v.content).join("\n")).toContain("--reply-token vrt_… Tests pass.");
   });
 
   it("ignores Claude turns that were not delegated by voice", () => {

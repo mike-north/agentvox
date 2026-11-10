@@ -1,9 +1,10 @@
 /**
  * The reply token's shape, defined once for the bridge that mints it, the clients that carry it,
- * the plugin that masks it and the event log that redacts it. A reply token is the live call's
- * proof that a `say` came through the bound session's main-agent context: the bridge mints one per
- * call and hands it to that context only. It is a bearer value for one call, never spoken, never in
- * surface state, notices, the page or the event log, and separate from the request id.
+ * the plugin and the bridge that mask it and the event log that redacts it. A reply token is the
+ * live call's proof that a `say` came through the bound session's main-agent context: the bridge
+ * mints one per call and hands it to that context only. It is a bearer value for one call, never
+ * spoken, never in surface state, notices, the page, the event log or any text sent to the voice
+ * model, and separate from the request id.
  *
  * This module knows what a token looks like and how the mod asks for one; it does not mint, check
  * or retire tokens (the bridge's `reply-token.ts` does).
@@ -29,6 +30,17 @@ export const REPLY_TOKEN_PATTERN = /^vrt_[A-Za-z0-9_-]{32}$/u;
  * state between calls).
  */
 export const REPLY_TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{32}/gu;
+
+/**
+ * What a token reads as wherever it is shown or passed on but must not travel whole: the plugin's
+ * drawn rows, and every append the bridge sends the voice model.
+ */
+export const MASKED_REPLY_TOKEN = "vrt_…";
+
+/** `text` with every token-shaped run replaced by {@link MASKED_REPLY_TOKEN}. */
+export function maskReplyTokens(text: string): string {
+  return text.replace(REPLY_TOKEN_IN_TEXT, MASKED_REPLY_TOKEN);
+}
 
 /** Whether `text` holds anything shaped like a reply token. */
 export function containsReplyToken(text: string): boolean {

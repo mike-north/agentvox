@@ -6,6 +6,7 @@
 import {
   CALL_START_ROW_MAX_CHARS as CANONICAL_MAX,
   CALL_START_TAG as CANONICAL_TAG,
+  MASKED_REPLY_TOKEN as CANONICAL_MASK,
   REPLY_TOKEN_IN_TEXT,
   REPLY_TOKEN_PATTERN,
   replyTokenAnswerSchema,
@@ -28,13 +29,14 @@ const OTHER = `vrt_${"B".repeat(32)}`;
 const ROW = `[agentvox · call] A voice call is up. Reply token for this call: ${TOKEN}. Nothing to answer now.`;
 
 describe("the mirror is pinned to the shared contract", () => {
-  it("uses the contract's tag, bound and token patterns", () => {
+  it("uses the contract's tag, bound, token patterns and mask", () => {
     expect(CALL_START_TAG).toBe(CANONICAL_TAG);
     expect(CALL_START_ROW_MAX_CHARS).toBe(CANONICAL_MAX);
     expect(REPLY_TOKEN_SHAPE.source).toBe(REPLY_TOKEN_PATTERN.source);
     expect(REPLY_TOKEN_SHAPE.flags).toBe(REPLY_TOKEN_PATTERN.flags);
     expect(REPLY_TOKEN_RUNS.source).toBe(REPLY_TOKEN_IN_TEXT.source);
     expect(REPLY_TOKEN_RUNS.flags).toBe(REPLY_TOKEN_IN_TEXT.flags);
+    expect(MASKED_REPLY_TOKEN).toBe(CANONICAL_MASK);
   });
 
   const samples: [string, unknown][] = [

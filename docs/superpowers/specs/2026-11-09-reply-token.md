@@ -373,6 +373,9 @@ the mod's line passes through the same masking.
   in the [order above](#order-of-the-checks-on-a-say).
 - `claude/adapter.ts` and `claude/envelope.ts`: the token line, and the call-start row text.
 - `http/api.ts`: the field and the 403 answer, plus the new route under `/api/`.
+- `core/delegation-router.ts`: every append to the voice model masks the token to `vrt_…` on its
+  way out, since Claude's text reaches the model in a permission's description (a `vox say` Bash
+  command), a progress step and a turn's excerpt.
 - `observability/redact.ts`: the `vrt_` pattern. `observability/events.ts`: the outcome in
   `tool.say.received`.
 - `mcp/voice-tools.ts`: pass the field, and read the 403 outcome.
@@ -387,7 +390,8 @@ the mod's line passes through the same masking.
   `ToolResult` blocks, since a failed `vox say`'s result can echo its command. A `ToolGroup` that
   holds a token is masked and unfolded, since only unfolding changes what its folded line draws.
   The permission dialog cannot be redrawn, so a `vox say --reply-token` command waiting for
-  approval shows in full.
+  approval shows in full. Nor can thinking blocks, so a token Claude copies into its thinking shows
+  in full wherever thinking is drawn.
 - `skills/voice-etiquette/SKILL.md`: pass the token with every say. Subagents never call `say` and
   report to the main agent. On `reply-token-refused`, follow the result text.
 

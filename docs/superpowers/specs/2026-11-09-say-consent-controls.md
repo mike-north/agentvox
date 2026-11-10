@@ -23,17 +23,29 @@ user has spoken since the question (or the call's start). Two holes stay open:
    means the match ignores:
    - case, punctuation and spacing;
    - compatibility forms (fullwidth letters), accents and other combining marks;
-   - Cyrillic and Greek letters that imitate Latin ones, read as the Latin letter. Mapping was
-     chosen over refusing mixed-script words, since a word spelled wholly in lookalikes mixes no
-     scripts;
+   - Cyrillic and Greek letters that imitate Latin ones, read as the Latin letter, so a word
+     spelled wholly in them is caught;
+   - any other letter outside a to z, which may stand for any letter when it is a Latin one (small
+     capitals such as `ʜᴀɴɢɪɴɢ`, `ŋ`) or when its word also holds letters a to z (Armenian `օ`,
+     Cherokee `Ꮋ`, Lisu `ꓑ` inside a Latin word). This general rule was chosen over a longer
+     letter list and over UTS #39 confusable skeletons, which would need a large table as a new
+     dependency. A word written wholly in another script is still matched exactly, so ordinary
+     text in that script never matches by its length alone;
    - word breaks moved, hidden or missing: a hyphen, soft hyphen, zero-width space or joiner inside
      a word or between the words, or the words run together ("hangingup").
 
    The phrase's ends must still fall on word ends, so "stopped", "hung" or "stopping the server"
    pass. A sentence such as "I'm hanging up the old config" is refused, and Claude is told to
-   rephrase it. **Not caught:** a phrase split across two says sent back to back ("Hanging", then
-   "up."), which the voice model may speak as one sentence if both arrive within the 700 ms quiet
-   flush that ends a sentence. Each say is checked on its own.
+   rephrase it. **Not caught:**
+   - a phrase split across two says sent back to back ("Hanging", then "up."), which the voice
+     model may speak as one sentence if both arrive within the 700 ms quiet flush that ends a
+     sentence. Each say is checked on its own;
+   - a word written wholly in lookalikes from a script other than Cyrillic or Greek (Lisu capitals,
+     for example).
+
+   The same check covers the excerpt the voice model is given when a turn ends without a `say`
+   (the opening of Claude's final text, which the model may repeat). An excerpt that holds a phrase
+   is left out, and the model is told only that the answer is in the terminal.
 
 2. **Replies wait while a permission waits.** While a permission is held for the user's spoken
    answer, an accepted reply is held, not spoken, at most four of them. They play in order, keyed
@@ -82,8 +94,14 @@ notice in the calling session comes at its final fate:
 - **Skills are out of scope for `say` controls, by design.** A skill runs as the main agent, with
   its full powers, inside the same trust boundary as everything else the main agent does. The
   defense is choosing which skills to install. What still holds against a hostile skill: `say` can
-  never carry consent, because the bridge enforces it (the phrases are refused in `say`, and a
-  verdict needs the user's speech after the question). Do not add skill-specific filtering to
+  never carry a trigger phrase, and a verdict needs the user's speech after the question.
+- **`say` text can still steer the voice model.** A reply spoken before a permission sits in the
+  model's context; replies are held only while one waits. Such a reply could tell the model to
+  approve on whatever the user says next. The bridge checks that the user spoke after the
+  question, not what they said, which is the consent invariant: raw speech is never parsed. So
+  whoever can speak (the main agent, or anyone holding the token) cannot grant a permission
+  without the user speaking after the question, but can try to talk the voice model into
+  treating that speech as a yes. This holds until signed taps land. Do not add skill-specific filtering to
   `say`.
 - **The reply token proves possession, not identity.** It stops a subagent reporting aloud out of
   habit, and injected text that cannot run commands, because neither holds the token. Until
@@ -96,8 +114,13 @@ notice in the calling session comes at its final fate:
   envelope's token line and a `vox say --reply-token` command show it in full on the user's own
   screen. The permission dialog for a `vox say --reply-token …` shell command shows the command in
   full even with the plugin, since a plugin cannot redraw that dialog; it appears only for CLI
-  users who have not allowed `Bash(vox say:*)`. It is never spoken, never sent to the voice
-  model or the page, and never written to the event log.
+  users who have not allowed `Bash(vox say:*)`. Thinking blocks show it in full too, wherever
+  thinking is drawn (ctrl+o, the desktop app's thinking view), since a plugin cannot redraw
+  thinking; how often a summarized thinking block keeps the literal token is not known. It is
+  never spoken, never sent to the page, and never written to the event log. Every append the
+  bridge sends the voice model masks it to `vrt_…` on the way out, whatever text the append
+  carries (a permission's description, such as that `vox say` command; a progress step; a turn's
+  excerpt).
 - **Not a wall against code already running as the user.** Such code can call the bridge
   directly. Local caller authentication is a separate design.
 

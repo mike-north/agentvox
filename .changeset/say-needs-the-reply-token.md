@@ -10,11 +10,15 @@ client asks for with `x-agentvox-token-generation: 1` carries `call.tokenGenerat
 the tokens minted that changes whenever the token does, so the plugin knows a new one is owed. A `say`
 must carry it (`replyToken` on the MCP tool, `--reply-token` on `vox say`); a reply without it, or
 with an old one, is refused with the new `reply-token-refused` outcome (HTTP 403) and is not
-spoken. `say` text that holds a token is refused, so the token is never spoken, and it never
-reaches the voice model, the page or the event log.
+spoken. `say` text that holds a token is refused, so the token is never spoken. It never reaches
+the page or the event log, and every text the bridge sends the voice model (a permission question
+about a `vox say` command, a progress step, the opening of a reply that ended without a `say`)
+shows it as `vrt_…`.
 
 `say` can no longer carry a phrase the voice agent acts on: text holding "Stopping Claude now",
-"Hanging up" or the pending permission's codeword is refused (`contains-trigger-phrase`). A reply
+"Hanging up" or the pending permission's codeword is refused (`contains-trigger-phrase`), also
+when written with lookalike letters. When Claude's turn ends without a `say` and the opening of
+its answer holds such a phrase, the voice agent is told only that the answer is in the terminal. A reply
 that arrives while a permission waits for the user's spoken answer is held (`held-for-permission`),
 up to four, and plays once the question is settled; a fifth is refused (`hold-full`). Held replies
 are dropped, unspoken, when the call ends or the bridge is re-bound.

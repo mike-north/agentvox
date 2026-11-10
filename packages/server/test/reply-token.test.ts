@@ -108,7 +108,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function bind(sessionId: string): void {
+function bind(sessionId: string | null): void {
   server.bindSession({ sessionId, socketPath, token: null, label: "proj", cwd: "/x/proj", interrupt: { kind: "none" } });
 }
 
@@ -249,6 +249,16 @@ describe("the token's public number, which tells the plugin a new token is owed"
     expect(await tokenAnswer()).toEqual({ status: 200, body: { token: tokenNo(1), handoff: renderCallStartRow(tokenNo(1)) } });
     expect(await say({ text: "Tests pass.", replyToken: tokenNo(1) })).toEqual(SENT);
   });
+
+  // Two binds whose session id is unknown may be two different conversations, so the second must
+  // not inherit the first's token: only a known, equal id is the same session.
+  it("re-mints when a session of unknown id is bound twice during the call", async () => {
+    bind(null);
+    await call();
+    expect((await polledCall()).tokenGeneration).toBe(1);
+    bind(null);
+    expect((await polledCall()).tokenGeneration).toBe(2);
+  });
 });
 
 describe("POST /api/reply-token", () => {
@@ -302,5 +312,32 @@ describe("the token stays where it belongs", () => {
     expect(JSON.stringify(sideband.sent)).not.toContain("vrt_");
     expect(JSON.stringify(events)).not.toContain("vrt_");
     expect(snapshot).not.toContain("vrt_");
+  });
+
+  // Regression: a user on CLI orchestration who has not allowed `vox say` is asked about each
+  // say's Bash call, and the bridge put the command, token and all, in the question and the
+  // instructions it sent the voice model.
+  it("is masked in what the voice model is told about a permission for a `vox say` Bash call", async () => {
+    const sideband = await call();
+    const held = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: BOUND,
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: `vox say --reply-token ${tokenNo(1)} "Tests pass."` },
+    });
+    const asked = (): string[] =>
+      sideband.sent.flatMap((e) =>
+        e.type === "session.commentary.append" || e.type === "session.instructions.append"
+          ? [String((e as { content: unknown }).content)]
+          : [],
+      );
+    const deadline = Date.now() + 2000;
+    while (!asked().some((text) => text.includes("Claude wants to")) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(asked().filter((text) => text.includes("vox say --reply-token vrt_…")).length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(sideband.sent)).not.toMatch(/vrt_[A-Za-z0-9_-]{32}/u);
+    sideband.close();
+    await held;
   });
 });

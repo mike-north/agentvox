@@ -36,6 +36,8 @@ export {
 } from "./tools.js";
 export {
   containsReplyToken,
+  maskReplyTokens,
+  MASKED_REPLY_TOKEN,
   REPLY_TOKEN_BODY_CHARS,
   REPLY_TOKEN_BYTES,
   REPLY_TOKEN_IN_TEXT,

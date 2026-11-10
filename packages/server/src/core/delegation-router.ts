@@ -22,12 +22,16 @@
  *    the call began. The model's words alone are never enough, since text that reached the model
  *    (a `say`, a tool name, a command) could have prompted them. Whether the user spoke is read
  *    only from the fact that a fragment of their speech was transcribed, never from what it says.
- *  - Text Claude asks the voice model to speak never contains a trigger phrase or the pending
- *    codeword, and while a permission waits for the user's answer Claude's replies are held, not
- *    spoken; they play in order once it is settled, and are dropped if the call or the binding
- *    ends first. A held reply is never reported spoken unless it was handed to the voice model.
- *  - Text from outside the bridge (a tool name, a command) enters an append to the voice model
- *    only bounded and flattened to one line, and never in the append that carries the codeword.
+ *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
+ *    `say`, never contains a trigger phrase or the pending codeword, and while a permission
+ *    waits for the user's answer Claude's replies are held, not spoken; they play in order once
+ *    it is settled, and are dropped if the call or the binding ends first. A held reply is never
+ *    reported spoken unless it was handed to the voice model.
+ *  - Text from outside the bridge (a tool name, a command, Claude's final text) enters an append
+ *    to the voice model only bounded and flattened to one line, and never in the append that
+ *    carries the codeword.
+ *  - No append to the voice model holds a reply token: every one is masked to `vrt_…` on its
+ *    way out, whatever text it carries.
  *  - Spoken requests queue; none replaces another. Each is handed over the moment it is spoken and
  *    tracked by id in the delivery ledger (`bridge/request-ledger.ts`) until it ends `answered` or
  *    `undelivered`. Nothing is superseded or forgotten, not even when the call ends.
@@ -86,7 +90,7 @@ import type {
 } from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
-import type { CorrelationIds, SayOutcome } from "@agtvox/contracts";
+import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
@@ -971,16 +975,28 @@ export class DelegationRouter {
       if (said) {
         this.#voiceAbout(last.id, "thinking", TURN_ENDED_AFTER_SAY);
       } else {
-        const excerpt = truncate(finalText.replace(/\s+/g, " ").trim(), STOP_EXCERPT_CHARS);
-        this.#voiceAbout(
-          last.id,
-          "thinking",
-          `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${this.#user().name} Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.`,
-        );
+        this.#voiceAbout(last.id, "thinking", this.#silentTurnNote(finalText));
       }
     }
     for (const record of records) this.#outlivedCall.delete(record.id);
     return records.length;
+  }
+
+  /**
+   * What the voice model is told when a turn ends without a `say`: that the answer is in the
+   * terminal, with its opening as a bounded, flattened excerpt the model may describe. The excerpt
+   * is Claude's own text, and the model may repeat it; it is left out, and only the fact of the
+   * finished turn is sent, when it holds a phrase the bridge acts on (stop, hang up, or the pending
+   * codeword), so that repeating it can never be what stops Claude, ends the call or settles a
+   * permission, as for a `say`.
+   */
+  #silentTurnNote(finalText: string): string {
+    const name = this.#user().name;
+    const excerpt = untrustedText(finalText, STOP_EXCERPT_CHARS);
+    if (containsTriggerPhrase(excerpt, this.#pending?.codeword ?? null)) {
+      return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. Tell ${name} Claude has finished and the answer is in the terminal; do not describe its outcome.`;
+    }
+    return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${name} Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.`;
   }
 
   /**
@@ -1716,7 +1732,10 @@ export class DelegationRouter {
    * commentary and thinking: instructions are the bridge's own prompts, and a permission's carry
    * its one-time codeword.
    */
-  #voice(command: VoiceCommand): boolean {
+  #voice(raw: VoiceCommand): boolean {
+    // The one exit to the voice model: Claude's text reaches it in several appends (a permission's
+    // description, a progress step, a turn's excerpt), and masking here covers every one.
+    const command: VoiceCommand = { ...raw, content: maskReplyTokens(raw.content) };
     const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const ids = this.#requestIds(command.delegationId);
     const data = { kind: command.kind, chars: command.content.length };
