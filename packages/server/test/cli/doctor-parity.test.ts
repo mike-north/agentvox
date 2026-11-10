@@ -167,7 +167,7 @@ describe("doctor on both agent surfaces", () => {
       const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
         cwd: workdir,
         env: { PATH: empty, HOME: home, VOX_PORT: String(port), SANDBOX_RUNTIME: "1" },
-      }).catch((error: { stderr: string; code: number }) => error);
+      }).catch((error: unknown) => error as { stderr: string; code: number });
 
       expect((failed as { code: number }).code).toBe(1);
       expect((failed as { stderr: string }).stderr).toContain(SANDBOX_LINE);
