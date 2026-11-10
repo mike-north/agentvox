@@ -369,8 +369,9 @@ the mod's line passes through the same masking.
 **Plugin** (the plugin directory):
 
 - `hooks/register.tsx`: fetch the token for a new call bound here, and append the row. Re-append
-  after a main compaction or a session-id change. Mask `vrt_…` in `UserMessage` and in say
-  `ToolUse` rows, collapsed and expanded.
+  after a main compaction or a session-id change. Mask `vrt_…` in `UserMessage` rows, in
+  `ToolUse` rows (collapsed and expanded) and in `ToolResult` blocks, since a failed `vox say`'s
+  result can echo its command.
 - `skills/voice-etiquette/SKILL.md`: pass the token with every say. Subagents never call `say` and
   report to the main agent. On `reply-token-refused`, follow the result text.
 

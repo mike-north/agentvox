@@ -225,6 +225,14 @@ function engineDrawsToolRows(on: On): void {
   });
 }
 
+/** Stands for the engine beneath the plugin: draws a tool's result block from its output as given. */
+function engineDrawsToolResults(on: On): void {
+  on("ui.render", { component: "ToolResult" }, ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine:${JSON.stringify(e.props.output)}`}</Text>;
+  });
+}
+
 for (const surface of SURFACES) {
   test(`draws the call-start row masked, in ctrl+o and compact (${surface})`, async ($, on) => {
     engineDrawsUserRows(on);
@@ -284,6 +292,67 @@ for (const surface of SURFACES) {
       );
       await ui.unmount();
     }
+  });
+
+  // The desktop app opens a tool call's details as the expanded row plus its result block, so
+  // both are drawn here in full, the way the details show them.
+  test(`draws a say call's expanded details row masked (${surface})`, async ($, on) => {
+    engineDrawsToolRows(on);
+    engineDrawsToolResults(on);
+    const input = { text: "Tests pass.", replyToken: TOKEN };
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolUse",
+      requestId: "tool-3",
+      surface,
+      props: {
+        tool_use_id: "tool-3", tool: "mcp__vox__say", input, output: "Sent to the voice agent.",
+        isRunning: false, isErrored: false, isInterrupted: false, isExpanded: true,
+      },
+    });
+    const drawn = (await ui.find({ type: "Text", text: /engine:/ }))?.text ?? "";
+    expect(drawn).not.toContain(TOKEN);
+    expect(drawn).toContain('"replyToken":"vrt_…"');
+    await ui.unmount();
+  });
+
+  // A result is the text the model read, so a failed `vox say` whose error echoes the command
+  // (a refusal naming it, a shell error) carries the token into the result block.
+  test(`draws a tool result that echoes a token masked (${surface})`, async ($, on) => {
+    engineDrawsToolResults(on);
+    const echoed = `Command failed: vox say --reply-token ${TOKEN} "Tests pass."`;
+    const results = [
+      { tool: "Bash", output: echoed, isErrored: true },
+      { tool: "Bash", output: { stdout: "", stderr: echoed }, isErrored: false },
+      { tool: "mcp__vox__say", output: [{ type: "text", text: echoed }], isErrored: false },
+    ];
+    for (const result of results) {
+      const ui = await $.ui.mount({
+        plugin: "vox",
+        component: "ToolResult",
+        requestId: "tool-4",
+        surface,
+        props: { tool_use_id: "tool-4", isExpanded: true, ...result },
+      });
+      const drawn = (await ui.find({ type: "Text", text: /engine:/ }))?.text ?? "";
+      expect(drawn, result.tool).not.toContain(TOKEN);
+      expect(drawn, result.tool).toBe(`engine:${JSON.stringify(result.output).replace(TOKEN, "vrt_…")}`);
+      await ui.unmount();
+    }
+  });
+
+  test(`leaves a tool result without a token as the engine has it (${surface})`, async ($, on) => {
+    engineDrawsToolResults(on);
+    const output = { stdout: "12 passed", stderr: "" };
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolResult",
+      requestId: "tool-5",
+      surface,
+      props: { tool_use_id: "tool-5", tool: "Bash", output, isErrored: false },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(`engine:${JSON.stringify(output)}`);
+    await ui.unmount();
   });
 
   test(`leaves a tool row without a token as the engine has it (${surface})`, async ($, on) => {

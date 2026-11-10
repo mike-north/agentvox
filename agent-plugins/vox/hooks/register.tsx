@@ -1266,6 +1266,15 @@ export const register: Register = (on) => {
     return next({ ...e, props: { ...e.props, input, ...(output === undefined ? {} : { output }) } });
   });
 
+  // A standalone tool row's result is its own block, and it is the text the model read: a failed
+  // `vox say` whose error echoes its command carries the token there. It is drawn masked too,
+  // keeping the result's shape so the tool's own renderer still reads it; the stored result keeps it.
+  on("ui.render", { component: "ToolResult" }, (_$, e, next) => {
+    const output = maskReplyTokensIn(e.props.output);
+    if (output === e.props.output) return next(e);
+    return next({ ...e, props: { ...e.props, output } });
+  });
+
   // The summary of a main-conversation compaction drops the call-start row: it is owed again.
   // A subagent's compaction, a skipped one and a precompute change nothing in the main conversation.
   on("session.compact", async (_$, e, next) => {
