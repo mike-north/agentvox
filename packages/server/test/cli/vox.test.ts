@@ -840,7 +840,16 @@ describe("vox link", () => {
     const res = await link(["--user", "x".repeat(41)]);
 
     expect(res.code).toBe(2);
-    expect(res.stderr).toContain("vox: invalid --user: use 1 to 40 printable characters");
+    expect(res.stderr).toContain("vox: invalid --user: must be 1 to 40 printable characters, without brackets, quotes, backticks, backslashes or a vertical bar");
+    expect(mints).toEqual([]);
+  });
+
+  it("names the refused characters when a name holds structural punctuation", async () => {
+    // Regression: the message said "printable characters", which "Ana [dev]" already is.
+    const res = await link(["--user", "Ana [dev]"]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("vox: invalid --user: must be 1 to 40 printable characters, without brackets, quotes, backticks, backslashes or a vertical bar");
     expect(mints).toEqual([]);
   });
 
@@ -1434,7 +1443,22 @@ describe("vox start, naming the user in the page address", () => {
     );
 
     expect(res.code).toBe(1);
-    expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
+    expect(res.stderr).toBe("vox: invalid --user: must be 1 to 40 printable characters, without brackets, quotes, backticks, backslashes or a vertical bar\n");
+  });
+
+  it("refuses a configured VOX_USER_NAME holding quotes, naming the rule, before binding", async () => {
+    // Regression: a name accepted before the display-text rule now stops the bridge, and the
+    // message must say why rather than call the printable name unprintable.
+    const res = await run(
+      ["start", "--no-open", "--socket", "/nonexistent/absent.sock"],
+      {
+        command: installFixture({ built: true }),
+        env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: 'Robert "Bob" Smith' },
+      },
+    );
+
+    expect(res.code).toBe(1);
+    expect(res.stderr).toBe("vox: invalid VOX_USER_NAME: must be 1 to 40 printable characters, without brackets, quotes, backticks, backslashes or a vertical bar\n");
   });
 });
 

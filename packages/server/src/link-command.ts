@@ -20,10 +20,9 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
-  MAX_USER_NAME_CHARS,
   bridgeEnvelopeSchema,
   commandResultSchemas,
-  parseUserName,
+  userNameSchema,
   type CommandArgs,
   type CommandEnvelope,
   type SurfaceIdentity,
@@ -99,11 +98,12 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
   if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
   const [raw, source] = values.user !== undefined ? [values.user, "--user"] : [env["VOX_USER_NAME"] ?? "", "VOX_USER_NAME"];
   if (raw.trim() === "") return { help: false, user: null };
-  const user = parseUserName(raw);
-  if (user === null) {
-    throw new LinkUsageError(`invalid ${source}: use 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`);
+  // The contract's own wording, so the refusal names every rule a name must meet.
+  const name = userNameSchema.safeParse(raw);
+  if (!name.success) {
+    throw new LinkUsageError(`invalid ${source}: ${name.error.issues[0]?.message ?? "not a usable name"}`);
   }
-  return { help: false, user };
+  return { help: false, user: name.data };
 }
 
 /** What `vox link` ends with: the text for each stream and the exit status. */

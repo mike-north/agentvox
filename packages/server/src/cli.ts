@@ -60,7 +60,7 @@ import { bridgePortFromEnv } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
-import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
+import { userNameSchema } from "@agtvox/contracts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -270,11 +270,10 @@ function pageUserName(flag: string | undefined, settings: Settings): string | nu
   const [raw, source] =
     flag !== undefined ? [flag, "--user"] : [settings.VOX_USER_NAME ?? "", "VOX_USER_NAME"];
   if (raw.trim() === "") return null;
-  const name = parseUserName(raw);
-  if (name === null) {
-    throw new Error(`invalid ${source}: use 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`);
-  }
-  return name;
+  // The contract's own wording, so the refusal names every rule a name must meet.
+  const parsed = userNameSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`invalid ${source}: ${parsed.error.issues[0]?.message ?? "not a usable name"}`);
+  return parsed.data;
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
