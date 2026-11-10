@@ -8,13 +8,20 @@
  */
 import { DEFAULT_PORT } from "./config.js";
 
+/** A value made only of decimal digits; no sign, space, or trailing text. */
+const DIGITS_ONLY = /^\d+$/;
+
 /**
- * The bridge's port from `VOX_PORT`: a whole number from 1 to 65535, else the default port, as
- * `bin/vox` falls back for `vox say`.
+ * The bridge's port from `VOX_PORT`: a value made entirely of decimal digits, from 1 to 65535
+ * (leading zeros read as decimal), else the default port. `bin/vox` and the plugin's
+ * `start-bridge.sh` apply the same rule in bash, so every surface agrees on which port a given
+ * value names and none lets a value such as `7331@host:9/x` steer the request elsewhere.
  */
 export function bridgePortFromEnv(env: NodeJS.ProcessEnv): number {
-  const parsed = Number.parseInt(env["VOX_PORT"] ?? "", 10);
-  return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT;
+  const raw = env["VOX_PORT"] ?? "";
+  if (!DIGITS_ONLY.test(raw)) return DEFAULT_PORT;
+  const parsed = Number.parseInt(raw, 10);
+  return parsed >= 1 && parsed <= 65535 ? parsed : DEFAULT_PORT;
 }
 
 /**
