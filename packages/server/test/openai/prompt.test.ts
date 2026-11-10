@@ -318,6 +318,61 @@ describe("buildInstructions", () => {
     });
   });
 
+  // Regression: asked on a live call whether its words were held back, the voice model said "I
+  // send each turn as it comes in. There's no batching or holding back", while a request waited
+  // behind Claude's running turn and the bridge had told it so. Principle 4: what the user hears
+  // about the system matches what the bridge reported, and nothing beyond it.
+  describe("what you know of the terminal side", () => {
+    const section = text.slice(text.indexOf("# What you know of the terminal side"), text.indexOf("# Progress notes are background"));
+
+    it("has its own section", () => {
+      expect(text).toContain("# What you know of the terminal side");
+    });
+
+    it("limits what the model may say about the system to the instructions and the bridge's notes", () => {
+      expect(section).toMatch(/only from these instructions and the notes that arrive after a hand-over\. Never claim more/);
+    });
+
+    it("names the false claims heard on a real call as off limits", () => {
+      expect(section).toMatch(/not that requests go through as they come in/);
+      expect(section).toMatch(/not that nothing is held back or batched/);
+      expect(section).toMatch(/not that Claude has something no note confirms/);
+    });
+
+    it("answers a question about passing things on from the latest note, and says queued when it says queued", () => {
+      expect(section).toMatch(/queued behind work already in progress/);
+      expect(section).toMatch(/whether you pass things on right away, whether Claude has it, or why it is slow, answer from the latest note/);
+      expect(section).toMatch(/When it says queued, say so/);
+    });
+
+    it("never says Claude has words the model answered itself and has not handed over", () => {
+      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach Claude then/);
+      expect(section).toMatch(/goes along only with the next request you hand over\. Never say Claude has it before that/);
+    });
+
+    it("says it does not know rather than describing how it probably works", () => {
+      expect(section).toMatch(/With no note to answer from, say you do not know/);
+    });
+
+    it("keeps the identity disclosure to the split, saying nothing about how requests travel", () => {
+      expect(text).toMatch(/explain the split in one plain sentence, and nothing about how or when requests reach the terminal/);
+    });
+
+    it("no longer asserts on its own that a request added mid-work is queued", () => {
+      expect(text).not.toMatch(/delegate it too; it is queued\./);
+      expect(text).toMatch(/delegate it too; the note that follows says whether it waits behind that work/);
+    });
+
+    it("answers how-is-it-going for a queued request with the wait, not the earlier work's steps", () => {
+      expect(text).toMatch(/If the request is queued behind work in progress, say it is waiting for that work to finish/);
+    });
+
+    it("never tells the model it sends each turn as it comes in", () => {
+      expect(text).not.toMatch(/as it comes in\./);
+      expect(text).not.toMatch(/no batching/i);
+    });
+  });
+
   it("stays within the 16k-character budget (limit is 16,384 tokens)", () => {
     expect(text.length).toBeLessThan(16_000);
   });
