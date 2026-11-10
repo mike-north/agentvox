@@ -26,11 +26,26 @@
 # rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
 # package has not been built.
 #
-# Environment: VOX_PORT (default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
+# Environment: VOX_PORT (a whole number from 1 to 65535, default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
 # its Bash tool runs, identifies the speaking session.
 set -uo pipefail
 
-PORT="${VOX_PORT:-7331}"
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: a whole number from
+# 1 to 65535 made only of digits, else the default 7331. VOX_PORT becomes part of
+# the URL this script posts the spoken text to, so anything else (a host, userinfo, a path) must
+# never reach it.
+bridge_port() {
+  case $1 in '' | *[!0-9]*) echo 7331; return ;; esac
+  # Leading zeros do not change the number; drop them so the length check below bounds the value
+  # before the shell does arithmetic on it.
+  local digits=${1#"${1%%[!0]*}"}
+  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+    echo "${digits}"
+  else
+    echo 7331
+  fi
+}
+PORT=$(bridge_port "${VOX_PORT:-}")
 BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 # Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.

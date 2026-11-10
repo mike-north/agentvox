@@ -639,6 +639,92 @@ trap 'case $BASH_COMMAND in *"<<"*) printf "%s\\n" "help attempted heredoc trans
   });
 });
 
+/**
+ * `VOX_PORT` is spliced into the URL `vox say` posts the spoken text to, so only a whole number
+ * from 1 to 65535 may reach it; anything else means the default port. A stand-in `curl` records
+ * the URL instead of connecting, so no value here can reach a real bridge on the default port.
+ */
+describe("vox say, reading VOX_PORT", () => {
+  let fakeBin: string;
+  let urlFile: string;
+
+  beforeEach(() => {
+    fakeBin = mkdtempSync(join(tmpdir(), "vox-fake-curl-"));
+    urlFile = join(fakeBin, "url.txt");
+    // Records curl's last argument (the URL) and answers like the bridge's 200 for `say`.
+    writeFileSync(
+      join(fakeBin, "curl"),
+      `#!/bin/sh\nfor a; do last=$a; done\nprintf '%s' "$last" > "${urlFile}"\nprintf '{"ok":true}\\n200'\n`,
+    );
+    chmodSync(join(fakeBin, "curl"), 0o755);
+  });
+
+  afterEach(() => {
+    rmSync(fakeBin, { recursive: true, force: true });
+  });
+
+  async function urlPostedFor(voxPort: string): Promise<string> {
+    const res = await run(["say", "Hi."], {
+      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin` },
+    });
+    expect(res.code).toBe(0);
+    return readFileSync(urlFile, "utf8");
+  }
+
+  // Bug: VOX_PORT='7331@localhost:<n>/collect?' made the URL
+  // http://127.0.0.1:7331@localhost:<n>/collect?/api/tools/say, whose host is localhost:<n>, so the
+  // spoken text went to whatever listened there.
+  it("never lets a VOX_PORT that names another host or path redirect the spoken text", async () => {
+    const other = createServer();
+    const received: string[] = [];
+    other.on("connection", (socket) => {
+      socket.on("data", (chunk) => received.push(chunk.toString("utf8")));
+    });
+    await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+    const otherPort = (other.address() as { port: number }).port;
+    try {
+      const url = await urlPostedFor(`7331@localhost:${String(otherPort)}/collect?`);
+
+      expect(url).toBe("http://127.0.0.1:7331/api/tools/say");
+      expect(received).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => other.close(() => {
+          resolve();
+        }));
+    }
+  });
+
+  it.each([
+    ["1", "1"],
+    ["65535", "65535"],
+    ["7331", "7331"],
+    ["08080", "8080"],
+    ["000008080", "8080"],
+  ])("uses VOX_PORT=%s (a whole number from 1 to 65535) as port %s", async (value, expected) => {
+    expect(await urlPostedFor(value)).toBe(`http://127.0.0.1:${expected}/api/tools/say`);
+  });
+
+  it.each([
+    ["0"],
+    ["65536"],
+    ["99999999999999999999"],
+    ["18446744073709559696"],
+    ["+8080"],
+    [" 8080"],
+    ["8080 "],
+    ["-1"],
+    ["80.5"],
+    ["8e3"],
+    ["0x1F90"],
+    ["8080/x"],
+    ["8080@evil.example:1"],
+    ["evil.example"],
+    [""],
+  ])("falls back to the default port for VOX_PORT=%j", async (value) => {
+    expect(await urlPostedFor(value)).toBe("http://127.0.0.1:7331/api/tools/say");
+  });
+});
+
 describe("vox usage", () => {
   it("is a usage error for an unknown command", async () => {
     const res = await run(["shout", "hi"]);
