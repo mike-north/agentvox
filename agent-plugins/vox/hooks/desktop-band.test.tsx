@@ -213,13 +213,13 @@ for (const surface of ["terminal", "desktop"] as const) {
     expect((engine.stored("status") as VoiceStatus).health).toEqual({ text: "Your last request may not have finished", known: true });
   });
 
-  test(`a move that left the other session's last request unreceived warns once, naming that session (${surface})`, async ($, on) => {
+  test(`a move that withdrew the other session's last request warns once, naming that session (${surface})`, async ($, on) => {
     // Regression: after the move the new session's band had no sign at all of the lost request.
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(
       on,
       "here",
-      liveState("here", { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "lost" } } }),
+      liveState("here", { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "lost", status: "withdrawn" } } }),
     );
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
@@ -234,6 +234,31 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.change({ agent: { requests: [], lastEnded: null, movedFrom: null } });
     await clock.advance(1000);
     expect((engine.stored("status") as VoiceStatus).health).toBeNull();
+  });
+
+  test(`a move that left the other session's last request handed over there says so plainly, with no warning (${surface})`, async ($, on) => {
+    // Regression: the band warned "Claude didn't receive your last request in other-repo" for a
+    // request that session's plugin had claimed, and that Claude there runs after its current work.
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(
+      on,
+      "here",
+      liveState("here", { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "held", status: "handed-over" } } }),
+    );
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.settle();
+    const status = engine.stored("status") as VoiceStatus;
+    expect(status.health).toBeNull();
+    expect(status.requestElsewhere).toBe("Your last request is still with other-repo: Claude picks it up there after its current work");
+    const ui = await $.ui.mount({ ...BAND, surface });
+    const drawn = JSON.stringify(await ui.drawn());
+    expect(drawn).toContain("📨");
+    expect(drawn).not.toContain("⚠️");
+    expect(drawn).not.toContain("didn't receive");
+    await ui.unmount();
+    engine.bridge.change({ agent: { requests: [], lastEnded: null, movedFrom: null } });
+    await clock.advance(1000);
+    expect((engine.stored("status") as VoiceStatus).requestElsewhere).toBeNull();
   });
 }
 

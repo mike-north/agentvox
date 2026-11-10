@@ -48,6 +48,12 @@ export interface VoiceStatus {
    */
   health: { text: string; known: boolean } | null;
   /**
+   * A note, with nothing wrong, for a call on this session: the call moved here from another
+   * session whose last request was already handed over there and waits behind Claude's current
+   * work, in the user's words naming that session. Null when there is no such request.
+   */
+  requestElsewhere: string | null;
+  /**
    * A Call press (or `/vox:voice`) under way: `starting` Agent Vox because none answered, or
    * `asking` the bridge to place the call; null when none.
    */
