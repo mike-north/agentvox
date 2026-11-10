@@ -2,9 +2,9 @@
 
 Status: approved design direction, with Mike's consequence-graded playback addition recorded below.
 Mike accepted the eight settled choices on 2026-11-07 and approved the design with the addition on
-2026-11-09 (D14, narrowed by D15). PR #12 stays draft for lead review, separate adversarial review
-and escalation to Mike for merge. Design approval authorizes no implementation. The Daily driver
-milestone comes first. No code changes accompany this document.
+2026-11-09 (D14, narrowed by D15). Design revisions require independent adversarial review;
+merge authority remains with the maintainer. Design approval authorizes no implementation. The
+Daily driver milestone comes first. No code changes accompany this document.
 
 ## Why
 
@@ -571,9 +571,10 @@ All **[Unverified]**; each needs a real call to settle.
 Mike settled these choices on 2026-11-07. Their accepted scope and superseded recommendations are
 recorded here so review does not depend on a private decision log. Options remain as rationale and
 history, not a new request to choose. On 2026-11-09 Mike approved the design with the addition
-recorded after these eight choices (D14, narrowed by D15). PR #12 remains draft for the review and
-merge handoff described in Status. Approval starts no implementation and does not settle the
-empirical questions or ratify mechanisms still proposed above.
+recorded after these eight choices (D14, narrowed by D15). Independent adversarial review is
+required for design revisions; the maintainer retains merge authority. Approval starts no
+implementation and does not settle the empirical questions or ratify mechanisms still proposed
+above.
 
 1. **Starting mode for each call path.**
    - a. Phone means no screen, laptop page means screen. A phone at the desk gets longer replies; a
@@ -681,6 +682,6 @@ playback supplements today's consent phrases and never replaces them or requires
 
 This makes the interpretation audible before consequences [P2] and distinguishes intent from
 completion [P4]. Added speech and time [P3][P9] are accepted for consequential decisions; echoing
-ordinary discussion would be noise. The design approval authorizes no implementation. Separate
-adversarial review and exact-head escalation to Mike precede merge; preferences, other held work
-and issue #14 remain held.
+ordinary discussion would be noise. The design approval authorizes no implementation. Design
+revisions require independent adversarial review and a maintainer merge decision; preferences,
+other held work and issue #14 remain held.
