@@ -38,10 +38,14 @@ started, not a repeat of what the user said.
    needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
    available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say --reply-token <token> "Done. The tests pass."`. It prints the same outcome
-   the tool would and exits 0 even when the bridge is down. Run it as `vox say …` on its own: with
-   Claude Code's sandbox on, the user's exclusion (`vox say *`) matches only a single command that
-   begins with `vox`, so a `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;` stays sandboxed
-   and the reply is not spoken. Everything below applies to either form.
+   the tool would and exits 0 even when the bridge is down. Run `vox say …` on its own, as the only command in its Bash call. Never write it after or
+   inside anything else: no `$(...)`, no variable assignment, no `;`, `&&`, pipe or heredoc with
+   it, no `VOX_PORT=` prefix and no full path (not `b=$(git branch --show-current); vox say …`). A
+   composed command does not match the user's `Bash(vox say:*)` rule, so it waits at a permission
+   prompt nobody answers and the reply is never spoken; with Claude Code's sandbox on, the
+   exclusion (`vox say *`) likewise matches only a single command that begins with `vox`. If the
+   reply needs a value, get it in its own Bash call first, then run `vox say "<text>"` alone with
+   the value written into the text. Everything below applies to either form.
    - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of
      every `[agentvox · request]` message and in a hidden `[agentvox · call]` row at the start of
      the call. Pass the latest one with every `say`: as `replyToken` on the tool, as
