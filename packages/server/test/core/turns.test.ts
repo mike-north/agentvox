@@ -140,10 +140,32 @@ describe("takeRequest: the user's words", () => {
     expect(a.takeRequest(5000, "d_test").turns.map((t) => t.text)).not.toContain("What files are in this project?");
   });
 
-  it("repeats the most recent turn when nothing new was said", () => {
+  it("repeats the most recent turn when nothing new was said, close to that turn", () => {
     const a = conversation();
-    take(a, 20_000);
-    expect(take(a, 25_000)).toBe("Draw me the module diagram and keep it small.");
+    take(a, 13_100);
+    expect(take(a, 13_900)).toBe("Draw me the module diagram and keep it small.");
+  });
+
+  // A new request whose transcript had not arrived yet was taken for a repeat of the last turn,
+  // seconds after it.
+  it("repeats nothing for a word-less cut further from the latest turn than the turn gap (bug: a late transcript's request taken for a repeat)", () => {
+    const a = conversation();
+    take(a, 13_100, "d_a");
+    const cut = a.takeRequest(13_901, "d_b");
+    expect(cut.turns).toEqual([]);
+    expect(cut.repeats).toEqual([]);
+  });
+
+  it("says whether a cut would claim any of the user's words", () => {
+    const a = conversation();
+    expect(a.claimsAt(500)).toBe(false);
+    expect(a.claimsAt(1001)).toBe(true);
+    take(a, 5000);
+    expect(a.claimsAt(9000)).toBe(false);
+    expect(a.claimsAt(10_001)).toBe(true);
+    feedUser(a, [["   ", 14_000, 14_200]]);
+    take(a, 13_500);
+    expect(a.claimsAt(15_000)).toBe(false);
   });
 
   it("returns an empty string when the user has said nothing", () => {
@@ -275,9 +297,9 @@ describe("takeRequest: both speakers", () => {
   it("re-delegating with no new words repeats the last user turn alone, without the voice", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Run the tests.", 0, 1000]]);
-    take(a, 1500);
-    a.feedOutput(output("Should I include the slow ones?", 2000, 3000));
-    expect(lines(a.takeRequest(4000, "d_test").turns)).toEqual([["user", "Run the tests."]]);
+    take(a, 1100);
+    a.feedOutput(output("Should I?", 1200, 1800));
+    expect(lines(a.takeRequest(1900, "d_test").turns)).toEqual([["user", "Run the tests."]]);
   });
 
   it("is empty when the user has said nothing, whatever the voice said", () => {

@@ -168,11 +168,14 @@ export interface EventCatalogue {
    */
   "request.handed-over": { readonly chars: number; readonly voiceLines: number; readonly voiceChars: number };
   /**
-   * The delegation fell inside the user's turn, so the hand-over waited `waitedMs` for it to end:
-   * `fragments` more of the user's fragments arrived, the last `lastFragmentMs` after the
-   * delegation (null: none); `capped` when the wait's cap, not a quiet window, ended it.
+   * The hand-over waited `waitedMs` before the request was cut: for the user's turn to end, when
+   * the delegation fell inside it (`waitedFor: "turn-end"`), or for the request's first words,
+   * when none had arrived by the delegation (`"words"`). `fragments` of the user's fragments
+   * arrived in the wait, the last `lastFragmentMs` after the delegation (null: none); `capped`
+   * when the wait's cap, not a quiet window, ended it.
    */
   "request.settled": {
+    readonly waitedFor: "turn-end" | "words";
     readonly waitedMs: number;
     readonly fragments: number;
     readonly lastFragmentMs: number | null;

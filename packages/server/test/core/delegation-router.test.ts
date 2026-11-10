@@ -2845,6 +2845,24 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(verdicts.every((e) => e.level === "debug")).toBe(true);
     });
 
+    // The re-offer quoted the words the stale reply was framed with and then every turn since,
+    // so a user who said their newer request again heard it quoted back twice.
+    it("quotes the user's words once when a stale reply is offered again after they repeat them (bug: the re-offer quoted them twice)", async () => {
+      const h = harness();
+      await speak(h, "d_a");
+      await speak(h, "d_b");
+      h.router.onAgentEvent(takenUp("d_a"));
+      h.nowMs += 10_000;
+      h.router.acceptSay(REPLY);
+      h.router.onInputTranscript(inputDelta("Then update the docs.", 10_500, 11_500));
+      h.router.onInputTranscript(inputDelta("And the changelog.", 13_000, 14_000));
+      h.voice.length = 0;
+      replyWindowRunsOut(h);
+      expect(h.voice.map((v) => (v.kind === "commentary" ? v.content : ""))).toEqual([
+        `The user has spoken since Claude wrote this result, saying: "then update the docs And the changelog.". Say only what still applies, in your own words, and skip anything the user already answered or changed. Claude's result: ${REPLY}`,
+      ]);
+    });
+
     // A progress reply the model never spoke was offered again after the answer
     // that replaced it had been heard, so the user heard an out-of-date line last.
     it("never offers again a reply that a newer one for the same request replaced (bug: an out-of-date progress line re-offered)", async () => {
@@ -2960,6 +2978,23 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
     });
 
+    // The model's lead-in, already under way when the reply arrived, shared enough of its words
+    // and was taken for the reply, so the reply was never offered again.
+    it("dates a sentence from its first fragment, so one begun before the reply arrived never voices it (bug: a lead-in voiced the reply)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      const offeredAt = h.nowMs - 1_000_000; // where the reply is sent, on the session timeline
+      h.router.acceptSay(REPLY);
+      h.nowMs += 900;
+      h.router.onOutputTranscript(outputDelta("Let me look at the parser ", offeredAt - 600, offeredAt - 100));
+      h.router.onOutputTranscript(outputDelta("and see whether its tests pass. ", offeredAt + 50, offeredAt + 800));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+
+      // The model's next sentence, begun after the reply arrived, does say it.
+      h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", offeredAt + 1_000, offeredAt + 3_000));
+      expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
+    });
+
     it("judges a pending reply unheard, without offering it again, when the call ends", async () => {
       const h = harness();
       await aTakenUp(h);
@@ -3050,20 +3085,30 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
   it("re-delegating with no new words once the request has ended repeats it without the voice lines since", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
-    await h.router.onDelegation(delegation("d_1", 2500));
+    await h.router.onDelegation(delegation("d_1", 2100));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
-    h.router.onOutputTranscript(outputDelta("Should I include the slow ones?", 3000, 4000));
-    await h.router.onDelegation(delegation("d_2", 4500));
+    h.router.onOutputTranscript(outputDelta("Should I?", 2200, 2700));
+    await h.router.onDelegation(delegation("d_2", 2800));
     expect(h.handed[1]).toEqual({ id: "d_2", exchange: [{ speaker: "user", text: "Run the tests." }] });
+  });
+
+  it("asks for a word-less delegation far from any speech to be repeated, even while a request is in flight", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
+    await h.router.onDelegation(delegation("d_1", 2100));
+    await h.router.onDelegation(delegation("d_2", 8000));
+    expect(h.handed.map((r) => r.id)).toEqual(["d_1"]);
+    expect(h.events.some((e) => e.kind === "request.repeated")).toBe(false);
+    expect(h.voice.filter((c) => c.delegationId === "d_2").map((c) => c.content)).toEqual([expect.stringMatching(/^No spoken request text was captured/u)]);
   });
 
   it("re-delegating with no new words while the request is still in flight hands nothing over", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
-    await h.router.onDelegation(delegation("d_1", 2500));
-    h.router.onOutputTranscript(outputDelta("Should I include the slow ones?", 3000, 4000));
-    await h.router.onDelegation(delegation("d_2", 4500));
+    await h.router.onDelegation(delegation("d_1", 2100));
+    h.router.onOutputTranscript(outputDelta("Should I?", 2200, 2700));
+    await h.router.onDelegation(delegation("d_2", 2800));
     expect(h.handed.map((r) => r.id)).toEqual(["d_1"]);
     expect(h.router.requestsInFlight().map((r) => r.id)).toEqual(["d_1"]);
     expect(h.voice.filter((c) => c.delegationId === "d_2").map((c) => c.kind)).toEqual(["thinking"]);

@@ -280,6 +280,11 @@ export class SentenceSplitter {
     return TERMINATED.test(rest) ? rest : null;
   }
 
+  /** Whether part of a sentence is buffered, waiting for the words or whitespace that complete it. */
+  buffering(): boolean {
+    return this.#buffer.trim() !== "";
+  }
+
   /** Emits whatever is buffered as a final sentence (or null if nothing is) and resets. */
   flush(): string | null {
     const rest = this.#buffer.trim();

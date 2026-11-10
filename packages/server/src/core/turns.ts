@@ -21,9 +21,11 @@
  * a request takes every unclaimed fragment that starts before its cut, and the rest of the user
  * turn the cut falls inside. A fragment that arrives after its request was cut stays unclaimed,
  * so the next request takes it; one that starts inside what that request was cut from is
- * reported as late ({@link FragmentArrival}). A delegation that finds nothing left to claim
- * repeats the most recent user turn, and the cut names the requests that claimed it, so a
- * second delegation of words already handed over can be recognised as such.
+ * reported as late ({@link FragmentArrival}). A delegation that finds nothing left to claim, and
+ * falls inside or within the turn gap of the most recent user turn, repeats that turn, and the
+ * cut names the requests that claimed it, so a second delegation of words already handed over
+ * can be recognised as such. One that falls further from it carries no words: a delegation far
+ * from any speech cannot be told from one whose words are still being transcribed.
  *
  * A re-bind is a boundary too: what was said while the bridge served one session is never carried
  * into a request, or a recap, for the session bound after it.
@@ -83,8 +85,9 @@ export interface RequestCut {
   /**
    * The request's raw conversation, oldest first by absolute start time: the user turns made of
    * the fragments this request claimed, and the voice model's turns since the previous cut. When
-   * the request claimed no user speech (the model re-delegated without new words) it is the most
-   * recent user turn alone, as the request it repeats; empty only if the user has said nothing.
+   * the request claimed no user speech and the cut falls inside or within the turn gap of the most
+   * recent user turn (the model re-delegated without new words), it is that turn alone, as the
+   * request it repeats; otherwise it is empty.
    */
   readonly turns: ExchangeTurn[];
   /**
@@ -193,6 +196,15 @@ export class TranscriptAssembler {
     return latest !== null && latest + this.#turnGapMs >= cutMs;
   }
 
+  /**
+   * Whether a cut at `offsetMs` (a session offset) would claim any of the user's words: some
+   * unclaimed fragment holding text starts before it.
+   */
+  claimsAt(offsetMs: number): boolean {
+    const cutMs = this.absoluteMs(offsetMs);
+    return this.#input.some((f) => f.claimedBy === null && f.startMs < cutMs && f.text.trim() !== "");
+  }
+
   /** Absolute end of the latest-ending user fragment received, or null when none is kept. */
   latestInputEndMs(): number | null {
     return this.#input.reduce<number | null>((end, f) => (end === null ? f.endMs : Math.max(end, f.endMs)), null);
@@ -229,7 +241,7 @@ export class TranscriptAssembler {
     const userTurnOpen = turnEndMs !== null && turnEndMs + this.#turnGapMs >= cutMs;
 
     const user = this.#group(taken);
-    if (user.length === 0) return this.#repeatLatestTurn();
+    if (user.length === 0) return this.#repeatLatestTurn(cutMs);
     const voice = this.#group(this.#output.filter((f) => (sinceMs === null || f.startMs >= sinceMs) && f.startMs < untilMs));
     const tagged: ExchangeTurn[] = [
       ...user.map((t) => ({ ...t, speaker: "user" as const })),
@@ -240,15 +252,16 @@ export class TranscriptAssembler {
   }
 
   /**
-   * The cut for a request that claimed no user speech: the most recent user turn, and the
-   * requests that claimed it when every fragment of it was already claimed.
+   * The cut at `cutMs` for a request that claimed no user speech: the most recent user turn when
+   * the cut falls inside or within the turn gap of it, with the requests that claimed it when
+   * every fragment of it was already claimed; nothing when the cut is further from it.
    */
-  #repeatLatestTurn(): RequestCut {
+  #repeatLatestTurn(cutMs: number): RequestCut {
     const latest = this.#fragmentGroups(this.#input)
       .map((group) => ({ group, turn: this.#turnOf(group) }))
       .filter(({ turn }) => turn.text !== "")
       .at(-1);
-    if (latest === undefined) return { turns: [], userTurnOpen: false, repeats: [] };
+    if (latest === undefined || cutMs - latest.turn.endMs > this.#turnGapMs) return { turns: [], userTurnOpen: false, repeats: [] };
     const claimers = latest.group.map((f) => f.claimedBy);
     const repeats = claimers.every((c) => c !== null) ? [...new Set(claimers)] : [];
     return { turns: [{ ...latest.turn, speaker: "user" }], userTurnOpen: false, repeats };

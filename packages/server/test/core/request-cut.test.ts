@@ -142,7 +142,7 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     await pending;
     const settled = r.events.find((e) => e.kind === "request.settled");
     expect(settled?.ids).toEqual({ request: "d_1" });
-    expect(settled?.data).toEqual({ waitedMs: 700, fragments: 1, lastFragmentMs: 300, capped: false });
+    expect(settled?.data).toEqual({ waitedFor: "turn-end", waitedMs: 700, fragments: 1, lastFragmentMs: 300, capped: false });
   });
 
   it("stops waiting at the cap while the user keeps talking", async () => {
@@ -202,6 +202,54 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     expect(forB[0]?.content).toMatch(/^The request was handed to Claude Code, which is now working on it/u);
   });
 
+  // A new request whose transcript came only after its delegation, while an earlier request was
+  // still in flight, was taken for a word-less repeat of that request: the voice model said it
+  // was with Claude, and Claude never got it.
+  it("waits for the words of a delegation that arrives before its transcript, rather than calling it a repeat (bug: a new request swallowed as a repeat)", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.nowMs = START_MS + 2500;
+    r.router.onInputTranscript(words("run the tests", 1000, 1500));
+    await r.router.onDelegation(delegation("d_a", 2500)); // after the turn gap: handed over at once
+    expect(r.handed).toEqual([{ id: "d_a", words: "run the tests" }]);
+
+    r.nowMs = START_MS + 7600;
+    const pending = r.router.onDelegation(delegation("d_b", 7600));
+    await microtasks();
+    expect(r.handed).toHaveLength(1); // nothing to hand over yet: its words are still on their way
+    r.nowMs = START_MS + 8000;
+    r.router.onInputTranscript(words("and also update the changelog", 5800, 7500));
+    fire(r, 400, 8400);
+    await pending;
+    expect(r.handed).toEqual([
+      { id: "d_a", words: "run the tests" },
+      { id: "d_b", words: "and also update the changelog" },
+    ]);
+    expect(r.events.some((e) => e.kind === "request.repeated")).toBe(false);
+    expect(r.events.some((e) => e.kind === "request.late-speech")).toBe(false);
+    expect(r.voice.filter((c) => c.delegationId === "d_b").map((c) => c.content)).not.toContainEqual(expect.stringMatching(/^No spoken request text/u));
+    const settled = r.events.find((e) => e.kind === "request.settled" && e.ids?.request === "d_b");
+    expect(settled?.data).toEqual({ waitedFor: "words", waitedMs: 800, fragments: 1, lastFragmentMs: 400, capped: false });
+  });
+
+  it("asks for the request again when a delegation's words never arrive, after waiting no longer than the cap", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.nowMs = START_MS + 2500;
+    r.router.onInputTranscript(words("run the tests", 1000, 1500));
+    await r.router.onDelegation(delegation("d_a", 2500)); // after the turn gap: handed over at once
+    r.nowMs = START_MS + 7600;
+    const pending = r.router.onDelegation(delegation("d_b", 7600));
+    await microtasks();
+    // No fragment comes: no quiet window starts, so only the cap ends the wait.
+    expect(r.timers.filter((t) => !t.cancelled && t.ms === 400)).toEqual([]);
+    fire(r, 1500, 9100);
+    await pending;
+    expect(r.handed.map((h) => h.id)).toEqual(["d_a"]);
+    expect(r.events.some((e) => e.kind === "request.repeated")).toBe(false);
+    expect(r.events.filter((e) => e.kind === "request.no-text").map((e) => e.ids)).toEqual([{ request: "d_b" }]);
+    expect(r.voice.filter((c) => c.delegationId === "d_b").map((c) => c.content)).toEqual([expect.stringMatching(/^No spoken request text was captured; ask the user to repeat/u)]);
+    expect(r.events.find((e) => e.kind === "request.settled" && e.ids?.request === "d_b")?.data).toEqual({ waitedFor: "words", waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true });
+  });
+
   it("still hands over a second delegation's new words, and only those", async () => {
     const r = rig(OFF);
     r.router.onInputTranscript(words("fix the parser", 1000, 1800));
@@ -236,8 +284,8 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     await second;
     const settled = r.events.filter((e) => e.kind === "request.settled").map((e) => [e.ids?.request, e.data]);
     expect(settled).toEqual([
-      ["d_1", { waitedMs: 1500, fragments: 1, lastFragmentMs: 900, capped: true }],
-      ["d_2", { waitedMs: 1500, fragments: 1, lastFragmentMs: 800, capped: true }],
+      ["d_1", { waitedFor: "turn-end", waitedMs: 1500, fragments: 1, lastFragmentMs: 900, capped: true }],
+      ["d_2", { waitedFor: "turn-end", waitedMs: 1500, fragments: 1, lastFragmentMs: 800, capped: true }],
     ]);
   });
 
@@ -252,8 +300,8 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     await first;
     await second;
     expect(r.events.filter((e) => e.kind === "request.settled").map((e) => e.data)).toEqual([
-      { waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
-      { waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
+      { waitedFor: "turn-end", waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
+      { waitedFor: "turn-end", waitedMs: 1500, fragments: 0, lastFragmentMs: null, capped: true },
     ]);
     expect(r.timers.filter((t) => !t.cancelled && (t.ms === 400 || t.ms <= 1500))).toEqual([]);
   });
