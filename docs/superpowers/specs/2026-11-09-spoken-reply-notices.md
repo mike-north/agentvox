@@ -9,8 +9,12 @@ or parses shell source.
 ## Outcome and attribution
 
 The bridge records a notice after it knows the existing handoff outcome. `sent` means handoff to
-an open voice transport, never confirmed audio playout or display. The mod draws `🔊 <text>` for
-it and `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
+an open voice transport, never confirmed audio playout or display. The mod draws `📨 <text>` for
+it: an envelope, a reply handed over. An earlier `🔊` read as "spoken", and on 2026-11-10 it showed
+for a reply the voice model never said; GPT-Live gives no signal that a commentary was spoken, so
+no mark claims it. Whether a reply was voiced, offered again or never heard is recorded in the
+event log (`request.reply-voiced`, `request.reply-reoffered`, `request.reply-unheard`), not drawn.
+The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result
 carries the error as before; a call from another session shows nothing in the bound one.

@@ -280,9 +280,9 @@ Claude's work in the first session carries on.
   your answer is held, up to four of them, and plays once the question is settled (at most about
   a minute); it is dropped if the call ends or the bridge is re-bound first.
 - **Reply outcomes stay visible.** With the bridge and vox plugin updated, a reply received from
-  the bound session can leave a dim chat line: `🔊` for text handed to the voice transport, or
-  `🔇 Not spoken (no-live-call):` when no call could take it. This is not confirmation that audio
-  played. The line is shortened to 240 characters. Refused input shows no line (the tool's result
+  the bound session can leave a dim chat line: `📨` for text handed to the voice transport, or
+  `🔇 Not spoken (no-live-call):` when no call could take it. `📨` means sent, not spoken: the voice
+  model may still hold a reply while you talk, or drop it. The line is shortened to 240 characters. Refused input shows no line (the tool's result
   carries the error). The bridge hands each line over on the plugin's next one-second poll and
   keeps it for at most six seconds, so a line is lost when the bridge is down or the plugin does
   not poll in time, and is never shown late. These notices add no request, model message or
