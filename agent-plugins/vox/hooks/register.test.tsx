@@ -22,7 +22,7 @@ const SURFACES = ["terminal", "desktop"] as const;
 const ENVELOPE = [
   "[agentvox · request d-42] Spoken request from Ada:",
   '"Open the pull request and summarise the review."',
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.",
 ].join("\n");
 
 /** The envelope of a call that carried no user name. */
@@ -38,7 +38,7 @@ const EXCHANGE_ENVELOPE = [
   'Ada: "Yes, the parser one."',
   'Voice agent: "And what should the summary cover?"',
   'Ada: "Just the review comments."',
-  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options; code, paths, lists and long output stay in the terminal.",
+  "Reply for voice with the `say` tool, or the `vox say` shell command if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.",
 ].join("\n");
 
 const RELAYED = [

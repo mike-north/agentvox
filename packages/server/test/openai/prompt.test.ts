@@ -362,3 +362,17 @@ describe("untrustedText", () => {
     expect(MAX_ACTION_DESCRIPTION_CHARS).toBe(200);
   });
 });
+
+describe("one topic at a time", () => {
+  it("has the voice model count several items, put one per turn and wait, not read a list", () => {
+    const text = buildInstructions(CTX);
+    const section = /# One topic at a time\n([^\n]*)/.exec(text)?.[1] ?? "";
+    expect(section).toMatch(/several questions or decisions/i);
+    expect(section).toMatch(/how many.*name them/i);
+    expect(section).toMatch(/first one in that same turn/i);
+    expect(section).toMatch(/one per turn/i);
+    expect(section).toMatch(/wait/i);
+    expect(section).toMatch(/asks for them all at once, give them all/i);
+    expect(section).toMatch(/never read code or long output/i);
+  });
+});

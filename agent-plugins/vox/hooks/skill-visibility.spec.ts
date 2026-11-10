@@ -70,3 +70,13 @@ describe("scripts/validate.mjs on a drifted skill", () => {
     expect(result.stderr).toContain("disable-model-invocation");
   });
 });
+
+describe("voice-etiquette one-topic-at-a-time rule", () => {
+  it("has Claude count several questions, put one per reply and wait", () => {
+    const text = readFileSync(join(pluginRoot, SKILL), "utf8").replace(/\s+/g, " ");
+    expect(text).toMatch(/several questions or decisions.*say how many.*name them.*one to the user per reply/i);
+    expect(text).toMatch(/first in that same reply/i);
+    expect(text).toMatch(/wait for the answer before the next/i);
+    expect(text).toMatch(/asks for\s+them all at once, give them all/i);
+  });
+});
