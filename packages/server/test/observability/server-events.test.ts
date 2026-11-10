@@ -192,6 +192,19 @@ describe("the hops that were silent", () => {
     ]);
   });
 
+  // Regression: the reply verdicts given as a call ends were logged after the bridge had let go of
+  // the call, so they carried no call id and could not be counted per call from the log.
+  it("records a reply unheard because the call ended against that call, so verdicts can be counted per call", async () => {
+    await handOverRequest();
+    const url = await baseUrl();
+    expect(await postJson(`${url}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "[agentvox · request item_1] list the files" })).toBe(200);
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
+    sideband.close();
+    const unheard = await until("request.reply-unheard");
+    expect(unheard.ids).toMatchObject({ call: "live_1", request: "item_1", session: SESSION_ID });
+    expect(unheard.data).toEqual({ why: "call-ended", reoffered: false });
+  });
+
   it("records a say heard before the request was taken up against no request: it is an earlier turn's", async () => {
     await handOverRequest();
     const url = await baseUrl();
