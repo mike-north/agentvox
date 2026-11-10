@@ -43,6 +43,7 @@ import {
   MailboxService,
   OFFER_POLL_MS,
   STATUS_HEARTBEAT_MS,
+  STOP_ERASE_WAIT_MS,
   STATUS_URL_TTL_MS,
   type LiveCall,
   type MailboxServiceOptions,
@@ -209,7 +210,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const service of services.splice(0)) service.stop();
+  // Not awaited: a test may leave a store call hanging, and the fake clock would never time it out.
+  for (const service of services.splice(0)) void service.stop();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -227,7 +229,7 @@ describe("MailboxService.mint", () => {
     const sealed = /content="([A-Za-z0-9_-]+)"/.exec(html)?.[1] ?? "";
     // The page is the bundled page with only the routes tag added before </head>.
     expect(html).toBe(embedRoutes(PAGE_HTML, sealed));
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("links to the presigned page, whose sealed routes carry the offer PUT and answer GET URLs at the full TTL", async () => {
@@ -244,7 +246,7 @@ describe("MailboxService.mint", () => {
       pending: { id, expiresAt: "2026-11-01T10:15:00.000Z" },
       remoteLive: false,
     });
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("never puts the link in its status, which the bridge's state is built from: the fragment is the key", async () => {
@@ -255,7 +257,7 @@ describe("MailboxService.mint", () => {
     expect(Object.hasOwn(status.pending ?? {}, "link")).toBe(false);
     expect(JSON.stringify(status)).not.toContain("#m=");
     expect(JSON.stringify(status)).not.toContain(minted.link);
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("shortens the TTL to the credential expiry and warns", async () => {
@@ -271,7 +273,7 @@ describe("MailboxService.mint", () => {
         data: { credentialExpiresAt: "2026-11-01T10:05:00.000Z", lifetimeS: 300 },
       }),
     );
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("refuses to mint when the AWS credential has already expired", async () => {
@@ -293,7 +295,7 @@ describe("MailboxService.mint", () => {
     const minted = await h.service.mint();
     expect(h.service.status().pending?.id).toBe(minted.id);
     expect(h.handOver).not.toHaveBeenCalled();
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("a second mint replaces the first, whose offer is never read", async () => {
@@ -310,7 +312,7 @@ describe("MailboxService.mint", () => {
     // getObject is called synchronously at the start of a tick, so this cannot pass by racing WebCrypto.
     expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`, MAX_OFFER_BYTES);
     expect(getObject).not.toHaveBeenCalledWith(`calls/${first.id}/offer`, MAX_OFFER_BYTES);
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("seals the minting page's user name into the page copy, for the phone to name in its offer", async () => {
@@ -324,14 +326,14 @@ describe("MailboxService.mint", () => {
     expect(await openCaller(ticket, sealed)).toBe(userName);
     // Only ciphertext reaches the bucket: the name never appears in the page copy in the clear.
     expect(new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.id}/index.html`))).not.toContain(userName);
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("adds no caller to the page copy when the minting page names no user", async () => {
     const h = harness();
     const ticket = linkOf((await h.service.mint()).link);
     expect(sealedMetaIn(h.fake, ticket, CALLER_META_NAME)).toBeNull();
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("notifies and clears the pending link when a re-mint fails (regression: UI kept a dead link)", async () => {
@@ -616,7 +618,7 @@ describe("MailboxService polling", () => {
     const minted = await h.service.mint();
     await tick();
     expect(getObject).toHaveBeenCalledWith(`calls/${minted.id}/offer`, 65_536);
-    h.service.stop();
+    await h.service.stop();
   });
 
   // Regression: a leaked offer PUT URL let anyone park a huge object that the laptop downloaded in
@@ -716,15 +718,30 @@ describe("MailboxService state for the phone", () => {
     const { link, call } = await answeredCall(h);
     expect(STATUS_URL_TTL_MS).toBe(12 * 60 * 60_000);
     expect(call.statusGetUrl).toBe(`https://fake.s3/calls/${link.id}/status?m=GET&ttl=${String(STATUS_URL_TTL_MS)}`);
-    h.service.stop();
+    await h.service.stop();
   });
 
-  it("cuts the status URL's lifetime to the credential's", async () => {
-    const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T11:00:00.000Z") }) });
+  it("cuts the call-time URLs' lifetime to what the credential has left when the call is answered", async () => {
+    const expiry = new Date("2026-11-01T11:00:00.000Z");
+    const fake = fakeStore({ credentialExpiry: expiry });
+    // When each call-time URL was signed, on the fake clock: the TTL is the credential's life from then.
+    const signedAt = new Map<string, number>();
+    const presign = vi.fn<MailboxStore["presign"]>((method, key, ttlMs, contentType) => {
+      if (key.endsWith("/status") || key.endsWith("/control")) signedAt.set(key, Date.now());
+      return fake.store.presign(method, key, ttlMs, contentType);
+    });
+    const h = harness({ fake, store: { ...fake.store, presign } });
     const { link, call } = await answeredCall(h);
-    // Answered one offer poll after the 10:00 mint, so 59 min 59 s of the credential remain.
-    expect(call.statusGetUrl).toBe(`https://fake.s3/calls/${link.id}/status?m=GET&ttl=3599000`);
-    h.service.stop();
+    const statusSigned = signedAt.get(`calls/${link.id}/status`);
+    const controlSigned = signedAt.get(`calls/${link.id}/control`);
+    if (statusSigned === undefined || controlSigned === undefined) throw new Error("call-time URLs were not signed");
+    // Signed when the offer was answered, at least one offer poll after the 10:00 mint.
+    expect(statusSigned).toBeGreaterThanOrEqual(NOW.getTime() + OFFER_POLL_MS);
+    const ttlFor = (at: number): number => expiry.getTime() - at;
+    expect(ttlFor(statusSigned)).toBeLessThan(STATUS_URL_TTL_MS);
+    expect(call.statusGetUrl).toBe(`https://fake.s3/calls/${link.id}/status?m=GET&ttl=${String(ttlFor(statusSigned))}`);
+    expect(call.controlPutUrl).toBe(`https://fake.s3/calls/${link.id}/control?m=PUT&ttl=${String(ttlFor(controlSigned))}`);
+    await h.service.stop();
   });
 
   it("writes nothing before a phone holds the call", async () => {
@@ -733,7 +750,7 @@ describe("MailboxService state for the phone", () => {
     h.service.noteStateChanged();
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 2);
     expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(false);
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("writes the sealed { run, rev, state, acks } once the call is answered", async () => {
@@ -743,7 +760,7 @@ describe("MailboxService state for the phone", () => {
       expect(h.fake.objects.has(`calls/${link.call.id}/status`)).toBe(true);
     });
     expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 5, state: PHONE_STATE, acks: [] });
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("writes again when the bridge's state changes", async () => {
@@ -757,7 +774,7 @@ describe("MailboxService state for the phone", () => {
     await vi.waitFor(async () => {
       expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 6, state: { ...PHONE_STATE, muted: true }, acks: [] });
     });
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("rewrites the object every heartbeat, with fresh bytes, so the phone can tell the laptop is still there", async () => {
@@ -781,7 +798,7 @@ describe("MailboxService state for the phone", () => {
     const [first, second] = writes();
     expect(second).not.toEqual(first);
     expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
-    h.service.stop();
+    await h.service.stop();
   });
 
   it("writes the ended call once more when the call ends, then stops", async () => {
@@ -820,7 +837,7 @@ describe("MailboxService state for the phone", () => {
     await vi.waitFor(() => {
       expect(h.answerOffer).toHaveBeenCalledOnce();
     });
-    h.service.stop();
+    await h.service.stop();
     release("answer");
     await vi.waitFor(() => {
       expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
@@ -853,7 +870,7 @@ describe("MailboxService state for the phone", () => {
     await vi.waitFor(async () => {
       expect(await stateIn(h, link)).toMatchObject({ rev: 5, state: { call: { phase: "live" } } });
     });
-    h.service.stop();
+    await h.service.stop();
   });
 });
 
@@ -1172,7 +1189,7 @@ describe("MailboxService erasing an ended call's status", () => {
         h.service.noteCallEnded();
         await vi.advanceTimersByTimeAsync(0);
       }
-      h.service.stop();
+      await h.service.stop();
       await vi.waitFor(() => {
         expect(h.fake.objects.get(`calls/${answered.call.id}/status`)?.byteLength).toBe(0);
       });
@@ -1195,11 +1212,136 @@ describe("MailboxService erasing an ended call's status", () => {
     h.service.noteCallEnded();
     await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS);
     await vi.waitFor(() => {
-      expect(h.events.filter((l) => l.kind === "mailbox.status-erase-failed")).toHaveLength(1);
+      expect(h.events.filter((l) => l.kind === "mailbox.erase-failed")).toHaveLength(1);
     });
-    const logged = JSON.stringify(h.events.filter((l) => l.kind === "mailbox.status-erase-failed"));
-    expect(logged).toContain("AccessDenied");
-    expect(logged).not.toContain("/repo");
+    const failed = h.events.filter((l) => l.kind === "mailbox.erase-failed");
+    expect(failed[0]?.data).toEqual({ slot: "status", error: "AccessDenied" });
+    expect(JSON.stringify(failed)).not.toContain("/repo");
+  });
+
+  // Bug: stop() issued the erasure and returned at once, so a bridge shutting down (Ctrl-C on
+  // `vox start`) could exit before the erasure landed, leaving the last state for the URL's hours.
+  it("resolves stop() only once the status erasure it started has landed", async () => {
+    const fake = fakeStore();
+    let landErase: () => void = () => undefined;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
+      if (key.endsWith("/status") && body.byteLength === 0) {
+        return new Promise((resolve) => {
+          landErase = () => {
+            void fake.store.putObject(key, body, type).then(resolve);
+          };
+        });
+      }
+      return fake.store.putObject(key, body, type);
+    });
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const answered = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    let stopped = false;
+    const stopping = h.service.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(STOP_ERASE_WAIT_MS / 2);
+    expect(stopped).toBe(false);
+    landErase();
+    await stopping;
+    expect(h.fake.objects.get(`calls/${answered.call.id}/status`)?.byteLength).toBe(0);
+  });
+
+  it("stops waiting for an erasure that hangs after STOP_ERASE_WAIT_MS", async () => {
+    const fake = fakeStore();
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
+      body.byteLength === 0 ? new Promise<void>(() => undefined) : fake.store.putObject(key, body, type),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const answered = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    let stopped = false;
+    const stopping = h.service.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(STOP_ERASE_WAIT_MS - 1);
+    expect(stopped).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+    expect(stopped).toBe(true);
+  });
+
+  it("resolves stop() at once when nothing is being erased", async () => {
+    const h = harness();
+    await h.service.mint();
+    await expect(h.service.stop()).resolves.toBeUndefined();
+  });
+});
+
+describe("MailboxService erasing a consumed offer", () => {
+  // Bug: the accepted offer stayed in the bucket. It opens under the link key and carries the
+  // reply key, so anyone who could read the bucket and held the link could open the claimant
+  // answer and take the call's key and channel.
+  it("overwrites the offer with nothing once it has read it, so its reply key leaves the bucket", async () => {
+    const h = harness();
+    const { link } = await answeredCall(h);
+    await vi.waitFor(() => {
+      expect(h.fake.objects.get(`calls/${link.id}/offer`)?.byteLength).toBe(0);
+    });
+    const left = h.fake.objects.get(`calls/${link.id}/offer`) ?? new Uint8Array(1);
+    await expect(open(link.key, offerAad(link.id), left)).rejects.toThrow();
+  });
+
+  it("erases a consumed offer even when it is answered busy", async () => {
+    const h = harness();
+    // Minting is refused while a phone holds the call, so another phone takes it after the mint.
+    const link = linkOf((await h.service.mint()).link);
+    h.call.live = "phone";
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-2" }));
+    await tick();
+    await vi.waitFor(async () => {
+      expect(await outerAnswer(h.fake, link)).toMatchObject({ outcome: { refused: "busy" } });
+    });
+    await vi.waitFor(() => {
+      expect(h.fake.objects.get(`calls/${link.id}/offer`)?.byteLength).toBe(0);
+    });
+  });
+
+  it("logs a failed offer erasure by slot, and still answers the phone", async () => {
+    const fake = fakeStore();
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
+      key.endsWith("/offer") && body.byteLength === 0 ? Promise.reject(new Error("AccessDenied")) : fake.store.putObject(key, body, type),
+    );
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const { link } = await answeredCall(h);
+    expect(await acceptedSdp(h.fake, link)).toBe("answer");
+    await vi.waitFor(() => {
+      expect(h.events.filter((l) => l.kind === "mailbox.erase-failed").map((l) => l.data)).toEqual([
+        { slot: "offer", error: "AccessDenied" },
+      ]);
+    });
+  });
+});
+
+describe("MailboxService signing the call's channel", () => {
+  // Bug: the call-time URLs were signed after the laptop's call was handed over, so a signing
+  // failure (a credential that cannot be refreshed) dropped the laptop's call for nothing.
+  it("signs before handing a laptop call over, so a signing failure leaves the laptop's call up", async () => {
+    const fake = fakeStore();
+    const presign = vi.fn<MailboxStore["presign"]>((method, key, ttlMs, contentType) =>
+      key.endsWith("/status") ? Promise.reject(new Error("credential refresh failed")) : fake.store.presign(method, key, ttlMs, contentType),
+    );
+    const h = harness({ fake, store: { ...fake.store, presign } });
+    h.call.live = "laptop";
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.events.some((l) => l.kind === "mailbox.answer-failed")).toBe(true);
+    });
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.call.live).toBe("laptop");
+    expect(h.answerOffer).not.toHaveBeenCalled();
   });
 });
 

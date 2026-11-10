@@ -130,7 +130,10 @@ browser, S3, OpenAI.
    `{ sdp, call: { key: <call key>, status: <GET url>, control: <PUT url> } }` under the offer's
    `replyKey` with AAD `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
 <base64url> } }` sealed under the link key with AAD `"<id>/answer"`, PUTs that to the answer URL,
-   and stops polling. Any further offer object is ignored. Every holder of the link can open the
+   and stops polling. It overwrites the offer with an empty object as soon as it has read it:
+   the offer opens under the link key and carries the reply key, so, left in the bucket, it would
+   give anyone who holds the link and can read the bucket the call's channel. Any further offer
+   object is ignored. Every holder of the link can open the
    outer layer and see which phone and attempt it answers; only the phone that sent the offer can
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
@@ -189,7 +192,10 @@ browser, S3, OpenAI.
    for `ENDED_STATUS_KEPT_MS` (20 seconds, enough for the phone's 15-second bounded read of how its
    call ended plus one poll), then overwrites it with an empty object, so the call's last state
    (session label, directory and id) does not stay readable for the hours its URL lives. A bridge
-   that stops overwrites it at once. The other mailbox objects expire by lifecycle rule (one day)
+   that stops overwrites it at once and waits up to `STOP_ERASE_WAIT_MS` (2 seconds) for that, and
+   for an offer erasure still in flight, to land before its `close()` resolves; a bridge that
+   crashes leaves the last status, sealed under the call key, to the lifecycle rule. A failed
+   erasure is logged as `mailbox.erase-failed` with its slot. The other mailbox objects expire by lifecycle rule (one day)
    and are not touched again.
 
 Mailbox mode is selected on the page by the presence of a valid `#m` fragment. Local mode is

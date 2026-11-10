@@ -198,8 +198,11 @@ describe("a phone's call through the mailbox", () => {
     const { phone, link, conn } = await phoneOnCall();
     await conn.send("call.setMuted", { muted: true });
     await conn.send("call.hangUp", {});
-    const offerBody = fake.objects.get(`calls/${phone.link.id}/offer`);
+    // The offer as the phone uploaded it: the bridge erases the slot once it has read it.
+    const offerKey = `calls/${phone.link.id}/offer`;
+    const offerBody = fake.writes.find((w) => w.key === offerKey)?.body;
     if (offerBody === undefined) throw new Error("no offer");
+    expect(fake.objects.get(offerKey)?.byteLength).toBe(0);
     const offer = OFFER_SCHEMA.parse(JSON.parse(await open(phone.link.key, offerAad(phone.link.id), offerBody)));
     const logged = JSON.stringify(events);
     for (const secret of [PHONE_SDP, FAKE_SDP_ANSWER, toBase64Url(phone.link.key), offer.replyKey, link]) {

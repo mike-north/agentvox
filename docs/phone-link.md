@@ -100,6 +100,11 @@ Treat a phone link like a password for your agent session:
   after the link is minted and take the link's key when you open it. Sealing protects the offer
   and answer from people who can only read the bucket; it does not protect you from people who
   can write to it.
+- **Read access to the bucket, together with the link, is also call access.** The phone's offer
+  opens with the link's key and carries the key that protects the call's own channel. The bridge
+  overwrites the offer as soon as it has read it, so it stays in the bucket only for the second or
+  so before your call is answered. But someone who holds the link and can read the bucket at that
+  moment can follow and steer your call.
 
 So keep the bucket to yourself:
 
@@ -177,12 +182,16 @@ bind or tool routes.
   can open has no route to them. The bridge ignores a control object that does not open under the
   call's key and logs that it did, without its contents. About 20 seconds after the call ends,
   the bridge overwrites the call's status with nothing, so its last state (session name, folder
-  and id) is not left in the bucket for the 12 hours its address stays valid.
+  and id) is not left in the bucket for the 12 hours its address stays valid. A bridge you stop
+  during a call, or in those 20 seconds, overwrites it before it exits, waiting up to 2 seconds.
+  If the bridge crashes, the last status stays until the bucket's lifecycle rule removes it,
+  sealed so only the phone that joined can open it.
 - **Bucket write access is call access.** An attacker with write access to the bucket cannot read
   audio, or the offer or answer, from what is stored. They can, however, replace the page for a
   call that has been minted but not yet opened, and that page can take the link's key and with it
-  the call. Read-only access, or only the ability to withhold or delete objects, is limited to
-  denial of service. This is why the bucket should have a single writer (see "The link is a
+  the call. Read-only access without the link, or only the ability to withhold or delete
+  objects, is limited to denial of service; read access with the link is call access while an
+  offer waits to be answered (see "The link is a credential"). This is why the bucket should have a single writer (see "The link is a
   credential").
 - **A leaked link is a taken call.** Whoever opens it first takes the call and can speak to your
   agent until hang-up; the bar then shows `remote page joined` and **Disconnect** ends it. Share

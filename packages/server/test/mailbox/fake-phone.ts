@@ -66,9 +66,12 @@ export function storeFetch(fake: FakeStore): typeof fetch {
     const key = keyOf(url);
     if (init?.method === "PUT") {
       const body = init.body;
-      if (body instanceof Uint8Array) fake.objects.set(key, Uint8Array.from(body));
-      else if (body instanceof ArrayBuffer) fake.objects.set(key, new Uint8Array(body));
+      let bytes: Uint8Array;
+      if (body instanceof Uint8Array) bytes = Uint8Array.from(body);
+      else if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
       else return Promise.reject(new Error("the fake phone PUTs bytes only"));
+      fake.objects.set(key, bytes);
+      fake.writes.push({ key, body: bytes });
       return Promise.resolve(new Response(null, { status: 200 }));
     }
     const object = fake.objects.get(key);

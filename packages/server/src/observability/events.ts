@@ -335,8 +335,11 @@ export interface EventCatalogue {
    * state. `error` is why, never the object's contents.
    */
   "mailbox.controls-ignored": { readonly error: string };
-  /** Erasing an ended call's last status from the bucket failed; its sealed last state stays there. */
-  "mailbox.status-erase-failed": { readonly error: string };
+  /**
+   * Erasing a slot from the bucket failed, so what it held stays there sealed: an ended call's
+   * last status (`slot: "status"`) or a consumed offer (`slot: "offer"`).
+   */
+  "mailbox.erase-failed": { readonly slot: "status" | "offer"; readonly error: string };
 
   // ------------------------------------------------------------ surface commands
   /**

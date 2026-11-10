@@ -24,7 +24,10 @@
  * once the call ends it writes the object one last time, keeps it for
  * {@link ENDED_STATUS_KEPT_MS} so the phone can read how its call ended, then erases it, so the
  * call's last state (its session, directory and id) does not outlive the call for the hours its
- * URL stays valid. In the other direction it polls `calls/<id>/control` for the phone's sealed
+ * URL stays valid. A service that stops erases at once and waits up to {@link STOP_ERASE_WAIT_MS}
+ * for the erasure to land. The offer is erased as soon as it is consumed: it carries the reply key
+ * that protects the call's channel, and the link key opens it, so it must not wait in the bucket
+ * for anyone who can read the bucket and holds the link. In the other direction it polls `calls/<id>/control` for the phone's sealed
  * desired state `{ seq, muted, call }`; one that does not open under the call key is ignored and
  * logged without its contents. That object is a statement of facts, never a command: the
  * service compares each newer one with the last it applied and turns the difference into
@@ -85,10 +88,20 @@ export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
 export const ENDED_STATUS_KEPT_MS = 20_000;
 
 /**
- * What an ended call's status object is overwritten with: no bytes, which opens as nothing. The
- * mailbox's IAM policy grants no delete, so erasing is an overwrite.
+ * How long {@link MailboxService.stop} waits for the erasures it started (or that were already in
+ * flight) to land, so a shutdown leaves no call state behind without a hung storage call holding
+ * the bridge's exit.
  */
-const ERASED_STATUS = new Uint8Array(0);
+export const STOP_ERASE_WAIT_MS = 2000;
+
+/**
+ * What an erased slot (an ended call's status, a consumed offer) is overwritten with: no bytes,
+ * which opens as nothing. The mailbox's IAM policy grants no delete, so erasing is an overwrite.
+ */
+const ERASED = new Uint8Array(0);
+
+/** A slot the service erases once it no longer needs what is in it. */
+type ErasedSlot = "status" | "offer";
 
 /**
  * Longest gap between writes of the bridge's object while a phone holds the call. The phone treats
@@ -303,8 +316,12 @@ interface RemoteCall {
    * call's status is being erased.
    */
   silenced: boolean;
-  /** Set when the status was due for erasure during a write; it is erased once that write settles. */
-  eraseOwed: boolean;
+  /**
+   * The status's erasure once asked for: settles when it has landed or failed. `started` is set
+   * when its write is issued; one asked for during a write starts once that write settles, so the
+   * erasure is the last write.
+   */
+  erasure: { readonly done: Promise<void>; readonly settle: () => void; started: boolean } | null;
 }
 
 /**
@@ -351,6 +368,8 @@ export class MailboxService {
   #stopped = false;
   /** Ended calls whose last status is still kept for their phone, with the timer that erases it. */
   readonly #erasures = new Map<RemoteCall, ReturnType<typeof setTimeout>>();
+  /** Erasures not yet settled, of either slot; {@link stop} waits for them. */
+  readonly #erasing = new Set<Promise<void>>();
 
   constructor(opts: MailboxServiceOptions) {
     this.#opts = opts;
@@ -473,10 +492,12 @@ export class MailboxService {
 
   /**
    * Cancels any pending mailbox, the phone's objects and their timers; used at server shutdown.
-   * The status of a call still up, or of one whose last state is still kept, is erased at once
-   * (best effort, not awaited): no bridge is left to keep or erase it later.
+   * The status of a call still up, or of one whose last state is still kept, is erased at once:
+   * no bridge is left to keep or erase it later. Resolves once every erasure (those and any
+   * already in flight, such as a consumed offer's) has landed or failed, or after
+   * {@link STOP_ERASE_WAIT_MS}, whichever is first; it never rejects.
    */
-  stop(): void {
+  stop(): Promise<void> {
     this.#stopped = true;
     this.#generation++;
     this.#close(this.#pending);
@@ -486,7 +507,16 @@ export class MailboxService {
     for (const timer of this.#erasures.values()) clearTimeout(timer);
     this.#erasures.clear();
     if (remote !== null) retired.push(remote);
-    for (const call of retired) void this.#eraseState(call);
+    for (const call of retired) this.#eraseState(call);
+    const pending = [...this.#erasing];
+    if (pending.length === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const deadline = setTimeout(resolve, STOP_ERASE_WAIT_MS);
+      void Promise.all(pending).then(() => {
+        clearTimeout(deadline);
+        resolve();
+      });
+    });
   }
 
   /**
@@ -513,7 +543,7 @@ export class MailboxService {
       warnedWrite: false,
       ended: false,
       silenced: false,
-      eraseOwed: false,
+      erasure: null,
     };
     remote.heartbeat.unref();
     remote.controlPoll.unref();
@@ -534,34 +564,61 @@ export class MailboxService {
   #scheduleErase(remote: RemoteCall): void {
     const timer = setTimeout(() => {
       this.#erasures.delete(remote);
-      void this.#eraseState(remote);
+      this.#eraseState(remote);
     }, this.#timings.endedStatusKeptMs);
     timer.unref();
     this.#erasures.set(remote, timer);
   }
 
   /**
-   * Overwrites `remote`'s status with {@link ERASED_STATUS} and writes no more of its state. A
-   * write still in flight lands first and the erasure follows it, so the erasure is the last
-   * write. A failure is logged, never thrown.
+   * Overwrites `remote`'s status with {@link ERASED} and writes no more of its state. A write
+   * still in flight lands first and the erasure follows it, so the erasure is the last write.
+   * Idempotent; the erasure is tracked until it settles.
    */
-  async #eraseState(remote: RemoteCall): Promise<void> {
+  #eraseState(remote: RemoteCall): void {
     remote.silenced = true;
-    if (remote.writing) {
-      remote.eraseOwed = true;
-      return;
+    if (remote.erasure === null) {
+      let settle: () => void = () => undefined;
+      const done = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      remote.erasure = { done, settle, started: false };
+      this.#track(done);
     }
-    remote.eraseOwed = false;
+    if (!remote.writing) this.#startStatusErasure(remote);
+  }
+
+  /** Issues the status erasure asked for, once; see {@link #eraseState}. */
+  #startStatusErasure(remote: RemoteCall): void {
+    const erasure = remote.erasure;
+    if (erasure === null || erasure.started) return;
+    erasure.started = true;
+    void this.#erase(remote.id, "status").then(erasure.settle);
+  }
+
+  /** Erases mailbox `id`'s consumed offer: it carries the reply key, and the link key opens it. */
+  #eraseOffer(id: string): void {
+    this.#track(this.#erase(id, "offer"));
+  }
+
+  /** Keeps `erasure` in {@link #erasing} until it settles. */
+  #track(erasure: Promise<void>): void {
+    this.#erasing.add(erasure);
+    void erasure.then(() => this.#erasing.delete(erasure));
+  }
+
+  /** Overwrites `slot` of mailbox `id` with {@link ERASED}. A failure is logged, never thrown. */
+  async #erase(id: string, slot: ErasedSlot): Promise<void> {
     try {
-      await this.#opts.store.putObject(statusKey(remote.id), ERASED_STATUS, "application/octet-stream");
+      await this.#opts.store.putObject(slot === "status" ? statusKey(id) : offerKey(id), ERASED, "application/octet-stream");
     } catch (err) {
       const error = describeError(err);
       this.#emit({
         level: "warn",
-        kind: "mailbox.status-erase-failed",
-        msg: `erasing the ended call's status failed: ${error}`,
-        ids: { mailbox: remote.id },
-        data: { error },
+        kind: "mailbox.erase-failed",
+        msg: `erasing the mailbox's ${slot} failed: ${error}`,
+        ids: { mailbox: id },
+        data: { slot, error },
       });
     }
   }
@@ -607,7 +664,7 @@ export class MailboxService {
       } while (isDirty(remote) && !isSilenced(remote));
     } finally {
       remote.writing = false;
-      if (remote.eraseOwed) void this.#eraseState(remote);
+      this.#startStatusErasure(remote);
     }
   }
 
@@ -758,6 +815,8 @@ export class MailboxService {
       // A link accepts one attempt (ATTEMPTS_PER_LINK): this offer consumes it, so polling stops
       // before the (slow) answer, and no later attempt is ever read or answered.
       this.#close(p);
+      // Nothing reads the offer again, and alongside the link key it would open the call's channel.
+      this.#eraseOffer(p.id);
       await this.#answer(p, offer);
     } finally {
       p.inFlight = false;
@@ -799,6 +858,8 @@ export class MailboxService {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     try {
+      // First, so a storage failure here costs neither the laptop's call nor a voice session.
+      const routes = await this.#callRoutes(p);
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
           level: "info",
@@ -822,8 +883,6 @@ export class MailboxService {
         });
         return;
       }
-      // Before the session opens, so a storage failure here costs no voice session.
-      const routes = await this.#callRoutes(p);
       const answerSdp = await this.#opts.answerOffer(call);
       // The session is up from here on, whether or not the phone ever receives the answer.
       this.#remoteLive = true;

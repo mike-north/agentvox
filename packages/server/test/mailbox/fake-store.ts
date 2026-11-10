@@ -19,15 +19,22 @@ export interface FakeStore {
   readonly objects: Map<string, Uint8Array>;
   /** Every URL returned by `presign`, in call order. */
   readonly presigned: string[];
+  /**
+   * Every body written, in order, by the bridge (`putObject`) or a fake phone (`storeFetch`), so a
+   * test can read what a slot held before it was overwritten.
+   */
+  readonly writes: { readonly key: string; readonly body: Uint8Array }[];
 }
 
 /** Builds a {@link FakeStore}; `presign` returns `https://fake.s3/${key}?m=${method}&ttl=${String(ttlMs)}`. */
 export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
   const objects = new Map<string, Uint8Array>();
   const presigned: string[] = [];
+  const writes: { key: string; body: Uint8Array }[] = [];
   const store: MailboxStore = {
     putObject(key, body) {
       objects.set(key, body);
+      writes.push({ key, body });
       return Promise.resolve();
     },
     getObject(key, maxBytes) {
@@ -44,5 +51,5 @@ export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
       return Promise.resolve(options.credentialExpiry ?? null);
     },
   };
-  return { store, objects, presigned };
+  return { store, objects, presigned, writes };
 }
