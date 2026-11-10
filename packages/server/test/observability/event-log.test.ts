@@ -9,7 +9,16 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 4)
  * @see https://jsonlines.org/
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -273,5 +282,38 @@ describe("transcriptLoggingFromEnv", () => {
     expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: "on" })).toBe(true);
     expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: "off" })).toBe(false);
     expect(transcriptLoggingFromEnv({ VOX_LOG_TRANSCRIPT: " OFF " })).toBe(false);
+  });
+});
+
+describe("EventLog permissions", () => {
+  const mode = (path: string): number => statSync(path).mode & 0o777;
+
+  // Regression: the directory and files were created with the umask's defaults (0755 / 0644), so
+  // any account on the machine could read the spoken text and working directories in the log.
+  it("creates the events directory, and its new parents, owner-only, and the files owner-only", async () => {
+    const events = join(dir, "state", "events");
+    const log = openLog({ dir: events });
+    log.emit(started());
+    await log.close();
+    expect(mode(join(dir, "state"))).toBe(0o700);
+    expect(mode(events)).toBe(0o700);
+    expect(mode(join(events, TODAY_FILE))).toBe(0o600);
+  });
+
+  it("narrows an existing directory and its event files at start-up, before any event", () => {
+    const events = join(dir, "events");
+    mkdirSync(events, { mode: 0o755 });
+    chmodSync(events, 0o755);
+    const file = join(events, TODAY_FILE);
+    writeFileSync(file, "", { mode: 0o644 });
+    chmodSync(file, 0o644);
+    const other = join(events, "notes.txt");
+    writeFileSync(other, "", { mode: 0o644 });
+    chmodSync(other, 0o644);
+    openLog({ dir: events });
+    expect(mode(events)).toBe(0o700);
+    expect(mode(file)).toBe(0o600);
+    // Only the log's own files are touched.
+    expect(mode(other)).toBe(0o644);
   });
 });
