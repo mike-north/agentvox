@@ -6,5 +6,5 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  test: { root: import.meta.dirname, include: ["hooks/**/*.spec.ts"], environment: "node" },
+  test: { root: import.meta.dirname, include: ["hooks/**/*.spec.ts", "scripts/**/*.spec.ts"], environment: "node" },
 });
