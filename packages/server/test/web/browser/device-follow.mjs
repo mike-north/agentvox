@@ -7,8 +7,8 @@
 // over the DevTools protocol, and prints one pass/fail line per claim; it exits 1 if any fails.
 // See the page module's comment for what the check proves and what it cannot.
 //
-// Chrome runs with `--mute-audio`: the check plays a tone as the model's voice, and it must never
-// reach the machine's speakers.
+// Chrome runs with `--mute-audio` (see `chrome-args.ts`): the check plays a tone as the model's
+// voice, and it must never reach the machine's speakers.
 //
 // It runs outside `pnpm test`: Chrome's own sandbox cannot start inside the test wrapper's, and CI
 // has no Chrome. It never touches the bridge or its port. The Chrome it starts has its own profile
@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import WebSocket from "ws";
+import { deviceFollowChromeArgs } from "./chrome-args.ts";
 
 const CHROME = process.env.VOX_E2E_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /** Longest the whole check may take, Chrome's start included. */
@@ -90,19 +91,7 @@ async function launch(profile) {
   if (!existsSync(CHROME)) throw new Error(`Chrome not found at ${CHROME} (set VOX_E2E_CHROME)`);
   const chrome = spawn(
     CHROME,
-    [
-      "--headless=new",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${profile}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--use-fake-ui-for-media-stream",
-      "--use-fake-device-for-media-stream",
-      "--autoplay-policy=no-user-gesture-required",
-      // The stand-in's tone plays through the page's audio element; nothing may reach the speakers.
-      "--mute-audio",
-      "about:blank",
-    ],
+    deviceFollowChromeArgs(profile),
     { detached: true, stdio: "ignore" },
   );
   const portFile = join(profile, "DevToolsActivePort");
