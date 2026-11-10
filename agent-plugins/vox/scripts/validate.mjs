@@ -3,7 +3,7 @@
 //
 // Schema references:
 //   https://code.claude.com/docs/en/plugins/components  (plugin layout, hooks/hooks.json)
-//   https://code.claude.com/docs/en/hooks               (http hook fields)
+//   https://code.claude.com/docs/en/hooks               (hook fields)
 //   https://code.claude.com/docs/en/plugins/create-marketplace (marketplace.json)
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -65,17 +65,21 @@ if (!existsSync(join(pluginRoot, "types", "index.d.ts")))
   fail("types/index.d.ts is missing (the hooks module's state contract)");
 
 // --- hooks/hooks.json ----------------------------------------------------------------------
+// Each event runs `scripts/bridge-hook.sh <endpoint name> <curl seconds>` as a command hook, not an
+// `http` hook: Claude Code shows a failed `http` hook as a hook error, so a bridge that is not
+// running would put a red line under every prompt. The script is the one place the hooks reach
+// the bridge, and it always exits 0.
 const EXPECTED_HOOKS = {
-  UserPromptSubmit: "/hooks/user-prompt-submit",
-  Stop: "/hooks/stop",
-  PostToolUse: "/hooks/post-tool-use",
-  PermissionRequest: "/hooks/permission-request",
-  Notification: "/hooks/notification",
+  UserPromptSubmit: "user-prompt-submit",
+  Stop: "stop",
+  PostToolUse: "post-tool-use",
+  PermissionRequest: "permission-request",
+  Notification: "notification",
 };
 const hooksFile = readJson(join(pluginRoot, "hooks", "hooks.json"));
 if (hooksFile) {
   const events = hooksFile.hooks ?? {};
-  for (const [event, path] of Object.entries(EXPECTED_HOOKS)) {
+  for (const [event, name] of Object.entries(EXPECTED_HOOKS)) {
     const groups = events[event];
     if (!Array.isArray(groups) || groups.length === 0) {
       fail(`hooks.json: missing ${event} hook`);
@@ -83,11 +87,16 @@ if (hooksFile) {
     }
     for (const group of groups) {
       for (const hook of group.hooks ?? []) {
-        if (hook.type !== "http") fail(`hooks.json: ${event} hook must have type "http"`);
-        if (hook.url !== `http://127.0.0.1:7331${path}`)
-          fail(`hooks.json: ${event} url must be http://127.0.0.1:7331${path}`);
+        if (hook.type !== "command") fail(`hooks.json: ${event} hook must have type "command"`);
+        const match = /^bash "\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/bridge-hook\.sh" (\S+) (\d+)$/.exec(
+          hook.command ?? "",
+        );
+        if (!match || match[1] !== name)
+          fail(`hooks.json: ${event} command must run bridge-hook.sh ${name} <seconds>`);
         if (!Number.isInteger(hook.timeout) || hook.timeout <= 0)
           fail(`hooks.json: ${event} needs a positive integer timeout (seconds)`);
+        else if (match && Number(match[2]) >= hook.timeout)
+          fail(`hooks.json: ${event} curl bound must be under the hook timeout`);
         if (hook.onFailure === "block")
           fail(`hooks.json: ${event} must never block the session when the server is down`);
         if (event !== "PermissionRequest" && hook.timeout > 5)
@@ -99,6 +108,8 @@ if (hooksFile) {
     if (!(event in EXPECTED_HOOKS)) fail(`hooks.json: unexpected hook event ${event}`);
   }
 }
+if (!existsSync(join(pluginRoot, "scripts", "bridge-hook.sh")))
+  fail("scripts/bridge-hook.sh is missing (the command every hook runs)");
 
 // --- command and skill ---------------------------------------------------------------------
 // `/vox:voice` is named by this file and answered by the hooks module's `command.run` hook, so it

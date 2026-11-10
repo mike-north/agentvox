@@ -1,0 +1,167 @@
+/**
+ * `scripts/bridge-hook.sh`, the one place the plugin's Claude Code hooks reach the bridge, against
+ * a fake bridge on an OS-assigned port (never the bridge's own port). A hook must pass the bridge's
+ * JSON answer to Claude Code unchanged, so a PermissionRequest decision arrives, and must say
+ * nothing otherwise: an error status, an answer that is not a JSON object, or no bridge at all.
+ * Anything else it printed would show as a hook error or be read as context for the model.
+ *
+ * Two layers: the script run directly with a hook payload on standard input, and the real
+ * `claude` CLI (headless, no credentials, no model call; see `testing/hook-harness.ts`) reading
+ * the script's output as the engine does for the prompt hook.
+ *
+ * @see https://code.claude.com/docs/en/hooks (command hooks: JSON on stdout with exit 0 is parsed
+ *   as the hook's output; PermissionRequest decisions use `hookSpecificOutput.decision`)
+ */
+import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { firstPromptHookResponse, pluginCopyFor, unusedPort } from "./testing/hook-harness";
+
+interface Seen {
+  readonly path: string;
+  readonly contentType: string | undefined;
+  readonly body: string;
+}
+
+/** What the fake bridge answers next: a status and the exact body text. */
+let answer: { status: number; body: string; delayMs?: number };
+let seen: Seen[];
+let server: Server;
+let port: number;
+const dirs: string[] = [];
+
+/** The decision a PermissionRequest hook answers with, as the bridge's route writes it. */
+const ALLOW = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}';
+
+beforeEach(async () => {
+  answer = { status: 200, body: "{}" };
+  seen = [];
+  server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
+    req.on("end", () => {
+      seen.push({ path: req.url ?? "", contentType: req.headers["content-type"], body });
+      const reply = (): void => {
+        res.writeHead(answer.status, { "content-type": "application/json" });
+        res.end(answer.body);
+      };
+      if (answer.delayMs === undefined) reply();
+      else setTimeout(reply, answer.delayMs);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  port = (server.address() as AddressInfo).port;
+});
+
+afterEach(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+interface Ran {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly status: number | null;
+}
+
+/** Runs the script for `hook` with `payload` on stdin against a bridge on `toPort`. */
+async function runHook(toPort: number, hook: string, payload: string, seconds = 5): Promise<Ran> {
+  const copy = pluginCopyFor(toPort);
+  dirs.push(copy.root);
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", [copy.script, hook, String(seconds)], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
+    child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+    child.once("error", reject);
+    child.once("close", (status) => resolve({ stdout, stderr, status }));
+    child.stdin.end(payload);
+  });
+}
+
+describe("bridge-hook.sh with a bridge answering", () => {
+  it("posts the payload unchanged to the hook's endpoint as JSON", async () => {
+    const payload = '{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"echo \'q\' \\"d\\" $HOME"}}';
+    await runHook(port, "post-tool-use", payload);
+
+    expect(seen).toEqual([{ path: "/hooks/post-tool-use", contentType: "application/json", body: payload }]);
+  });
+
+  it("hands a PermissionRequest decision to the caller byte for byte", async () => {
+    answer = { status: 200, body: ALLOW };
+
+    const ran = await runHook(port, "permission-request", '{"session_id":"s1","tool_name":"Bash"}');
+
+    expect(ran).toEqual({ stdout: ALLOW, stderr: "", status: 0 });
+    expect(seen.map((s) => s.path)).toEqual(["/hooks/permission-request"]);
+  });
+
+  it("holds for a slow decision up to its bound, then goes silent", async () => {
+    answer = { status: 200, body: ALLOW, delayMs: 1500 };
+
+    const waited = await runHook(port, "permission-request", "{}", 5);
+    const cutOff = await runHook(port, "permission-request", "{}", 1);
+
+    expect(waited.stdout).toBe(ALLOW);
+    expect(cutOff).toEqual({ stdout: "", stderr: "", status: 0 });
+  });
+
+  it.each([
+    ["a 500 with a JSON error body", 500, '{"error":"boom"}'],
+    ["a 404", 404, '{"error":"no such route"}'],
+    ["a 200 that is not JSON", 200, "<html>proxy login</html>"],
+    ["a 200 with a JSON array", 200, "[1,2]"],
+    ["a 200 with an empty body", 200, ""],
+  ])("stays silent on %s", async (_name, status, body) => {
+    answer = { status, body };
+
+    const ran = await runHook(port, "user-prompt-submit", '{"prompt":"hi"}');
+
+    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+  });
+});
+
+describe("bridge-hook.sh with no bridge", () => {
+  it("prints nothing and exits 0", async () => {
+    const ran = await runHook(await unusedPort(), "stop", "{}");
+
+    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+  });
+
+  it("exits 0 without a hook name", async () => {
+    const ran = await runHook(port, "", "{}");
+
+    expect(ran).toEqual({ stdout: "", stderr: "", status: 0 });
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("the engine reading bridge-hook.sh's output", () => {
+  it("receives the bridge's JSON answer from the prompt hook as a success", async () => {
+    answer = { status: 200, body: '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"from the bridge"}}' };
+    const copy = pluginCopyFor(port);
+    dirs.push(copy.root);
+
+    const response = await firstPromptHookResponse(copy);
+
+    expect(response.outcome).toBe("success");
+    expect(JSON.parse(response.stdout ?? "")).toEqual(JSON.parse(answer.body));
+    expect(seen.map((s) => s.path)).toContain("/hooks/user-prompt-submit");
+  }, 90_000);
+
+  it("shows nothing for a bridge that answers 500", async () => {
+    answer = { status: 500, body: '{"error":"boom"}' };
+    const copy = pluginCopyFor(port);
+    dirs.push(copy.root);
+
+    const response = await firstPromptHookResponse(copy);
+
+    expect(response.outcome).toBe("success");
+    expect(response.stdout ?? "").toBe("");
+    expect(response.stderr ?? "").toBe("");
+  }, 90_000);
+});
