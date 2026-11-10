@@ -11,15 +11,19 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /** Narrow view of the S3 operations the mailbox needs; implemented by the SDK and by test fakes. */
 export interface MailboxStore {
-  /** Writes `body` at `key`, replacing any existing object. */
-  putObject(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  /**
+   * Writes `body` at `key`, replacing any existing object. When `signal` aborts, the request is
+   * dropped and the call rejects.
+   */
+  putObject(key: string, body: Uint8Array, contentType: string, signal?: AbortSignal): Promise<void>;
   /**
    * Reads the object at `key`, or resolves null when it does not exist. Never holds more than
    * `maxBytes + 1` bytes of it: an object larger than `maxBytes` rejects with
    * {@link ObjectTooLargeError}, so whoever can write the key cannot make the reader download an
-   * arbitrarily large body.
+   * arbitrarily large body. When `signal` aborts, the request (or the body still downloading) is
+   * dropped and the call rejects.
    */
-  getObject(key: string, maxBytes: number): Promise<Uint8Array | null>;
+  getObject(key: string, maxBytes: number, signal?: AbortSignal): Promise<Uint8Array | null>;
   /**
    * Returns a presigned URL for `method` on `key`, valid for `ttlMs`. PUT URLs bind `contentType`
    * so the signed header matches what the holder sends.
@@ -59,22 +63,29 @@ function isNotFound(err: unknown): boolean {
   return e.name === "NoSuchKey" || e.$metadata?.httpStatusCode === 404;
 }
 
-/** Creates the real S3-backed store using the default AWS credential chain. */
-export function createS3Store(opts: S3StoreOptions): MailboxStore {
-  const client = new S3Client({ region: opts.region });
+/**
+ * Creates the real S3-backed store. By default it sends through a client for `opts.region` on the
+ * default AWS credential chain; a test passes its own `client` to reach a local stand-in for S3.
+ * It sets no time limit of its own: the mailbox bounds every call (see `bounded-store.ts`) and
+ * aborts the signal, which drops the request.
+ */
+export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Client({ region: opts.region })): MailboxStore {
   const { bucket } = opts;
   return {
-    async putObject(key, body, contentType) {
+    async putObject(key, body, contentType, signal) {
       await client.send(
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
+        signal === undefined ? {} : { abortSignal: signal },
       );
     },
-    async getObject(key, maxBytes) {
+    async getObject(key, maxBytes, signal) {
       try {
         // Ask for one byte past the cap: getting it back proves the object is over the cap without
         // downloading the rest of it, so the body read below is at most `maxBytes + 1` bytes.
+        // The signal also covers the body: aborting destroys the request, which ends its stream.
         const res = await client.send(
           new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${String(maxBytes)}` }),
+          signal === undefined ? {} : { abortSignal: signal },
         );
         if (!res.Body) return null;
         const body = await res.Body.transformToByteArray();

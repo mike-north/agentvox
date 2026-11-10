@@ -45,6 +45,7 @@ import {
   STATUS_HEARTBEAT_MS,
   STOP_ERASE_WAIT_MS,
   STATUS_URL_TTL_MS,
+  STORE_CALL_TIMEOUT_MS,
   type LiveCall,
   type MailboxServiceOptions,
   type PhoneCallRequest,
@@ -311,8 +312,8 @@ describe("MailboxService.mint", () => {
     await tick();
     await tick();
     // getObject is called synchronously at the start of a tick, so this cannot pass by racing WebCrypto.
-    expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`, MAX_OFFER_BYTES);
-    expect(getObject).not.toHaveBeenCalledWith(`calls/${first.id}/offer`, MAX_OFFER_BYTES);
+    expect(getObject).toHaveBeenCalledWith(`calls/${second.id}/offer`, MAX_OFFER_BYTES, expect.any(AbortSignal));
+    expect(getObject.mock.calls.map(([key]) => key)).not.toContain(`calls/${first.id}/offer`);
     await h.service.stop();
   });
 
@@ -618,7 +619,7 @@ describe("MailboxService polling", () => {
     const h = harness({ fake, store: { ...fake.store, getObject } });
     const minted = await h.service.mint();
     await tick();
-    expect(getObject).toHaveBeenCalledWith(`calls/${minted.id}/offer`, 65_536);
+    expect(getObject).toHaveBeenCalledWith(`calls/${minted.id}/offer`, 65_536, expect.any(AbortSignal));
     await h.service.stop();
   });
 
@@ -1372,6 +1373,15 @@ function hangingStore(fake: FakeStore, hangs: { put?: (key: string, body: Uint8A
 }
 
 describe("MailboxService with a bucket call that never settles (unbounded store call bug)", () => {
+  it("bounds a store call within the phone's staleness budget and the windows that wait on it", () => {
+    // A hung status write, the write after it, and one phone poll must not read as a lost link.
+    expect(STORE_CALL_TIMEOUT_MS + STATUS_HEARTBEAT_MS + STATUS_POLL_MS).toBeLessThan(STATUS_STALE_MS);
+    // An erasure queued behind a hung write lands about when due; a hung offer read gives way
+    // while the phone still waits for its answer.
+    expect(STORE_CALL_TIMEOUT_MS).toBeLessThan(ENDED_STATUS_KEPT_MS / 2);
+    expect(STORE_CALL_TIMEOUT_MS).toBeLessThan(ANSWER_WAIT_MS / 4);
+  });
+
   // Bug: no store call had a bound, so a status write the bucket never answered held the erasure
   // queued behind it for as long as the bridge ran, and the call's last state stayed readable.
   it("still erases an ended call's status when the write ahead of the erasure never settles", async () => {
@@ -1403,7 +1413,40 @@ describe("MailboxService with a bucket call that never settles (unbounded store 
     await vi.waitFor(() => {
       expect(h.fake.objects.get(key)?.byteLength).toBe(0);
     });
-    expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed")).toHaveLength(1);
+    expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed").map((l) => l.data)).toEqual([
+      { error: "the bucket did not answer a write within 5 s" },
+    ]);
+  });
+
+  it("reports an erasure the bucket never answers by its reason", async () => {
+    const fake = fakeStore();
+    let hungErasures = 0;
+    const put = (key: string, body: Uint8Array): boolean => {
+      const hangs = key.endsWith("/status") && body.byteLength === 0;
+      if (hangs) hungErasures++;
+      return hangs;
+    };
+    const h = harness({ fake, store: hangingStore(fake, { put }) });
+    const answered = await answeredCall(h);
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 5 });
+    });
+    h.bridge.change = { run: "r_test", rev: 6, state: ENDED_STATE };
+    h.service.noteCallEnded();
+    // Each step of the clock waits for the write it depends on, which seals outside the fake clock.
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 6 });
+    });
+    await vi.advanceTimersByTimeAsync(ENDED_STATUS_KEPT_MS);
+    await vi.waitFor(() => {
+      expect(hungErasures).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(STORE_CALL_TIMEOUT_MS);
+    await vi.waitFor(() => {
+      expect(h.events.filter((l) => l.kind === "mailbox.erase-failed").map((l) => l.data)).toEqual([
+        { slot: "status", error: "the bucket did not answer a write within 5 s" },
+      ]);
+    });
   });
 
   // Bug: a hung offer read kept the poll's one read in flight forever, so no offer was ever read.
@@ -1428,11 +1471,19 @@ describe("MailboxService with a bucket call that never settles (unbounded store 
     expect(reads).toBe(1);
     await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
     // The phone waits ANSWER_WAIT_MS for its answer; the hung read must give way well inside it.
-    for (let waited = 0; waited < ANSWER_WAIT_MS / 2 && !h.fake.objects.has(`calls/${link.id}/answer`); waited += OFFER_POLL_MS) {
+    let waited = 0;
+    while (waited < ANSWER_WAIT_MS / 2 && reads < 2) {
       await tick();
+      waited += OFFER_POLL_MS;
     }
+    expect(reads).toBe(2);
+    // One read at a time: the next waited for the hung one to give way.
+    expect(waited).toBeGreaterThanOrEqual(STORE_CALL_TIMEOUT_MS);
+    // The second read finds the offer; answering it needs no more of the fake clock.
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
-    expect(reads).toBeLessThanOrEqual(ANSWER_WAIT_MS / 2 / OFFER_POLL_MS + 1);
   });
 
   // Bug: a write that never settled stopped every later write, so the phone's link went lost.

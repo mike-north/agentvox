@@ -41,7 +41,9 @@
  *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed (with
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
- * never sees plaintext.
+ * never sees plaintext. Every store call is bounded by {@link STORE_CALL_TIMEOUT_MS}
+ * (`bounded-store.ts`): a request the bucket never answers fails like any other store error, so
+ * no poll, write or erasure waits on it for longer.
  */
 import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
@@ -66,6 +68,7 @@ import {
   sealClaimantAnswer,
   sealRoutes,
 } from "./link.js";
+import { boundedStore } from "./bounded-store.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
 import type { SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
 
@@ -108,6 +111,18 @@ type ErasedSlot = "status" | "offer";
  * an object that stops changing for a few heartbeats as the laptop having gone away.
  */
 export const STATUS_HEARTBEAT_MS = 5000;
+
+/**
+ * Longest the service waits on one store call (a read, a write, a signing request) before treating
+ * it as failed. A normal call on these objects of a few KB takes well under a second, so the bound
+ * only cuts off a request the bucket accepted and never answered.
+ * It is one {@link STATUS_HEARTBEAT_MS}: a hung status write plus the write that follows it stay
+ * inside the phone's `STATUS_STALE_MS` (15 s, in `mailbox-connection.ts`) with a status poll to
+ * spare, so the phone's link does not read lost. It is also well inside {@link ENDED_STATUS_KEPT_MS},
+ * so an erasure queued behind a hung write still lands about when it was due, and inside the
+ * phone's 60 s wait for an answer, so a hung offer read gives way while the phone still waits.
+ */
+export const STORE_CALL_TIMEOUT_MS = 5000;
 
 /** How often the laptop reads the phone's sealed desired state while a phone holds the call. */
 export const CONTROL_POLL_MS = 2000;
@@ -358,6 +373,8 @@ export class MailboxService {
   readonly #opts: MailboxServiceOptions;
   readonly #now: () => number;
   readonly #timings: MailboxTimings;
+  /** {@link MailboxServiceOptions.store}, with every call bounded by {@link STORE_CALL_TIMEOUT_MS}. */
+  readonly #store: MailboxStore;
   #pending: PendingMailbox | null = null;
   #remoteLive = false;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
@@ -375,6 +392,7 @@ export class MailboxService {
     this.#opts = opts;
     this.#now = opts.now ?? Date.now;
     this.#timings = { ...DEFAULT_TIMINGS, ...opts.timings };
+    this.#store = boundedStore(opts.store, STORE_CALL_TIMEOUT_MS);
   }
 
   /**
@@ -388,7 +406,7 @@ export class MailboxService {
     const generation = ++this.#generation;
     this.#close(this.#pending);
 
-    const { store } = this.#opts;
+    const store = this.#store;
     const ttlMs = await this.#effectiveTtl();
     const id = newMailboxId();
     const key = newKey();
@@ -610,7 +628,7 @@ export class MailboxService {
   /** Overwrites `slot` of mailbox `id` with {@link ERASED}. A failure is logged, never thrown. */
   async #erase(id: string, slot: ErasedSlot): Promise<void> {
     try {
-      await this.#opts.store.putObject(slot === "status" ? statusKey(id) : offerKey(id), ERASED, "application/octet-stream");
+      await this.#store.putObject(slot === "status" ? statusKey(id) : offerKey(id), ERASED, "application/octet-stream");
     } catch (err) {
       const error = describeError(err);
       this.#emit({
@@ -627,8 +645,11 @@ export class MailboxService {
    * Seals and writes the bridge's newest object for the phone. A write asked for mid-write runs
    * once that write settles, so the phone ends up with the latest. After the call ended only an
    * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
-   * ended. Failures are logged once per call and never thrown: the next change or heartbeat tries
-   * again.
+   * ended. Failures are logged once per call and never thrown. A change or heartbeat that arrived
+   * while the failed write was out (a write that timed out, most likely) is written at once, so
+   * the phone is not left a further heartbeat without a fresh object; otherwise the next change or
+   * heartbeat tries again. Each retry answers one such arrival, so a failing bucket is never
+   * retried in a loop.
    */
   async #writeState(remote: RemoteCall, owed = false): Promise<void> {
     if (remote.silenced || (remote.ended && !owed)) return;
@@ -646,7 +667,7 @@ export class MailboxService {
         });
         if (isSilenced(remote)) return;
         try {
-          await this.#opts.store.putObject(statusKey(remote.id), body, "application/octet-stream");
+          await this.#store.putObject(statusKey(remote.id), body, "application/octet-stream");
         } catch (err) {
           if (!remote.warnedWrite) {
             remote.warnedWrite = true;
@@ -659,7 +680,7 @@ export class MailboxService {
               data: { error },
             });
           }
-          return;
+          continue;
         }
       } while (isDirty(remote) && !isSilenced(remote));
     } finally {
@@ -680,7 +701,7 @@ export class MailboxService {
     try {
       let body: Uint8Array | null;
       try {
-        body = await this.#opts.store.getObject(controlKey(remote.id), MAX_CONTROL_BYTES);
+        body = await this.#store.getObject(controlKey(remote.id), MAX_CONTROL_BYTES);
       } catch {
         return;
       }
@@ -743,7 +764,7 @@ export class MailboxService {
    * key that seals them: the channel only the accepted phone receives.
    */
   async #callRoutes(p: PendingMailbox): Promise<CallRoutes> {
-    const { store } = this.#opts;
+    const store = this.#store;
     const ttlMs = await this.#statusTtl();
     const [statusGetUrl, controlPutUrl] = await Promise.all([
       store.presign("GET", statusKey(p.id), ttlMs),
@@ -754,14 +775,14 @@ export class MailboxService {
 
   /** Call-time URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
   async #statusTtl(): Promise<number> {
-    const expiry = await this.#opts.store.credentialExpiry();
+    const expiry = await this.#store.credentialExpiry();
     if (!expiry) return STATUS_URL_TTL_MS;
     return Math.max(1, Math.min(STATUS_URL_TTL_MS, expiry.getTime() - this.#now()));
   }
 
   /** URL lifetime: the standard TTL, cut short to the signing credential's remaining life. */
   async #effectiveTtl(): Promise<number> {
-    const expiry = await this.#opts.store.credentialExpiry();
+    const expiry = await this.#store.credentialExpiry();
     if (!expiry) return MAILBOX_URL_TTL_MS;
     const remaining = expiry.getTime() - this.#now();
     if (remaining <= 0) {
@@ -787,7 +808,7 @@ export class MailboxService {
     try {
       let body: Uint8Array | null;
       try {
-        body = await this.#opts.store.getObject(offerKey(p.id), MAX_OFFER_BYTES);
+        body = await this.#store.getObject(offerKey(p.id), MAX_OFFER_BYTES);
       } catch (err) {
         if (err instanceof ObjectTooLargeError) {
           this.#warnOffer(p, `it is larger than ${String(MAX_OFFER_BYTES)} bytes`);
@@ -946,7 +967,7 @@ export class MailboxService {
    */
   async #putAnswer(p: PendingMailbox, answer: MailboxAnswer): Promise<void> {
     const body = await seal(p.key, answerAad(p.id), JSON.stringify(answer));
-    await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
+    await this.#store.putObject(answerKey(p.id), body, "application/octet-stream");
   }
 
   /**

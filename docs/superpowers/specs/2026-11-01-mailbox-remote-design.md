@@ -234,6 +234,14 @@ a sealed layer inside another is carried as base64url text.
   delete markers a versioned bucket keeps (`ExpiredObjectDeleteMarker`).
 - New constants in `packages/server/src/mailbox/`: `MAILBOX_URL_TTL_MS = 15 * 60_000`,
   `OFFER_POLL_MS = 1000`, `ANSWER_POLL_MS = 1000`, `ANSWER_WAIT_MS = 60_000`.
+- Every bucket call the bridge makes (a read, a write, a signing request) is bounded by
+  `STORE_CALL_TIMEOUT_MS` (5 seconds, `bounded-store.ts`). A call the bucket accepted and never
+  answered is dropped and fails like any other store error: the offer poll reads again at its next
+  interval, a status write is retried at once if newer state arrived meanwhile and otherwise at the
+  next heartbeat, and an erasure queued behind a hung write still runs. The bound is one heartbeat,
+  so a hung write and the one after it stay inside the phone's 15-second staleness window with a
+  poll to spare, and it is well inside the 20-second keep window and the phone's 60-second answer
+  wait.
 
 ## Code shape
 
