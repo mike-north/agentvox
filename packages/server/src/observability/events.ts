@@ -294,16 +294,22 @@ export interface EventCatalogue {
   /** The voice model spoke the reply `afterMs` after it was sent (`reoffer`: after its re-offer). */
   "request.reply-voiced": { readonly afterMs: number; readonly reoffer: boolean };
   /**
-   * Nothing like the reply was spoken by the time the conversation went quiet; it was offered
-   * again (`stale`: framed again as possibly out of date).
+   * Nothing like the reply was spoken, or only its start (`cut`), by the time the conversation went
+   * quiet; it was offered again (`stale`: framed again as possibly out of date).
    */
-  "request.reply-reoffered": { readonly stale: boolean };
+  "request.reply-reoffered": { readonly stale: boolean; readonly cut: boolean };
   /**
    * The reply was never spoken: the conversation went quiet without it (`quiet`; `reoffered` when
-   * that was after its re-offer) or the call ended (`call-ended`). Recorded only: nothing is shown
+   * that was after its re-offer), the model began it and stopped before its end with nobody
+   * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
    * or spoken for it.
    */
-  "request.reply-unheard": { readonly why: "quiet" | "call-ended"; readonly reoffered: boolean };
+  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
+  /**
+   * The voice model began the reply and the user spoke over it before its end: stopping was their
+   * choice, so it is not offered again (`reoffer`: it was already its re-offer).
+   */
+  "request.reply-cut-by-user": { readonly reoffer: boolean };
   /**
    * Claude sent a newer reply for the same request before this one was spoken, so this one is no
    * longer followed or offered again (`reoffer`: it was already its re-offer).
@@ -406,6 +412,14 @@ export interface EventCatalogue {
   // ------------------------------------------------------------ permissions
   /** A permission is held for a voice verdict, for up to `holdMs`. */
   "permission.held": { readonly tool: string; readonly holdMs: number };
+  /**
+   * The voice model was speaking one of Claude's replies when the permission arrived, so its
+   * question waits for the reply to finish, for at most `maxWaitMs`; the terminal dialog shows
+   * meanwhile.
+   */
+  "permission.question-deferred": { readonly maxWaitMs: number };
+  /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
+  "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
   "permission.fell-through": { readonly reason: "another-pending" | "no-voice" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */

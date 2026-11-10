@@ -78,11 +78,15 @@
  *    answer it or Claude Code stops waiting for one.
  *  - At most one permission request is pending at a time; a second one falls through to the
  *    terminal immediately, and so does one that arrives while no voice session is up.
+ *  - A permission question never cuts off a reply being spoken: the voice model drops what it is
+ *    saying to ask one sent mid-speech, so the question waits for that reply to finish (for a
+ *    capped time) and only speech after it is put can answer it.
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
  *  - A `say` is never taken as heard on the voice model's acceptance alone. A reply Claude wrote
  *    while a newer spoken request waited is sent framed with the user's words since; every reply
- *    is followed until the model speaks it (`core/reply-tracker.ts`), and one never spoken while
- *    the call is up is offered once more, framed as it was first sent (as possibly out of date,
+ *    is followed until the model speaks it to its end (`core/reply-tracker.ts`), and one never
+ *    spoken, or cut off before its end with nobody speaking over it, while the call is up is
+ *    offered once more, framed as it was first sent (as possibly out of date,
  *    or with what the user said since), held like any reply while a permission waits. A reply
  *    replaced by a newer one for the same request is never offered again. The verdicts are
  *    recorded at debug level, never shown or spoken.
@@ -111,6 +115,7 @@ import {
   MAX_ACTION_DESCRIPTION_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
+  cutReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
   untrustedText,
@@ -180,6 +185,10 @@ export interface DelegationRouterDeps {
   readonly quietFlushMs?: number;
   /** How long a permission stays voice-answerable before the terminal prompt takes over. */
   readonly permissionHoldMs?: number;
+  /** Defaults to {@link DEFAULT_PERMISSION_QUESTION_WAIT_MS}. */
+  readonly permissionQuestionWaitMs?: number;
+  /** Defaults to {@link DEFAULT_REPLY_PAUSE_MS}. */
+  readonly replyPauseMs?: number;
   /**
    * How long the session may stay idle after a request was handed over (or after the turn it
    * was queued behind ended) without reporting it taken up, before the router declares it lost.
@@ -266,6 +275,13 @@ interface HeldSay {
   readonly settled: ((fate: HeldSayFate) => void) | undefined;
 }
 
+/** An unheard reply due to be offered again once the pending permission is settled. */
+interface HeldReoffer {
+  readonly reply: TrackedReply;
+  /** Whether the model began it and was cut off before its end, rather than never beginning it. */
+  readonly cut: boolean;
+}
+
 /**
  * A trigger phrase the voice model spoke before any user speech since its anchor was transcribed.
  * It waits briefly for a transcript of speech that began before the phrase ended.
@@ -306,6 +322,12 @@ interface SentenceSpan {
 interface PendingPermission {
   readonly requestId: string;
   readonly codeword: string;
+  /**
+   * Whether the voice model has been sent the question (and its phrases). False while it waits for
+   * a reply being spoken to finish ({@link DEFAULT_PERMISSION_QUESTION_WAIT_MS}): the model has then
+   * asked nothing, so nothing about the question is withdrawn from it either.
+   */
+  readonly asked: boolean;
   /** How many fragments of this call's user speech had been transcribed when the question was put. */
   readonly speechMark: number;
   /**
@@ -317,6 +339,7 @@ interface PendingPermission {
   readonly toolName: string;
   readonly description: string;
   readonly delegationId: string | null;
+  /** Cancels the hold's expiry and any wait for a reply to finish. */
   readonly cancelTimer: () => void;
 }
 
@@ -330,6 +353,22 @@ interface PendingPermission {
 const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
+
+/**
+ * Longest a permission question waits for a reply the voice model is speaking to finish. The model
+ * drops whatever it is saying to ask a permission question it is sent mid-speech, and never comes
+ * back to the rest, so the bridge lets the reply end first. About as long as a
+ * six-sentence reply takes to speak; it is taken from Claude Code's own hold, so a long reply leaves
+ * less time to answer by voice, and the terminal dialog shows from the start either way.
+ */
+export const DEFAULT_PERMISSION_QUESTION_WAIT_MS = 20_000;
+
+/**
+ * Silence in the voice model's speech after which a reply it was speaking counts as over, for a
+ * waiting permission question, while that reply has not yet been heard to its end: longer than a
+ * pause between sentences. Once no reply is left to be heard, the shorter quiet flush is enough.
+ */
+export const DEFAULT_REPLY_PAUSE_MS = 1_500;
 const STOP_EXCERPT_CHARS = 300;
 
 /**
@@ -558,7 +597,7 @@ export class DelegationRouter {
    * Unheard replies due to be offered again, held while a permission waits for the user's answer
    * like any reply; offered once it is settled.
    */
-  #heldReoffers: TrackedReply[] = [];
+  #heldReoffers: HeldReoffer[] = [];
   /** The latest hand-over, while the speech after it is still being timed. */
   #afterHandover: { readonly id: string; readonly at: number; readonly offsetMs: number; reported: number } | null = null;
   /** Every reply from `say`, followed until the voice model visibly speaks it. */
@@ -633,6 +672,20 @@ export class DelegationRouter {
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
   /** Where the sentence the splitter is holding began on the call's timeline; null when it holds none. */
   #sentenceStartMs: number | null = null;
+  /** When (the router's clock) the newest output fragment holding words arrived. */
+  #lastOutputAt = Number.NEGATIVE_INFINITY;
+  /**
+   * Until when (the router's clock) the model's audio so far plays: each fragment is taken to play
+   * from its arrival for as long as it lasts, since its audio runs past the arrival of its words.
+   */
+  #audioUntil = Number.NEGATIVE_INFINITY;
+  /** Until when (the router's clock) the latest reply heard is still playing. */
+  #voicedReplyAudioUntil = Number.NEGATIVE_INFINITY;
+  /**
+   * The pending permission's question, waiting for the reply being spoken to finish: when the wait
+   * began, and the timers that end it (the cap, and the pause in the model's speech).
+   */
+  #questionWait: { readonly since: number; readonly cancelCap: () => void; cancelPause: () => void } | null = null;
   /** Cancels the scheduled hang-up; non-null from the hang-up phrase until the call ends. */
   #cancelHangUp: (() => void) | null = null;
   /**
@@ -754,13 +807,19 @@ export class DelegationRouter {
     }
     this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
     if (!SPOKEN_CHARS.test(delta.delta)) return;
-    this.#replies.userSpoke(delta.delta);
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
+    this.#replies.userSpoke(delta.delta, startMs);
     this.#callSpeech.push(startMs);
     this.#settleUnheard(startMs);
   }
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
+    if (SPOKEN_CHARS.test(delta.delta)) {
+      this.#lastOutputAt = this.#now();
+      this.#replies.voiceSpeaking({ text: delta.delta, startMs: this.#assembler.absoluteMs(delta.start_ms), endMs: this.#assembler.absoluteMs(delta.end_ms) });
+      // Its audio plays from its arrival for as long as it lasts, on the router's own clock.
+      this.#audioUntil = Math.max(this.#audioUntil, this.#lastOutputAt + Math.max(0, delta.end_ms - delta.start_ms));
+    }
     this.#earlyOutcomeWords.output(delta.delta);
     this.#assembler.feedOutput(delta);
     this.#deps.ui({ kind: "caption", role: "assistant", text: delta.delta, final: false });
@@ -793,6 +852,7 @@ export class DelegationRouter {
       const tail = this.#splitter.flushStamped();
       if (tail !== null) this.#handleAssistantSentence(tail, this.#heldSentenceSpan());
     }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
+    if (this.#questionWait !== null) this.#armQuestionPause();
   }
 
   /**
@@ -1102,6 +1162,8 @@ export class DelegationRouter {
     this.#cancelHangUp?.();
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
+    this.#audioUntil = Number.NEGATIVE_INFINITY;
+    this.#voicedReplyAudioUntil = Number.NEGATIVE_INFINITY;
     this.#sentenceStartMs = null;
     for (const record of this.#ledger.inFlight()) {
       this.#outlivedCall.add(record.id);
@@ -1229,7 +1291,7 @@ export class DelegationRouter {
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
     // Replies held behind it were the previous session's; the call now speaks for another one.
     this.#dropHeldSays("re-bound");
-    if (released !== null) this.#permissionNowInTerminal(released.delegationId);
+    if (released?.asked === true) this.#permissionNowInTerminal(released.delegationId);
   }
 
   /**
@@ -1265,7 +1327,7 @@ export class DelegationRouter {
       }
     }
     const released = this.#releasePermissionToTerminal("the session is no longer reachable");
-    if (released !== null) this.#permissionNowInTerminal(released.delegationId);
+    if (released?.asked === true) this.#permissionNowInTerminal(released.delegationId);
     this.#playHeldSays();
   }
 
@@ -1696,9 +1758,10 @@ export class DelegationRouter {
     }
     const pending = this.#pending;
     if (pending !== null) {
-      // A newer reply for its request makes an older one out of date, whether pending or held.
+      // A newer reply for its request makes an older one out of date, whether pending or held,
+      // unless the model has begun it: that one is still being said, or was cut and is due again.
       const target = this.#attributionTarget()?.id ?? null;
-      this.#replies.supersede(target);
+      this.#replies.supersedeUnbegun(target);
       this.#supersedeHeldReoffers(target);
       if (this.#heldSays.length >= MAX_HELD_SAYS) {
         this.#sayRefused(text, "hold-full");
@@ -1733,7 +1796,7 @@ export class DelegationRouter {
    * older, then Claude's replies in order.
    */
   #playHeldSays(): void {
-    for (const reply of this.#heldReoffers.splice(0)) this.#reoffer(reply);
+    for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.cut);
     for (const held of this.#heldSays.splice(0)) {
       if (this.#speak(held.text)) {
         held.settled?.({ kind: "sent" });
@@ -1749,18 +1812,21 @@ export class DelegationRouter {
    * followed for the previous session.
    */
   #dropHeldSays(reason: "call-ended" | "re-bound"): void {
-    for (const reply of this.#heldReoffers.splice(0)) {
+    for (const { reply } of this.#heldReoffers.splice(0)) {
       if (reason === "call-ended") this.#replyUnheard(reply, "call-ended");
     }
     for (const held of this.#heldSays.splice(0)) this.#sayDropped(held, reason);
   }
 
-  /** A newer reply for `requestId` makes its held re-offer out of date: it is not offered. */
+  /**
+   * A newer reply for `requestId` makes its held re-offer out of date: it is not offered. A cut
+   * reply's re-offer is kept: the newer reply follows it, it does not replace it.
+   */
   #supersedeHeldReoffers(requestId: string | null): void {
     if (requestId === null) return;
-    const outdated = this.#heldReoffers.filter((r) => r.requestId === requestId);
-    this.#heldReoffers = this.#heldReoffers.filter((r) => r.requestId !== requestId);
-    for (const reply of outdated) this.#replySuperseded(reply);
+    const outdated = this.#heldReoffers.filter((h) => h.reply.requestId === requestId && !h.cut);
+    this.#heldReoffers = this.#heldReoffers.filter((h) => !outdated.includes(h));
+    for (const { reply } of outdated) this.#replySuperseded(reply);
   }
 
   #sayDropped(held: HeldSay, reason: "call-ended" | "re-bound" | "no-live-call"): void {
@@ -1794,6 +1860,9 @@ export class DelegationRouter {
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
     const content = stale ? staleReplyCommentary(text, saidSince, this.#user()) : text;
+    // Before the reply goes: an older one the model began and stopped is judged cut now, so its
+    // re-offer reaches the model ahead of this reply rather than being replaced by it.
+    this.#replies.supersede(target?.id ?? null);
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content })) return false;
     this.#supersedeHeldReoffers(target?.id ?? null);
     this.#replies.offer({
@@ -1844,7 +1913,10 @@ export class DelegationRouter {
    */
   #onReplyVerdict(verdict: ReplyVerdict): void {
     const { reply } = verdict;
+    // A waiting permission question may go once no reply is left to be heard.
+    if (this.#questionWait !== null) this.#armQuestionPause();
     if (verdict.kind === "voiced") {
+      this.#voicedReplyAudioUntil = this.#audioUntil;
       this.#emit({
         level: "debug",
         kind: "request.reply-voiced",
@@ -1858,19 +1930,33 @@ export class DelegationRouter {
       this.#replySuperseded(reply);
       return;
     }
+    if (verdict.kind === "cut-by-user") {
+      this.#emit({
+        level: "debug",
+        kind: "request.reply-cut-by-user",
+        msg: "the user spoke over the reply before its end; it is not offered again",
+        ids: reply.requestId === null ? {} : { request: reply.requestId },
+        data: { reoffer: reply.reoffer },
+      });
+      return;
+    }
     if (verdict.why === "call-ended" || reply.reoffer) {
       this.#replyUnheard(reply, verdict.why);
       return;
     }
+    const cut = verdict.why === "cut";
     if (this.#pending !== null) {
-      this.#heldReoffers.push(reply);
+      this.#heldReoffers.push({ reply, cut });
       return;
     }
-    this.#reoffer(reply);
+    this.#reoffer(reply, cut);
   }
 
-  /** Offers an unheard reply a second and last time, framed as it was first sent. */
-  #reoffer(reply: TrackedReply): void {
+  /**
+   * Offers an unheard reply a second and last time, whole, framed as it was first sent; one the
+   * model began and was cut off in (`cut`) is framed as heard only in part.
+   */
+  #reoffer(reply: TrackedReply, cut: boolean): void {
     const ids = reply.requestId === null ? {} : { request: reply.requestId };
     const sinceTurns = this.#assembler
       .turns()
@@ -1880,27 +1966,29 @@ export class DelegationRouter {
     const content =
       reply.staleSince !== null
         ? staleReplyCommentary(reply.text, staleQuote(reply.staleSince, sinceTurns), this.#user())
-        : reofferedReplyCommentary(reply.text, sinceTurns.join(" "), this.#user());
+        : cut
+          ? cutReplyCommentary(reply.text, sinceTurns.join(" "), this.#user())
+          : reofferedReplyCommentary(reply.text, sinceTurns.join(" "), this.#user());
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
       this.#replyUnheard(reply, "quiet");
       return;
     }
     // The frame quotes what the user said since the first offer; the model may say it back.
-    this.#replies.offer({ ...reply, reoffer: true, quotedSince: sinceTurns.join(" ") });
+    this.#replies.offer({ ...reply, reoffer: true, quotedSince: sinceTurns.join(" ") }, { cut });
     this.#emit({
       level: "debug",
       kind: "request.reply-reoffered",
-      msg: `nothing like the reply was spoken; offered it again, framed ${stale ? "as possibly out of date" : "with what the user said since"}`,
+      msg: `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${stale ? "as possibly out of date" : "with what the user said since"}`,
       ids,
-      data: { stale },
+      data: { stale, cut },
     });
   }
 
-  #replyUnheard(reply: TrackedReply, why: "quiet" | "call-ended"): void {
+  #replyUnheard(reply: TrackedReply, why: "quiet" | "cut" | "call-ended"): void {
     this.#emit({
       level: "debug",
       kind: "request.reply-unheard",
-      msg: why === "call-ended" ? "the call ended before the reply was spoken" : `the reply was never spoken${reply.reoffer ? ", even when offered again" : ""}`,
+      msg: why === "call-ended" ? "the call ended before the reply was spoken" : `the reply was ${why === "cut" ? "cut off before its end" : "never spoken"}${reply.reoffer ? ", even when offered again" : ""}`,
       ids: reply.requestId === null ? {} : { request: reply.requestId },
       data: { why, reoffered: reply.reoffer },
     });
@@ -1952,12 +2040,9 @@ export class DelegationRouter {
       return;
     }
     const delegationId = this.requestInScope();
-    const announced = this.#voice({
-      kind: "commentary",
-      delegationId: this.#keyFor(delegationId),
-      content: `Claude wants to ${untrustedText(event.description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
-    });
-    if (!announced) {
+    // A reply being spoken finishes first: the model drops it to ask a question sent mid-speech.
+    const waitForReply = this.#speakingReply();
+    if (!waitForReply && !this.#voice(this.#permissionAnnouncement(event.description, delegationId))) {
       // No voice session: nobody can say the phrase, so do not hold the terminal dialog's twin.
       this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
@@ -1978,6 +2063,7 @@ export class DelegationRouter {
       const held = this.#pending;
       if (held?.requestId !== event.id) return;
       this.#pending = null;
+      this.#cancelQuestionWait();
       this.#statusChanged();
       this.#emit({
         level: "info",
@@ -1986,7 +2072,7 @@ export class DelegationRouter {
         ids: { permission: event.id, ...this.#requestIds(held.delegationId) },
         data: { holdMs },
       });
-      this.#permissionNowInTerminal(held.delegationId);
+      if (held.asked) this.#permissionNowInTerminal(held.delegationId);
       this.#playHeldSays();
     }, holdMs);
     this.#pending = {
@@ -1994,10 +2080,14 @@ export class DelegationRouter {
       toolName: event.toolName,
       description: event.description,
       codeword,
+      asked: !waitForReply,
       speechMark: this.#callSpeech.length,
       speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
       delegationId,
-      cancelTimer,
+      cancelTimer: () => {
+        cancelTimer();
+        this.#cancelQuestionWait();
+      },
     };
     this.#lastPermissionHandledAt = this.#now();
     this.#statusChanged();
@@ -2008,17 +2098,131 @@ export class DelegationRouter {
       ids: { permission: event.id, ...this.#requestIds(delegationId) },
       data: { tool: event.toolName, holdMs },
     });
+    if (waitForReply) {
+      this.#waitToAsk(event.id, delegationId);
+      return;
+    }
+    this.#sendPermissionQuestion(this.#pending);
+  }
+
+  /** What the voice model is told a permission request is: the action, and that it should ask. */
+  #permissionAnnouncement(description: string, delegationId: string | null): VoiceCommand {
+    return {
+      kind: "commentary",
+      delegationId: this.#keyFor(delegationId),
+      content: `Claude wants to ${untrustedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
+    };
+  }
+
+  /** The instructions that put the pending permission's question and its answer phrases. */
+  #sendPermissionQuestion(pending: PendingPermission): void {
     // The question carries the tool's own text; the phrases that answer it travel apart from it.
     this.#voice({
       kind: "instructions",
-      delegationId: this.#keyFor(delegationId),
-      content: permissionQuestionInstructions(event.toolName, event.description),
+      delegationId: this.#keyFor(pending.delegationId),
+      content: permissionQuestionInstructions(pending.toolName, pending.description),
     });
     this.#voice({
       kind: "instructions",
-      delegationId: this.#keyFor(delegationId),
-      content: permissionPhraseInstructions(codeword),
+      delegationId: this.#keyFor(pending.delegationId),
+      content: permissionPhraseInstructions(pending.codeword),
     });
+  }
+
+  /**
+   * Whether the voice model is speaking one of Claude's replies: words from it within the reply
+   * pause while a reply is still being followed, or the audio of a reply just heard still playing
+   * (it runs past the arrival of its words). A permission question sent now would cut it off.
+   */
+  #speakingReply(): boolean {
+    const now = this.#now();
+    if (now < this.#voicedReplyAudioUntil) return true;
+    if (this.#replies.pending().length === 0) return false;
+    return now - Math.max(this.#lastOutputAt, this.#audioUntil) < (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
+  }
+
+  /**
+   * Holds the pending permission's question until the reply being spoken is over: no reply is left
+   * to be heard and the model has gone quiet, or it has paused for the reply pause, or the cap ran
+   * out. The terminal dialog is Claude Code's own and shows meanwhile.
+   */
+  #waitToAsk(permissionId: string, delegationId: string | null): void {
+    const maxWaitMs = this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
+    this.#questionWait = {
+      since: this.#now(),
+      cancelCap: this.#setTimer(() => {
+        this.#askAfterWait(true);
+      }, maxWaitMs),
+      cancelPause: () => undefined,
+    };
+    this.#armQuestionPause();
+    this.#emit({
+      level: "info",
+      kind: "permission.question-deferred",
+      msg: `the voice model is speaking a reply; the question waits for it to finish (at most ${String(maxWaitMs)} ms)`,
+      ids: { permission: permissionId, ...this.#requestIds(delegationId) },
+      data: { maxWaitMs },
+    });
+  }
+
+  /**
+   * (Re)arms the end of the wait from the model's latest words: the quiet flush once no reply is
+   * left to be heard, the longer reply pause while one is.
+   */
+  #armQuestionPause(): void {
+    const wait = this.#questionWait;
+    if (wait === null) return;
+    wait.cancelPause();
+    const pauseMs =
+      this.#replies.pending().length === 0
+        ? (this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS)
+        : (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
+    // From the end of the model's audio so far, when it runs past the fragment's arrival.
+    const lastSpeechMs = Math.max(this.#lastOutputAt, this.#audioUntil);
+    const dueMs = Math.max(0, lastSpeechMs + pauseMs - this.#now());
+    wait.cancelPause = this.#setTimer(() => {
+      this.#askAfterWait(false);
+    }, dueMs);
+  }
+
+  #cancelQuestionWait(): void {
+    const wait = this.#questionWait;
+    if (wait === null) return;
+    this.#questionWait = null;
+    wait.cancelCap();
+    wait.cancelPause();
+  }
+
+  /**
+   * The reply is over (or the cap ran out, `capped`): the voice model is sent the question it held
+   * back, and only speech from now on can answer it. With no voice session to take it, the
+   * permission goes to the terminal, as it would have at once.
+   */
+  #askAfterWait(capped: boolean): void {
+    const wait = this.#questionWait;
+    const pending = this.#pending;
+    this.#cancelQuestionWait();
+    if (wait === null || pending === null || pending.asked) return;
+    if (!this.#voice(this.#permissionAnnouncement(pending.description, pending.delegationId))) {
+      this.#releasePermissionToTerminal("no voice session took the question");
+      this.#playHeldSays();
+      return;
+    }
+    const asked: PendingPermission = {
+      ...pending,
+      asked: true,
+      speechMark: this.#callSpeech.length,
+      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
+    };
+    this.#pending = asked;
+    this.#emit({
+      level: "info",
+      kind: "permission.question-asked",
+      msg: `${capped ? "the reply ran past the wait" : "the reply is over"}; asking the question ${String(this.#now() - wait.since)} ms after the request`,
+      ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
+      data: { waitedMs: this.#now() - wait.since, capped },
+    });
+    this.#sendPermissionQuestion(asked);
   }
 
   /**
@@ -2039,12 +2243,14 @@ export class DelegationRouter {
       ids: { permission: requestId, ...this.#requestIds(pending.delegationId) },
       data: {},
     });
-    this.#voice({
-      kind: "instructions",
-      delegationId: this.#keyFor(pending.delegationId),
-      content:
-        "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
-    });
+    if (pending.asked) {
+      this.#voice({
+        kind: "instructions",
+        delegationId: this.#keyFor(pending.delegationId),
+        content:
+          "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
+      });
+    }
     this.#playHeldSays();
   }
 

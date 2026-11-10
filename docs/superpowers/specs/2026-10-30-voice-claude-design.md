@@ -226,6 +226,19 @@ default because `block` would turn a timeout into a deny. The `Notification(perm
 event fires about 6 s after the prompt opens and only if the hook has not already answered;
 the router uses it as a fallback announcement, not the primary one.
 
+A permission request that arrives while the voice model is speaking one of Claude's replies does
+not interrupt it. Sent at once, the question made the model drop the reply mid-count to ask it,
+and the rest was never spoken; a plain reply landing mid-speech does not do
+that, so it is the ask-now question that takes the floor. So the question (its announcement and
+answer phrases) waits until the reply is over: no reply is left to be heard and the model has gone
+quiet (including the audio of a reply just heard, which runs past its words' arrival), or it has
+paused for 1.5 s, or 20 s have passed. A later `say` held during the wait does not end it early.
+Only speech after the question is put can answer it. The terminal dialog shows from the start as
+before, so someone at the screen can answer first, and then the question is never asked. The wait
+comes out of the hook's 60 s hold. A reply the question still cuts off (at the cap, or at a pause
+taken for the reply's end) is offered again, whole, once, ahead of Claude's follow-up reply; see
+the spoken reply notices spec.
+
 The hold is only kept while someone can answer it by voice. A request that arrives with no voice
 session, or one still pending when the call ends or the bridge is re-bound, is answered with no
 decision at once, so the terminal dialog alone decides. When Claude Code closes the held request

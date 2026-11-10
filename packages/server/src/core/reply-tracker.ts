@@ -38,14 +38,33 @@
  * verdict leads to (the router re-offers or records it) or for wording anything the
  * model is sent.
  *
+ * A reply of several sentences must also be heard to its end: its last words. The model can be
+ * cut off mid-reply (a permission question taking the floor does it), and the opening sentences
+ * alone carry enough of a reply's words to pass the match. Once the match has been met in some
+ * stretch, the reply is begun, and its end may come in a later stretch: after a backchannel from
+ * the user or a pause before a short last sentence, the model is still telling the same reply. A
+ * reply begun and never finished is unheard for the rest (`cut`), unless the user spoke over it
+ * while the model was still saying it: then stopping was their choice (`cut-by-user`), and it is
+ * not offered again. Speech after the model moved on (answering the question that cut the reply,
+ * say) was not that choice. A reply whose end the model paraphrases away is judged cut too, and
+ * heard twice at worst.
+ *
+ * A newer reply for the same request replaces one the model has not begun, or one it is saying
+ * at that moment. It does not replace one the model began and stopped: that reply was cut, not
+ * replaced, and is judged so at once, so its re-offer can go before the newer reply. A cut reply's
+ * re-offer is never replaced either; it is the last chance the user has to hear it.
+ *
  * Invariants: every offered reply gets exactly one verdict, unless forgotten by {@link clear};
- * at most one reply per request is pending; the window always counts from the latest speech by
- * either party, so a reply is never judged unheard while someone is still talking.
+ * at most one reply per request is pending, besides a cut reply's re-offer; the window always
+ * counts from the latest speech by either party (the model's counted fragment by fragment, not
+ * only when a sentence completes), so a reply is never judged unheard while someone is still
+ * talking.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
  */
 import { contentStems, wordStems } from "./content-words.js";
 import { isFiller } from "./exchange.js";
+import { SentenceSplitter } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 
 /**
@@ -62,6 +81,25 @@ export const DEFAULT_REPLY_HEARD_WINDOW_MS = 10_000;
  * as "Right, I'll pass that along" rarely matches.
  */
 export const REPLY_MATCH_MIN_WORDS = 3;
+
+/**
+ * How a reply's end is recognised: its last {@link REPLY_END_WORDS} distinct words the user did not
+ * supply, counted back from the end of its last sentence and skipping any an earlier sentence also
+ * has, of which the model must say {@link REPLY_END_MIN_WORDS} (or all, when there are fewer) in
+ * one stretch. The last words, not any of the last sentence's: a sentence can be long (a count from
+ * one to fifteen), and its start says nothing about whether the model reached its end. Two of
+ * three, so a paraphrase of the ending passes and one stray shared word does not.
+ */
+export const REPLY_END_WORDS = 3;
+export const REPLY_END_MIN_WORDS = 2;
+
+/** A fragment of the voice model's speech, part of a sentence not yet complete. */
+export interface SpokenFragment {
+  readonly text: string;
+  /** Where it lies on the call's timeline; compared only with the user's speech on that timeline. */
+  readonly startMs: number;
+  readonly endMs: number;
+}
 
 /** One complete sentence the voice model spoke. */
 export interface SpokenSentence {
@@ -108,7 +146,13 @@ export interface TrackedReply {
 export type ReplyVerdict =
   | { readonly kind: "voiced"; readonly reply: TrackedReply; readonly afterMs: number }
   | { readonly kind: "superseded"; readonly reply: TrackedReply }
-  | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "call-ended" };
+  /** The model began the reply and the user spoke over it before its end: heard as far as they wanted. */
+  | { readonly kind: "cut-by-user"; readonly reply: TrackedReply }
+  /**
+   * Not heard: never begun before the conversation went quiet (`quiet`), begun and stopped before
+   * its end with nobody speaking over it (`cut`), or the call ended first (`call-ended`).
+   */
+  | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "cut" | "call-ended" };
 
 export interface ReplyTrackerDeps {
   readonly now: () => number;
@@ -124,10 +168,26 @@ export interface ReplyTrackerDeps {
   readonly speechGapMs?: number;
 }
 
-/** The words a reply is recognised by: its content words, and all its words. */
+/**
+ * The words a reply is recognised by: its content words, and all its words; and, for a reply of
+ * several sentences, its last sentence and the ones before it, to find its end (null for one
+ * sentence: only the whole can be matched).
+ */
 interface ReplyWords {
   readonly content: ReadonlySet<string>;
   readonly all: ReadonlySet<string>;
+  readonly ending: { readonly last: string; readonly earlier: string } | null;
+}
+
+/** `reply`'s words; see {@link ReplyWords}. */
+function replyWords(reply: string): ReplyWords {
+  const splitter = new SentenceSplitter();
+  const sentences = splitter.push(reply);
+  const tail = splitter.flush();
+  if (tail !== null) sentences.push(tail);
+  const last = sentences.pop();
+  const ending = last === undefined || sentences.length === 0 ? null : { last, earlier: sentences.join(" ") };
+  return { content: contentStems(reply), all: wordStems(reply), ending };
 }
 
 /**
@@ -149,6 +209,26 @@ function asks(text: string): boolean {
   return /\?["'”’)\]]*\s*$/u.test(text);
 }
 
+/**
+ * The words that end `reply`, given the words the user supplied, and how many must be heard (see
+ * {@link REPLY_END_WORDS}), compared the way {@link replyMatch} compares the whole. Null when it has
+ * one sentence, or its last says nothing of its own: then only the whole can be matched.
+ */
+export function replyEnd(reply: ReplyWords, userWords: ReadonlySet<string>): { readonly words: ReadonlySet<string>; readonly needed: number } | null {
+  if (reply.ending === null) return null;
+  const onContent = [...reply.content].some((w) => !userWords.has(w));
+  const stemsOf = onContent ? contentStems : wordStems;
+  const earlier = stemsOf(reply.ending.earlier);
+  const words = new Set<string>();
+  // Each word of the last sentence, last first: stemsOf a single word is that word's stem, or none.
+  for (const word of reply.ending.last.split(/\s+/u).reverse()) {
+    for (const stem of stemsOf(word)) if (!earlier.has(stem) && !userWords.has(stem)) words.add(stem);
+    if (words.size >= REPLY_END_WORDS) break;
+  }
+  if (words.size === 0) return null;
+  return { words, needed: Math.min(REPLY_END_MIN_WORDS, words.size) };
+}
+
 interface Pending {
   readonly reply: TrackedReply;
   readonly words: ReplyWords;
@@ -157,6 +237,19 @@ interface Pending {
    * arrived after the offer), compared with the reply's words when judging it.
    */
   readonly heard: Set<string>;
+  /** Whether the match was met, in some stretch: the model began saying the reply. */
+  begun: boolean;
+  /** Whether the user spoke (not a backchannel) while the model was saying the reply. */
+  userSpokeOver: boolean;
+  /**
+   * The model's latest speech carrying the reply (a fragment or sentence sharing its words): where
+   * it ends on the call's timeline (`untilMs`, for the user's speech), and until when its audio
+   * plays on the tracker's clock (`audioUntil`). Null before it said any of it, and once a complete
+   * sentence of the model's no longer carries it (the model moved on).
+   */
+  said: { untilMs: number; audioUntil: number } | null;
+  /** Whether this is the re-offer of a reply that was cut: no newer reply replaces it. */
+  readonly cutReoffer: boolean;
   /**
    * Every word the user said in the request, in the words a stale reply was framed with, in the
    * words a re-offer quotes, and since the offer: none of them ever counts towards the match.
@@ -181,16 +274,20 @@ export class ReplyTracker {
   }
 
   /**
-   * Starts following a reply that was just handed to the voice model. A reply still pending for
-   * the same request is superseded first: Claude has said something newer, so the older one is
-   * out of date and must never be offered again.
+   * Starts following a reply that was just handed to the voice model (`cut`: a re-offer of a reply
+   * that was cut off). A reply still pending for the same request is dealt with first, as
+   * {@link supersede} says.
    */
-  offer(reply: Omit<TrackedReply, "offeredAt">): void {
+  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean } = {}): void {
     this.supersede(reply.requestId);
     const entry: Pending = {
       reply: { ...reply, offeredAt: this.#deps.now() },
-      words: { content: contentStems(reply.text), all: wordStems(reply.text) },
+      words: replyWords(reply.text),
       heard: new Set(),
+      begun: false,
+      userSpokeOver: false,
+      said: null,
+      cutReoffer: reply.reoffer && options.cut === true,
       userWords: wordStems(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
       cancel: () => undefined,
     };
@@ -204,12 +301,18 @@ export class ReplyTracker {
    * stretch of speech is voiced.
    */
   voiceSaid(sentence: SpokenSentence): void {
+    const now = this.#deps.now();
     if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
     this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
     for (const entry of [...this.#pending]) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
       const counts = since !== "" && this.#counts(sentence.text, since, entry);
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
+      if (counts && this.#carries(since, entry)) {
+        entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
+      } else if (!isFiller(sentence.text) && wordStems(sentence.text).size > 0) {
+        entry.said = null;
+      }
       if (this.#voiced(counts, entry)) {
         this.#settle(entry, { kind: "voiced", reply: entry.reply, afterMs: this.#deps.now() - entry.reply.offeredAt });
       } else {
@@ -219,21 +322,58 @@ export class ReplyTracker {
   }
 
   /**
-   * Claude has a newer reply for `requestId` (null: none is meant): the reply pending for it, if
-   * any, is superseded.
+   * Claude has a newer reply for `requestId` (null: none is meant), sent now: the reply pending
+   * for it is superseded if the model has not begun it or is saying it now; one it began and
+   * stopped is judged cut at once. A cut reply's re-offer stays pending.
    */
   supersede(requestId: string | null): void {
     if (requestId === null) return;
-    for (const older of this.#pending.filter((p) => p.reply.requestId === requestId)) {
+    const now = this.#deps.now();
+    for (const older of this.#pending.filter((p) => p.reply.requestId === requestId && !p.cutReoffer)) {
+      const stopped = older.begun && !(older.said !== null && now <= older.said.audioUntil + this.#gapMs());
+      this.#settle(older, stopped ? this.#quietVerdict(older) : { kind: "superseded", reply: older.reply });
+    }
+  }
+
+  /**
+   * Claude has a newer reply for `requestId` that is held back, not sent: only a pending reply the
+   * model has not begun is superseded. One it has begun stays followed until it is heard, cut, or
+   * the newer reply is sent ({@link supersede}).
+   */
+  supersedeUnbegun(requestId: string | null): void {
+    if (requestId === null) return;
+    for (const older of this.#pending.filter((p) => p.reply.requestId === requestId && !p.cutReoffer && !p.begun)) {
       this.#settle(older, { kind: "superseded", reply: older.reply });
     }
   }
 
   /**
-   * The user spoke `fragment`: the model's stretch of speech is over, so the words heard for each
-   * pending reply are forgotten, and the quiet window starts again.
+   * The model is speaking `fragment` (part of a sentence not yet complete), which arrived now: the
+   * quiet window starts again for every pending reply, so a long sentence never runs it out, and a
+   * fragment carrying a reply shows the model is still saying it. Its audio is taken to play from
+   * its arrival for as long as it lasts.
    */
-  userSpoke(fragment: string): void {
+  voiceSpeaking(fragment: SpokenFragment): void {
+    const audioUntil = this.#deps.now() + Math.max(0, fragment.endMs - fragment.startMs);
+    for (const entry of this.#pending) {
+      // A fragment is too short to show the model moved on, so it only ever extends the reply.
+      if (this.#counts(fragment.text, fragment.text, entry) && this.#carries(fragment.text, entry)) {
+        entry.said = { untilMs: Math.max(entry.said?.untilMs ?? fragment.endMs, fragment.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? audioUntil, audioUntil) };
+      }
+      this.#arm(entry);
+    }
+  }
+
+  /**
+   * The user spoke `fragment`, beginning at `startMs` on the call's timeline: the model's stretch of
+   * speech is over, so the words heard for each pending reply are forgotten, and the quiet window
+   * starts again. Speech that is not a backchannel, begun while the model was still saying a
+   * reply, means the user spoke over it.
+   */
+  userSpoke(fragment: string, startMs: number): void {
+    for (const entry of this.#pending) {
+      if (!isFiller(fragment) && entry.said !== null && startMs <= entry.said.untilMs + this.#gapMs()) entry.userSpokeOver = true;
+    }
     this.#forgetHeard();
     for (const entry of this.#pending) {
       for (const word of wordStems(fragment)) entry.userWords.add(word);
@@ -257,6 +397,16 @@ export class ReplyTracker {
     for (const entry of this.#pending) entry.heard.clear();
   }
 
+  #gapMs(): number {
+    return this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS;
+  }
+
+  /** Whether `text` shares any of the words the reply is recognised by. */
+  #carries(text: string, entry: Pending): boolean {
+    const match = replyMatch(entry.words, entry.userWords);
+    return match !== null && [...wordStems(text)].some((word) => match.words.has(word));
+  }
+
   /**
    * Whether `sentence`, of which `since` arrived after the reply was offered, may count towards it:
    * it brought words since, it is not a backchannel, and it is not a question unless the reply is.
@@ -272,13 +422,24 @@ export class ReplyTracker {
     if (entry.words.all.size === 0) return counted;
     const match = replyMatch(entry.words, entry.userWords);
     if (match === null) return false;
-    return [...match.words].filter((w) => entry.heard.has(w)).length >= match.needed;
+    if (heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
+    if (!entry.begun) return false;
+    // Begun in this stretch or an earlier one; its end must be heard in this one.
+    const end = replyEnd(entry.words, entry.userWords);
+    return end === null || heardOf(end.words, entry.heard) >= end.needed;
+  }
+
+  /** The verdict for a reply the window ran out on: never begun, cut off, or cut off by the user. */
+  #quietVerdict(entry: Pending): ReplyVerdict {
+    if (!entry.begun) return { kind: "unheard", reply: entry.reply, why: "quiet" };
+    if (entry.userSpokeOver) return { kind: "cut-by-user", reply: entry.reply };
+    return { kind: "unheard", reply: entry.reply, why: "cut" };
   }
 
   #arm(entry: Pending): void {
     entry.cancel();
     entry.cancel = this.#deps.setTimer(() => {
-      this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "quiet" });
+      this.#settle(entry, this.#quietVerdict(entry));
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);
   }
 
@@ -288,4 +449,9 @@ export class ReplyTracker {
     this.#pending = this.#pending.filter((p) => p !== entry);
     this.#deps.onVerdict(verdict);
   }
+}
+
+/** How many of `words` were heard. */
+function heardOf(words: ReadonlySet<string>, heard: ReadonlySet<string>): number {
+  return [...words].filter((w) => heard.has(w)).length;
 }
