@@ -7,7 +7,7 @@
 // over the DevTools protocol, and prints one pass/fail line per claim; it exits 1 if any fails.
 // See the page module's comment for what the check proves and what it cannot.
 //
-// Chrome runs with `--mute-audio` (see `chrome-args.ts`): the check plays a tone as the model's
+// Chrome runs with `--mute-audio` (the shared launcher, `e2e/harness/headless-chrome.ts`, always mutes): the check plays a tone as the model's
 // voice, and it must never reach the machine's speakers.
 //
 // It runs outside `pnpm test`: Chrome's own sandbox cannot start inside the test wrapper's, and CI
@@ -16,17 +16,15 @@
 //
 // @see https://chromedevtools.github.io/devtools-protocol/
 // @see https://webrtc.org/getting-started/testing (fake media flags)
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import WebSocket from "ws";
-import { deviceFollowChromeArgs } from "./chrome-args.ts";
+import { launchChrome, signalGroup } from "../../../e2e/harness/headless-chrome.ts";
 
-const CHROME = process.env.VOX_E2E_CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 /** Longest the whole check may take, Chrome's start included. */
 const CHECK_TIMEOUT_MS = 60_000;
 
@@ -86,27 +84,6 @@ async function devtools(url) {
   return { send, close: () => socket.close() };
 }
 
-/** Starts Chrome with fake devices and returns it with its DevTools page URL. */
-async function launch(profile) {
-  if (!existsSync(CHROME)) throw new Error(`Chrome not found at ${CHROME} (set VOX_E2E_CHROME)`);
-  const chrome = spawn(
-    CHROME,
-    deviceFollowChromeArgs(profile),
-    { detached: true, stdio: "ignore" },
-  );
-  const portFile = join(profile, "DevToolsActivePort");
-  const deadline = Date.now() + 20_000;
-  while (!existsSync(portFile)) {
-    if (Date.now() > deadline) throw new Error("Chrome never opened its DevTools port");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const port = readFileSync(portFile, "utf8").split("\n")[0]?.trim() ?? "";
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const page = targets.find((target) => target.type === "page");
-  if (page === undefined) throw new Error("Chrome opened no page");
-  return { chrome, url: page.webSocketDebuggerUrl };
-}
-
 /** The claims the check makes, each judged from what the page observed. */
 function judge(o) {
   return [
@@ -133,9 +110,9 @@ async function main() {
   const profile = mkdtempSync(join(tmpdir(), "agentvox-device-follow-"));
   let chrome = null;
   try {
-    const launched = await launch(profile);
-    chrome = launched.chrome;
-    const page = await devtools(launched.url);
+    const launched = await launchChrome({ profileDir: profile });
+    chrome = launched.child;
+    const page = await devtools(launched.pageWebSocketUrl);
     try {
       await page.send("Runtime.enable");
       await page.send("Page.navigate", { url: `http://127.0.0.1:${String(server.address().port)}/` });
@@ -159,13 +136,7 @@ async function main() {
       page.close();
     }
   } finally {
-    if (chrome?.pid !== undefined) {
-      try {
-        process.kill(-chrome.pid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
+    if (chrome?.pid !== undefined) signalGroup(chrome.pid, "SIGKILL");
     server.close();
     rmSync(profile, { recursive: true, force: true });
   }

@@ -32,7 +32,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { LoggedEvent } from "../src/observability/events.js";
 import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bridge.js";
-import { CHROME_PATH, HeadlessChrome, signalGroup } from "./harness/chrome.js";
+import { HeadlessChrome } from "./harness/chrome.js";
+import { CHROME_PATH, signalGroup } from "./harness/headless-chrome.js";
 import { LOCALSTACK_ENDPOINT_ENV, LocalstackMailbox, localstackEndpoint, phoneLinkKey, readPhoneLink } from "./harness/localstack.js";
 import {
   attributeChanges,

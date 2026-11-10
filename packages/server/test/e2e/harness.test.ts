@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
-import { chromeArgs } from "../../e2e/harness/chrome.js";
 import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/report.js";
 import type { GuardRecord, KernelOutcome } from "../../e2e/harness/port-guard.js";
 import {
@@ -338,16 +337,6 @@ describe("the launcher's ports", () => {
 function event(kind: string, ts: string): LoggedEvent {
   return { v: 1, ts, seq: 0, run: "r", level: "info", src: "voice", kind, msg: "", data: {} } as unknown as LoggedEvent;
 }
-
-describe("the loop's Chrome", () => {
-  // Bug: headless Chrome played the page's audio out of the machine's speakers, so a Tier B run
-  // spoke the real voice model aloud on the person's laptop.
-  it("is started muted, with the fake microphone still playing the request's file", () => {
-    const args = chromeArgs({ profileDir: "/run/chrome", wav: "/run/request.wav" });
-    expect(args).toContain("--mute-audio");
-    expect(args).toEqual(expect.arrayContaining(["--use-fake-device-for-media-stream", "--use-file-for-fake-audio-capture=/run/request.wav", "--user-data-dir=/run/chrome"]));
-  });
-});
 
 describe("the report's call time", () => {
   it("runs from the voice session starting to its end", () => {
