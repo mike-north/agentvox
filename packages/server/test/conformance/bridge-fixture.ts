@@ -27,6 +27,9 @@ export interface BridgeExtras {
 class FakeSideband implements SidebandLike {
   /** The fake transport accepts appends immediately unless a test holds it connecting. */
   isOpen = true;
+  /** While true, a `session.close` is remembered rather than acted on, holding a hang-up in "ending". */
+  held = false;
+  #closeRequested = false;
   readonly #onClose: (() => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 
@@ -38,7 +41,15 @@ class FakeSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
-    if (event.type === "session.close") this.close();
+    if (event.type !== "session.close") return;
+    if (this.held) this.#closeRequested = true;
+    else this.close();
+  }
+
+  /** Stops holding closes, and acts on one that was asked for meanwhile. */
+  release(): void {
+    this.held = false;
+    if (this.#closeRequested) this.close();
   }
 
   /** Ends from the service side, without a person asking for it. */
@@ -70,7 +81,20 @@ function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
 /** The SDP answer every call this bridge opens is given; it never belongs in an event. */
 export const FAKE_SDP_ANSWER = "v=0 answer";
 
-export async function startBridge(port: number, extras: BridgeExtras = {}): Promise<{ server: AgentVoxServer; port: number; dropCall: (reason: string) => void }> {
+/** A running fixture bridge and the controls a harness has over its fake voice transport. */
+export interface StartedBridge {
+  readonly server: AgentVoxServer;
+  readonly port: number;
+  /** Ends the latest call from the service side, as the model's network would. */
+  readonly dropCall: (reason: string) => void;
+  /**
+   * Holds the latest call's transport open when it is asked to close, so a hang-up stays "ending"
+   * until the returned release is called.
+   */
+  readonly holdClose: () => () => void;
+}
+
+export async function startBridge(port: number, extras: BridgeExtras = {}): Promise<StartedBridge> {
   const publicDir = mkdtempSync(join(tmpdir(), "agentvox-public-"));
   const { mailbox, emit, exit } = extras;
   if (mailbox !== undefined) writeFileSync(join(publicDir, "remote.html"), "<!doctype html><html><head></head><body></body></html>");
@@ -92,5 +116,17 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(emit === undefined ? {} : { emit }),
     ...(exit === undefined ? {} : { exit }),
   });
-  return { server, port: await server.listen(), dropCall: (reason) => sidebands.at(-1)?.drop(reason) };
+  return {
+    server,
+    port: await server.listen(),
+    dropCall: (reason) => sidebands.at(-1)?.drop(reason),
+    holdClose: () => {
+      const sideband = sidebands.at(-1);
+      if (sideband === undefined) throw new Error("no call to hold");
+      sideband.held = true;
+      return () => {
+        sideband.release();
+      };
+    },
+  };
 }

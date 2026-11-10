@@ -857,8 +857,9 @@ export class MailboxService {
   }
 
   /**
-   * Seals and uploads the answer: busy when a phone already holds the call, otherwise the
-   * session's SDP. A laptop call is handed over first, so the call moves to the phone.
+   * Seals and uploads the answer: stopping once the bridge has agreed to stop, busy when a phone
+   * already holds the call, otherwise the session's SDP. A laptop call is handed over first, so
+   * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
@@ -870,6 +871,12 @@ export class MailboxService {
       }
       // First, so a storage failure here costs neither the laptop's call nor a voice session.
       const routes = await this.#callRoutes(p);
+      // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
+      // call, and handing that call over would tell the laptop page it moved to this phone.
+      if (this.#opts.stopping()) {
+        await this.#refuseStopping(p, offer);
+        return;
+      }
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
           level: "info",
