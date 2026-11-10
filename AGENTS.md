@@ -66,7 +66,7 @@ the ones that match your task before starting:
 - `testing.md`: test layer choice and spec-first assertions.
 - `secrets.md`: the keys in `~/.agentvox/.env` are never printed or committed.
 - `interface-semantics.md`: routes, tools and contracts are modeled by meaning.
-- `live-bridge.md`: a running bridge may be carrying someone's call.
+- `live-bridge.md`: a running bridge may be carrying someone's call, and how to run tests without reaching it.
 - `spoken-replies.md`: answering when the session itself is voiced.
 - `product-ramifications.md`: every PR states its user-facing ramifications and trade-offs, and product
   decisions go to the person directing the work.

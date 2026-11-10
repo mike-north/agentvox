@@ -816,7 +816,9 @@ describe("vox say, reading VOX_PORT", () => {
 
   async function urlPostedFor(voxPort: string): Promise<string> {
     const res = await run(["say", "Hi."], {
-      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin` },
+      // The recording stub receives the default port's URL and never connects; the bridge guard's
+      // curl shim otherwise refuses a guarded URL.
+      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin`, VOX_TEST_STUB_SEES_GUARDED_URL: "1" },
     });
     expect(res.code).toBe(0);
     return readFileSync(urlFile, "utf8");
@@ -942,7 +944,9 @@ describe("vox usage", () => {
  * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
  * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
  */
-describe("vox link", () => {
+// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
+// bridge guard's preload in the child; the default 5 s leaves no margin.
+describe("vox link", { timeout: 15_000 }, () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {
       command: installFixture({ built: true }),
@@ -972,12 +976,14 @@ describe("vox link", () => {
     expect(first?.args).toEqual({});
   });
 
-  it("names the user on the link with --user, or VOX_USER_NAME when no --user is given", async () => {
-    await link(["--user", "Ada"]);
-    await link([], { VOX_USER_NAME: "Grace" });
-    await link(["--user", "Ada"], { VOX_USER_NAME: "Grace" });
+  it.each([
+    ["--user", ["--user", "Ada"], {}, { user: "Ada" }],
+    ["VOX_USER_NAME when no --user is given", [], { VOX_USER_NAME: "Grace" }, { user: "Grace" }],
+    ["--user over VOX_USER_NAME", ["--user", "Ada"], { VOX_USER_NAME: "Grace" }, { user: "Ada" }],
+  ])("names the user on the link with %s", async (_label, args, env, expected) => {
+    await link(args, env);
 
-    expect(mints.map((m) => m.args)).toEqual([{ user: "Ada" }, { user: "Grace" }, { user: "Ada" }]);
+    expect(mints.map((m) => m.args)).toEqual([expected]);
   });
 
   /** The rule a refused name's message ends with, written from the call contract's wording. */
@@ -1187,7 +1193,9 @@ function installFixture({ built }: { built: boolean }): string {
  * Exit status: 0 for a valid snapshot; 1 when no bridge answers or its answer is not a snapshot;
  * 2 for a usage error, as `vox link`'s.
  */
-describe("vox doctor", () => {
+// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
+// bridge guard's preload in the child; the default 5 s leaves no margin.
+describe("vox doctor", { timeout: 15_000 }, () => {
   const doctor = (
     args: readonly string[] = [],
     env: Record<string, string> = {},
@@ -1348,7 +1356,9 @@ describe("vox doctor", () => {
   });
 });
 
-describe("vox node subcommands, reached through a PATH symlink", () => {
+// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
+// bridge guard's preload in the child; the default 5 s leaves no margin.
+describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_000 }, () => {
   it("vox start --help reaches the bridge CLI's own help", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
@@ -1511,7 +1521,9 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
  *
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
-describe("vox start, naming the user in the page address", () => {
+// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
+// bridge guard's preload in the child; the default 5 s leaves no margin.
+describe("vox start, naming the user in the page address", { timeout: 15_000 }, () => {
   /** Runs `vox start` with `args` until it prints the companion page line; resolves to that address. */
   async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
     return (await startUntilPage(args, env)).address;
@@ -1702,7 +1714,9 @@ describe("vox start, naming the user in the page address", () => {
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  * @see https://jsonlines.org/
  */
-describe("vox start records its events", () => {
+// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
+// bridge guard's preload in the child; the default 5 s leaves no margin.
+describe("vox start records its events", { timeout: 15_000 }, () => {
   it("prints bridge.started first and writes it, with its run id, to the day's events file", async () => {
     const eventsDir = mkdtempSync(join(tmpdir(), "agentvox-start-events-"));
     const probe = createServer();

@@ -55,6 +55,9 @@ function startBridge(voxPort: string | undefined): Outcome {
     PATH: `${work}:/usr/bin:/bin`,
     HOME: home,
     VOX_BIN: voxBin,
+    // These tests assert the health-check URL, including the default port's, which a recording
+    // stub receives and never connects to; the bridge guard otherwise refuses a guarded URL.
+    VOX_TEST_STUB_SEES_GUARDED_URL: "1",
   };
   if (voxPort !== undefined) env["VOX_PORT"] = voxPort;
   const res = spawnSync("bash", [SCRIPT, "session-1", "/work/dir"], { env, encoding: "utf8" });
@@ -135,7 +138,7 @@ describe("start-bridge.sh, the log's permissions", () => {
     const voxBin = fakeExecutable("fake-vox", "exit 0");
     fakeExecutable("curl", "exit 22");
     spawnSync("sh", ["-c", `umask 000 && exec bash "${SCRIPT}" s /w`], {
-      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_BIN: voxBin },
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_BIN: voxBin, VOX_PORT: "8080" },
     });
 
     expect(modeOf(join(home, ".agentvox"))).toBe(0o700);
@@ -179,7 +182,7 @@ describe("start-bridge.sh, a log it cannot make private", () => {
     fakeExecutable("curl", "exit 22");
     const voxBin = fakeExecutable("fake-vox", "exit 0");
     const res = spawnSync("sh", ["-c", `umask 000 && exec bash "${SCRIPT}" s /w`], {
-      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_BIN: voxBin, ...env },
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_BIN: voxBin, VOX_PORT: "8080", ...env },
       encoding: "utf8",
     });
     return { status: res.status, stderr: res.stderr };
