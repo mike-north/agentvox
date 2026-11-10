@@ -49,7 +49,7 @@ async function inboxForA(): Promise<{ readonly path: string; readonly server: Se
 }
 
 /** The `agent` part of the bridge's snapshot, or null when it has none. */
-function agentOf(snapshot: unknown): { requests?: unknown; lastEnded?: unknown } | null {
+function agentOf(snapshot: unknown): { requests?: unknown; lastEnded?: unknown; movedFrom?: unknown } | null {
   if (typeof snapshot !== "object" || snapshot === null || !("state" in snapshot)) return null;
   const state = snapshot.state;
   if (typeof state !== "object" || state === null || !("agent" in state)) return null;
@@ -106,6 +106,8 @@ const scenario: Scenario = {
       const agent = agentOf(await ctx.snapshot());
       ctx.check("B's state has no request in flight", Array.isArray(agent?.requests) && agent.requests.length === 0, `agent.requests: ${JSON.stringify(agent?.requests)}`);
       ctx.check("B's state has no last request", agent?.lastEnded === null, `agent.lastEnded: ${JSON.stringify(agent?.lastEnded)}`);
+      // Claude in A had the request, so nothing is reported as lost in the session it was moved from.
+      ctx.check("B's state reports no request lost in the session it moved from", agent?.movedFrom === null, `agent.movedFrom: ${JSON.stringify(agent?.movedFrom)}`);
       const undelivered = ctx.bridge.events.filter((e) => e.kind === "request.undelivered" && e.request === id);
       ctx.check("A's request was never called undelivered", undelivered.length === 0, undelivered.map((e) => e.msg).join("; ") || "no request.undelivered for it");
       const stopped = ctx.bridge.events.find((e) => e.kind === "request.stopped-following" && e.request === id);
