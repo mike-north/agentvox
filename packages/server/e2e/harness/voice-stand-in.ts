@@ -352,6 +352,31 @@ export class VoiceStandIn {
     return this.waitFor(`${String(packets)} voiced microphone packets`, () => (this.record.audio.voiced >= packets ? this.record.audio.voiced : undefined), timeoutMs);
   }
 
+  /** Milliseconds into the current call: the session timeline GPT-Live's offsets count on. */
+  nowMs(): number {
+    return Date.now() - this.#live().startedAt;
+  }
+
+  /**
+   * One fragment of the user's speech at an explicit place on the session timeline, sent now.
+   * GPT-Live sends a fragment only once it has transcribed that audio, so a fragment's interval
+   * can lie before the moment it arrives, and after events sent earlier: "Transcript events
+   * arrive for intervals that contain text, and delivery can be uneven" (Live conversations
+   * guide, "Transcript deltas"). Scenarios use this to script a late final word.
+   *
+   * @see https://developers.openai.com/api/docs/guides/live-conversations
+   */
+  userFragment(text: string, startMs: number, endMs: number): void {
+    const call = this.#live();
+    this.#both(call, { type: "session.input_transcript.delta", event_id: this.#eventId(), delta: text, start_ms: startMs, end_ms: endMs });
+  }
+
+  /** One fragment of the voice model's own speech at an explicit place on the session timeline. */
+  voiceFragment(text: string, startMs: number, endMs: number): void {
+    const call = this.#live();
+    this.#both(call, { type: "session.output_transcript.delta", event_id: this.#eventId(), delta: text, start_ms: startMs, end_ms: endMs });
+  }
+
   /**
    * The user's words, as GPT-Live transcribes them: one input transcript delta. The bridge places
    * each fragment on the call's timeline by its `start_ms` (which turn it belongs to, whether it
@@ -385,8 +410,12 @@ export class VoiceStandIn {
     });
   }
 
-  /** The model hands the request to the client (Claude), returning the delegation id. */
-  delegate(): string {
+  /**
+   * The model hands the request to the client (Claude), returning the delegation id. The
+   * delegation sits at `offsetMs` on the session timeline (now, unless given): GPT-Live may place
+   * it inside the user's last word, before that word's transcript fragment exists.
+   */
+  delegate(offsetMs?: number): string {
     const call = this.#live();
     this.#delegationCounter += 1;
     const id = `standin_dlg_${String(this.#delegationCounter)}`;
@@ -395,7 +424,7 @@ export class VoiceStandIn {
       {
         type: "session.delegation.created",
         event_id: this.#eventId(),
-        offset_ms: Date.now() - call.startedAt,
+        offset_ms: offsetMs ?? Date.now() - call.startedAt,
         delegation: { id, target: "client" },
       } as ConnectServerEvent,
       false,

@@ -399,7 +399,12 @@ describe("queued spoken requests through the assembled bridge", () => {
 
     await hook("user-prompt-submit", { prompt: '[agentvox · request d_a] Spoken request from the user:\n"fix the parser"' });
     expect((await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Parser fixed.", sessionId: SESSION_ID })).status).toBe(200);
-    expect(commentary()).toContainEqual(["d_a", "Parser fixed."]);
+    // Claude wrote A's reply before it saw B, which still waits; the reply reaches the voice model
+    // keyed to A, framed with B's words so the model says only what still applies.
+    const forA = commentary().filter(([id]) => id === "d_a").map(([, text]) => String(text));
+    expect(forA).toHaveLength(1);
+    expect(forA[0]).toContain('saying: "then update the docs"');
+    expect(forA[0]?.endsWith("Claude's result: Parser fixed.")).toBe(true);
     expect(published().requests).toEqual([
       { id: "d_a", delivery: "taken-up" },
       { id: "d_b", delivery: "delivered" },

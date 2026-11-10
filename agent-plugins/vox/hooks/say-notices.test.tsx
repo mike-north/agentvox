@@ -12,7 +12,7 @@ const note = (outcome: string, text: string, sessionId = HERE) => ({ sessionId, 
 
 for (const surface of ["terminal", "desktop"] as const) {
   for (const [outcome, line] of [
-    ["sent", "🔊 Tests passed. Ready. 😀"],
+    ["sent", "📨 Tests passed. Ready. 😀"],
     ["no-live-call", "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀"],
   ] as const) {
     test(`the bridge's ${outcome} notice is one display-only line (${surface})`, async ($, on) => {
@@ -42,7 +42,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.nextNotices = [note("sent", "First."), note("no-live-call", "Second.")];
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.advance(3000);
-    expect(lines).toEqual(["🔊 First.", "🔇 Not spoken (no-live-call): Second."]);
+    expect(lines).toEqual(["📨 First.", "🔇 Not spoken (no-live-call): Second."]);
   });
 
   for (const transport of ["fetch", "curl"] as const) {
@@ -78,7 +78,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.nextNotices = [note("sent", "After the gap.")];
     // A failed poll slows the band to its idle cadence; the next success still draws the line.
     await clock.advance(8000);
-    expect(lines).toEqual(["🔊 After the gap."]);
+    expect(lines).toEqual(["📨 After the gap."]);
   });
 
   test(`a bad notice beside a good one loses only the bad one; the band stays reachable and claims (${surface})`, async ($, on) => {
@@ -91,7 +91,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.nextNotices = [{ ...note("sent", "Unknown outcome."), outcome: "held" }, note("sent", "Good."), "junk"];
     const claimsBefore = engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length;
     await clock.advance(3000);
-    expect(lines).toEqual(["🔊 Good."]);
+    expect(lines).toEqual(["📨 Good."]);
     expect(engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length).toBeGreaterThanOrEqual(claimsBefore + 3);
     expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(4);
   });
@@ -166,7 +166,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.nextNotices = [note("sent", "😀".repeat(300))];
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.advance(1000);
-    expect(lines).toEqual([`🔊 ${"😀".repeat(237)}…`]);
+    expect(lines).toEqual([`📨 ${"😀".repeat(237)}…`]);
   });
 
   test(`bridge down leaves no notice and never adds a model row (${surface})`, async ($, on) => {
@@ -191,7 +191,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.advance(1000);
-    expect(lines).toEqual(["🔊 Done."]);
+    expect(lines).toEqual(["📨 Done."]);
     expect(engine.bridge.hits.some((hit) => hit.path === "/api/surface/snapshot" && hit.via === "curl")).toBe(true);
     expect(engine.bridge.pollSessionHeaders.at(-1)).toBe(HERE);
   });

@@ -132,6 +132,43 @@ describe("SentenceSplitter", () => {
     expect(s.push(" Done")).toEqual(["Approving walnut."]);
   });
 
+  describe("when each part of a sentence arrived", () => {
+    it("gives the words that arrived since a moment, and none when all arrived before it", () => {
+      const s = new SentenceSplitter();
+      expect(s.pushStamped("Okay, so ", 100)).toEqual([]);
+      const [sentence] = s.pushStamped("the parser is fixed. Next", 300);
+      expect(sentence?.text).toBe("Okay, so the parser is fixed.");
+      expect(sentence?.arrivedSince(100)).toBe("Okay, so the parser is fixed.");
+      expect(sentence?.arrivedSince(200)).toBe("the parser is fixed.");
+      expect(sentence?.arrivedSince(301)).toBe("");
+    });
+
+    it("dates the rest of a fragment that completed a sentence with that fragment", () => {
+      const s = new SentenceSplitter();
+      s.pushStamped("Done. And CI", 100);
+      s.pushStamped(" is green", 500);
+      const tail = s.flushStamped();
+      expect(tail?.text).toBe("And CI is green");
+      expect(tail?.arrivedSince(100)).toBe("And CI is green");
+      expect(tail?.arrivedSince(400)).toBe("is green");
+    });
+
+    it("counts a word split across fragments as arriving with its end", () => {
+      const s = new SentenceSplitter();
+      s.pushStamped("The pars", 100);
+      const [sentence] = s.pushStamped("er is fixed. ", 300);
+      expect(sentence?.arrivedSince(200)).toBe("parser is fixed.");
+    });
+
+    it("gives nothing for a held sentence whose only later arrival is the whitespace that completes it", () => {
+      const s = new SentenceSplitter();
+      s.pushStamped("Let me check the parser.", 100);
+      const [sentence] = s.pushStamped(" ", 300);
+      expect(sentence?.text).toBe("Let me check the parser.");
+      expect(sentence?.arrivedSince(200)).toBe("");
+    });
+  });
+
   it("peeks a buffered sentence that already ends in a terminator without consuming it", () => {
     const s = new SentenceSplitter();
     s.push("Hanging up.");

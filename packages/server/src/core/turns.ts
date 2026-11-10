@@ -6,7 +6,7 @@
  * fragments stamped with `start_ms`/`end_ms` on the session timeline. There is no turn-complete
  * event, and `session.delegation.created` carries only an `offset_ms`, never the request text. So
  * the delegation router rebuilds "what the user asked", and what the voice model said in between,
- * from the fragments spoken since the previous delegation. This module owns that reconstruction;
+ * from the fragments each delegation claims. This module owns that reconstruction;
  * choosing which of the voice model's words a request carries is `core/exchange.ts`'s.
  *
  * Every Live session numbers its timeline from 0 ms, while the bridge outlives sessions. So each
@@ -14,9 +14,28 @@
  * fragment and delegation marker is stored at `epoch + offset`. Two sessions therefore never
  * share a timeline, and speech after the last delegation of a dropped call survives a reconnect.
  *
+ * A delegation cuts the transcript inside the user's turn more often than not: GPT-Live places
+ * `offset_ms` where it decided to hand the work over, which can fall inside the user's last word,
+ * and that word's fragment can only be transcribed, and so only arrive, after the delegation
+ * event. So a request is not a time window. Each user fragment is claimed by exactly one request:
+ * a request takes every unclaimed fragment that starts before its cut, and the rest of the user
+ * turn the cut falls inside. A fragment that arrives after its request was cut stays unclaimed,
+ * so the next request takes it; one that starts inside what that request was cut from is
+ * reported as late ({@link FragmentArrival}). A delegation that claims nothing before its cut,
+ * and falls inside or within the turn gap of the most recent user turn, was delegated for that
+ * turn: it claims the turn's words no request has claimed (they began at or after its offset),
+ * and when every word was already claimed it repeats the turn, naming the requests that claimed
+ * it, so a second delegation of words already handed over can be recognised as such. One that
+ * falls further from the turn carries no words: a delegation far
+ * from any speech cannot be told from one whose words are still being transcribed.
+ *
+ * A re-bind is a boundary too: what was said while the bridge served one session is never carried
+ * into a request, or a recap, for the session bound after it.
+ *
  * Invariants: fragments are ordered by absolute start time (not arrival order, because
- * transcription can land late); memory is bounded by discarding fragments older than the
- * retention window, measured back from the newest fragment.
+ * transcription can land late); no user fragment is ever claimed twice or skipped by the requests
+ * that follow it; memory is bounded by discarding fragments older than the retention window,
+ * measured back from the newest fragment.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
@@ -48,6 +67,43 @@ interface Fragment {
   readonly text: string;
 }
 
+/** A user fragment, and the request that took it (null while none has). */
+interface UserFragment extends Fragment {
+  claimedBy: string | null;
+}
+
+/**
+ * How a user fragment arrived relative to the requests already cut: `current` when no request
+ * was cut over its stretch of speech (the user talking on after a cut is current), `late` when it
+ * starts before the end of what the latest request was cut from. A late fragment belonged with
+ * that request, which was handed over without it; it is kept, unclaimed, for the next request.
+ * `before-binding` when it starts before the bridge was bound to the session now served ({@link
+ * TranscriptAssembler.beginBinding}): it was said to another binding, and is not kept.
+ */
+export type FragmentArrival = "current" | "late" | "before-binding";
+
+/** What one delegation takes from the transcript. */
+export interface RequestCut {
+  /**
+   * The request's raw conversation, oldest first by absolute start time: the user turns made of
+   * the fragments this request claimed, and the voice model's turns since the previous cut. When
+   * the request claimed no user speech and the cut falls inside or within the turn gap of the most
+   * recent user turn (the model re-delegated without new words), it is that turn alone, as the
+   * request it repeats; otherwise it is empty.
+   */
+  readonly turns: ExchangeTurn[];
+  /**
+   * The requests that claimed the user turn this request repeats, oldest first, when it claimed
+   * nothing of its own and every fragment of that turn was already claimed; otherwise empty.
+   */
+  readonly repeats: readonly string[];
+  /**
+   * Whether the user's latest claimed fragment ends within the turn gap of the cut, or after it:
+   * the user may still have been speaking, so a final fragment of that turn may yet arrive.
+   */
+  readonly userTurnOpen: boolean;
+}
+
 /** A contiguous stretch of one speaker's speech (the user's, unless said otherwise). */
 export interface UserTurn {
   readonly startMs: number;
@@ -55,7 +111,7 @@ export interface UserTurn {
   readonly text: string;
 }
 
-/** A turn of either speaker, as {@link TranscriptAssembler.exchangeSince} returns it. */
+/** A turn of either speaker, as {@link TranscriptAssembler.takeRequest} returns it. */
 export interface ExchangeTurn extends UserTurn {
   readonly speaker: ExchangeSpeaker;
 }
@@ -66,7 +122,7 @@ function tidy(text: string): string {
 }
 
 /** Inserts keeping start_ms order; equal start times keep arrival order. */
-function insertOrdered(list: Fragment[], fragment: Fragment): void {
+function insertOrdered<F extends Fragment>(list: F[], fragment: F): void {
   const lastNotAfter = list.findLastIndex((f) => f.startMs <= fragment.startMs);
   list.splice(lastNotAfter + 1, 0, fragment);
 }
@@ -80,12 +136,15 @@ function insertOrdered(list: Fragment[], fragment: Fragment): void {
 export class TranscriptAssembler {
   readonly #turnGapMs: number;
   readonly #retentionMs: number;
-  readonly #input: Fragment[] = [];
+  readonly #input: UserFragment[] = [];
   readonly #output: Fragment[] = [];
   #newestMs = 0;
-  #lastDelegationAtMs: number | null = null;
+  /** Absolute position of the latest cut, where the next request's voice lines begin; null before the first. */
+  #lastCutMs: number | null = null;
   /** Wall-clock time of the current session's 0 ms. Zero until the first session begins. */
   #epochMs = 0;
+  /** Absolute time the bridge was last bound to a session; speech that starts earlier is not kept. */
+  #bindingMs = Number.NEGATIVE_INFINITY;
 
   constructor(options: TranscriptAssemblerOptions = {}) {
     this.#turnGapMs = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
@@ -100,14 +159,57 @@ export class TranscriptAssembler {
     this.#epochMs = epochMs;
   }
 
+  /**
+   * The bridge was bound to a session at `atMs` (absolute): forgets every fragment and cut, and
+   * from now on drops any fragment that starts before `atMs`, however late it arrives. Unlike
+   * {@link clear}, the boundary outlasts the call.
+   */
+  beginBinding(atMs: number): void {
+    this.clear();
+    this.#bindingMs = atMs;
+  }
+
   /** Converts a session offset of the current session to absolute milliseconds. */
   absoluteMs(offsetMs: number): number {
     return this.#epochMs + offsetMs;
   }
 
-  /** Records a user speech fragment. */
-  feedInput(delta: InputTranscriptDeltaEvent): void {
-    this.#add(this.#input, delta);
+  /**
+   * Records a user speech fragment and says whether it arrived after the request it belongs with
+   * was cut ({@link FragmentArrival}).
+   */
+  feedInput(delta: InputTranscriptDeltaEvent): FragmentArrival {
+    const startMs = this.absoluteMs(delta.start_ms);
+    const endMs = this.absoluteMs(delta.end_ms);
+    if (startMs < this.#bindingMs) return "before-binding";
+    insertOrdered(this.#input, { startMs, endMs, text: delta.delta, claimedBy: null });
+    this.#noteNewest(endMs);
+    return this.#lastCutMs !== null && startMs < this.#lastCutMs ? "late" : "current";
+  }
+
+  /**
+   * Whether a delegation at `offsetMs` (a session offset) would fall inside an open user turn:
+   * the user's latest fragment ends within the turn gap of it, or after it. Then the turn's final
+   * fragment may not have arrived yet.
+   */
+  userTurnOpenAt(offsetMs: number): boolean {
+    const cutMs = this.absoluteMs(offsetMs);
+    const latest = this.latestInputEndMs();
+    return latest !== null && latest + this.#turnGapMs >= cutMs;
+  }
+
+  /**
+   * Whether a cut at `offsetMs` (a session offset) would claim any of the user's words: some
+   * unclaimed fragment holding text starts before it.
+   */
+  claimsAt(offsetMs: number): boolean {
+    const cutMs = this.absoluteMs(offsetMs);
+    return this.#input.some((f) => f.claimedBy === null && f.startMs < cutMs && f.text.trim() !== "");
+  }
+
+  /** Absolute end of the latest-ending user fragment received, or null when none is kept. */
+  latestInputEndMs(): number | null {
+    return this.#input.reduce<number | null>((end, f) => (end === null ? f.endMs : Math.max(end, f.endMs)), null);
   }
 
   /** Records an assistant speech fragment. */
@@ -116,27 +218,76 @@ export class TranscriptAssembler {
   }
 
   /**
-   * Remembers the position of the newest delegation so the next request is taken from the
-   * speech after it. Callers pass `session.delegation.created`'s `offset_ms`.
+   * Cuts request `requestId` for a delegation at `offsetMs` (`session.delegation.created`'s
+   * `offset_ms`): claims every unclaimed user fragment that starts before the cut, and every later unclaimed
+   * one that continues the user turn the cut falls inside (no gap wider than the turn gap). The
+   * voice model's turns from the previous cut up to this request's end come with it, as context.
+   * Nothing is filtered or shortened here: deciding which voice lines a request carries is
+   * `core/exchange.ts`'s job.
    */
-  markDelegation(offsetMs: number): void {
-    this.#lastDelegationAtMs = this.absoluteMs(offsetMs);
-  }
+  takeRequest(offsetMs: number, requestId: string): RequestCut {
+    const cutMs = this.absoluteMs(offsetMs);
+    const taken: UserFragment[] = [];
+    let turnEndMs: number | null = null;
+    for (const fragment of this.#input) {
+      if (fragment.claimedBy !== null) continue;
+      const continues = turnEndMs !== null && fragment.startMs - turnEndMs <= this.#turnGapMs;
+      if (fragment.startMs >= cutMs && !continues) break;
+      taken.push(fragment);
+      turnEndMs = turnEndMs === null ? fragment.endMs : Math.max(turnEndMs, fragment.endMs);
+    }
+    for (const fragment of taken) fragment.claimedBy = requestId;
+    const sinceMs = this.#lastCutMs;
+    const untilMs = turnEndMs === null ? cutMs : Math.max(cutMs, turnEndMs);
+    this.#lastCutMs = untilMs;
+    const userTurnOpen = turnEndMs !== null && turnEndMs + this.#turnGapMs >= cutMs;
 
-  /** Absolute position of the most recent delegation, or null before the first one. */
-  get lastDelegationAtMs(): number | null {
-    return this.#lastDelegationAtMs;
+    const user = this.#group(taken);
+    if (user.length === 0) return this.#repeatLatestTurn(cutMs, requestId);
+    const voice = this.#group(this.#output.filter((f) => (sinceMs === null || f.startMs >= sinceMs) && f.startMs < untilMs));
+    const tagged: ExchangeTurn[] = [
+      ...user.map((t) => ({ ...t, speaker: "user" as const })),
+      ...voice.map((t) => ({ ...t, speaker: "voice" as const })),
+    ];
+    // Stable sort: at equal start times the user's turn comes first, as it was listed first.
+    return { turns: tagged.sort((a, b) => a.startMs - b.startMs), userTurnOpen, repeats: [] };
   }
 
   /**
-   * Forgets every fragment and the delegation marker: the user ended the conversation, so
-   * nothing said so far should be carried into the next one.
+   * The cut at `cutMs` for request `requestId`, which claimed no user speech before its offset:
+   * nothing when the cut is further than the turn gap from the most recent user turn. Otherwise
+   * that turn is what the request was delegated for. Its words no request has claimed (they began
+   * at or after the offset) are this request's, and it claims them, so no later request is handed
+   * them again; when every word of it was already claimed, the request repeats the requests that
+   * claimed them.
+   */
+  #repeatLatestTurn(cutMs: number, requestId: string): RequestCut {
+    const latest = this.#fragmentGroups(this.#input)
+      .map((group) => ({ group, turn: this.#turnOf(group) }))
+      .filter(({ turn }) => turn.text !== "")
+      .at(-1);
+    if (latest === undefined || cutMs - latest.turn.endMs > this.#turnGapMs) return { turns: [], userTurnOpen: false, repeats: [] };
+    const words = latest.group.filter((f) => f.text.trim() !== "");
+    const unclaimed = words.filter((f) => f.claimedBy === null);
+    if (unclaimed.length === 0) {
+      const repeats = [...new Set(words.flatMap((f) => (f.claimedBy === null ? [] : [f.claimedBy])))];
+      return { turns: [{ ...latest.turn, speaker: "user" }], userTurnOpen: false, repeats };
+    }
+    for (const fragment of unclaimed) fragment.claimedBy = requestId;
+    const own = this.#turnOf(unclaimed);
+    this.#lastCutMs = Math.max(this.#lastCutMs ?? cutMs, own.endMs);
+    return { turns: [{ ...own, speaker: "user" }], userTurnOpen: false, repeats: [] };
+  }
+
+  /**
+   * Forgets every fragment and every cut: the user ended the conversation, so nothing said so
+   * far should be carried into the next one.
    */
   clear(): void {
     this.#input.length = 0;
     this.#output.length = 0;
     this.#newestMs = 0;
-    this.#lastDelegationAtMs = null;
+    this.#lastCutMs = null;
   }
 
   /** User turns currently retained, oldest first. */
@@ -144,45 +295,33 @@ export class TranscriptAssembler {
     return this.#group(this.#input);
   }
 
-  /**
-   * The conversation behind a spoken request: every turn of either speaker whose fragments start
-   * at or after `sinceMs` (absolute; null means from the beginning) and, when given, before
-   * `untilMs` (absolute), oldest first by absolute start time, so the order holds across a
-   * resumed call. Fragments are filtered individually, so a turn straddling a boundary
-   * contributes only its in-range part. When the range holds no user speech (the model
-   * re-delegated without new words) the result is the most recent user turn alone, as the request
-   * it repeats; empty only if the user has said nothing at all. Nothing is filtered or shortened
-   * here: deciding which voice lines a request carries is `core/exchange.ts`'s job.
-   */
-  exchangeSince(sinceMs: number | null, untilMs?: number): ExchangeTurn[] {
-    const inRange = (f: Fragment): boolean =>
-      (sinceMs === null || f.startMs >= sinceMs) && (untilMs === undefined || f.startMs < untilMs);
-    const user = this.#group(this.#input.filter(inRange));
-    if (user.length === 0) return this.turns().slice(-1).map((t) => ({ ...t, speaker: "user" }));
-    const voice = this.#group(this.#output.filter(inRange));
-    const tagged: ExchangeTurn[] = [
-      ...user.map((t) => ({ ...t, speaker: "user" as const })),
-      ...voice.map((t) => ({ ...t, speaker: "voice" as const })),
-    ];
-    // Stable sort: at equal start times the user's turn comes first, as it was listed first.
-    return tagged.sort((a, b) => a.startMs - b.startMs);
-  }
-
   /** Groups start-ordered fragments into turns separated by gaps wider than the turn gap. */
   #group(fragments: readonly Fragment[]): UserTurn[] {
-    const turns: { startMs: number; endMs: number; parts: string[] }[] = [];
+    return this.#fragmentGroups(fragments)
+      .map((group) => this.#turnOf(group))
+      .filter((t) => t.text !== "");
+  }
+
+  /** Start-ordered fragments split where a gap wider than the turn gap separates them. */
+  #fragmentGroups<F extends Fragment>(fragments: readonly F[]): F[][] {
+    const groups: { endMs: number; members: F[] }[] = [];
     for (const fragment of fragments) {
-      const current = turns.at(-1);
+      const current = groups.at(-1);
       if (current !== undefined && fragment.startMs - current.endMs <= this.#turnGapMs) {
         current.endMs = Math.max(current.endMs, fragment.endMs);
-        current.parts.push(fragment.text);
+        current.members.push(fragment);
       } else {
-        turns.push({ startMs: fragment.startMs, endMs: fragment.endMs, parts: [fragment.text] });
+        groups.push({ endMs: fragment.endMs, members: [fragment] });
       }
     }
-    return turns
-      .map((t) => ({ startMs: t.startMs, endMs: t.endMs, text: tidy(t.parts.join("")) }))
-      .filter((t) => t.text !== "");
+    return groups.map((g) => g.members);
+  }
+
+  /** The turn a non-empty group of fragments makes. */
+  #turnOf(group: readonly Fragment[]): UserTurn {
+    const startMs = group[0]?.startMs ?? 0;
+    const endMs = group.reduce((end, f) => Math.max(end, f.endMs), startMs);
+    return { startMs, endMs, text: tidy(group.map((f) => f.text).join("")) };
   }
 
   /**
@@ -202,16 +341,23 @@ export class TranscriptAssembler {
   #add(list: Fragment[], delta: { delta: string; start_ms: number; end_ms: number }): void {
     const startMs = this.absoluteMs(delta.start_ms);
     const endMs = this.absoluteMs(delta.end_ms);
+    if (startMs < this.#bindingMs) return;
     insertOrdered(list, { startMs, endMs, text: delta.delta });
+    this.#noteNewest(endMs);
+  }
+
+  #noteNewest(endMs: number): void {
     this.#newestMs = Math.max(this.#newestMs, endMs);
     this.#prune();
   }
 
   #prune(): void {
     const cutoff = this.#newestMs - this.#retentionMs;
-    for (const list of [this.#input, this.#output]) {
+    const keep = (list: Fragment[]): void => {
       const kept = list.filter((f) => f.endMs >= cutoff);
       if (kept.length !== list.length) list.splice(0, list.length, ...kept);
-    }
+    };
+    keep(this.#input);
+    keep(this.#output);
   }
 }

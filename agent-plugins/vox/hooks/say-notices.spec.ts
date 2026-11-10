@@ -58,11 +58,11 @@ describe("the poll answer's notices part", () => {
 });
 
 it("normalizes line breaks, tabs and terminal controls without accepting markup as a styling instruction", () => {
-  expect(formatSayNotice({ ...NOTICE, text: "  Done.\r\n\tNext.\u001b[31m\u0000 " })).toBe("🔊 Done. Next.[31m");
+  expect(formatSayNotice({ ...NOTICE, text: "  Done.\r\n\tNext.\u001b[31m\u0000 " })).toBe("📨 Done. Next.[31m");
 });
 it("bounds the entire line in Unicode code points, replacing only a cut suffix", () => {
-  expect(formatSayNotice({ ...NOTICE, text: "😀".repeat(238) })).toBe(`🔊 ${"😀".repeat(238)}`);
-  expect(formatSayNotice({ ...NOTICE, text: "😀".repeat(239) })).toBe(`🔊 ${"😀".repeat(237)}…`);
+  expect(formatSayNotice({ ...NOTICE, text: "😀".repeat(238) })).toBe(`📨 ${"😀".repeat(238)}`);
+  expect(formatSayNotice({ ...NOTICE, text: "😀".repeat(239) })).toBe(`📨 ${"😀".repeat(237)}…`);
 });
 it("keeps grounded refusal reasons in the same bounded line, including empty attempted text", () => {
   expect(formatSayNotice({ ...NOTICE, outcome: "no-live-call", text: " \n " })).toBe("🔇 Not spoken (no-live-call):");
@@ -73,10 +73,10 @@ it("keeps grounded refusal reasons in the same bounded line, including empty att
 });
 it("removes bidirectional and zero-width format characters but keeps what shapes text", () => {
   // U+202E reverses the rest of a line; U+2066 isolates it; U+200B and U+FEFF are invisible.
-  expect(formatSayNotice({ ...NOTICE, text: "ab\u202ecd\u2066ef\u200bgh\ufeff" })).toBe("🔊 abcdefgh");
+  expect(formatSayNotice({ ...NOTICE, text: "ab\u202ecd\u2066ef\u200bgh\ufeff" })).toBe("📨 abcdefgh");
   // The emoji joiner, a Persian word's non-joiner and a flag's tag run survive.
-  expect(formatSayNotice({ ...NOTICE, text: "👩\u200d💻" })).toBe("🔊 👩\u200d💻");
-  expect(formatSayNotice({ ...NOTICE, text: "می\u200cخواهم" })).toBe("🔊 می\u200cخواهم");
+  expect(formatSayNotice({ ...NOTICE, text: "👩\u200d💻" })).toBe("📨 👩\u200d💻");
+  expect(formatSayNotice({ ...NOTICE, text: "می\u200cخواهم" })).toBe("📨 می\u200cخواهم");
   const scotland = "🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
-  expect(formatSayNotice({ ...NOTICE, text: scotland })).toBe(`🔊 ${scotland}`);
+  expect(formatSayNotice({ ...NOTICE, text: scotland })).toBe(`📨 ${scotland}`);
 });

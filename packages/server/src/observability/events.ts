@@ -167,6 +167,55 @@ export interface EventCatalogue {
    * carries as context (never their words, which are logged as `voice.said`).
    */
   "request.handed-over": { readonly chars: number; readonly voiceLines: number; readonly voiceChars: number };
+  /**
+   * The hand-over waited `waitedMs` before the request was cut: for the user's turn to end, when
+   * the delegation fell inside it (`waitedFor: "turn-end"`), or for the request's first words,
+   * when none had arrived by the delegation (`"words"`). `fragments` of the user's fragments
+   * arrived in the wait, the last `lastFragmentMs` after the delegation (null: none); `capped`
+   * when the wait's cap, not a quiet window, ended it.
+   */
+  "request.settled": {
+    readonly waitedFor: "turn-end" | "words";
+    readonly waitedMs: number;
+    readonly fragments: number;
+    readonly lastFragmentMs: number | null;
+    readonly capped: boolean;
+  };
+  /**
+   * A fragment of the user's speech that starts inside what the request (`ids.request`) was cut
+   * from arrived only after the cut, `sinceDelegationMs` after its delegation, so the next request
+   * carries its `chars` characters instead. Recorded once per request, for its first such fragment;
+   * the user simply talking on after the cut is not late.
+   */
+  "request.late-speech": { readonly sinceDelegationMs: number; readonly chars: number };
+  /**
+   * The delegation brought no words of its own: everything it would repeat was claimed by
+   * requests still in flight (`repeatsInFlight` of them), so it is a re-delegation of that request
+   * and nothing new was handed over.
+   */
+  "request.repeated": { readonly repeatsInFlight: number };
+  /**
+   * The bridge was re-bound while the delegation waited for the user's turn to end, so it was
+   * never cut or handed over: what it asked was said to the previous binding.
+   */
+  "request.rebound-before-handover": NoData;
+  /**
+   * Where the transcript stood when a delegation arrived: its `offsetMs` (`offset_ms`, on the voice
+   * session's timeline), and how far the latest user fragment received by then reached past it
+   * (`latestEndMinusOffsetMs`; negative when it ended before the offset, null when none had
+   * arrived). Timings only, for judging how long a request must wait for the user's last words.
+   */
+  "request.delegation-timing": { readonly offsetMs: number; readonly latestEndMinusOffsetMs: number | null };
+  /**
+   * A user fragment arrived `sinceHandoverMs` after the request (`ids.request`) was handed over;
+   * it spans `startMinusOffsetMs` to `endMinusOffsetMs` relative to that request's delegation
+   * offset. Timings only. Recorded for the first few fragments shortly after each hand-over.
+   */
+  "request.speech-after-handover": {
+    readonly sinceHandoverMs: number;
+    readonly startMinusOffsetMs: number;
+    readonly endMinusOffsetMs: number;
+  };
   /** No path to the session accepted the request. */
   "request.post-failed": { readonly error: string };
   /** The request was held for the bound session's plugin to claim. */
@@ -213,6 +262,29 @@ export interface EventCatalogue {
   "request.say-refused": { readonly chars: number; readonly reason: "contains-trigger-phrase" | "hold-full" };
   /** A held reply was dropped unspoken: the call ended, the bridge was re-bound, or no live call took it. */
   "request.say-dropped": { readonly chars: number; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
+  /**
+   * Claude's reply for the request was written while `newerWaiting` newer spoken requests waited
+   * for its turn to end, so it went to the voice model framed as possibly out of date.
+   */
+  "request.reply-stale": { readonly newerWaiting: number };
+  /** The voice model spoke the reply `afterMs` after it was sent (`reoffer`: after its re-offer). */
+  "request.reply-voiced": { readonly afterMs: number; readonly reoffer: boolean };
+  /**
+   * Nothing like the reply was spoken by the time the conversation went quiet; it was offered
+   * again (`stale`: framed again as possibly out of date).
+   */
+  "request.reply-reoffered": { readonly stale: boolean };
+  /**
+   * The reply was never spoken: the conversation went quiet without it (`quiet`; `reoffered` when
+   * that was after its re-offer) or the call ended (`call-ended`). Recorded only: nothing is shown
+   * or spoken for it.
+   */
+  "request.reply-unheard": { readonly why: "quiet" | "call-ended"; readonly reoffered: boolean };
+  /**
+   * Claude sent a newer reply for the same request before this one was spoken, so this one is no
+   * longer followed or offered again (`reoffer`: it was already its re-offer).
+   */
+  "request.reply-superseded": { readonly reoffer: boolean };
   /** The turn that took the request up ended; whether Claude spoke for it or said nothing. */
   "request.turn-ended": { readonly summary: "spoken" | "silent" };
   /** The bridge briefed a resumed call with the retained conversation. */

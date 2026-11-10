@@ -307,6 +307,11 @@ export class AgentVoxServer {
   #muted = false;
   #live: LiveVoiceSession | null = null;
   /**
+   * The call being wound down, while the router records how it ended (requests and replies it
+   * leaves behind): those events belong to that call, though it no longer accepts appends.
+   */
+  #endingCall: string | null = null;
+  /**
    * Settles once every call set-up started so far has finished (succeeded or failed). Each new
    * set-up waits on it, so set-ups never overlap.
    */
@@ -906,7 +911,12 @@ export class AgentVoxServer {
       this.#replyTokens.retire();
       // A requested close (hang-up, replacement or phone handoff) is never a dropped call.
       this.#dropped = this.#closing > 0 ? null : callDropReason(why);
-      this.#delegation.onVoiceEnded();
+      this.#endingCall = live.sessionId;
+      try {
+        this.#delegation.onVoiceEnded();
+      } finally {
+        this.#endingCall = null;
+      }
       this.#mailbox?.noteCallEnded();
       this.#emit({
         level: "info",
@@ -1473,7 +1483,7 @@ export class AgentVoxServer {
   /** The ids every event gets: the bound session's (when known) and the live call's. */
   #scopeIds(): CorrelationIds {
     const session = this.#adapter?.session.sessionId ?? null;
-    const call = this.#live?.sessionId ?? null;
+    const call = this.#live?.sessionId ?? this.#endingCall;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }

@@ -46,8 +46,8 @@
  */
 
 import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
-import { voiceAddressee } from "../core/user-name.js";
-import { maskReplyTokens } from "@agtvox/contracts";
+import { voiceAddressee, type Addressee } from "../core/user-name.js";
+import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -279,4 +279,47 @@ To relay the user's answer to that permission question:
 - If the user declines, say exactly: "${denialPhrase(codeword)}."
 Never say either phrase unless the user has clearly answered this question out loud. Say the phrase as its own sentence, then stop.
 `.trim();
+}
+
+/** Most characters of the user's own words quoted into a reframed or re-offered reply. */
+export const MAX_QUOTED_USER_CHARS = 200;
+
+/** Quote lengths tried, longest first, until the whole append fits the token limit. */
+const QUOTE_STEPS = [MAX_QUOTED_USER_CHARS, 100, 40, 0] as const;
+
+/**
+ * Builds a framed reply with the longest quote of `saidSince` that keeps the append within the
+ * Live API's token limit; the bare reply when even an unquoted frame does not fit (it was
+ * accepted by `say` at a budget below the limit, so it always fits alone).
+ */
+function framed(reply: string, saidSince: string, frame: (quote: string | null) => string): string {
+  for (const max of QUOTE_STEPS) {
+    const quote = max === 0 || saidSince.trim() === "" ? null : untrustedText(saidSince, max);
+    const text = `${frame(quote)} Claude's result: ${reply}`;
+    if (estimateSayTokens(text) <= SAY_TOKEN_LIMIT) return text;
+  }
+  return reply;
+}
+
+/**
+ * The commentary for a reply Claude wrote before it saw what the user said since (a newer spoken
+ * request was still waiting for Claude's turn to end). It tells the model the result may be out of
+ * date and lets it skip what the user already settled, so a question the user just answered is not
+ * asked again. `saidSince` is the user's own words, quoted only bounded and flattened.
+ */
+export function staleReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
+  return framed(reply, saidSince, (quote) =>
+    `${user.nameAtStart} has spoken since Claude wrote this result${quote === null ? "" : `, saying: "${quote}"`}. Say only what still applies, in your own words, and skip anything ${user.name} already answered or changed.`,
+  );
+}
+
+/**
+ * The commentary that offers a reply again after it reached the model while the user was talking
+ * and was never spoken. It names what the user said since, so the model can drop what no longer
+ * applies, and says the reply has not been heard, so the model does not treat it as already given.
+ */
+export function reofferedReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
+  return framed(reply, saidSince, (quote) =>
+    `${user.nameAtStart} has not heard this result yet: it reached you while they were speaking.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`,
+  );
 }

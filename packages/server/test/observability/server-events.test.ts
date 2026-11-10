@@ -173,6 +173,14 @@ describe("the bridge's events carry the ids in scope", () => {
 });
 
 describe("the hops that were silent", () => {
+  it("records where the transcript stood when the delegation arrived, against the request and call", async () => {
+    await handOverRequest();
+    const timing = await until("request.delegation-timing");
+    expect(timing.ids).toMatchObject({ request: "item_1", call: "live_1", session: SESSION_ID });
+    expect(timing.data).toEqual({ offsetMs: 700, latestEndMinusOffsetMs: -100 });
+  });
+
+
   it("reports how long the inbox connect took on inbox.post.done", async () => {
     await handOverRequest();
     const done = await until("inbox.post.done");
@@ -190,6 +198,19 @@ describe("the hops that were silent", () => {
     expect(received).toEqual([
       expect.objectContaining({ level: "info", src: "tool", ids: expect.objectContaining({ request: "item_1", session: SESSION_ID }) as unknown, data: { chars: 18, outcome: "sent" } }) as unknown,
     ]);
+  });
+
+  // Regression: the reply verdicts given as a call ends were logged after the bridge had let go of
+  // the call, so they carried no call id and could not be counted per call from the log.
+  it("records a reply unheard because the call ended against that call, so verdicts can be counted per call", async () => {
+    await handOverRequest();
+    const url = await baseUrl();
+    expect(await postJson(`${url}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "[agentvox · request item_1] list the files" })).toBe(200);
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Found three files.", sessionId: SESSION_ID })).toBe(200);
+    sideband.close();
+    const unheard = await until("request.reply-unheard");
+    expect(unheard.ids).toMatchObject({ call: "live_1", request: "item_1", session: SESSION_ID });
+    expect(unheard.data).toEqual({ why: "call-ended", reoffered: false });
   });
 
   it("records a say heard before the request was taken up against no request: it is an earlier turn's", async () => {

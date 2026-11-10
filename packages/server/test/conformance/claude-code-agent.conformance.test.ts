@@ -288,6 +288,9 @@ class ClaudeCodeHarness implements AgentHarness {
       emit: record,
       now: clock.now,
       setTimer: clock.setTimer,
+      // Requests are handed over at once: waiting for the user's turn to end is the router's own
+      // concern (test/core/request-cut.test.ts), not the adapter's.
+      speechSettle: { quietMs: 0, capMs: 0 },
       pickCodeword: () => FIXTURE_CODEWORD,
     });
     const adapter = new ClaudeCodeAdapter({

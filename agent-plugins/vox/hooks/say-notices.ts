@@ -33,10 +33,13 @@ function keepJoiningFormat(mark: string): string {
   return point === 0x200d || point === 0x200c || (point >= 0xe0020 && point <= 0xe007f) ? mark : "";
 }
 
-/** Keeps the entire notice to one safe line; sent describes handoff, never confirmed playout. */
+/**
+ * Keeps the entire notice to one safe line. `sent` is drawn as 📨, a reply handed to the call: the
+ * voice model may still hold or drop it, so the mark never claims the reply was spoken.
+ */
 export function formatSayNotice(notice: SayNotice): string {
   const text = notice.text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, keepJoiningFormat).trim();
-  const prefix = notice.outcome === "sent" ? "🔊 " : `🔇 Not spoken (${notice.outcome}): `;
+  const prefix = notice.outcome === "sent" ? "📨 " : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS
     ? points.join("")

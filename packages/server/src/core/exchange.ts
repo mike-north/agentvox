@@ -3,7 +3,7 @@
  *
  * The user's answer to a follow-up question means little without the question, so a request
  * carries the conversation since the previous one, not the user's words alone. This module turns
- * the raw time-ordered turns (`TranscriptAssembler.exchangeSince`) into the request's
+ * the raw time-ordered turns (`TranscriptAssembler.takeRequest`) into the request's
  * {@link ExchangeLine}s: it keeps every word the user said, and only as much of the voice model as
  * gives those words their context. Every request stays in the agent's conversation for all later
  * turns, so voice text is kept short.
@@ -19,6 +19,7 @@
  * exactly when the user said nothing; when it is not empty, its last line is the user's.
  */
 import type { ExchangeLine } from "@agtvox/contracts";
+import { contentStems } from "./content-words.js";
 import type { ExchangeTurn } from "./turns.js";
 
 /**
@@ -45,23 +46,6 @@ const FILLER_WORDS = new Set([
   "hi", "hey", "hello", "again", "welcome", "back", "so", "well",
 ]);
 
-/**
- * Function words, contraction pieces and the words the voice model uses to report what the agent
- * said ("Claude says…"): none of them shows that a sentence repeats a `say`.
- */
-const NON_CONTENT_WORDS = new Set([
-  "a", "an", "the", "and", "or", "but", "if", "then", "so", "of", "to", "in", "on", "at", "by",
-  "for", "with", "from", "into", "about", "as", "up", "out", "over", "it", "its", "this", "that",
-  "these", "those", "there", "here", "is", "are", "was", "were", "be", "been", "being", "am",
-  "do", "does", "did", "done", "have", "has", "had", "will", "would", "can", "could", "should",
-  "may", "might", "must", "i", "me", "my", "we", "our", "us", "you", "your", "he", "she", "they",
-  "them", "their", "his", "her", "what", "which", "who", "how", "when", "where", "why", "not",
-  "no", "yes", "all", "some", "any", "just", "now", "also", "too", "very", "really", "still",
-  "s", "t", "ll", "re", "ve", "d", "m", "don", "didn", "isn", "aren", "wasn", "won", "let", "know",
-  "claude", "says", "said", "say", "saying", "tells", "told", "mentions", "mentioned", "agent",
-  "okay", "ok", "so", "well", "right", "yeah",
-]);
-
 /** Splits voice text into sentences at terminal punctuation followed by whitespace. */
 function sentences(text: string): string[] {
   return text
@@ -83,28 +67,6 @@ function fillerTokens(sentence: string): string[] {
 /** True when the sentence holds nothing but backchannel or greeting words. */
 export function isFiller(sentence: string): boolean {
   return fillerTokens(sentence).every((w) => FILLER_WORDS.has(w));
-}
-
-/**
- * A crude English stem, enough to match "passes", "passing" and "passed" to "pass", or "tests" to
- * "test": plural and -ed/-ing suffixes and a final silent e are removed.
- */
-function stem(word: string): string {
-  let w = word;
-  if (w.length > 4 && w.endsWith("sses")) w = w.slice(0, -2);
-  else if (w.length > 4 && w.endsWith("ies")) w = `${w.slice(0, -3)}y`;
-  else if (w.length > 4 && /(?:x|z|ch|sh)es$/u.test(w)) w = w.slice(0, -2);
-  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
-  if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3);
-  else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2);
-  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
-  return w;
-}
-
-/** The distinct content-word stems of a text. */
-function contentStems(text: string): Set<string> {
-  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-  return new Set(words.filter((w) => w !== "" && !NON_CONTENT_WORDS.has(w)).map(stem));
 }
 
 /**

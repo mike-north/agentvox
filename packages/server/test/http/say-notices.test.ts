@@ -336,7 +336,7 @@ it("real MCP and CLI bridge outcomes reach actual vox ui.log on both engine surf
   expect((await startCall(base, { clientId: "engine-notice-page" })).status).toBe(200);
   for (const via of ["mcp", "cli"] as const) {
     await say(via);
-    examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "🔊 Tests passed. Ready. 😀" });
+    examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "📨 Tests passed. Ready. 😀" });
   }
   const result = await runEngine(examples);
   expect(result.code, result.output).toBe(0);
