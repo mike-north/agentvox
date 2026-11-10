@@ -126,7 +126,7 @@ describe("a call's user name, from the page to the voice model", () => {
     const res = await startCall(baseUrl, { clientId: "tab-1", user: "Ada" });
 
     expect(res).toMatchObject({ status: 200, body: { type: "ack", result: { sdpAnswer: "v=0 answer" } } });
-    expect(instructionsOf(0)).toContain("You are Claude Code, speaking with Ada out loud");
+    expect(instructionsOf(0)).toContain('You are Claude Code, speaking with "Ada" out loud');
   });
 
   it("addresses the user neutrally when the page names nobody, never with a built-in name", async () => {
@@ -140,7 +140,7 @@ describe("a call's user name, from the page to the voice model", () => {
     await startCall(baseUrl, { clientId: "tab-1", user: "Ada" });
     await startCall(baseUrl, { clientId: "tab-2" });
 
-    expect(instructionsOf(0)).toContain("speaking with Ada out loud");
+    expect(instructionsOf(0)).toContain('speaking with "Ada" out loud');
     expect(instructionsOf(1)).toContain("speaking with the user out loud");
     expect(instructionsOf(1)).not.toContain("Ada");
   });

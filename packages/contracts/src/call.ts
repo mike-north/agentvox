@@ -8,8 +8,15 @@
  * its trust boundary) share these definitions, so the two can never disagree.
  *
  * A name is spoken by the voice model and interpolated into its instructions and into the
- * message Claude receives, so only short, printable text is accepted: control characters could
- * forge extra lines in those texts or in a log line.
+ * message Claude receives, so it is display text only: short, printable, and without the
+ * characters those texts give structure to. Control and line-separator characters could forge
+ * extra lines; the bidirectional controls, the zero-width space and the byte-order mark could make
+ * the name read differently from what it holds; and angle brackets, square and curly brackets, the
+ * vertical bar, double quotes, backticks and backslashes are what the voice model's control tokens
+ * (`<|SpawnThinking|>`), the request envelope's tag and the bridge's quoted phrases are made of.
+ * The other format characters stay: the zero-width joiner and non-joiner and the soft hyphen are
+ * part of how real names are spelled (a Persian name's non-joiner, an emoji sequence's joiner).
+ * Whatever a name says, the bridge never takes it as an instruction.
  */
 import { z } from "zod";
 
@@ -19,19 +26,73 @@ export const MAX_USER_NAME_CHARS = 40;
 /** Name of the companion page's query parameter that carries the call's user name. */
 export const USER_NAME_PARAM = "user";
 
-/** Control characters (C0, DEL, C1) and the Unicode line and paragraph separators. */
-const CONTROL_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+/** Control (C0, DEL, C1) and line and paragraph separator characters: they could forge lines. */
+const LINE_BREAKING_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+/**
+ * The bidirectional controls (the Arabic letter mark, the left-to-right and right-to-left marks,
+ * the embeddings and overrides, the isolates): they reorder how the name reads.
+ */
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+/** The zero-width space and the byte-order mark: they hide a break or a boundary inside the name. */
+const INVISIBLE_SPACES = /[\u200b\ufeff]/u;
+/** The punctuation that gives structure to the texts a name enters, each as the message names it. */
+const STRUCTURAL_PUNCTUATION: Readonly<Record<string, string>> = {
+  "<": "an angle bracket",
+  ">": "an angle bracket",
+  "[": "a square bracket",
+  "]": "a square bracket",
+  "{": "a curly bracket",
+  "}": "a curly bracket",
+  "|": "a vertical bar",
+  '"': "a double quote",
+  "`": "a backtick",
+  "\\": "a backslash",
+};
+
+/** A character as the message shows it: its code point, since most of these cannot be seen. */
+function codePoint(char: string): string {
+  return `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+/**
+ * Why `raw` is not a usable name, in words a person can act on ("contains a bidirectional
+ * control (U+202E)"), or null when it is one. Blank counts as unusable here; callers that treat a
+ * blank setting as "no name" check for that first.
+ */
+export function userNameProblem(raw: string): string | null {
+  const name = raw.trim();
+  if (name === "") return "is empty";
+  if (name.length > MAX_USER_NAME_CHARS) return `is longer than ${String(MAX_USER_NAME_CHARS)} characters`;
+  for (const char of name) {
+    if (LINE_BREAKING_CHARS.test(char)) return `contains a control or line-break character (${codePoint(char)})`;
+    if (BIDI_CONTROLS.test(char)) return `contains a bidirectional control (${codePoint(char)})`;
+    if (INVISIBLE_SPACES.test(char)) {
+      return `contains ${char === "\u200b" ? "a zero-width space" : "a byte-order mark"} (${codePoint(char)})`;
+    }
+    const punctuation = STRUCTURAL_PUNCTUATION[char];
+    if (punctuation !== undefined) return `contains ${punctuation} (${char})`;
+  }
+  return null;
+}
+
+/** What a usable name is, said after the problem in every refusal. */
+export const USER_NAME_RULE = `a name is 1 to ${String(MAX_USER_NAME_CHARS)} characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar`;
+
+/** The refusal for an unusable name: what was found, then the rule. */
+export function userNameRefusal(raw: string): string {
+  return `${userNameProblem(raw) ?? "is not usable"}; ${USER_NAME_RULE}`;
+}
 
 /**
  * The usable name in `raw`, trimmed, or null when there is none: absent, blank, longer than
- * {@link MAX_USER_NAME_CHARS} once trimmed, or containing a control character. A name that is too
- * long is dropped rather than cut, since a truncated name would be someone else's name.
+ * {@link MAX_USER_NAME_CHARS} once trimmed, or containing a character a name may not hold (see
+ * the module comment). An unusable name is dropped rather than cut or cleaned, since a changed
+ * name would be someone else's name.
  */
 export function parseUserName(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
   const name = raw.trim();
-  if (name === "" || name.length > MAX_USER_NAME_CHARS || CONTROL_CHARS.test(name)) return null;
-  return name;
+  return userNameProblem(name) === null ? name : null;
 }
 
 /**
@@ -45,10 +106,7 @@ export const userNameSchema = z
   .transform((raw, ctx) => {
     const name = parseUserName(raw);
     if (name === null) {
-      ctx.addIssue({
-        code: "custom",
-        message: `must be 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`,
-      });
+      ctx.addIssue({ code: "custom", message: userNameRefusal(raw) });
       return z.NEVER;
     }
     return name;

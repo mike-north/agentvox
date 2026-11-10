@@ -12,6 +12,12 @@
  * or any `.env` value; and it names a pending permission's tool but not its description, which
  * can quote a command.
  *
+ * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
+ * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
+ * cannot be used, and why, whether or not a bridge answers, since such a name is left out with only
+ * a warning where the bridge starts, and the call then says "the user". A usable or unset name adds
+ * nothing.
+ *
  * It reads the snapshot leniently, with its own schema rather than the contract's strict one:
  * `doctor` is most needed when a newer bridge talks to an older `vox`, and that bridge's state
  * may have fields this `vox` does not know. Unknown fields at any level are accepted and are
@@ -36,7 +42,7 @@ import { parseArgs } from "node:util";
 import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
-import { ignoredProjectEnvFiles, userEnvFilePath } from "./env-file.js";
+import { configuredUserName, ignoredProjectEnvFiles, userEnvFilePath, userNameSetIn } from "./env-file.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
@@ -180,25 +186,42 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
 }
 
 /**
- * Polls the bridge on `port` once, reads its version, and words what it reports. Never rejects.
- * The report has no trailing newline; `vox doctor` adds one. `location` says where the
- * configuration lines look; by default the working directory and the user's home.
+ * Why the configured `VOX_USER_NAME` is not used, or null when it is usable or unset: the shell's
+ * value where it set one, otherwise the user's settings file's, as `vox start` resolves it. The
+ * file is read without narrowing it, since doctor changes nothing.
+ */
+function configuredNameNotUsed(env: Readonly<Record<string, string | undefined>>, home: string): string | null {
+  // The file is read only when the shell sets no name, so a shell value never costs a file read.
+  const fileValue = env["VOX_USER_NAME"] === undefined ? userNameSetIn(userEnvFilePath(home)) : undefined;
+  return configuredUserName(env, fileValue).notUsed;
+}
+
+/**
+ * Polls the bridge on `port` once, reads its version, and words what it reports, with a note when
+ * the configured `VOX_USER_NAME` (`env`'s, else the settings file's) cannot be used. Never rejects. The report has no trailing
+ * newline; `vox doctor` adds one. `location` says where the configuration lines look; by default
+ * the working directory and the user's home.
  */
 export async function inspectBridge(
   port: number,
   fetchImpl: typeof fetch = fetch,
   location: InspectLocation = { cwd: process.cwd(), home: homedir() },
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<InspectOutcome> {
   const [polled, bridgeIdentity] = await Promise.all([
     pollSnapshot(port, fetchImpl),
     readBridgeIdentity(port, fetchImpl),
   ]);
-  if (!polled.ok) return failure([polled.message, ...configLines(location, [])].join("\n"));
+  const nameNotUsed = configuredNameNotUsed(env, location.home);
+  if (!polled.ok) {
+    const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
+    return failure([polled.message, ...nameNote, ...configLines(location, [])].join("\n"));
+  }
   const { snapshot, raw } = polled;
   return {
     ok: true,
     report: [
-      formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw)),
+      formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed),
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
     ].join("\n"),
   };
@@ -300,7 +323,13 @@ function unknownFieldNames(raw: unknown): string[] {
 }
 
 /** The report's lines, one field each, in a fixed order, then any notes. */
-function formatReport(port: number, { run, rev, state }: Snapshot, bridgeIdentity: BridgeIdentity | null, unknown: readonly string[]): string {
+function formatReport(
+  port: number,
+  { run, rev, state }: Snapshot,
+  bridgeIdentity: BridgeIdentity | null,
+  unknown: readonly string[],
+  nameNotUsed: string | null,
+): string {
   const thisVersion = readPackageVersion();
   const bridgeVersion = bridgeIdentity?.version ?? null;
   const lines = [
@@ -324,6 +353,7 @@ function formatReport(port: number, { run, rev, state }: Snapshot, bridgeIdentit
     );
   }
   if (unknown.length > 0) lines.push(`Note: the snapshot has fields this vox does not know: ${namedFields(unknown)}`);
+  if (nameNotUsed !== null) lines.push(`Note: ${nameNotUsed}`);
   return lines.join("\n");
 }
 

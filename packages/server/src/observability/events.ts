@@ -19,6 +19,13 @@ import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 
 /**
+ * Why a trigger phrase the voice model spoke was not acted on: no user speech was transcribed in
+ * the grace window, the user's speech began after it, the permission it answered was settled or
+ * replaced, or the call ended or the bridge was re-bound while it waited.
+ */
+export type TriggerIgnoredWhy = "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+
+/**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
  * spelled `surface` (the architecture's name for anything that shows the call). `page`, for
  * events shipped from the browser, arrives with that feature.
@@ -234,6 +241,16 @@ export interface EventCatalogue {
   "voice.said": SpokenText;
   /** A sentence the voice model spoke was a trigger phrase, which the bridge acts on. */
   "voice.trigger": { readonly trigger: Trigger["kind"] };
+  /**
+   * The voice model spoke a trigger phrase with no user speech transcribed since it could last
+   * have been steered (the pending question, or the call's start); it waits briefly for a late transcript.
+   */
+  "voice.trigger-unheard": { readonly trigger: Trigger["kind"] };
+  /** A trigger phrase was not acted on, and why. */
+  "voice.trigger-ignored": {
+    readonly trigger: Trigger["kind"];
+    readonly why: TriggerIgnoredWhy;
+  };
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */

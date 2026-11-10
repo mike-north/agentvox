@@ -259,7 +259,8 @@ describe("spoken-request delivery through the assembled bridge", () => {
     const [note] = sideband.sent;
     expect(note).toMatchObject({ type: "session.thinking.append", delegation_id: "d_prog" });
     const content = note !== undefined && "content" in note && typeof note.content === "string" ? note.content : "";
-    expect(content).toContain("ran `pnpm test`");
+    // The step is outside text, set in as a description: its backticks read as plain quotes.
+    expect(content).toContain("ran 'pnpm test'");
     expect(content).not.toMatch(/still working/i);
     expect(content).toMatch(/step, not the result/);
   });

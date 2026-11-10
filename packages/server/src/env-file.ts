@@ -18,11 +18,12 @@
  * The voice settings can be read again while the bridge runs, so a key added after start-up
  * reaches the next call without a restart.
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { VoiceSettings } from "./config.js";
+import { userNameSetting, type UserNameSetting } from "./core/user-name.js";
 import { makePrivate } from "./private-files.js";
 
 /**
@@ -145,20 +146,77 @@ function settingLine(name: SettingName): RegExp {
 const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETTINGS.map((name) => [name, settingLine(name)]);
 
 /**
- * The names of the Agent Vox settings that `file` sets, or none when it is not a plain, small
- * regular file. The file is not followed if it is a symlink and is never opened if it is a pipe or
- * a device, so a planted `.env` cannot make the scan block or grow without bound; the contents are
- * matched line by line and only names are kept.
+ * The text of `file` for a read-only scan, or null when it is not a plain, small regular file. The
+ * file is not followed if it is a symlink and is never opened if it is a pipe or a device, so a
+ * planted `.env` cannot make the scan block or grow without bound. Nothing about the file is
+ * changed (its mode included).
  */
-function settingsNamedIn(file: string): SettingName[] {
+function scannableEnvText(file: string): string | null {
   try {
     const info = lstatSync(file);
-    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return [];
-    const text = readFileSync(file, "utf8");
-    return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
+    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
+    return readFileSync(file, "utf8");
   } catch {
-    return [];
+    return null;
   }
+}
+
+/**
+ * The names of the Agent Vox settings that `file` sets, or none when it cannot be scanned (see
+ * {@link scannableEnvText}); the contents are matched line by line and only names are kept.
+ */
+function settingsNamedIn(file: string): SettingName[] {
+  const text = scannableEnvText(file);
+  if (text === null) return [];
+  return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
+}
+
+/**
+ * The text of the user's own settings file for a read-only check, or null when what it names is not
+ * a small regular file. Unlike {@link scannableEnvText} it follows a symlink, as loading the file
+ * does (a dotfiles manager may link it), but the guard holds on the target: a pipe or device behind
+ * the link is never opened and an oversized file is skipped, so the check cannot block. Nothing about
+ * the file is changed (its mode included).
+ */
+function ownSettingsText(file: string): string | null {
+  try {
+    const info = statSync(file);
+    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `VOX_USER_NAME` that the user's settings file sets, read the way {@link readUserEnvFile}
+ * reads it (the whole file parsed, a symlink followed) but without changing the file. Undefined
+ * when the file sets none or cannot be read (see {@link ownSettingsText}). For diagnostics that
+ * must stay read-only, where {@link readUserEnvFile} would narrow the file.
+ */
+export function userNameSetIn(file: string): string | undefined {
+  const text = ownSettingsText(file);
+  if (text === null) return undefined;
+  try {
+    return parseEnv(text)["VOX_USER_NAME"];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The configured `VOX_USER_NAME` as `vox start` resolves it (the shell's value where it set one,
+ * else the settings file's), with the setting named by where it came from, so the warning where
+ * the bridge starts and doctor's note read the same: `VOX_USER_NAME` for the shell's,
+ * `VOX_USER_NAME in ~/.agentvox/.env` for the file's.
+ */
+export function configuredUserName(
+  shell: Readonly<Record<string, string | undefined>>,
+  fileValue: string | undefined,
+): UserNameSetting {
+  const fromShell = shell["VOX_USER_NAME"];
+  if (fromShell !== undefined) return userNameSetting(fromShell, "VOX_USER_NAME");
+  return userNameSetting(fileValue, "VOX_USER_NAME in ~/.agentvox/.env");
 }
 
 /**

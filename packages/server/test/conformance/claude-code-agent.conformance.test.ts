@@ -238,6 +238,15 @@ class ClaudeCodeHarness implements AgentHarness {
       case "voice": {
         const phrase = line.trigger === "approve" ? approvalPhrase(FIXTURE_CODEWORD) : STOP_PHRASE;
         const offset = this.#clock.now() - T0;
+        // The voice model speaks a trigger phrase only in answer to the user, and the bridge acts
+        // on it only once the user's speech since the question (or the call's start) is transcribed.
+        this.#bound().router.onInputTranscript({
+          type: "session.input_transcript.delta",
+          event_id: `in_answer_${String(offset)}`,
+          delta: "<the user's answer>",
+          start_ms: offset - 1500,
+          end_ms: offset - 700,
+        });
         this.#bound().router.onOutputTranscript({
           type: "session.output_transcript.delta",
           event_id: `out_${String(offset)}`,

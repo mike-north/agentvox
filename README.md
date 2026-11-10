@@ -333,7 +333,19 @@ The voice model calls you by the name in the companion page's address: open
 Without a name it says "the user". `vox start --user Ada` (or `VOX_USER_NAME=Ada`) adds `?user=Ada`
 to the page it opens, and so do Call and `/vox:voice` when `VOX_USER_NAME` is set in Claude
 Code's environment. A phone link minted
-from a named page addresses the same person. A name is at most 40 characters.
+from a named page addresses the same person.
+
+A name is at most 40 characters and may not hold control characters or line breaks, the
+bidirectional controls, the zero-width space or the byte-order mark, brackets (`< > [ ] { }`),
+double quotes, backticks, backslashes or a vertical bar: those are what the voice agent's and
+Claude's texts are structured with, or could make a name read differently from what it holds.
+Accents, apostrophes, hyphens, any script, emoji and the joiners some names are spelled with are
+fine. Invisible characters a name may hold, other than those joiners, are left out of what the
+voice agent and Claude read, so a name cannot carry hidden words. A name that breaks the rule is never an error: the call goes ahead and says "the user".
+`vox start` and `vox link` print `VOX_USER_NAME not used:` (`VOX_USER_NAME in ~/.agentvox/.env
+not used:` when the name came from the settings file) and what they found, and `vox doctor` (or
+the `doctor` tool) reports the same, even with no bridge running, so you can see why you are not called by name. A
+`vox link --user` you type with such a name is refused, so you can fix it.
 
 ## Phone link (optional)
 

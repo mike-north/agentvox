@@ -6,7 +6,8 @@
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
- *    address, since the user's name belongs to each call, not to the bridge. Call on the band (and
+ *    address, since the user's name belongs to each call, not to the bridge (a name the page could
+ *    not use is left out, with a warning, and never stops the bridge). Call on the band (and
  *    `/vox:voice`) launches it with `--session <id> --cwd <dir>`; `--socket`/`--token` bind to an
  *    inbox directly.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
@@ -37,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import { readPackageVersion } from "./package-version.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import {
+  configuredUserName,
   readUserEnvFile,
   rereadVoiceSettings,
   resolveSettings,
@@ -60,7 +62,7 @@ import { bridgePortFromEnv } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
-import { MAX_USER_NAME_CHARS, parseUserName } from "@agtvox/contracts";
+import { userNameSetting } from "./core/user-name.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -139,7 +141,7 @@ interface ParsedCli {
   readonly cwd: string;
   readonly port: number;
   readonly voice: string;
-  /** `--user` as given (validated once `.env` has been read, which may supply the name instead). */
+  /** `--user` as given (read once `.env` has been read, which may supply the name instead). */
   readonly user: string | undefined;
   readonly open: boolean;
 }
@@ -262,19 +264,19 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 }
 
 /**
- * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell or settings file), else none.
- * An empty value names nobody; a non-empty one the page could not use is an error, not silently
- * dropped.
+ * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell, else settings file), else none.
+ * An empty value names nobody. A name the page could not use never stops the bridge (Call and
+ * `/vox:voice` start it through here with the session's environment): it is left out of the
+ * address with a warning that says why, and the call says "the user".
  */
-function pageUserName(flag: string | undefined, settings: Settings): string | null {
-  const [raw, source] =
-    flag !== undefined ? [flag, "--user"] : [settings.VOX_USER_NAME ?? "", "VOX_USER_NAME"];
-  if (raw.trim() === "") return null;
-  const name = parseUserName(raw);
-  if (name === null) {
-    throw new Error(`invalid ${source}: use 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`);
-  }
-  return name;
+function pageUserName(
+  flag: string | undefined,
+  shell: Readonly<Record<string, string | undefined>>,
+  file: Settings,
+): string | null {
+  const setting = flag !== undefined ? userNameSetting(flag, "--user") : configuredUserName(shell, file.VOX_USER_NAME);
+  if (setting.notUsed !== null) process.stderr.write(`vox: ${setting.notUsed}\n`);
+  return setting.name;
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
@@ -284,7 +286,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const shell = process.env;
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
-  const userName = pageUserName(cli.user, settings);
+  const userName = pageUserName(cli.user, shell, userEnv.values);
   const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([
     import("./mailbox/s3-store.js"),
     import("./server.js"),
@@ -395,6 +397,7 @@ async function runLink(argv: readonly string[]): Promise<void> {
     process.stdout.write(LINK_HELP);
     return;
   }
+  if (request.warning !== undefined) process.stderr.write(`vox: ${request.warning}\n`);
   const outcome = await mintLink(bridgePortFromEnv(process.env), request.user);
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);

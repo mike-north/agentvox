@@ -836,12 +836,35 @@ describe("vox link", () => {
     expect(mints.map((m) => m.args)).toEqual([{ user: "Ada" }, { user: "Grace" }, { user: "Ada" }]);
   });
 
-  it("refuses a name the phone page could not use, as a usage error, and mints nothing", async () => {
+  /** The rule a refused name's message ends with, written from the call contract's wording. */
+  const LINK_NAME_RULE =
+    "a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar";
+
+  it("refuses a typed --user the phone page could not use, as a usage error, and mints nothing", async () => {
     const res = await link(["--user", "x".repeat(41)]);
 
     expect(res.code).toBe(2);
-    expect(res.stderr).toContain("vox: invalid --user: use 1 to 40 printable characters");
+    expect(res.stderr).toContain(`vox: invalid --user: is longer than 40 characters; ${LINK_NAME_RULE}\n`);
     expect(mints).toEqual([]);
+  });
+
+  it("names what was found when a typed --user holds structural punctuation", async () => {
+    // Regression: the message said "printable characters", which "Ana [dev]" already is.
+    const res = await link(["--user", "Ana [dev]"]);
+
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(`vox: invalid --user: contains a square bracket ([); ${LINK_NAME_RULE}\n`);
+    expect(mints).toEqual([]);
+  });
+
+  it("mints an unnamed link when the configured VOX_USER_NAME cannot be used, and warns why", async () => {
+    const res = await link([], { VOX_USER_NAME: "Ada\u202eevil" });
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toContain(
+      `vox: VOX_USER_NAME not used: contains a bidirectional control (U+202E); ${LINK_NAME_RULE}. The voice agent says "the user".\n`,
+    );
+    expect(mints.map((m) => m.args)).toEqual([{}]);
   });
 
   it("says which settings turn remote links on, never their values, when the bridge has none configured", async () => {
@@ -1345,15 +1368,27 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
 describe("vox start, naming the user in the page address", () => {
+  /** Runs `vox start` with `args` until it prints the companion page line; resolves to that address. */
+  async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
+    return (await startUntilPage(args, env)).address;
+  }
+
   /**
    * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
-   * to that address. `VOX_USER_NAME` defaults to empty so a developer's own `.env` cannot leak in.
+   * to that address and what it wrote to stderr by then. `VOX_USER_NAME` defaults to empty so a
+   * developer's own `.env` cannot leak in.
    */
-  async function pageAddress(
+  async function startUntilPage(
     args: readonly string[],
-    env: Record<string, string> = {},
-  ): Promise<string> {
+    env: Record<string, string | undefined> = {},
+  ): Promise<{ address: string; stderr: string }> {
     const bridgePort = await freePort();
+    // VOX_USER_NAME is set empty unless the case sets it; a case gives undefined to leave it unset.
+    const childEnv: Record<string, string> = { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" };
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) Reflect.deleteProperty(childEnv, name);
+      else childEnv[name] = value;
+    }
     const child = spawn(
       installFixture({ built: true }),
       [
@@ -1367,16 +1402,16 @@ describe("vox start, naming the user in the page address", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
         ...args,
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", ...env } },
+      { cwd: SCRATCH_CWD, env: childEnv },
     );
     try {
-      return await new Promise<string>((resolve, reject) => {
+      return await new Promise<{ address: string; stderr: string }>((resolve, reject) => {
         let stdout = "";
         let stderr = "";
         child.stdout.on("data", (c: Buffer) => {
           stdout += c.toString("utf8");
           const line = /companion page: (\S+)/.exec(stdout);
-          if (line?.[1] !== undefined) resolve(line[1]);
+          if (line?.[1] !== undefined) resolve({ address: line[1], stderr });
         });
         child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
         child.on("close", (code) => {
@@ -1424,17 +1459,94 @@ describe("vox start, naming the user in the page address", () => {
     expect(address.searchParams.has("user")).toBe(false);
   });
 
-  it("refuses a name the page could not use, with exit status 1", async () => {
-    const res = await run(
-      ["start", "--user", "x".repeat(41), "--no-open", "--socket", "/nonexistent/absent.sock"],
-      {
-        command: installFixture({ built: true }),
-        env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" },
-      },
-    );
+  /** The rule every "not used" warning ends with, written from the call contract's wording. */
+  const NAME_RULE =
+    'a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar. The voice agent says "the user".';
 
-    expect(res.code).toBe(1);
-    expect(res.stderr).toBe("vox: invalid --user: use 1 to 40 printable characters\n");
+  it("starts without a --user the page could not use, and warns why", async () => {
+    const { address, stderr } = await startUntilPage(["--user", "x".repeat(41)]);
+
+    expect(new URL(address).searchParams.has("user")).toBe(false);
+    expect(stderr).toContain(`vox: --user not used: is longer than 40 characters; ${NAME_RULE}\n`);
+  });
+
+  it("starts without a configured VOX_USER_NAME holding quotes, and warns what was found", async () => {
+    // Regression: a VOX_USER_NAME the display-text rule refuses stopped the bridge, so Call and
+    // /vox:voice, which start it with the session's environment, could not start a call at all.
+    const { address, stderr } = await startUntilPage([], { VOX_USER_NAME: 'Robert "Bob" Smith' });
+
+    expect(new URL(address).searchParams.has("user")).toBe(false);
+    expect(stderr).toContain(`vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`);
+  });
+
+  it("names the settings file in the warning for a refused VOX_USER_NAME it holds, as doctor does", async () => {
+    // The warning once said only "VOX_USER_NAME", so the server log did not say which setting to fix.
+    const home = mkdtempSync(join(tmpdir(), "agentvox-home-"));
+    mkdirSync(join(home, ".agentvox"));
+    writeFileSync(join(home, ".agentvox", ".env"), 'VOX_USER_NAME="Ada [dev]"\n', { mode: 0o600 });
+    const { address, stderr } = await startUntilPage([], { HOME: home, VOX_USER_NAME: undefined });
+
+    expect(new URL(address).searchParams.has("user")).toBe(false);
+    expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
+  });
+
+  it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
+    // Regression: Call and /vox:voice run start-bridge.sh, which runs `vox start --no-open` with
+    // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
+    // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
+    const bridgePort = await freePort();
+    const work = mkdtempSync(join(tmpdir(), "agentvox-call-path-"));
+    const home = join(work, "home");
+    mkdirSync(home);
+    const pidFile = join(work, "vox.pid");
+    // Stands in for `vox` on the session's PATH: the real installed script, binding to an absent
+    // inbox socket instead of resolving a live Claude Code session, and recording its pid.
+    const voxBin = join(work, "vox");
+    writeFileSync(
+      voxBin,
+      [
+        "#!/bin/bash",
+        `echo $$ > ${JSON.stringify(pidFile)}`,
+        "args=()",
+        'while [ $# -gt 0 ]; do',
+        `  if [ "$1" = --session ]; then args+=(--session-id "$2" --socket ${JSON.stringify(join(work, "absent.sock"))}); shift 2`,
+        '  else args+=("$1"); shift; fi',
+        "done",
+        `exec ${JSON.stringify(installFixture({ built: true }))} "\${args[@]}"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(voxBin, 0o755);
+    const script = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
+    try {
+      const res = await run([script, "session-1", work], {
+        command: "bash",
+        env: {
+          ...NODE_ENV_FOR_SOURCES,
+          HOME: home,
+          VOX_PORT: String(bridgePort),
+          VOX_BIN: voxBin,
+          VOX_USER_NAME: 'Robert "Bob" Smith',
+        },
+      });
+
+      expect(res.stderr).toBe("");
+      expect(res.stdout).toContain("vox: Agent Vox started");
+      expect(res.code).toBe(0);
+      expect(readFileSync(join(home, ".agentvox", "server.log"), "utf8")).toContain(
+        `vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`,
+      );
+    } finally {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) process.kill(pid, "SIGTERM");
+    }
+  }, 30_000);
+
+  it("keeps a name spelled with a zero-width non-joiner, without a warning", async () => {
+    const { address, stderr } = await startUntilPage([], { VOX_USER_NAME: "علی\u200cرضا" });
+
+    expect(new URL(address).searchParams.get("user")).toBe("علی\u200cرضا");
+    expect(stderr).not.toContain("not used");
   });
 });
 

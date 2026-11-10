@@ -1,7 +1,8 @@
 /**
  * `doctor` against a bridge newer than this `vox`: both agent surfaces (`vox doctor` and the MCP
  * tool) read the snapshot leniently, report what they know, say plainly when the bridge is newer
- * or the snapshot has fields they do not know, and never echo an unknown field's value.
+ * or the snapshot has fields they do not know, and never echo an unknown field's value. Both also
+ * note a session `VOX_USER_NAME` the call cannot use, in the same words.
  *
  * Regression: `doctor` used to answer "not a state snapshot" for any snapshot whose state carried
  * a field this `vox` did not know, which is exactly when a newer bridge talks to an older `vox`.
@@ -16,7 +17,7 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -93,11 +94,11 @@ afterEach(async () => {
 });
 
 /** `vox doctor`'s stdout and exit code. */
-async function cli(): Promise<{ code: number; stdout: string; stderr: string }> {
+async function cli(extraEnv: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
     const { stdout, stderr } = await run(process.execPath, ["--import", TSX_URL, CLI_ENTRY, "doctor"], {
       cwd: SCRATCH_CWD,
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")) },
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")), ...extraEnv },
     });
     return { code: 0, stdout, stderr };
   } catch (err) {
@@ -107,7 +108,7 @@ async function cli(): Promise<{ code: number; stdout: string; stderr: string }> 
 }
 
 /** The MCP tool's text and error flag. */
-async function mcp(): Promise<{ isError: boolean; text: string }> {
+async function mcp(extraEnv: Record<string, string> = {}): Promise<{ isError: boolean; text: string }> {
   const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
   client = host;
   await host.connect(
@@ -115,7 +116,7 @@ async function mcp(): Promise<{ isError: boolean; text: string }> {
       command: process.execPath,
       args: ["--import", TSX_URL, MCP_ENTRY],
       cwd: SCRATCH_CWD,
-      env: { VOX_PORT: String(port) },
+      env: { VOX_PORT: String(port), ...extraEnv },
       stderr: "pipe",
     }),
   );
@@ -125,8 +126,10 @@ async function mcp(): Promise<{ isError: boolean; text: string }> {
 }
 
 /** Both surfaces' reports for the current fake bridge; the CLI's has one trailing newline. */
-async function both(): Promise<{ cli: Awaited<ReturnType<typeof cli>>; mcp: Awaited<ReturnType<typeof mcp>> }> {
-  return { cli: await cli(), mcp: await mcp() };
+async function both(extraEnv: Record<string, string> = {}): Promise<{ cli: Awaited<ReturnType<typeof cli>>; mcp: Awaited<ReturnType<typeof mcp>> }> {
+  // An empty HOME unless the case gives one, so the developer's own settings file never reaches a report.
+  const env = { HOME: mkdtempSync(join(tmpdir(), "agentvox-home-")), ...extraEnv };
+  return { cli: await cli(env), mcp: await mcp(env) };
 }
 
 const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured";
@@ -319,5 +322,89 @@ describe("doctor never echoes an unknown field's value", () => {
 
     expect(c.stdout).toContain("Permission: pending for Bash");
     expect(`${c.stdout}${m.text}`).not.toContain(FAKE_TOKEN);
+  });
+});
+
+/**
+ * A configured name the call cannot use is left out with only a warning where the bridge starts,
+ * so doctor says so on both surfaces, from the session's own environment.
+ */
+describe("doctor and the session's VOX_USER_NAME", () => {
+  it("notes, identically on both surfaces, a VOX_USER_NAME the call cannot use and why", async () => {
+    const reports = await both({ VOX_USER_NAME: 'Robert "Bob" Smith' });
+    const note =
+      'Note: VOX_USER_NAME not used: contains a double quote ("); a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar. The voice agent says "the user".';
+    expect(reports.cli.code).toBe(0);
+    expect(reports.mcp.isError).toBe(false);
+    expect(reports.mcp.text).toBe(`${head(THIS_VOX)}${REPORT_BODY}\n${note}`);
+    expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+  });
+
+  /** A throwaway HOME whose `~/.agentvox/.env` holds `text`, readable by others (mode 0644). */
+  function homeWithSettings(text: string): { home: string; file: string } {
+    const home = mkdtempSync(join(tmpdir(), "agentvox-home-"));
+    mkdirSync(join(home, ".agentvox"));
+    const file = join(home, ".agentvox", ".env");
+    writeFileSync(file, text, { mode: 0o644 });
+    chmodSync(file, 0o644);
+    return { home, file };
+  }
+
+  it("notes a refused VOX_USER_NAME set in ~/.agentvox/.env, on both surfaces, and leaves the file as it was", async () => {
+    // Regression: the bridge ignores a refused name from the settings file too, but doctor read
+    // only its own environment and said nothing.
+    const { home, file } = homeWithSettings('OPENAI_PROJECT_ID=proj_fake\nVOX_USER_NAME="Ada\u200bLovelace"\n');
+    const reports = await both({ HOME: home });
+    const note =
+      'Note: VOX_USER_NAME in ~/.agentvox/.env not used: contains a zero-width space (U+200B); a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar. The voice agent says "the user".';
+    expect(reports.mcp.isError).toBe(false);
+    expect(reports.mcp.text).toContain(`\n${note}`);
+    expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+    // Read-only: the file is not narrowed to its owner, as loading it at start-up would.
+    expect(statSync(file).mode & 0o777).toBe(0o644);
+  });
+
+  it("notes a refused name when no bridge answers too, identically on both surfaces", async () => {
+    // Regression: the note was added only after a snapshot was read, so with no bridge running
+    // (when someone is most likely to wonder why they were not named) doctor said nothing of it.
+    const { home } = homeWithSettings('VOX_USER_NAME="Ada [dev]"\n');
+    bridge.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      bridge.close(() => {
+        resolve();
+      });
+    });
+    // `port` now refuses connections, as a port with no bridge does.
+    const reports = await both({ HOME: home });
+    const note =
+      'Note: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar. The voice agent says "the user".';
+    expect(reports.cli.code).toBe(1);
+    expect(reports.mcp.isError).toBe(true);
+    expect(reports.mcp.text).toContain(`\n${note}`);
+    expect(reports.cli.stderr).toContain(`\n${note}`);
+  });
+
+  it("lets the shell's VOX_USER_NAME win over the file's, as vox start does", async () => {
+    const { home } = homeWithSettings('VOX_USER_NAME="Ada [dev]"\n');
+    const reports = await both({ HOME: home, VOX_USER_NAME: "Ada" });
+    expect(reports.mcp.text).not.toContain("not used");
+    expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+  });
+
+  it("adds nothing for a usable name in the file, or a file that only mentions it in a comment", async () => {
+    for (const text of ["VOX_USER_NAME=Ada\n", '# VOX_USER_NAME="Ada [dev]"\n']) {
+      const { home } = homeWithSettings(text);
+      const reports = await both({ HOME: home });
+      expect(reports.mcp.text, text).not.toContain("not used");
+      expect(reports.cli.stdout, text).toBe(`${reports.mcp.text}\n`);
+    }
+  });
+
+  it("adds nothing for a usable or unset name", async () => {
+    for (const env of [{ VOX_USER_NAME: "Ada" }, { VOX_USER_NAME: "" }, {}]) {
+      const reports = await both(env);
+      expect(reports.mcp.text, JSON.stringify(env)).toBe(`${head(THIS_VOX)}${REPORT_BODY}`);
+      expect(reports.cli.stdout, JSON.stringify(env)).toBe(`${reports.mcp.text}\n`);
+    }
   });
 });

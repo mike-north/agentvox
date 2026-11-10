@@ -108,8 +108,18 @@ function shortPath(path: string): string {
   return parent === "" || parent === "." || parent === "/" || parent === name ? name : `${parent}/${name}`;
 }
 
+/**
+ * Longest tool name a summary or description names. Tool names come from the payload, and an MCP
+ * server chooses its own, so a name is bounded like any other text from outside the bridge.
+ */
+const TOOL_NAME_MAX_CHARS = 64;
+
+/** Control, format and line or paragraph separator characters, which never belong in one line. */
+const NON_TEXT_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** `text` as one line of at most `max` characters, without control or format characters. */
 function oneLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  const collapsed = text.replace(/\s+/g, " ").trim();
+  const collapsed = text.replace(NON_TEXT_CHARS, " ").replace(/\s+/g, " ").trim();
   return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed;
 }
 
@@ -172,9 +182,9 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     default: {
       if (toolName.startsWith("mcp__")) {
         const [, server, ...tool] = toolName.split("__");
-        if (server !== undefined && tool.length > 0) return `${verb("use")} ${server} ${tool.join("__")}`;
+        if (server !== undefined && tool.length > 0) return `${verb("use")} ${oneLine(`${server} ${tool.join("__")}`, TOOL_NAME_MAX_CHARS)}`;
       }
-      return `${verb("use")} ${toolName}`;
+      return `${verb("use")} ${oneLine(toolName, TOOL_NAME_MAX_CHARS)}`;
     }
   }
 }
