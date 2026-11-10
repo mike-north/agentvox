@@ -16,6 +16,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
+import { describeLags, finalWordLags } from "../harness/run-checks.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
 /** The user's words of a handed-over request, as the event's message quotes them (≤ 80 chars). */
@@ -36,6 +37,7 @@ const scenario: Scenario = {
   summary: "A request's final word arrives after the delegation, and a word arrives after its cut: each lands in its own request and none is lost.",
   tiers: ["A"],
   utterance: "Is that a one-time thing, or per call basis?",
+  say: "mcp",
   allowedTools: ["mcp__vox__say"],
   timeoutMs: 150_000,
   async run(ctx) {
@@ -74,6 +76,7 @@ const scenario: Scenario = {
     const thirdWords = await handedOver(ctx, third);
     const all = [firstWords, secondWords, thirdWords].join(" ");
     ctx.check("no word the user said was dropped from every request", all.includes("short."), `requests: "${firstWords}" | "${secondWords}" | "${thirdWords}"`);
+    ctx.note(describeLags(finalWordLags(ctx.bridge.events)));
     const late = ctx.bridge.events.filter((e) => e.kind === "request.late-speech");
     ctx.note(`late speech: ${late.map((e) => `${e.request ?? "?"} ${JSON.stringify(e.data)}`).join("; ") || "none"}`);
     const settled = ctx.bridge.events.filter((e) => e.kind === "request.settled");

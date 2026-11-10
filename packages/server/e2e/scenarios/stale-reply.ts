@@ -1,62 +1,84 @@
 /**
  * Bug D66 item 1: a stale reply. Claude's turn writes a `say` for request A; the user speaks again
  * (B) during that turn, and B cannot reach Claude until the turn ends (the plugin's
- * `$.prompt.submit` waits for a running turn). A's reply then reaches the voice model as if
- * current, after B, and the user hears a question they had just answered.
+ * `$.prompt.submit` waits for a running turn). A's reply then reached the voice model as if
+ * current, after B, and the user heard a question they had just answered.
  *
- * The stand-in plays GPT-Live's part as Mike's log shows it: it delegates B while A's turn runs,
- * and speaks commentary once the user is quiet. The check is the requirement, not one fix: a reply
- * written before the session saw B is not offered to the model as a current answer while B waits
- * unseen. A reply passed through unchanged has exactly the length Claude gave `say`; a held reply
- * sends nothing, a framed one differs.
+ * The requirement, in both tiers: a reply written before the session saw B is not offered to the
+ * model as a current answer while B waits unseen. The bridge sends it framed with B's words and
+ * records `request.reply-stale`; a reply passed through unchanged has exactly the length Claude
+ * gave `say`.
  *
- * Tier A only: the model's handling of a framed reply is a Tier B question.
+ * Tier A plays GPT-Live's part as Mike's log shows it: it delegates B while A's turn runs. Tier B
+ * plays both requests from one recording, B six seconds after A, while A's ten-second sleep runs,
+ * and notes what the real model then says.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation ("Send progress and results")
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
  */
-import type { Scenario } from "../harness/scenario.js";
+import { describeLags, finalWordLags } from "../harness/run-checks.js";
+import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
 const REQUEST_A = "Wait ten seconds with sleep, then tell me which branch this checkout is on.";
 const REQUEST_B = "Actually, I already know the branch. Tell me the latest commit message instead.";
 
+/** The checks both tiers make once A's reply has been sent, whoever played the voice model. */
+function checkTheReply(ctx: ScenarioContext, a: string, b: string, sayChars: unknown): void {
+  const bSeen = ctx.bridge.events.some((e) => e.kind === "request.taken-up" && e.request === b);
+  const sent = ctx.bridge.events.filter((e) => e.kind === "voice.command.sent" && e.request === a && (e.data as { kind?: unknown }).kind === "commentary");
+  const asCurrent = sent.filter((e) => (e.data as { chars?: unknown }).chars === sayChars);
+  ctx.check(
+    "a reply written before the session saw B was not offered as current while B waited",
+    bSeen || (sent.length > 0 && asCurrent.length === 0),
+    `B taken up at the say: ${String(bSeen)}; say chars ${String(sayChars)}; commentary for A: ${sent.map((e) => String((e.data as { chars?: unknown }).chars)).join(", ") || "none"} chars`,
+  );
+  const stale = ctx.bridge.events.find((e) => e.kind === "request.reply-stale" && e.request === a);
+  ctx.check("the bridge recorded A's reply as stale", stale !== undefined, stale === undefined ? "no request.reply-stale for A" : `${stale.kind}: ${stale.msg}`);
+}
+
 const scenario: Scenario = {
   name: "stale-reply",
   summary: "A reply written before the session saw a newer request is not offered to the voice model as current.",
-  tiers: ["A"],
-  utterance: REQUEST_A,
+  tiers: ["A", "B"],
+  // Tier B's recording: A, six seconds of silence (A's sleep is running by then), then B.
+  utterance: `${REQUEST_A} [[slnc 6000]] ${REQUEST_B}`,
+  say: "mcp",
   allowedTools: ["Bash(sleep:*)", "Bash(git branch:*)", "Bash(git log:*)", "mcp__vox__say"],
   timeoutMs: 240_000,
   async run(ctx) {
-    const standIn = ctx.standIn;
-    if (standIn === null) throw new Error("stale-reply runs in Tier A only");
     await ctx.startCall();
-    await standIn.waitForSpeech(50, 30_000);
-    standIn.userSays(REQUEST_A);
-    const a = standIn.delegate();
-    await ctx.waitForEvent("A taken up", (e) => e.kind === "request.taken-up" && e.request === a);
-    await ctx.session.waitForScreen("A's sleep running", /sleep/u);
-
-    standIn.userSays(REQUEST_B);
-    const b = standIn.delegate();
+    const standIn = ctx.standIn;
+    let a: string;
+    let b: string;
+    if (standIn !== null) {
+      await standIn.waitForSpeech(50, 30_000);
+      standIn.userSays(REQUEST_A);
+      a = standIn.delegate();
+      await ctx.waitForEvent("A taken up", (e) => e.kind === "request.taken-up" && e.request === a);
+      await ctx.session.waitForScreen("A's sleep running", /sleep/u, 60_000, ctx.signal);
+      standIn.userSays(REQUEST_B);
+      b = standIn.delegate();
+    } else {
+      a = (await ctx.waitForEvent("the model to delegate A", (e) => e.kind === "request.handed-over", 45_000)).request ?? "";
+      b = (await ctx.waitForEvent("the model to delegate B", (e) => e.kind === "request.handed-over" && e.request !== a, 30_000)).request ?? "";
+    }
     await ctx.waitForEvent("B handed over", (e) => e.kind === "request.handed-over" && e.request === b);
     const bEnteredEarly = ctx.bridge.events.some((e) => e.kind === "request.taken-up" && e.request === b);
     ctx.check("B waits behind A's turn (the situation under test)", !bEnteredEarly, `B ${b} taken up before A's reply: ${String(bEnteredEarly)}`);
 
-    const said = await ctx.waitForEvent("A's say", (e) => e.kind === "tool.say.received" && (e.request === a || e.request === b), 120_000);
-    const sayChars = (said.data as { chars?: unknown }).chars;
-    const offered = standIn.record.commands.filter((c) => c.type === "session.commentary.append" && c.delegationId === a);
-    const bSeen = ctx.bridge.events.some((e) => e.kind === "request.taken-up" && e.request === b);
-    const asCurrent = offered.filter((c) => c.content?.length === sayChars);
-    ctx.check(
-      "a reply written before the session saw B was not offered as current while B waited",
-      bSeen || asCurrent.length === 0,
-      `B taken up at the say: ${String(bSeen)}; commentary for A: ${offered.map((c) => JSON.stringify(c.content)).join(" | ") || "none"}`,
-    );
-    const stale = ctx.bridge.events.find((e) => e.kind === "request.reply-stale" && e.request === a);
-    ctx.check("the bridge recorded A's reply as stale", stale !== undefined, stale === undefined ? "no request.reply-stale for A" : `${stale.kind}: ${stale.msg}`);
-    // Mirror the model: it speaks the commentary once the user is quiet.
-    for (const c of offered) standIn.voiceSays(c.content ?? "");
+    const said = await ctx.waitForEvent("A's say", (e) => e.kind === "tool.say.received" && (e.request === a || e.request === b), 90_000);
+    await ctx.waitForEvent("A's reply sent", (e) => e.kind === "request.said" && e.request === a, 10_000).catch(() => null);
+    checkTheReply(ctx, a, b, (said.data as { chars?: unknown }).chars);
+
+    if (standIn !== null) {
+      // Mirror the model: it speaks the commentary once the user is quiet.
+      for (const c of standIn.record.commands.filter((c) => c.type === "session.commentary.append" && c.delegationId === a)) standIn.voiceSays(c.content ?? "");
+    } else {
+      // What the real model made of the framed reply, for the report; the requirement is above.
+      const spoken = await ctx.waitForEvent("the model to speak after the reply", (e) => e.kind === "voice.said" && e.seq > said.seq, 15_000).catch(() => null);
+      ctx.note(`model after the framed reply: ${spoken === null ? "nothing within 15 s" : spoken.msg}`);
+    }
+    ctx.note(describeLags(finalWordLags(ctx.bridge.events)));
     await ctx.hangUp();
   },
 };
