@@ -115,7 +115,8 @@ Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's envi
 the shell already exports some of these; a variable set in the shell wins over the file. Without them the
 bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
 SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
-them. On start it logs which settings file it read and whether remote links are enabled.
+them. Access keys that were kept in a project `.env` are no longer read: put them in
+`~/.aws/credentials` or export them in the shell. On start it logs which settings file it read and whether remote links are enabled.
 
 ## Using it
 

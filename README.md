@@ -264,7 +264,9 @@ Claude's work in the first session carries on.
 Agent Vox reads settings from your shell and from `~/.agentvox/.env`; a variable set in your shell
 wins over the file. It never reads a `.env` in a project, and only the settings below are taken
 from the file, so other variables in it (such as `OPENAI_BASE_URL`, `NODE_OPTIONS` or
-`AWS_PROFILE`) change nothing: export those in the shell if you need them. The file is kept
+`AWS_PROFILE`) change nothing: export those in the shell if you need them. That includes AWS
+access keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`): keys kept in a project `.env` are no
+longer read, so keep them in `~/.aws/credentials` (the AWS SDK default chain) or export them. The file is kept
 readable by you alone; if other users could read it, the bridge narrows it and says so. Agent Vox
 always talks to OpenAI's own API, so `OPENAI_BASE_URL` is ignored.
 
