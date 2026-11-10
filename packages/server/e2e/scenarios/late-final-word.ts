@@ -1,5 +1,5 @@
 /**
- * Bug D68 item 3: the last word of an utterance landed at the start of the next request.
+ * Bug: the last word of an utterance landed at the start of the next request.
  *
  * GPT-Live can create a delegation inside the user's final word ("…per call | basis?"): the
  * delegation's `offset_ms` falls before that word's fragment starts, and the fragment, which

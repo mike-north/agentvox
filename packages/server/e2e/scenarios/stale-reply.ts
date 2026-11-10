@@ -1,5 +1,5 @@
 /**
- * Bug D66 item 1: a stale reply. Claude's turn writes a `say` for request A; the user speaks again
+ * Bug: a stale reply. Claude's turn writes a `say` for request A; the user speaks again
  * (B) during that turn, and B cannot reach Claude until the turn ends (the plugin's
  * `$.prompt.submit` waits for a running turn). A's reply then reached the voice model as if
  * current, after B, and the user heard a question they had just answered.

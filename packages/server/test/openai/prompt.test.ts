@@ -511,7 +511,7 @@ describe("one topic at a time", () => {
 });
 
 /**
- * The frames around a reply that may not land as current (D66 item 1, D68 item 4). Each is one
+ * The frames around a reply that may not land as current. Each is one
  * commentary append, so the whole text must stay within the Live API's per-append token limit,
  * and the reply itself must always survive whole: the user's quoted words are what gives way.
  */

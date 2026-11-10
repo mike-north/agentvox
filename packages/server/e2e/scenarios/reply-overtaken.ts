@@ -1,5 +1,5 @@
 /**
- * Bug D68 item 4: a reply accepted and never voiced. Claude's `say` reached the voice model as
+ * Bug: a reply accepted and never voiced. Claude's `say` reached the voice model as
  * commentary while the user was speaking; the model backchanneled ("Mm-hmm."), and after the user
  * finished it delegated their new request and never spoke the reply.
  *
