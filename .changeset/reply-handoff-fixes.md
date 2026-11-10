@@ -3,7 +3,7 @@
 ---
 
 A spoken request no longer loses its last word to the next one, and no word you say is dropped
-from both: when the voice model hands a request over mid-word, the bridge waits for you to finish
+from both or handed over twice: when the voice model hands a request over mid-word, the bridge waits for you to finish
 (at most 1.5 s), and when it hands the same words over twice in one breath, Claude gets them once.
 A request handed over before its words reach the bridge waits for them the same way, so it reaches
 Claude with your words rather than being taken for the request already running; if no words

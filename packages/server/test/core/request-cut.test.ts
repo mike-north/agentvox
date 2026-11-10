@@ -231,6 +231,30 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     expect(settled?.data).toEqual({ waitedFor: "words", waitedMs: 800, fragments: 1, lastFragmentMs: 400, capped: false });
   });
 
+  // The stand-in's call: each request's words were stamped at the instant the model delegated
+  // it, so its cut claimed none of them, was handed them anyway, and left them for the next
+  // request, which reached Claude as both requests' words together.
+  it("hands each request only its own words when they begin at its delegation (bug: a request's words handed over again with the next one)", async () => {
+    const r = rig({ quietMs: 400, capMs: 1500 });
+    r.nowMs = START_MS + 1000;
+    r.router.onInputTranscript(words("Wait ten seconds, then tell me the branch.", 1000, 1000));
+    const first = r.router.onDelegation(delegation("d_a", 1000));
+    await microtasks();
+    fire(r, 400, 1400);
+    await first;
+    r.nowMs = START_MS + 2513;
+    r.router.onInputTranscript(words("Actually, tell me the latest commit instead.", 2512, 2512));
+    const second = r.router.onDelegation(delegation("d_b", 2513));
+    await microtasks();
+    fire(r, 400, 2913);
+    await second;
+    expect(r.handed).toEqual([
+      { id: "d_a", words: "Wait ten seconds, then tell me the branch." },
+      { id: "d_b", words: "Actually, tell me the latest commit instead." },
+    ]);
+    expect(r.events.some((e) => e.kind === "request.repeated")).toBe(false);
+  });
+
   it("asks for the request again when a delegation's words never arrive, after waiting no longer than the cap", async () => {
     const r = rig({ quietMs: 400, capMs: 1500 });
     r.nowMs = START_MS + 2500;

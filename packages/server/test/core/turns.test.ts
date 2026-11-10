@@ -156,6 +156,31 @@ describe("takeRequest: the user's words", () => {
     expect(cut.repeats).toEqual([]);
   });
 
+  // A request whose words began exactly at its delegation's offset claimed none of them, yet was
+  // handed those words as "the latest turn"; still unclaimed, they were handed over again at the
+  // start of the next request.
+  it("claims the words it is handed when its cut falls at their start (bug: a request's words handed over again with the next one)", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["Wait ten seconds, then tell me the branch.", 12_750, 12_750]]);
+    expect(userWords(a.takeRequest(12_750, "d_a").turns)).toBe("Wait ten seconds, then tell me the branch.");
+    feedUser(a, [["Actually, tell me the latest commit instead.", 14_262, 14_262]]);
+    const next = a.takeRequest(14_263, "d_b");
+    expect(userWords(next.turns)).toBe("Actually, tell me the latest commit instead.");
+    expect(next.repeats).toEqual([]);
+  });
+
+  it("hands a word-less cut only the latest turn's words no request has claimed", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["Fix the parser", 1_000, 1_600]]);
+    take(a, 1_700, "d_a");
+    // The turn's rest arrives after d_a's cut, and d_b's cut falls before it begins.
+    feedUser(a, [[" and the docs.", 1_800, 2_400]]);
+    const cut = a.takeRequest(1_750, "d_b");
+    expect(userWords(cut.turns)).toBe("and the docs.");
+    expect(cut.repeats).toEqual([]);
+    expect(a.takeRequest(2_500, "d_c").repeats).toEqual(["d_a", "d_b"]);
+  });
+
   it("says whether a cut would claim any of the user's words", () => {
     const a = conversation();
     expect(a.claimsAt(500)).toBe(false);
