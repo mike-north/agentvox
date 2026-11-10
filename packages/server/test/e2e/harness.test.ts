@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
 import { callMs } from "../../e2e/harness/report.js";
-import { copyPluginForPort, vetPluginCopies } from "../../e2e/harness/scratch-session.js";
+import { classifyStartScreen, copyPluginForPort, vetPluginCopies } from "../../e2e/harness/scratch-session.js";
 import { freePort, portAnswers } from "../../e2e/harness/system.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
@@ -133,5 +133,31 @@ describe("the report's call time", () => {
   it("runs to the last event when the call never reported an end", () => {
     const events = [event("voice.started", "2026-11-10T10:00:00.000Z"), event("request.said", "2026-11-10T10:00:30.000Z")];
     expect(callMs(events)).toBe(30_000);
+  });
+});
+
+describe("reading a fresh scratch session's screen", () => {
+  // Bug: the trust dialog's own "❯ No, exit" was taken for the prompt, so the loop went on to bind
+  // a session that was still waiting on the dialog, and failed with a confusing "no session matches".
+  it("recognizes Claude Code's folder-trust dialog, never as the prompt", () => {
+    const dialog = [
+      " Accessing workspace:",
+      "",
+      " /tmp/checkout",
+      "",
+      " Quick safety check: Is this a project you created or one you trust?",
+      "",
+      " ❯ No, exit",
+      "   Yes, I trust this folder",
+    ].join("\n");
+    expect(classifyStartScreen(dialog)).toBe("trust");
+  });
+
+  it("recognizes the prompt of a session that is ready", () => {
+    expect(classifyStartScreen("────\n❯ Try \"fix lint errors\"\n────\n  ⏸ manual mode on")).toBe("ready");
+  });
+
+  it("reports neither while the session is still starting", () => {
+    expect(classifyStartScreen(" ▐▛███▛█   Claude Code v2.1.322\n")).toBeNull();
   });
 });

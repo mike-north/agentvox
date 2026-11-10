@@ -74,9 +74,23 @@ export function vetPluginCopies(debugLog: string, pluginDir: string): string[] {
   return [`debug log: vox enabled only at ${only.path}`, ...copies.filter((c) => !c.enabled).map((c) => `debug log: vox disabled at ${c.path}`)];
 }
 
+/**
+ * What a freshly started session's screen shows: its prompt (`ready`), Claude Code's folder-trust
+ * dialog (`trust`, which the loop never answers: accepting writes to the user's own Claude
+ * config), or neither yet (`null`). The trust dialog has a `❯` of its own beside "No, exit", so it
+ * is recognized first and never taken for the prompt.
+ */
+export function classifyStartScreen(screen: string): "ready" | "trust" | null {
+  if (/trust this folder|Quick safety check|trust the files/.test(screen)) return "trust";
+  return /^❯/m.test(screen) ? "ready" : null;
+}
+
 /** Options for {@link ScratchSession.start}. */
 export interface ScratchSessionOptions {
+  /** The checkout whose plugin and `vox mcp` the session loads. */
   readonly checkout: string;
+  /** The session's working directory: the checkout by default. It must be a folder Claude Code already trusts. */
+  readonly cwd: string;
   readonly port: number;
   /** The run's directory: the plugin copy, MCP config and debug log go here. */
   readonly runDir: string;
@@ -146,7 +160,7 @@ export class ScratchSession {
       "default",
       ...(opts.allowedTools.length > 0 ? ["--allowedTools", ...opts.allowedTools] : []),
     ];
-    const out = await exec("hc", ["run", "--bg", "--json", "--no-notify", "--name", `vox-e2e-${sessionId.slice(0, 8)}`, "--cwd", opts.checkout, ...argv], { env });
+    const out = await exec("hc", ["run", "--bg", "--json", "--no-notify", "--name", `vox-e2e-${sessionId.slice(0, 8)}`, "--cwd", opts.cwd, ...argv], { env });
     const terminal = (JSON.parse(out) as { address?: string }).address;
     if (terminal === undefined) throw new Error(`hc run returned no terminal: ${out}`);
     opts.onTerminal(terminal);
@@ -159,7 +173,7 @@ export class ScratchSession {
   }
 
   /** Waits until the terminal's screen matches `pattern`, failing with `what` after `timeoutMs`. */
-  async waitForScreen(what: string, pattern: RegExp, timeoutMs = 60_000): Promise<string> {
+  async waitForScreen(what: string, pattern: { test(screen: string): boolean }, timeoutMs = 60_000): Promise<string> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const screen = await this.read().catch(() => "");

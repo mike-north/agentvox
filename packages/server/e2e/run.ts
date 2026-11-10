@@ -6,6 +6,7 @@
  *   pnpm e2e:call what-branch             one scenario
  *   pnpm e2e:call --tier B what-branch    the real voice model (local only; costs money)
  *   pnpm e2e:call --checkout <repo root>  another checkout's bridge, plugin and `vox mcp`
+ *   pnpm e2e:call --session-cwd <dir>     the scratch session's working directory (default: the checkout)
  *   pnpm e2e:call --keep                  keep each run directory (logs, plugin copy, audio)
  *
  * For each scenario the runner owns, starts and tears down: a bridge on a fresh free port, the
@@ -26,7 +27,7 @@ import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bri
 import { HeadlessChrome, signalGroup } from "./harness/chrome.js";
 import { renderReport, type ScenarioResult } from "./harness/report.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
-import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
+import { classifyStartScreen, ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { freePort, synthesizeSpeech } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
@@ -107,7 +108,7 @@ async function bindWhenListed(bridge: RunningBridge, session: ScratchSession): P
   }
 }
 
-async function runScenario(scenario: Scenario, tier: Tier, checkout: string, keep: boolean): Promise<ScenarioResult> {
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, sessionCwd: string, keep: boolean): Promise<ScenarioResult> {
   const runDir = mkdtempSync(join(tmpdir(), `agentvox-e2e-${scenario.name}-`));
   const owned: Owned = { chromePid: null, chrome: null, terminal: null, session: null, bridge: null, standIn: null };
   pending.add(owned);
@@ -130,6 +131,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
 
     owned.session = await ScratchSession.start({
       checkout,
+      cwd: sessionCwd,
       port,
       runDir,
       allowedTools: scenario.allowedTools,
@@ -138,8 +140,10 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       },
     });
     const session = owned.session;
-    const ready = await session.waitForScreen("the scratch session's prompt", /❯|trust the files/, SESSION_READY_MS);
-    if (ready.includes("trust the files")) throw new Error(`Claude Code asks to trust ${checkout}; trust it once in a normal session, then run again`);
+    const ready = await session.waitForScreen("the scratch session's prompt", { test: (screen: string) => classifyStartScreen(screen) !== null }, SESSION_READY_MS);
+    if (classifyStartScreen(ready) === "trust") {
+      throw new Error(`Claude Code asks whether to trust ${sessionCwd}; the loop does not answer it. Use a folder Claude Code already trusts (--session-cwd), or trust it yourself in a normal session.`);
+    }
     for (const line of session.proveIsolated(port)) notes.push(`isolation: ${line}`);
     await bindWhenListed(bridge, session);
     const bound = await waitForEvent(bridge.events, "the session bound", (e) => e.kind === "session.bound");
@@ -166,6 +170,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       chrome,
       session,
       checkout,
+      sessionCwd,
       startCall: async () => {
         await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");
         await chrome.page.evaluate("document.getElementById('start').click()");
@@ -247,12 +252,18 @@ async function loadScenarios(names: readonly string[]): Promise<Scenario[]> {
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { tier: { type: "string", default: "A" }, checkout: { type: "string" }, keep: { type: "boolean", default: false } },
+    options: {
+      tier: { type: "string", default: "A" },
+      checkout: { type: "string" },
+      "session-cwd": { type: "string" },
+      keep: { type: "boolean", default: false },
+    },
   });
   const tier = values.tier === "B" ? "B" : values.tier === "A" ? "A" : null;
   if (tier === null) throw new Error(`--tier must be A or B, not ${values.tier}`);
   if (process.env["VOX_PORT"] === String(LIVE_BRIDGE_PORT)) throw new Error(`VOX_PORT is ${String(LIVE_BRIDGE_PORT)}, the live bridge's port; unset it or pick another`);
   const checkout = resolve(values.checkout ?? THIS_CHECKOUT);
+  const sessionCwd = resolve(values["session-cwd"] ?? checkout);
   for (const built of ["packages/server/public/main.js", "packages/contracts/dist/index.js", "packages/server/dist/cli.js"]) {
     if (!existsSync(join(checkout, built))) throw new Error(`${checkout} is not built (no ${built}); run pnpm build there first`);
   }
@@ -262,7 +273,7 @@ async function main(): Promise<void> {
   const results: ScenarioResult[] = [];
   for (const scenario of scenarios) {
     process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
-    const result = await runScenario(scenario, tier, checkout, values.keep);
+    const result = await runScenario(scenario, tier, checkout, sessionCwd, values.keep);
     process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
     results.push(result);
   }
@@ -270,7 +281,7 @@ async function main(): Promise<void> {
   const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
   mkdirSync(outDir, { recursive: true });
   const rate = Number(process.env["VOX_E2E_USD_PER_MINUTE"] ?? "");
-  const { markdown, json } = renderReport({ tier, checkout, results, ...(Number.isFinite(rate) && rate > 0 ? { ratePerMinute: rate } : {}) });
+  const { markdown, json } = renderReport({ tier, checkout, sessionCwd, results, ...(Number.isFinite(rate) && rate > 0 ? { ratePerMinute: rate } : {}) });
   writeFileSync(join(outDir, "report.md"), markdown);
   writeFileSync(join(outDir, "report.json"), json);
   process.stdout.write(`\n${markdown}\nreport: ${join(outDir, "report.md")}\n`);

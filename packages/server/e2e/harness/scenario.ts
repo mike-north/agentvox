@@ -31,8 +31,10 @@ export interface ScenarioContext {
   readonly bridge: RunningBridge;
   readonly chrome: HeadlessChrome;
   readonly session: ScratchSession;
-  /** The checkout under test (its branch is what `what-branch` asks about). */
+  /** The checkout whose bridge, page, plugin and `vox mcp` run. */
   readonly checkout: string;
+  /** The scratch session's working directory (its branch is what `what-branch` asks about). */
+  readonly sessionCwd: string;
   /** Presses Start call on the page and waits until the bridge reports the voice session ready. */
   startCall(): Promise<void>;
   /** Presses End on the page and waits until the bridge reports the call over. */

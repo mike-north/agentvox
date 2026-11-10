@@ -46,8 +46,8 @@ function excerpt(events: readonly LoggedEvent[]): string[] {
 }
 
 /** Renders the run's results. `ratePerMinute`, when known, prices Tier B call time. */
-export function renderReport(run: { tier: Tier; checkout: string; results: readonly ScenarioResult[]; ratePerMinute?: number }): { markdown: string; json: string } {
-  const lines: string[] = [`# Call loop report: Tier ${run.tier}`, "", `Checkout: \`${run.checkout}\``, ""];
+export function renderReport(run: { tier: Tier; checkout: string; sessionCwd: string; results: readonly ScenarioResult[]; ratePerMinute?: number }): { markdown: string; json: string } {
+  const lines: string[] = [`# Call loop report: Tier ${run.tier}`, "", `Checkout: \`${run.checkout}\``, `Scratch session's working directory: \`${run.sessionCwd}\``, ""];
   let totalCallMs = 0;
   for (const r of run.results) {
     const minutes = callMs(r.events) / 60_000;
@@ -73,6 +73,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     {
       tier: run.tier,
       checkout: run.checkout,
+      sessionCwd: run.sessionCwd,
       callMinutes: totalCallMs / 60_000,
       results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
     },

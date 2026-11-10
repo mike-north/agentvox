@@ -34,7 +34,7 @@ e2e/
   scenarios/<name>.ts  one small file per scenario: utterance, stand-in script, assertions
 ```
 
-`pnpm e2e:call [scenario...] [--tier A|B] [--checkout <repo root>] [--keep]`. `--checkout` runs
+`pnpm e2e:call [scenario...] [--tier A|B] [--checkout <repo root>] [--session-cwd <dir>] [--keep]`. `--checkout` runs
 another checkout's bridge, page, plugin and `vox mcp` from this branch's harness, so a PR's
 branch can be looped without stacking the loop on it; that checkout must be built. The harness's
 safety rails (the plugin patch, the isolation check, the port refusal) have unit tests in
@@ -115,6 +115,10 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), in
 - `--session-id <uuid>` so the launcher binds exactly that session, `--model sonnet`,
   `--permission-mode default`, and `--allowedTools` from the scenario so its work does not stop at a
   permission prompt;
+- a working directory Claude Code already trusts (`--session-cwd`, the checkout by default). The
+  loop never answers the folder-trust dialog, since accepting it writes to the user's own Claude
+  config; a fresh clone of a PR's head therefore runs with the session in a trusted checkout of
+  the same branch;
 - none of the `CLAUDE*` variables of the session that ran the loop. A session started from inside
   another inherits its messaging socket, session id and "child session" marker; with them the
   scratch session was not listed as an interactive session and could not be bound.

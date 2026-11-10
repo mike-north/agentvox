@@ -18,7 +18,7 @@ const scenario: Scenario = {
   allowedTools: ["Bash(git branch:*)", "Bash(git rev-parse:*)", "Bash(git status:*)", "mcp__vox__say"],
   timeoutMs: 180_000,
   async run(ctx) {
-    const branch = (await exec("git", ["branch", "--show-current"], { cwd: ctx.checkout })).trim();
+    const branch = (await exec("git", ["branch", "--show-current"], { cwd: ctx.sessionCwd })).trim();
     ctx.note(`checkout branch: ${branch}`);
     await ctx.startCall();
 
