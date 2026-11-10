@@ -534,6 +534,21 @@ describe("vox say", () => {
     server = await listen(new Router()); // afterEach closes something
   });
 
+  // Bug: inside Claude Code's sandbox (which sets SANDBOX_RUNTIME=1 for the commands it runs) a
+  // refused connection to the bridge is not evidence that no bridge is running: the sandbox refuses
+  // loopback connections from the Bash tool while a bridge is up, with the same curl exit status (7)
+  // and error text as a closed port. `vox say` told Claude "Agent Vox is not running ... start it with
+  // /vox:voice", so Claude told the user to start a bridge that was already running. In the sandbox
+  // the message must name the sandbox as a possible cause. Checked against the sandbox's behavior in
+  // the recorded runs of Claude Code 2.1.322 on macOS.
+  it("names the Claude Code sandbox as a possible cause when it cannot connect inside it", async () => {
+    await server.close();
+    const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: "1" } });
+
+    expect(res.stdout).toMatch(/sandbox/i);
+    server = await listen(new Router()); // afterEach closes something
+  });
+
   // Bug: `vox say --help` posted the literal text "--help" to the bridge, to be spoken in the call.
   it.each([["--help"], ["-h"]])(
     "prints its own help for %s, exit status 0, and sends nothing",
