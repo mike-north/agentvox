@@ -38,6 +38,7 @@ const scenario: Scenario = {
   tiers: ["A"],
   utterance: "Is that a one-time thing, or per call basis?",
   say: "mcp",
+  caller: "companion-page",
   allowedTools: ["mcp__vox__say"],
   timeoutMs: 150_000,
   async run(ctx) {

@@ -111,6 +111,7 @@ const scenario: Scenario = {
   // Tier B's recording: the question, then a remark long enough to run over the reply's arrival.
   utterance: `${REQUEST_A} [[slnc 3000]] ${REQUEST_B.join("")} ${REQUEST_B.join("")}`,
   say: "mcp",
+  caller: "companion-page",
   allowedTools: ["Bash(git branch:*)", "mcp__vox__say"],
   timeoutMs: 240_000,
   async run(ctx) {

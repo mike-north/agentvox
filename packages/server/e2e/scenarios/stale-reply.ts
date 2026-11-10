@@ -43,6 +43,7 @@ const scenario: Scenario = {
   // Tier B's recording: A, six seconds of silence (A's sleep is running by then), then B.
   utterance: `${REQUEST_A} [[slnc 6000]] ${REQUEST_B}`,
   say: "mcp",
+  caller: "companion-page",
   allowedTools: ["Bash(sleep:*)", "Bash(git branch:*)", "Bash(git log:*)", "mcp__vox__say"],
   timeoutMs: 240_000,
   async run(ctx) {
