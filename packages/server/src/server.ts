@@ -166,6 +166,20 @@ export class CallSetupCancelledError extends Error {
   }
 }
 
+/** The reason a call start or placement is refused once the bridge has agreed to stop. */
+const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
+
+/**
+ * A call start refused because the bridge has agreed to stop: a call that came up now would be cut
+ * by the exit with nobody having agreed to that. Surfaces see it as a `not-allowed-now` refusal.
+ */
+export class BridgeStoppingError extends Error {
+  constructor() {
+    super(BRIDGE_STOPPING_REASON);
+    this.name = "BridgeStoppingError";
+  }
+}
+
 /** One requested call set-up, from the request until its session opens or it fails. */
 interface CallSetup {
   /** The page (or mailbox phone) that asked for the call, which will own it. */
@@ -264,6 +278,12 @@ export class AgentVoxServer {
    * clears it.
    */
   #placement: CallPlacement | null = null;
+
+  /**
+   * Set once a stop has been agreed to (`POST /api/bridge/stop`) and never cleared: the process is
+   * about to exit, so no new call may start or be placed, since the exit would cut it.
+   */
+  #stopping = false;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
   #dropped: CallDropReason | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
@@ -427,11 +447,21 @@ export class AgentVoxServer {
       return this.#placement?.status === "waiting" ? "placed" : null;
     };
     const phase = blocking();
-    if (phase === null) return { ok: true, outcome: "stopping" };
+    if (phase === null) {
+      this.#stopping = true;
+      return { ok: true, outcome: "stopping" };
+    }
     if (!options.hangUp) {
       return { ok: false, outcome: "call-not-idle", phase, session: this.boundSession?.label ?? null };
     }
-    await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
+    // Refuse new calls from here on, so none comes up between the hang-up and the exit.
+    this.#stopping = true;
+    try {
+      await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
+    } catch (err) {
+      this.#stopping = false;
+      throw err;
+    }
     return { ok: true, outcome: "stopping" };
   }
 
@@ -678,6 +708,7 @@ export class AgentVoxServer {
    * session opens. A hang-up before the set-up finishes cancels it ({@link CallSetupCancelledError}).
    */
   createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
+    if (this.#stopping) return Promise.reject(new BridgeStoppingError());
     const setup: CallSetup = { clientId: call.clientId, cancelled: false };
     this.#setups.push(setup);
     this.#muted = false;
@@ -1100,6 +1131,7 @@ export class AgentVoxServer {
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
+    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
     // With a call up or placed, the settings it uses stay as they are.
     const missing = this.#callUpOrPlaced() ? this.#voiceMissing() : this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
@@ -1187,7 +1219,9 @@ export class AgentVoxServer {
           return { sdpAnswer };
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);
-          if (err instanceof CallSetupCancelledError) throw new CommandRefusal("not-allowed-now", err.message);
+          if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
+            throw new CommandRefusal("not-allowed-now", err.message);
+          }
           // OpenAI's error text never travels on: our own words, and the status alone in the log.
           const status = startFailureStatus(err);
           this.#emit({

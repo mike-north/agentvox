@@ -216,7 +216,7 @@ const SANDBOX_SETTINGS =
   '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]}}';
 
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
-function sandboxUnreachableMessage(port: number): string {
+export function sandboxUnreachableMessage(port: number): string {
   return `Agent Vox could not be reached on port ${String(port)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running.`;
 }
 

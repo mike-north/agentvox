@@ -1729,10 +1729,10 @@ describe("vox log lines", () => {
  * because of a call, an older bridge and a lingering listener exit 1; a usage error exits 2.
  */
 describe("vox stop", () => {
-  const stop = (args: readonly string[], stopPort: number): Promise<RunResult> =>
+  const stop = (args: readonly string[], stopPort: number, extraEnv: Record<string, string> = {}): Promise<RunResult> =>
     run(["stop", ...args], {
       command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: String(stopPort) },
+      env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: String(stopPort), ...extraEnv },
     });
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
@@ -1798,6 +1798,28 @@ describe("vox stop", () => {
     });
   });
 
+  // Regression (B1): inside Claude Code's sandbox (SANDBOX_RUNTIME=1) a refused loopback connection
+  // says nothing about the bridge, so "not running; nothing to stop" with exit 0 was false comfort
+  // while a call could be up.
+  it("does not claim the bridge is not running inside the sandbox, and exits 1", async () => {
+    const closed = await freePort();
+
+    const res = await stop([], closed, { SANDBOX_RUNTIME: "1" });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(
+      `vox: Agent Vox could not be reached on port ${String(closed)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Run vox stop from your own terminal.\n`,
+    );
+  });
+
+  it.each(["0", "", "true"])("keeps the not-running answer when SANDBOX_RUNTIME is %j", async (value) => {
+    const closed = await freePort();
+    const res = await stop([], closed, { SANDBOX_RUNTIME: value });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe(`Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`);
+  });
+
   it("refuses while a call is up, naming the phase, the session and --hang-up", async () => {
     const { server: bridge, hangUps } = await standIn({
       ok: false,
@@ -1811,7 +1833,7 @@ describe("vox stop", () => {
       expect(res.code).toBe(1);
       expect(res.stdout).toBe("");
       expect(res.stderr).toBe(
-        "vox: a call is up in my-session, so Agent Vox was not stopped. Run vox stop --hang-up to end the call and stop.\n",
+        "vox: a call is up in my-session, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n",
       );
       expect(hangUps).toEqual([false]);
     } finally {
@@ -1837,7 +1859,7 @@ describe("vox stop", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toBe(
-      `vox: the Agent Vox on port ${String(port)} is older than this vox and cannot be stopped this way. Stop it where it was started (Ctrl-C), or run: kill $(lsof -ti tcp:${String(port)} -sTCP:LISTEN)\n`,
+      `vox: the Agent Vox on port ${String(port)} is older than this vox and cannot be stopped this way. Stop it where it was started (Ctrl-C). Or, only once vox doctor shows no call (an older bridge cannot refuse one, and this ends any call that is up), run: kill $(lsof -ti tcp:${String(port)} -sTCP:LISTEN)\n`,
     );
   });
 

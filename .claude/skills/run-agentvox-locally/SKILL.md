@@ -75,5 +75,6 @@ port. It refuses while a call is up; `vox stop --hang-up` ends the call first, w
 may decide.
 
 Only for a bridge older than `vox stop` (it answers `vox stop` with "cannot be stopped this way"):
-`lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it
+first check that `vox doctor` shows no call (an older bridge cannot refuse one, and killing it ends any
+call that is up); then `lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it
 `lsof` also matches every Claude Code session connected to the bridge, and killing those ends them.

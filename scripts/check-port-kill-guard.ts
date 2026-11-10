@@ -7,8 +7,9 @@
  * The listener-only form adds `-sTCP:LISTEN`.
  *
  * The guard fails on any line of a tracked text file (Markdown, skills, scripts, shell files) that
- * runs `lsof` with terse output (`-t`, alone or in a flag cluster such as `-ti`) and selects a
- * network port (`tcp:<port>` or `-i :<port>`) without `-sTCP:LISTEN`. Other ways of picking a
+ * runs `lsof` selecting a network port (`tcp:<port>` or `-i :<port>`) without `-sTCP:LISTEN`,
+ * terse or not: the table form lists the same connected clients and is what an instruction
+ * "kill that pid" is read off. Other ways of picking a
  * process to kill (`pkill`, `killall`, `fuser`) have no tracked instances; add them here if one
  * appears.
  *
@@ -38,8 +39,6 @@ export interface UnsafePortKill {
 /** The corrected form shown in every failure message. */
 export const SAFE_FORM = "lsof -ti tcp:<port> -sTCP:LISTEN";
 
-/** `-t` as its own flag or inside a cluster (`-ti`, `-nt`), never inside a long option or a word. */
-const TERSE_FLAG = /(?:^|\s)-[A-Za-z]*t[A-Za-z]*(?=\s|$)/;
 const PORT_SELECTOR = /tcp:\s*\d|-i\s*:\s*\d|-i\s*tcp\b/i;
 const LISTEN_ONLY = "-sTCP:LISTEN";
 /** The guard's own source and test spell the bad pattern as fixtures. */
@@ -63,18 +62,27 @@ export async function findDocsWithoutVoxStop(rootDir: string): Promise<string[]>
   return missing;
 }
 
+/** The rule document that forbids an agent from ending someone's call, and the sentence that does. */
+export const HANG_UP_RULE_DOC = ".claude/rules/live-bridge.md";
+export const HANG_UP_RULE = "`--hang-up` is the user's call to make, not yours";
+
+/**
+ * Whether {@link HANG_UP_RULE_DOC} under `rootDir` still says {@link HANG_UP_RULE}. The stop route
+ * cannot tell an agent from a person, so this sentence is the only thing that keeps an agent from
+ * ending a live call; editing it away must fail the check.
+ */
+export async function hangUpRuleIsPinned(rootDir: string): Promise<boolean> {
+  const text = (await readFile(join(rootDir, HANG_UP_RULE_DOC), "utf8")).replace(/\s+/g, " ");
+  return text.includes(HANG_UP_RULE);
+}
+
 /** Finds every unsafe `lsof` port selection in one file's text. */
 export function findUnsafePortKills(file: string, text: string): UnsafePortKill[] {
   const found: UnsafePortKill[] = [];
   text.split("\n").forEach((raw, index) => {
     const at = raw.indexOf("lsof");
     const afterLsof = at === -1 ? "" : raw.slice(at);
-    if (
-      afterLsof !== "" &&
-      TERSE_FLAG.test(afterLsof) &&
-      PORT_SELECTOR.test(afterLsof) &&
-      !afterLsof.includes(LISTEN_ONLY)
-    ) {
+    if (afterLsof !== "" && PORT_SELECTOR.test(afterLsof) && !afterLsof.includes(LISTEN_ONLY)) {
       found.push({ file, line: index + 1, text: raw.trim() });
     }
   });
@@ -104,6 +112,10 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const root = resolve(process.argv[2] ?? join(import.meta.dirname, ".."));
   const unsafe = await scanTrackedFiles(root);
   const withoutVoxStop = await findDocsWithoutVoxStop(root);
+  const hangUpPinned = await hangUpRuleIsPinned(root);
+  if (!hangUpPinned) {
+    console.error(`${HANG_UP_RULE_DOC} must keep the sentence: ${HANG_UP_RULE}`);
+  }
   if (withoutVoxStop.length > 0) {
     console.error("These documents tell people how to stop the bridge but do not name `vox stop`:");
     for (const doc of withoutVoxStop) console.error(`  ${doc}`);
@@ -115,7 +127,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     );
     for (const u of unsafe) console.error(`  ${u.file}:${String(u.line)}  ${u.text}`);
   }
-  if (unsafe.length > 0 || withoutVoxStop.length > 0) process.exit(1);
+  if (unsafe.length > 0 || withoutVoxStop.length > 0 || !hangUpPinned) process.exit(1);
   console.log(
     "No lsof port selection matches more than the listener, and the stop guidance names vox stop.",
   );

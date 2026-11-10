@@ -459,7 +459,7 @@ async function runStop(argv: readonly string[]): Promise<void> {
     process.stdout.write(STOP_HELP);
     return;
   }
-  const outcome = await stopBridge(bridgePortFromEnv(process.env), request.hangUp);
+  const outcome = await stopBridge(bridgePortFromEnv(process.env), request.hangUp, { env: process.env });
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;

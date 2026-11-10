@@ -19,6 +19,7 @@ import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
+import { sandboxUnreachableMessage } from "./doctor-command.js";
 
 /** How long `vox stop` waits for the port to stop answering once the bridge agreed to exit. */
 export const STOP_WAIT_MS = 5_000;
@@ -38,15 +39,17 @@ This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
 nothing stops, since stopping would cut someone's conversation. Say so with --hang-up to end
-the call (the page, the phone and the band see it end) and then stop.
+the call (the page, the phone and the band see it end) and then stop. Only the person on the call
+decides that; an agent asks them first.
 
 Options:
   --hang-up         end a call that is not idle, then stop
   --help, -h        this help
 
 Exit status: 0 when the bridge stopped, or none was running on the port; 1 when it refused
-because of a call, cannot be stopped this way (an older bridge), or is still listening after the
-wait, with the reason on stderr; 2 for a usage error.
+because of a call, cannot be stopped this way (an older bridge), could not be reached from inside
+Claude Code's sandbox (it may well be running), or is still listening after the wait, with the
+reason on stderr; 2 for a usage error.
 
 Environment: VOX_PORT (default 7331)
 `;
@@ -98,6 +101,8 @@ export interface StopDeps {
   /** Whether something accepts connections on `port`. */
   readonly isListening?: (port: number) => Promise<boolean>;
   readonly waitMs?: number;
+  /** The environment `vox stop` runs in; decides whether a refused connection may be the sandbox's doing. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 function failure(message: string): StopOutcome {
@@ -134,6 +139,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
   const fetchImpl = deps.fetchImpl ?? fetch;
   const isListening = deps.isListening ?? portAccepts;
   const waitMs = deps.waitMs ?? STOP_WAIT_MS;
+  const env = deps.env ?? process.env;
   let response: Response;
   try {
     response = await fetchImpl(`http://127.0.0.1:${String(port)}${BRIDGE_STOP_PATH}`, {
@@ -144,6 +150,11 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
     });
   } catch (err) {
     if (isConnectionFailure(err)) {
+      // Inside Claude Code's sandbox a refused loopback connection says nothing about the bridge,
+      // so "not running" would be a guess that could be false while a call is up.
+      if (env["SANDBOX_RUNTIME"] === "1") {
+        return failure(`${sandboxUnreachableMessage(port)} Run vox stop from your own terminal.`);
+      }
       return { code: 0, stdout: `Agent Vox is not running on port ${String(port)}; nothing to stop.\n`, stderr: "" };
     }
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
@@ -151,7 +162,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
   }
   if (response.status === 404) {
     return failure(
-      `the Agent Vox on port ${String(port)} is older than this vox and cannot be stopped this way. Stop it where it was started (Ctrl-C), or run: kill $(lsof -ti tcp:${String(port)} -sTCP:LISTEN)`,
+      `the Agent Vox on port ${String(port)} is older than this vox and cannot be stopped this way. Stop it where it was started (Ctrl-C). Or, only once vox doctor shows no call (an older bridge cannot refuse one, and this ends any call that is up), run: kill $(lsof -ti tcp:${String(port)} -sTCP:LISTEN)`,
     );
   }
   const answer = stopBridgeResponseSchema.safeParse(await response.json().catch(() => null));
@@ -162,7 +173,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
     const { phase, session } = answer.data;
     const where = session === null ? "" : ` in ${session}`;
     return failure(
-      `a call is ${PHASE_WORDS[phase]}${where}, so Agent Vox was not stopped. Run vox stop --hang-up to end the call and stop.`,
+      `a call is ${PHASE_WORDS[phase]}${where}, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.`,
     );
   }
   const deadline = Date.now() + waitMs;

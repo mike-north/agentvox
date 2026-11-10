@@ -52,7 +52,29 @@ describe("stopBridge", () => {
     const out = await stopBridge(7, false, {
       fetchImpl: json(409, { ok: false, outcome: "call-not-idle", phase, session: null }),
     });
-    expect(out.stderr).toBe(`vox: a call is ${words}, so Agent Vox was not stopped. Run vox stop --hang-up to end the call and stop.\n`);
+    expect(out.stderr).toBe(`vox: a call is ${words}, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n`);
+  });
+
+  it("makes --hang-up conditional on the person on the call agreeing, never an instruction", async () => {
+    const out = await stopBridge(7, false, {
+      fetchImpl: json(409, { ok: false, outcome: "call-not-idle", phase: "live", session: null }),
+    });
+    expect(out.stderr).toContain("If the person on the call agrees to end it, run vox stop --hang-up.");
+    expect(out.stderr).not.toContain("Run vox stop --hang-up");
+  });
+
+  it("does not say not-running, and fails, when the connection is refused inside the sandbox", async () => {
+    const refused = (): Promise<Response> => Promise.reject(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    const sandboxed = await stopBridge(7, false, { fetchImpl: refused, env: { SANDBOX_RUNTIME: "1" } });
+    expect(sandboxed.code).toBe(1);
+    expect(sandboxed.stdout).toBe("");
+    const plain = await stopBridge(7, false, { fetchImpl: refused, env: {} });
+    expect(plain).toEqual({ code: 0, stdout: "Agent Vox is not running on port 7; nothing to stop.\n", stderr: "" });
+  });
+
+  it("tells an older bridge's reader to check vox doctor for a call before the guarded kill", async () => {
+    const out = await stopBridge(7, false, { fetchImpl: json(404, {}) });
+    expect(out.stderr).toContain("only once vox doctor shows no call");
   });
 
   it("does not trust an answer that is not the stop contract", async () => {

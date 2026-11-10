@@ -40,6 +40,14 @@ export function registerBridgeRoutes(router: Router, deps: BridgeApiDeps): void 
     }
     const parsed = await parseBody(stopBridgeRequestSchema, res, ctx);
     if (!parsed.ok) return;
+    // Registered before anything is awaited: a client that gives up while a hang-up is still
+    // closing the call has already fired `close`, and the agreed exit must still happen.
+    let closed = res.destroyed;
+    let onClosed: (() => void) | null = null;
+    res.once("close", () => {
+      closed = true;
+      onClosed?.();
+    });
     const answer = await deps.stop({ hangUp: parsed.value.hangUp === true });
     if (!answer.ok) {
       sendJson(res, 409, answer);
@@ -48,9 +56,14 @@ export function registerBridgeRoutes(router: Router, deps: BridgeApiDeps): void 
     // A second request that arrives while the first is exiting is answered, but exits nothing again.
     const first = !exiting;
     exiting = true;
-    res.once("close", () => {
-      if (first) deps.exit();
-    });
+    if (first) {
+      if (closed) deps.exit();
+      else {
+        onClosed = () => {
+          deps.exit();
+        };
+      }
+    }
     sendJson(res, 200, answer);
   });
 }
