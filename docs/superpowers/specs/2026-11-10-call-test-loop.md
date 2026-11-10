@@ -134,7 +134,14 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   variables do not read the `say` tool's spoken text, which never runs. The launcher and
   hidden-text rules read the command line as the shell splits it, quotes included, so a word inside
   a `vox say`'s quoted text (`"It is closed; open it later"`, `"I will eval the options"`) is not a
-  command; a line whose quotes do not balance is read by its raw text. The variable rules still
+  command; a line whose quotes do not balance is read by its raw text. They judge each simple
+  command's command word: after variable assignments, the reserved words that leave the next word
+  in command position (`{`, `!`, `if`, `then`, `elif`, `else`, `while`, `until`, `do`, `time`),
+  and the prefixes that run their arguments (`env`, `xargs`, `command`, `exec`, `nohup`, `nice`,
+  `caffeinate`, `sudo`, `timeout`, `stdbuf`, `arch`, `script`), inside substitutions, in a shell's
+  `-c` script and in what `find -exec` runs. Beyond them: an alias or function from an earlier
+  command, a name built when the line runs (`"$(echo open)" x`), an interpreter's own exec
+  (`python3 -c`, `node -e`) and an open quote before the launcher. The variable rules still
   read the raw text, so a Bash `vox say` whose text names `VOX_PORT` is refused. It also keeps the
   session's writes inside its own working directory: a `Write`, `Edit`, `MultiEdit` or
   `NotebookEdit` must name an absolute path there, and a Bash command that names `.claude` (the
