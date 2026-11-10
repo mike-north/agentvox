@@ -494,6 +494,19 @@ refused to run `hc` by its path), not 127 (not found). The forms that drop `VOX_
 can aim only at 7331, the port `vox` falls back to, and cannot be pointed at a stand-in; the text check refuses them, and
 the rule denies 7331 by the entry that denies the stand-in.
 
+`queued-handover` (Tier A only) covers the bridge's notes to the voice model about a request handed
+over while the session is busy. One call, two requests. The control is handed over to an idle
+session: the model's note says the work is under way, no started note follows. Then a turn is typed
+into the scratch session's terminal (`ScratchSession.type`, which the harness sends with `hc`; one Bash
+`sleep 20`) and a second request is delegated inside it. It asserts that the note is the queued one
+and no "working on it" note was sent; that the request enters only after the typed turn's Stop
+(`request.queued-behind-turn`, then `request.entered`); that the started note follows once; that
+Claude's reply is voiced; and that the line the stand-in speaks is the queued acknowledgement. The
+stand-in picks its line from the note the way the real model is told to, so this checks the bridge's
+side of the contract (which note and phrase reach the model), not the real model's wording, which
+only Tier B could. The phrases are read from the checkout under test (`harness/handover-phrases.ts`),
+so the scenario carries no copy; a checkout without them fails the scenario on its note checks.
+
 ## Scenarios after the slice
 
 In this order, each one file: call start with no turn and a hidden token row; the permission ask

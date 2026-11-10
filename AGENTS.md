@@ -63,7 +63,9 @@ about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real 
 money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-minutes` says
 otherwise. Runs go one at a time: a second run waits for the first. The loop picks its own free
 port, and a guard in the scratch session refuses any tool call naming 7331. `--checkout <dir>`
-runs the loop against another built checkout. A new scenario is one file in
+runs the loop against another built checkout. The scenarios are `what-branch` (`-mcp` and `-cli`), `port-guard`, `kernel-guard` and `queued-handover`
+(a request handed over while a turn typed in the terminal runs is told to the voice model as queued, then
+as started). A new scenario is one file in
 `packages/server/e2e/scenarios/`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
