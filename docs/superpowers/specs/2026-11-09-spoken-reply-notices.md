@@ -11,7 +11,10 @@ The bridge publishes after it knows the existing handoff outcome. `sent` means h
 voice transport, never confirmed audio playout or display. The mod draws `🔊 <text>` for this
 outcome and `🔇 Not spoken (<reason>): <text>` for a refusal (`no-live-call`, or `invalid-input`
 when a bridge request's attributable text fails validation). Refused JSON with no readable text
-and session identity cannot produce a notice. Neither can input refused locally by a tool.
+and session identity cannot produce a notice. Neither can input refused locally by a tool. For example, the
+voice model's token budget is checked by the bridge for `vox say`, which therefore shows an
+`invalid-input` notice, and by the shared schema inside the MCP host, which refuses before any
+request is made and so shows none; each tool result is unchanged.
 
 Delivery requires a nonempty caller session id exactly equal to the bridge's currently bound,
 known Claude Code session id. An unknown caller or unknown binding is insufficient attribution,
@@ -43,19 +46,26 @@ Only the currently bound session may wait. An ineligible request gets `{ notice:
 immediately. At most one eligible request is held globally, since the bridge serves one bound
 session. The first active waiter wins; a simultaneous second receives HTTP 409 and holds no
 resources. The server sends response headers when a request becomes active and finishes it on
-one notice or after 750 milliseconds. The bounded wait is shorter than the mod's one-second tick
-and existing SDK hook/fallback deadlines; no timeout is increased. The new request does not block
+one notice or after 750 milliseconds. The hold is far inside the fallback's 15-second `curl` limit
+and the SDK documents no `$.http.fetch` deadline, so a request the mod can neither cancel nor
+time out is still bounded by the bridge; no existing timeout is increased. The hold also bounds how
+long a request from an unloaded mod can linger. The new request does not block
 state polling, spoken-request claims, tool routes, hooks or session start.
 
 A delivered notice consumes the waiter before the response is finished. No notice is saved while
 there is no waiter. Disconnect, expiry, any explicit rebind (including to the same session), an
 unknown/unbound session, and server shutdown cancel the waiter and discard its opportunity to
 receive. A later request sees only a new attempt, never an old one. There is no notice buffer,
-sequence, retry, cursor, receipt file, spool or replay on reconnect/resume. Multiple rapid calls
-can fall between active requests; these losses are accepted.
+sequence, retry, cursor, receipt file, spool or replay on reconnect/resume. Two replies whose
+publications are closer together than one request round trip can lose the second; that gap
+is a few milliseconds on loopback, and this loss is accepted.
 
-The mod makes at most one notice request at a time, from its existing timer, only while its
-latest snapshot says this session is bound. It reads the current session id for each request,
+The mod makes at most one notice request at a time, only while its latest snapshot says this
+session is bound. It opens the next request as soon as the last one ends after a full hold or a
+delivered notice, so a reply received while the mod is bound and connected finds an open request.
+A request answered early with no notice (a conflict, a refusal, or a cancelled wait) is not
+renewed at once: the existing one-second timer starts the loop again, so a bridge that answers
+immediately is never spun on. It reads the current session id for each request,
 never changes environment or Bash execution, and handles a refused request silently. The mod's
 fetch uses the same existing local HTTP path and permitted curl fallback as the band. The
 server's 750 ms cap bounds the pending request even where the SDK exposes no per-request timeout

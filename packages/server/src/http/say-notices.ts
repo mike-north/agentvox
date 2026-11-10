@@ -11,7 +11,10 @@ import { sendJson, type Router } from "./router.js";
 
 /** Internal surface read; this route is not an agent capability or a snapshot mode. */
 export const SAY_NOTICE_PATH = "/api/surface/say-notice";
-/** Shorter than the mod's existing tick and SDK/fallback deadlines; no deadline is extended. */
+/**
+ * How long one request is held. The mod renews it as each ends, so this bounds a straggler
+ * request rather than the delivery window; it stays far inside the fallback's 15 s limit.
+ */
 export const SAY_NOTICE_WAIT_MS = 750;
 
 /** One caller's connection, with no retained text or replay identity. */

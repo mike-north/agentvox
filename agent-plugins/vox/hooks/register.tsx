@@ -68,7 +68,7 @@ import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
-import { SAY_NOTICE_PATH, formatSayNotice, parseSayNotice } from "./say-notices";
+import { SAY_NOTICE_MIN_HELD_MS, SAY_NOTICE_PATH, formatSayNotice, parseSayNotice } from "./say-notices";
 import {
   createBridgeHttp,
   curlArgv,
@@ -568,22 +568,33 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
 }
 
 /**
- * Receives a single bridge-origin notice while bound here. No tool observation, buffering or
- * retry is involved: the server discards outcomes between active requests. A late answer must
- * still belong to this session and bridge run, even after a resume or a newer state poll.
+ * Keeps one notice request open for as long as this session is bound, so a reply the bridge
+ * receives at any moment finds a waiting request. The bridge holds each request briefly and
+ * keeps no notice between requests, so the next one is opened as soon as the last one ends. Only
+ * one is ever in flight, and it shares nothing with state polls or claims. A request that ends
+ * early with no notice (an unbound or just-rebound session, or a refusal) is not renewed
+ * here: the tick starts the loop again, so a bridge that answers at once is never spun on.
+ * A late answer must still belong to this session and bridge run, even after a resume or a newer
+ * state poll.
  */
-async function receiveSayNotice($: EngineInterface, link: BandLink): Promise<void> {
-  if (link.noticeWaiting || !link.reachable || link.held?.state.session?.id == null) return;
+async function receiveSayNotices($: EngineInterface, link: BandLink): Promise<void> {
+  if (link.noticeWaiting) return;
   link.noticeWaiting = true;
   try {
-    const sessionId = await $.session.id();
-    if (link.held.state.session?.id !== sessionId) return;
-    const url = `${BRIDGE_ORIGIN}${SAY_NOTICE_PATH}?${new URLSearchParams({ sessionId })}`;
-    const res = await fetchBridge($, link, url, {});
-    const notice = res.ok ? parseSayNotice(res.text) : null;
-    if (notice !== null && notice.sessionId === sessionId && await $.session.id() === sessionId &&
-      link.reachable && link.held?.state.session?.id === sessionId && link.held.run === notice.run) {
-      $.ui.log(formatSayNotice(notice));
+    for (;;) {
+      if (!link.reachable || link.held?.state.session?.id == null) return;
+      const sessionId = await $.session.id();
+      if (link.held?.state.session?.id !== sessionId) return;
+      const url = `${BRIDGE_ORIGIN}${SAY_NOTICE_PATH}?${new URLSearchParams({ sessionId })}`;
+      const startedAt = await $.clock.now();
+      const res = await fetchBridge($, link, url, {});
+      const notice = res.ok ? parseSayNotice(res.text) : null;
+      if (notice !== null && notice.sessionId === sessionId && await $.session.id() === sessionId &&
+        link.reachable && link.held?.state.session?.id === sessionId && link.held.run === notice.run) {
+        $.ui.log(formatSayNotice(notice));
+      }
+      const heldFor = (await $.clock.now()) - startedAt;
+      if (!res.ok || (notice === null && heldFor < SAY_NOTICE_MIN_HELD_MS)) return;
     }
   } catch {
     // Display loss is accepted when the bridge or host cannot answer; speech is never retried.
@@ -1257,7 +1268,7 @@ export const register: Register = (on) => {
     $.clock.every(TICK_MS, () => {
       void tick($, link);
       void claim();
-      void receiveSayNotice($, link);
+      void receiveSayNotices($, link);
     });
     return next(e);
   });

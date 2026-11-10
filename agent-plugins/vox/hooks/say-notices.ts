@@ -15,6 +15,12 @@ export interface SayNotice {
 
 /** Maximum entire display line, in Unicode code points, including the icon, reason and ellipsis. */
 export const SAY_NOTICE_MAX_POINTS = 240;
+/**
+ * The shortest hold that counts as the bridge having kept a request open (its hold is 750 ms).
+ * A request answered with no notice sooner than this was cut short or never admitted, so the
+ * mod waits for its next tick instead of opening another at once.
+ */
+export const SAY_NOTICE_MIN_HELD_MS = 500;
 /** The dedicated ephemeral read, independent of snapshot and command-answer semantics. */
 export const SAY_NOTICE_PATH = "/api/surface/say-notice";
 

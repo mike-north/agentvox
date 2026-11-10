@@ -8,13 +8,17 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createServer } from "node:net";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { estimateSayTokens, sayTooManyTokensMessage } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import { bridgeNotRunningMessage } from "../../src/bridge-port.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { PUNCTUATION_AT_CAP } from "../say-texts.js";
 import { getWithHost, postJson, startCall } from "./helpers.js";
 
 const exec = promisify(execFile);
@@ -83,6 +87,52 @@ async function clientFor(sessionId: string): Promise<Client> {
   return client;
 }
 
+/** What one surface showed its caller, whatever the exit status; nothing about it is a notice. */
+interface SurfaceResult {
+  readonly code: number;
+  readonly out: string;
+  readonly err: string;
+}
+
+/**
+ * Runs one real `say` and records the caller-visible result without throwing on failure, so a
+ * test can show that the existing result is exactly what it was before notices existed.
+ * The MCP form reports its text with `isError` as the exit status (1 when set).
+ */
+async function sayResult(via: "mcp" | "cli", text: string, port = new URL(base).port): Promise<SurfaceResult> {
+  if (via === "cli") {
+    return exec("bash", ["-c", 'printf "%s" "$1" | bash "$2" say', "--", text, BIN],
+      { env: { ...process.env, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER } }).then(
+      (r) => ({ code: 0, out: r.stdout, err: r.stderr }),
+      (error: unknown) => {
+        const failed = error as { code: number; stdout: string; stderr: string };
+        return { code: failed.code, out: failed.stdout, err: failed.stderr };
+      });
+  }
+  let client: Client;
+  if (port === new URL(base).port) client = await clientFor(CALLER);
+  else {
+    client = new Client({ name: "notice-test-down", version: "0.0.0" });
+    clients.push(client);
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: ["--import", "tsx", join(ROOT, "src/mcp/voice-tools.ts")], cwd: ROOT,
+      env: { VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER }, stderr: "pipe" }));
+  }
+  const result = await client.callTool({ name: "say", arguments: { text } }) as
+    { isError?: boolean; content: { text: string }[] };
+  return { code: result.isError === true ? 1 : 0, out: result.content.map((c) => c.text).join(""), err: "" };
+}
+
+/** A loopback port nothing listens on, for a bridge that is not running. */
+async function unusedPort(): Promise<string> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => { probe.listen(0, "127.0.0.1", resolve); });
+  const address = probe.address();
+  await new Promise<void>((resolve) => { probe.close(() => { resolve(); }); });
+  if (address === null || typeof address === "string") throw new Error("no port");
+  return String(address.port);
+}
+
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vox-notice-"));
   server = new AgentVoxServer({ run: "notice-test-run", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false,
@@ -121,6 +171,53 @@ describe.each(["mcp", "cli"] as const)("%s say notices", (via) => {
     await say(via, "Another session's private reply.", OTHER);
     expect(await response.json()).toEqual({ notice: null });
   });
+});
+
+describe.each(["mcp", "cli"] as const)("%s say notices beyond the handoff", (via) => {
+  // A refusal counts only when the bridge received the call. The CLI leaves the voice model's token
+  // budget to the bridge, so its refusal is shown as invalid-input with the attempted text. The MCP
+  // host enforces the same shared schema before any request, so the bridge never sees that call
+  // and nothing is shown; the tool result is its existing error in both cases.
+  it("shows invalid-input only where the bridge itself refused, and leaves the tool result unchanged", async () => {
+    if (via === "mcp") await clientFor(CALLER);
+    const response = await listen();
+    const result = await sayResult(via, PUNCTUATION_AT_CAP);
+    if (via === "cli") {
+      expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER,
+        text: PUNCTUATION_AT_CAP, outcome: "invalid-input" } });
+      const refusal = sayTooManyTokensMessage(estimateSayTokens(PUNCTUATION_AT_CAP));
+      expect(result).toEqual({ code: 2, out: "", err: `vox: ${refusal}\n` });
+    } else {
+      expect(await response.json()).toEqual({ notice: null });
+      expect(result.code).toBe(1);
+    }
+  });
+  it("produces no notice and keeps the not-running result when the bridge is down", async () => {
+    const port = await unusedPort();
+    const result = await sayResult(via, "Nobody is listening.", port);
+    expect(result).toEqual({ code: 0, out: via === "cli" ? `${bridgeNotRunningMessage(Number(port))}\n`
+      : bridgeNotRunningMessage(Number(port)), err: "" });
+    // The running bridge, which never saw the call, has nothing to show a later listener.
+    expect(await (await listen()).json()).toEqual({ notice: null });
+  });
+});
+
+it("ends an unanswered request with no notice after its bounded hold", async () => {
+  const started = Date.now();
+  const response = await listen();
+  expect(await response.json()).toEqual({ notice: null });
+  const heldMs = Date.now() - started;
+  expect(heldMs).toBeGreaterThanOrEqual(700);
+  expect(heldMs).toBeLessThan(2000);
+});
+// Bug guard: the mod used to open one request per tick, so replies arriving between requests were
+// dropped. A client that opens the next request as soon as each ends hears every reply.
+it("delivers every reply to a client that re-opens its request as each one ends", async () => {
+  for (const text of ["First.", "Second.", "Third.", "Fourth."]) {
+    const response = await listen();
+    await postJson(`${base}/api/tools/say`, { sessionId: CALLER, text });
+    expect(await response.json()).toEqual({ notice: { run: server.stateStore.run, sessionId: CALLER, text, outcome: "no-live-call" } });
+  }
 });
 
 it("does not replay an attempt that happened without a waiter", async () => {
