@@ -5,13 +5,13 @@
  * recorded call is what fails a test file.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { listClaudeSessions } from "../../src/claude/sessions.js";
 import { execRunCommand } from "../../src/claude/run-command.js";
-import { GUARD_ROOT_ENV, STRAGGLER_FILES } from "./claude-guard-global.js";
+import { ensureGuardScript, GUARD_ROOT_ENV, STRAGGLER_FILES } from "./claude-guard-global.js";
 import { CLAUDE_GUARD_DIR, assertNoClaudeCalls, guardedPath, takeClaudeCalls } from "./no-real-claude.js";
 
 describe("the claude guard", () => {
@@ -84,6 +84,16 @@ describe("the claude guard", () => {
     straggler.unref();
     // Its call is recorded in this file's log after the file ended, which nothing reads.
     expect(straggler.pid).toBeDefined();
+  });
+
+  // Concurrent runs (other worktrees) rewrite the same fixed script; a reader must never see it partial.
+  it("rewrites the fixed guard script atomically, leaving no temporary files", () => {
+    const whole = readFileSync(join(CLAUDE_GUARD_DIR, "claude"), "utf8");
+    for (let i = 0; i < 200; i++) {
+      ensureGuardScript();
+      expect(readFileSync(join(CLAUDE_GUARD_DIR, "claude"), "utf8")).toBe(whole);
+    }
+    expect(readdirSync(CLAUDE_GUARD_DIR).filter((name) => name.includes(`.${String(process.pid)}.`))).toEqual([]);
   });
 
   it("lets `claude plugin test` through only to a caller that opts in", () => {

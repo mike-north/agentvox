@@ -18,65 +18,49 @@
  * where Claude Code is installed beside `node` (as CI does), a path of `dirname(node):/usr/bin`
  * would otherwise find the real `claude`.
  *
- * The guard script stays on disk after the file's tests, so a process that outlives them still
- * reaches the guard, not the real `claude`; the run's global teardown removes it (see
- * `claude-guard-global.ts`).
+ * The guard script has a fixed home and is never deleted, so a process that outlives the file's
+ * tests, or the run, still reaches the guard, not the real `claude` (see `claude-guard-global.ts`).
  */
-import { accessSync, constants, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll } from "vitest";
-import { GUARD_ROOT_ENV } from "./claude-guard-global.js";
+import {
+  ALLOW_PLUGIN_TEST_ENV,
+  CALL_LOG_DIR_PREFIX,
+  CLAUDE_GUARD_DIR,
+  ensureGuardScript,
+  findRealClaude,
+  GUARD_ROOT_ENV,
+  REAL_CLAUDE_ENV,
+} from "./claude-guard-global.js";
 
-/** The directory holding the guard `claude`, first on this test file's `PATH`. */
-export const CLAUDE_GUARD_DIR = mkdtempSync(join(process.env[GUARD_ROOT_ENV] ?? tmpdir(), "vox-claude-guard-"));
-
-/** Set to `1` in the environment of a `claude plugin test` run to let that one call through to the real CLI. */
-export const ALLOW_PLUGIN_TEST_ENV = "VOX_TEST_ALLOW_CLAUDE_PLUGIN_TEST";
+export { ALLOW_PLUGIN_TEST_ENV, CLAUDE_GUARD_DIR };
 
 /**
  * `path` with the guard directory first. Use it for every `PATH` a test builds by hand for a
  * subprocess; a `PATH` inherited from `process.env` already has the guard first.
  */
 export function guardedPath(path: string): string {
-  return `${CLAUDE_GUARD_DIR}${delimiter}${path}`;
+  return `${CALL_LOG_DIR}${delimiter}${CLAUDE_GUARD_DIR}${delimiter}${path}`;
 }
 
-/** One line per guarded call: its arguments, space-separated. */
-const CALL_LOG = join(CLAUDE_GUARD_DIR, "calls.log");
+/** This test file's call-log directory, in the run's root; named so the guard finds it on `PATH`. */
+const CALL_LOG_DIR = mkdtempSync(join(process.env[GUARD_ROOT_ENV] ?? tmpdir(), CALL_LOG_DIR_PREFIX));
 
-/** The real `claude` on the inherited `PATH`, for the one call that passes through; null when none is installed. */
-function realClaude(path: string): string | null {
-  for (const dir of path.split(delimiter)) {
-    if (dir === "") continue;
-    const candidate = join(dir, "claude");
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Not here; keep looking.
-    }
-  }
-  return null;
-}
+/** One line per guarded call from this test file's processes: its arguments, space-separated. */
+const CALL_LOG = join(CALL_LOG_DIR, "calls");
 
-/** Quotes `value` for a POSIX shell. */
-const shellQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
-
-const real = realClaude(process.env["PATH"] ?? "");
-const passThrough =
-  real === null ? "" : `if [ "\${${ALLOW_PLUGIN_TEST_ENV}:-}" = 1 ] && [ "$1" = plugin ] && [ "$2" = test ]; then exec ${shellQuote(real)} "$@"; fi\n`;
-writeFileSync(
-  join(CLAUDE_GUARD_DIR, "claude"),
-  "#!/bin/sh\n" +
-    passThrough +
-    `printf '%s\\n' "$*" >> ${shellQuote(CALL_LOG)}\n` +
-    `echo "claude is not available to tests: inject a fake (resolveBoundSession, a RunCommand, or a fake claude on PATH)" >&2\n` +
-    "exit 127\n",
-  { mode: 0o755 },
-);
+// Idempotent: the global setup has normally written it already.
+ensureGuardScript();
+const originalPath = process.env["PATH"] ?? "";
+const real = process.env[REAL_CLAUDE_ENV] ?? findRealClaude(originalPath);
+if (real !== null) process.env[REAL_CLAUDE_ENV] = real;
 writeFileSync(CALL_LOG, "");
-process.env["PATH"] = `${CLAUDE_GUARD_DIR}${delimiter}${process.env["PATH"] ?? ""}`;
+// The global setup already put the guard on PATH; this file adds its own call-log entry in front.
+process.env["PATH"] = `${CALL_LOG_DIR}${delimiter}${
+  originalPath.startsWith(`${CLAUDE_GUARD_DIR}${delimiter}`) ? originalPath : `${CLAUDE_GUARD_DIR}${delimiter}${originalPath}`
+}`;
 
 /** The guarded calls recorded since the last take, which are then forgotten. */
 export function takeClaudeCalls(): string[] {

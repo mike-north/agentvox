@@ -1,16 +1,77 @@
 /**
- * Vitest global setup for the claude guard (`no-real-claude.ts`): gives every test file's guard
- * directory one shared parent, and removes that parent once the whole run has ended.
+ * The claude guard's fixed home and the run-wide setup around it (`no-real-claude.ts` is the
+ * per-file side).
  *
- * Why not remove each guard when its file ends: a subprocess that outlives its file's tests must
- * still find the guard, not the real `claude`. Only when every file is done can nothing a test
- * started still need the script. Before removing, the teardown checks the one straggler the guard's
- * own tests start on purpose (a process that calls `claude` after its file ended) and fails the run
- * if it reached anything but the guard.
+ * The guard `claude` lives at one fixed path, {@link CLAUDE_GUARD_DIR}, and is never deleted: a
+ * process that outlives a test file, or the whole run, still meets the guard rather than the real
+ * `claude`. Its content is identical in every run, and it is written to a temporary file and
+ * renamed into place, so concurrent runs (other worktrees) can rewrite it safely. Per-file call
+ * logs are not shared: each run keeps them in its own root, removed when the run ends.
+ *
+ * After the run, the teardown checks the one straggler the guard's own tests start on purpose,
+ * removes the root, and then starts a process the way a late straggler would, to confirm it still
+ * meets the guard.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+
+/** The fixed directory holding the guard `claude`; the same in every run. */
+export const CLAUDE_GUARD_DIR = join(tmpdir(), "vox-claude-guard");
+
+/** Set to `1` in the environment of a `claude plugin test` run to let that one call through to the real CLI. */
+export const ALLOW_PLUGIN_TEST_ENV = "VOX_TEST_ALLOW_CLAUDE_PLUGIN_TEST";
+
+/**
+ * Prefix of the per-file `PATH` entry that tells the guard where to record a refused call: the guard
+ * appends to `calls` inside the first `PATH` directory whose name starts with it. `PATH` is the
+ * channel because it is the one thing every child keeps, including the bridge's commands, whose
+ * environment is scrubbed. With no such entry, or once the directory is gone, a call is refused
+ * unrecorded.
+ */
+export const CALL_LOG_DIR_PREFIX = "vox-call-log-";
+
+/** Names the real `claude` the one allowed call passes through to. */
+export const REAL_CLAUDE_ENV = "VOX_TEST_REAL_CLAUDE";
+
+/** The guard script. Static, so every run writes the same bytes and a concurrent rewrite is harmless. */
+const GUARD_SCRIPT = `#!/bin/sh
+if [ "\${${ALLOW_PLUGIN_TEST_ENV}:-}" = 1 ] && [ "$1" = plugin ] && [ "$2" = test ] && [ -n "\${${REAL_CLAUDE_ENV}:-}" ]; then exec "$${REAL_CLAUDE_ENV}" "$@"; fi
+log=
+oldifs=$IFS; IFS=:
+for dir in $PATH; do case "\${dir##*/}" in ${CALL_LOG_DIR_PREFIX}*) log=$dir/calls; break;; esac; done
+IFS=$oldifs
+if [ -n "$log" ]; then printf '%s\\n' "$*" >> "$log" 2>/dev/null; fi
+echo "claude is not available to tests: inject a fake (resolveBoundSession, a RunCommand, or a fake claude on PATH)" >&2
+exit 127
+`;
+
+/**
+ * Writes the guard script at {@link CLAUDE_GUARD_DIR}. Safe to call from any number of processes and
+ * runs at once: it writes a uniquely named temporary file and renames it over the target.
+ */
+export function ensureGuardScript(): void {
+  mkdirSync(CLAUDE_GUARD_DIR, { recursive: true });
+  const temporary = join(CLAUDE_GUARD_DIR, `.claude.${String(process.pid)}.${String(Date.now())}.${Math.random().toString(36).slice(2)}`);
+  writeFileSync(temporary, GUARD_SCRIPT, { mode: 0o755 });
+  renameSync(temporary, join(CLAUDE_GUARD_DIR, "claude"));
+}
+
+/** The real `claude` on `path` (skipping the guard); null when none is installed. */
+export function findRealClaude(path: string): string | null {
+  for (const dir of path.split(delimiter)) {
+    if (dir === "" || dir === CLAUDE_GUARD_DIR) continue;
+    const candidate = join(dir, "claude");
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Not here; keep looking.
+    }
+  }
+  return null;
+}
 
 /** The environment variable carrying the shared parent of every file's guard directory to the workers. */
 export const GUARD_ROOT_ENV = "VOX_TEST_CLAUDE_GUARD_ROOT";
@@ -24,6 +85,11 @@ const STRAGGLER_WAIT_MS = 15_000;
 export default function setup(): () => Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "vox-claude-guards-"));
   process.env[GUARD_ROOT_ENV] = root;
+  const original = process.env["PATH"] ?? "";
+  const real = findRealClaude(original);
+  if (real !== null) process.env[REAL_CLAUDE_ENV] = real;
+  ensureGuardScript();
+  process.env["PATH"] = `${CLAUDE_GUARD_DIR}${delimiter}${original}`;
   return async () => {
     try {
       if (existsSync(join(root, STRAGGLER_FILES.started))) {
@@ -43,6 +109,11 @@ export default function setup(): () => Promise<void> {
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+    // A process started after the run, with the environment tests hand out, must still meet the guard.
+    const late = spawnSync("/bin/sh", ["-c", "claude agents --json"], { encoding: "utf8", env: process.env });
+    if (late.status !== 127 || !late.stderr.includes("claude is not available to tests")) {
+      throw new Error(`A process started after teardown did not meet the claude guard (status ${String(late.status)}, stderr: ${JSON.stringify(late.stderr)}).`);
     }
   };
 }
