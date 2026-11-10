@@ -110,7 +110,6 @@ describe("agentEventSchema", () => {
     ["agent.notice (permission)", { kind: "agent.notice", category: "permission", message: "waiting in the terminal" }],
     ["agent.notice (other)", { kind: "agent.notice", category: "other", message: "heads up" }],
     ["agent.changed", { kind: "agent.changed", description: DESCRIPTION }],
-    ["say", { kind: "say", text: "Hello." }],
     ["request.taken-up", { kind: "request.taken-up", requestId: "r-1" }],
     ["request.dropped", { kind: "request.dropped", requestId: "r-1", reason: "the prompt was not empty" }],
   ];
@@ -119,7 +118,7 @@ describe("agentEventSchema", () => {
     expect(agentEventSchema.parse(event)).toEqual(event);
   });
 
-  it("covers the eleven kinds of the plan's table", () => {
+  it("covers the ten kinds of agent event", () => {
     const kinds = new Set(valid.map(([, e]) => (e as { kind: string }).kind));
     expect([...kinds].sort()).toEqual(
       [
@@ -130,7 +129,6 @@ describe("agentEventSchema", () => {
         "permission.withdrawn",
         "request.dropped",
         "request.taken-up",
-        "say",
         "tool.used",
         "turn.finished",
         "turn.started",
@@ -144,7 +142,11 @@ describe("agentEventSchema", () => {
   });
 
   it("rejects a sessionId on any event: an adapter represents one bound session", () => {
-    expect(agentEventSchema.safeParse({ kind: "say", text: "hi", sessionId: "s-1" }).success).toBe(false);
+    expect(agentEventSchema.safeParse({ kind: "turn.finished", finalText: "hi", sessionId: "s-1" }).success).toBe(false);
+  });
+
+  it("refuses a say event: a reply is spoken only through the say route, which checks the call's reply token", () => {
+    expect(agentEventSchema.safeParse({ kind: "say", text: "Hello." }).success).toBe(false);
   });
 
   it.each(["claude.stop", "turn.begun", "", "SAY"])("rejects the unknown kind %j", (kind) => {
@@ -178,7 +180,6 @@ describe("agentEventSchema", () => {
       | "agent.idle"
       | "agent.notice"
       | "agent.changed"
-      | "say"
       | "request.taken-up"
       | "request.dropped"
     >();

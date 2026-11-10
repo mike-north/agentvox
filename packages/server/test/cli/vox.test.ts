@@ -37,7 +37,7 @@ import {
   type CommandAnswer,
   type CommandHandlers,
 } from "../../src/bridge/commands.js";
-import { registerApiRoutes } from "../../src/http/api.js";
+import { registerApiRoutes, type SayCall } from "../../src/http/api.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
@@ -68,7 +68,6 @@ import {
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
 import { listen, type RunningServer } from "../http/helpers.js";
-import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
@@ -102,7 +101,7 @@ interface RunResult {
 }
 
 let server: RunningServer;
-let events: ClaudeEvent[];
+let events: SayCall[];
 let port: number;
 /** What the fake bridge reports it did with each `say` call. */
 let sayOutcome: SayOutcome;
@@ -273,7 +272,7 @@ describe("vox say", () => {
     const res = await run(["say", "All", "done."]);
 
     expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
-    expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "All done." }]);
+    expect(events).toEqual([{ sessionId: "s-42", text: "All done." }]);
   });
 
   it("say-no-call: reports that nobody heard the reply, with MCP wording and exit status 0", async () => {
@@ -317,8 +316,8 @@ describe("vox say", () => {
     expect((await run(["say", "--reply-token", token, "Tests", "pass."])).code).toBe(0);
     expect((await run(["say", `--reply-token=${token}`, "--", "--verbose is on."])).code).toBe(0);
     expect(events).toEqual([
-      { kind: "say", sessionId: "s-42", text: "Tests pass.", replyToken: token },
-      { kind: "say", sessionId: "s-42", text: "--verbose is on.", replyToken: token },
+      { sessionId: "s-42", text: "Tests pass.", replyToken: token },
+      { sessionId: "s-42", text: "--verbose is on.", replyToken: token },
     ]);
   });
 
@@ -346,7 +345,7 @@ describe("vox say", () => {
     const res = await run(["say", text]);
 
     expect(res.code).toBe(0);
-    expect(events).toEqual([{ kind: "say", sessionId: "s-42", text }]);
+    expect(events).toEqual([{ sessionId: "s-42", text }]);
   });
 
   it("reads the text from stdin when no arguments are given", async () => {
@@ -354,13 +353,13 @@ describe("vox say", () => {
 
     expect(res.code).toBe(0);
     // The schema trims, so the trailing newline from stdin does not reach the voice agent.
-    expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "Tests pass." }]);
+    expect(events).toEqual([{ sessionId: "s-42", text: "Tests pass." }]);
   });
 
   it("sends no session id when Claude Code did not set one", async () => {
     await run(["say", "Hi."], { env: { CLAUDE_CODE_SESSION_ID: "" } });
 
-    expect(events).toEqual([{ kind: "say", sessionId: null, text: "Hi." }]);
+    expect(events).toEqual([{ sessionId: null, text: "Hi." }]);
   });
 
   // Curl failures retain their status and diagnostic detail without exposing an internal name.
@@ -438,7 +437,7 @@ describe("vox say", () => {
       const res = await run(["say", text]);
 
       expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
-      expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: text.trim() }]);
+      expect(events).toEqual([{ sessionId: "s-42", text: text.trim() }]);
     });
 
     // Bug: `vox say` left the limit to the bridge, so over-long text exited 0 with the
@@ -672,14 +671,14 @@ describe("vox say", () => {
     const res = await run(["say", "--", "--help", "is", "a", "flag."]);
 
     expect(res.code).toBe(0);
-    expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "--help is a flag." }]);
+    expect(events).toEqual([{ sessionId: "s-42", text: "--help is a flag." }]);
   });
 
   it("speaks text that starts with a single dash, such as a negative number", async () => {
     const res = await run(["say", "-5 degrees", "outside."]);
 
     expect(res.code).toBe(0);
-    expect(events).toEqual([{ kind: "say", sessionId: "s-42", text: "-5 degrees outside." }]);
+    expect(events).toEqual([{ sessionId: "s-42", text: "-5 degrees outside." }]);
   });
 
   it("is a usage error with no text, showing the say usage rather than every command", async () => {

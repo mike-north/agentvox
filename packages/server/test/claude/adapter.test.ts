@@ -463,15 +463,15 @@ describe("ClaudeCodeAdapter", () => {
   describe("say", () => {
     it("records the actual refused voice handoff as no-live-call", () => {
       const h = harness();
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: BOUND, text: "Test reply." }, () => "no-live-call")).toBe("no-live-call");
+      expect(h.adapter.acceptSay({ sessionId: BOUND, text: "Test reply." }, () => "no-live-call")).toBe("no-live-call");
       expect(h.logged.find((e) => e.kind === "tool.say.received")).toMatchObject({ data: { outcome: "no-live-call" } });
       expect(h.events).toEqual([]);
     });
     it("speaks a say from the bound session, or one naming no session", () => {
       const h = harness();
       h.activeRequest = "d_1";
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: BOUND, text: "Found three files." }, () => "sent")).toBe("sent");
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: null, text: "Done." }, () => "sent")).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: BOUND, text: "Found three files." }, () => "sent")).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: null, text: "Done." }, () => "sent")).toBe("sent");
       expect(h.events).toEqual([]);
       expect(h.logged.filter((e) => e.kind === "tool.say.received").map((e) => [e.ids, e.data])).toEqual([
         [{ request: "d_1", session: BOUND }, { chars: 18, outcome: "sent" }],
@@ -481,7 +481,7 @@ describe("ClaudeCodeAdapter", () => {
 
     it("does not speak a say from another session", () => {
       const h = harness();
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "not mine" }, () => { throw new Error("must not send"); })).toBe("not-bound-session");
+      expect(h.adapter.acceptSay({ sessionId: OTHER, text: "not mine" }, () => { throw new Error("must not send"); })).toBe("not-bound-session");
       expect(h.events).toEqual([]);
       expect(h.logged.find((e) => e.kind === "tool.say.received")).toMatchObject({
         ids: { session: OTHER },
@@ -491,7 +491,7 @@ describe("ClaudeCodeAdapter", () => {
 
     it("speaks any say while the bound session's id is unknown, without adopting an id", () => {
       const h = harness({ ...SESSION, sessionId: null });
-      expect(h.adapter.acceptSay({ kind: "say", sessionId: OTHER, text: "hello" }, () => "sent")).toBe("sent");
+      expect(h.adapter.acceptSay({ sessionId: OTHER, text: "hello" }, () => "sent")).toBe("sent");
       expect(h.adapter.describe().session.id).toBeNull();
     });
   });

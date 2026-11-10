@@ -12,7 +12,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerHookRoutes } from "../../src/claude/hooks-receiver.js";
-import { registerApiRoutes } from "../../src/http/api.js";
+import { registerApiRoutes, type SayCall } from "../../src/http/api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
 import { Router, isBridgeOrigin } from "../../src/http/router.js";
 import { listen, type RunningServer } from "./helpers.js";
@@ -20,12 +20,12 @@ import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const BOUND = "sess-bound-1";
 let server: RunningServer;
-let events: ClaudeEvent[];
+let events: (ClaudeEvent | SayCall)[];
 
 beforeEach(async () => {
   events = [];
   const router = new Router();
-  const onEvent = (event: ClaudeEvent): void => {
+  const onEvent = (event: ClaudeEvent | SayCall): void => {
     events.push(event);
   };
   registerHookRoutes(router, { isBoundSession: (id) => id === BOUND, onEvent, permissionHoldMs: 50 });
@@ -116,14 +116,14 @@ describe("cross-site guard at the router entry point", () => {
     const res = await simplePost("/hooks/stop", STATE_CHANGING[0]?.body, null);
 
     expect(res.status).toBe(200);
-    expect(events.map((e) => e.kind)).toEqual(["stop"]);
+    expect(events.map((e) => ("kind" in e ? e.kind : "say"))).toEqual(["stop"]);
   });
 
   it("still acts on a hook posted by the bridge's own page (exact scheme, host and port)", async () => {
     const res = await simplePost("/hooks/stop", STATE_CHANGING[0]?.body, server.baseUrl);
 
     expect(res.status).toBe(200);
-    expect(events.map((e) => e.kind)).toEqual(["stop"]);
+    expect(events.map((e) => ("kind" in e ? e.kind : "say"))).toEqual(["stop"]);
   });
 
   const otherPort = (): string => String(Number(new URL(server.baseUrl).port) + 1);

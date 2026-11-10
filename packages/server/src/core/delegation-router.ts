@@ -812,9 +812,6 @@ export class DelegationRouter {
       case "turn.finished":
         this.#onStop(event.finalText);
         return;
-      case "say":
-        this.acceptSay(event.text);
-        return;
       case "permission.requested":
         this.#onPermissionRequest(event);
         return;

@@ -68,10 +68,10 @@ describe("the AgentAdapter port", () => {
     const adapter = fakeAdapter();
     const heard: AgentEvent[] = [];
     const stop = adapter.events.subscribe((e) => heard.push(e));
-    adapter.emit({ kind: "say", text: "one" });
+    adapter.emit({ kind: "turn.finished", finalText: "one" });
     stop();
-    adapter.emit({ kind: "say", text: "two" });
-    expect(heard).toEqual([{ kind: "say", text: "one" }]);
+    adapter.emit({ kind: "turn.finished", finalText: "two" });
+    expect(heard).toEqual([{ kind: "turn.finished", finalText: "one" }]);
   });
 
   it("withdraws only a request it still holds, and only once", async () => {

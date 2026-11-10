@@ -26,7 +26,6 @@ import { z } from "zod";
 import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, type RequestContext, type Router } from "./router.js";
-import type { ClaudeEvent } from "../claude/events.js";
 
 /** Thrown when a call cannot start because voice is unavailable by configuration (e.g. no API key). */
 export class VoiceUnavailableError extends Error {
@@ -36,8 +35,22 @@ export class VoiceUnavailableError extends Error {
   }
 }
 
-/** A `say` tool call: the text to speak and the Claude Code session asking (null: unknown). */
-export type SayCall = Extract<ClaudeEvent, { kind: "say" }>;
+/**
+ * A `say` tool call (MCP server or shell command): the text to speak and the Claude Code session
+ * asking. Its own type, not an agent or hook event, so the only way to speak is the server's `say`
+ * path, which checks the call's reply token.
+ */
+export interface SayCall {
+  /** The asking session, null when the caller could not identify it. */
+  readonly sessionId: string | null;
+  /** Text Claude wants spoken: guided to six sentences at most, bounded only by `SAY_MAX_CHARS`. */
+  readonly text: string;
+  /**
+   * The reply token the call carried, absent when it carried none. Checked by the bridge, never
+   * logged or forwarded.
+   */
+  readonly replyToken?: string;
+}
 
 /** Everything the API needs from the rest of the server. */
 export interface ApiDeps {
@@ -127,7 +140,6 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!parsed.ok) return;
     const { sessionId, text, replyToken } = parsed.value;
     const outcome = deps.say({
-      kind: "say",
       sessionId: sessionId ?? null,
       text,
       ...(replyToken === undefined ? {} : { replyToken }),

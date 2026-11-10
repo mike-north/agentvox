@@ -434,7 +434,7 @@ describe("DelegationRouter", () => {
     it("does not count Claude speaking as proof the request arrived (B1)", async () => {
       const h = harness();
       await delegate(h);
-      h.router.onAgentEvent({ kind: "say", text: "On it." });
+      h.router.acceptSay("On it.");
       expect(confirmTimer(h)).toBeDefined();
       expect(inFlightIds(h)).toContain("d_1");
     });
@@ -613,7 +613,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.voiceUp = false;
-    h.router.onAgentEvent({ kind: "say", text: "Test reply." });
+    h.router.acceptSay("Test reply.");
     expect(h.events.filter((e) => e.kind === "request.said")).toEqual([]);
     expect(h.events.some((e) => e.kind === "voice.command.dropped")).toBe(true);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Test reply." });
@@ -627,7 +627,7 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_1", 700));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
     h.voice.length = 0;
-    h.router.onAgentEvent({ kind: "say", text: "Three files, all TypeScript." });
+    h.router.acceptSay("Three files, all TypeScript.");
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "```json\n{...}\n```" });
     expect(h.voice[0]).toEqual({ kind: "commentary", delegationId: "d_1", content: "Three files, all TypeScript." });
     expect(h.voice[1]).toMatchObject({ kind: "thinking", delegationId: "d_1" });
@@ -734,7 +734,7 @@ describe("DelegationRouter", () => {
     it("does not mark a mid-turn say as the result while the turn is still running", async () => {
       const h = await working();
       h.voice.length = 0;
-      h.router.onAgentEvent({ kind: "say", text: "Should it go before or after the cost principle?" });
+      h.router.acceptSay("Should it go before or after the cost principle?");
       expect(h.voice).toEqual([
         { kind: "commentary", delegationId: "d_1", content: "Should it go before or after the cost principle?" },
       ]);
@@ -874,7 +874,7 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_1", 700));
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent(toolUsed("read src/a.ts"));
-      h.router.onAgentEvent({ kind: "say", text: "Three files." });
+      h.router.acceptSay("Three files.");
       h.router.onAgentEvent(stop("Here they are"));
       expectEvent(h, "info", "request.tool-used", { request: "d_1" }, { summary: "read src/a.ts" });
       expectEvent(h, "info", "request.said", { request: "d_1" }, { chars: 12, earlierTurn: false });
@@ -916,7 +916,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("list the files", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
-      h.router.onAgentEvent({ kind: "say", text: "Done with the earlier task." });
+      h.router.acceptSay("Done with the earlier task.");
       expectEvent(h, "info", "request.said", { request: "d_1" }, { earlierTurn: true }, {
         msg: 'say from an earlier turn, before the request entered: "Done with the earlier task."',
       });
@@ -1484,7 +1484,7 @@ describe("DelegationRouter", () => {
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d-first" });
       h.router.onAgentEvent({ kind: "tool.used", toolName: "Bash", summary: "ran `pnpm test`" });
       await say(h, "also lint it", "d-second", 5_000); // inbox path, dropped by the host
-      h.router.onAgentEvent({ kind: "say", text: "Tests pass." });
+      h.router.acceptSay("Tests pass.");
       h.router.onAgentEvent(stopHook("Tests pass."));
       expect(lapseWindow(h)).toBe(true); // the idle window after the first request's turn
       expect(h.withdrawn).toEqual(["d-second"]);
@@ -1500,7 +1500,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       h.router.onAgentEvent({ kind: "turn.started", requestId: null });
       await say(h, "list the files", "d_1", 100);
-      h.router.onAgentEvent({ kind: "say", text: "Earlier answer." });
+      h.router.acceptSay("Earlier answer.");
       h.router.onAgentEvent(stopHook("Earlier work done."));
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       h.router.onAgentEvent(stopHook("a.ts and b.ts"));
@@ -1513,7 +1513,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       await say(h, "list the files", "d_1", 100);
       h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
-      h.router.onAgentEvent({ kind: "say", text: "Two files." });
+      h.router.acceptSay("Two files.");
       h.router.onAgentEvent(stopHook());
       expect(lapseWindow(h)).toBe(false);
       expect(undelivered(h)).toEqual([]);
@@ -1907,7 +1907,7 @@ describe("what the voice model said", () => {
       offset_ms: 700,
       delegation: { id: "item_1", target: "client", type: "delegation" },
     });
-    h.router.onAgentEvent({ kind: "say", text: "Found the secret files." });
+    h.router.acceptSay("Found the secret files.");
     h.router.onOutputTranscript(outputDelta("Sure, the secret files. ", 800, 1200));
     const said = h.events.find((e) => e.kind === "voice.said");
     expect(said?.data).toEqual({ chars: 23 });
@@ -1954,7 +1954,6 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
 
   const takenUp = (requestId: string | null): AgentEvent => ({ kind: "turn.started", requestId });
   const stop = (finalText = "Done."): AgentEvent => ({ kind: "turn.finished", finalText });
-  const say = (text: string): AgentEvent => ({ kind: "say", text });
 
   /** The kinds of the ledger's transition events for `id`, in order. */
   function transitions(h: Harness, id: string): string[] {
@@ -1992,7 +1991,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     h.router.onAgentEvent(takenUp("d_a"));
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("The parser is fixed."));
+    h.router.acceptSay("The parser is fixed.");
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." }]);
     // Answer at Stop: the say leaves A taken up.
     expect(h.router.requestsInFlight()).toEqual([
@@ -2005,7 +2004,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
 
     h.router.onAgentEvent(takenUp("d_b"));
-    h.router.onAgentEvent(say("Docs updated."));
+    h.router.acceptSay("Docs updated.");
     expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_b", content: "Docs updated." });
     h.router.onAgentEvent(stop());
 
@@ -2021,10 +2020,10 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     const h = harness();
     await speak(h, "d_a");
     h.router.onAgentEvent(takenUp("d_a"));
-    h.router.onAgentEvent(say("Which branch should I use?"));
+    h.router.acceptSay("Which branch should I use?");
     expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
     h.router.onAgentEvent(toolUsed("edited parser.ts"));
-    h.router.onAgentEvent(say("Done on main."));
+    h.router.acceptSay("Done on main.");
     expect(h.router.requestsInFlight()).toEqual([{ id: "d_a", delivery: "taken-up" }]);
 
     h.router.onAgentEvent(stop());
@@ -2092,7 +2091,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     ]);
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("Both done."));
+    h.router.acceptSay("Both done.");
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: "d_b", content: "Both done." }]);
     expect(h.router.requestsInFlight()).toHaveLength(2);
 
@@ -2111,7 +2110,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     await speak(h, "d_a");
     await speak(h, "d_b");
     h.router.onAgentEvent(takenUp("d_a"));
-    h.router.onAgentEvent(say("Parser fixed."));
+    h.router.acceptSay("Parser fixed.");
     h.router.onAgentEvent(stop());
     expect(h.router.lastEndedRequest()).toEqual({ id: "d_a", delivery: "answered" });
     // B's window restarted when A's turn ended (it may have been queued behind it).
@@ -2135,7 +2134,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
     await speak(h, "d_a");
     h.voice.length = 0;
 
-    h.router.onAgentEvent(say("Earlier work is done."));
+    h.router.acceptSay("Earlier work is done.");
 
     expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: "Earlier work is done." }]);
     expect(h.events.find((e) => e.kind === "request.said")?.data).toEqual({ chars: 21, earlierTurn: true });
@@ -2327,7 +2326,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       h.router.onVoiceStarted(2_000_000, null);
       h.voice.length = 0;
 
-      h.router.onAgentEvent(say("Parser fixed."));
+      h.router.acceptSay("Parser fixed.");
       h.router.onAgentEvent(stop());
       armedWindows(h)[0]?.fn();
 
@@ -2451,7 +2450,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     h.router.onInputTranscript(inputDelta("Tidy up the helper.", 1000, 2000));
     await h.router.onDelegation(delegation("d_1", 2500));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
-    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.acceptSay("I renamed the helper and the parser tests pass now.");
     h.router.onOutputTranscript(
       outputDelta("Claude says the helper is renamed and the parser tests are passing. Want the old name kept as an alias?", 3000, 6000),
     );
@@ -2468,7 +2467,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
 
   it("forgets Claude's say texts when the conversation is ended", async () => {
     const h = harness();
-    h.router.onAgentEvent({ kind: "say", text: "I renamed the helper and the parser tests pass now." });
+    h.router.acceptSay("I renamed the helper and the parser tests pass now.");
     h.router.endConversation();
     h.router.onOutputTranscript(outputDelta("The helper is renamed and the parser tests are passing.", 1000, 3000));
     h.router.onInputTranscript(inputDelta("Good, now the docs.", 4000, 5000));
@@ -2568,7 +2567,7 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onInputTranscript(inputDelta("Done noted locked in added saved fixed", 200, 300));
     h.router.onAgentEvent(toolUsed("fixed the code"));
-    h.router.onAgentEvent({ kind: "say", text: "Done" }); // earlier turn, not this request
+    h.router.acceptSay("Done"); // earlier turn, not this request
     expect(candidates(h)).toEqual([]);
     h.router.onOutputTranscript(outputDelta("noted. ", 400, 500));
     expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_1"]);
@@ -2599,12 +2598,12 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
     await queue(h, "d_2", 300);
-    h.router.onAgentEvent({ kind: "say", text: "Done" });
+    h.router.acceptSay("Done");
     h.router.onOutputTranscript(outputDelta("Done. ", 500, 600));
     expect(candidates(h).map((e) => e.ids?.request)).toEqual(["d_2"]);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done" });
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_2" });
-    h.router.onAgentEvent({ kind: "say", text: "Saved" });
+    h.router.acceptSay("Saved");
     h.router.onOutputTranscript(outputDelta("Saved. ", 700, 800));
     expect(candidates(h)).toHaveLength(1);
   });
@@ -2646,7 +2645,7 @@ describe("early outcome word diagnostics", () => {
     await queue(h);
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
     h.router.onOutputTranscript(outputDelta("Done ", 200, 300));
-    h.router.onAgentEvent({ kind: "say", text: "Now reporting" });
+    h.router.acceptSay("Now reporting");
     h.router.onOutputTranscript(outputDelta("saved. ", 400, 500));
     expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
   });
@@ -2660,7 +2659,7 @@ describe("early outcome word diagnostics", () => {
     expect(candidates(h).map((e) => e.data)).toEqual([{ term: "done" }]);
     h.router.onOutputTranscript(outputDelta("saved", 400, 500));
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
-    h.router.onAgentEvent({ kind: "say", text: "Reporting" });
+    h.router.acceptSay("Reporting");
     h.timers.filter((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled).at(-1)?.fn();
     expect(candidates(h)).toHaveLength(1);
   });

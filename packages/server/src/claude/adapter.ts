@@ -322,7 +322,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Translates a normalized hook event from the bound session; any other session's is ignored. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || event.sessionId === null || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -355,9 +355,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);
-        return;
-      case "say":
-        this.#publish({ kind: "say", text: event.text });
         return;
       case "request_received":
         this.#publish({ kind: "request.taken-up", requestId: event.requestId });
