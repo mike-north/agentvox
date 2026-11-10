@@ -26,6 +26,7 @@
  * @see ../../../packages/contracts/src/surface-commands.ts
  * @see ../../../packages/server/src/http/surface-polling.ts
  */
+import { SAY_NOTICE_OUTCOMES, type SayNotice } from "./say-notices";
 
 /** The port the local bridge listens on: packages/server's default, the only one the band uses. */
 export const BRIDGE_PORT = 7331;
@@ -162,6 +163,8 @@ export interface PollingSnapshot {
   readonly state?: BridgeState;
   /** Every answer for this surface above the caller's `seen`, oldest first. */
   readonly answers: readonly PollingAnswer[];
+  /** Transient say notices for the caller's own session; handed over once and never replayed. */
+  readonly notices?: readonly SayNotice[];
 }
 
 /** What a poll tells the bridge it already holds; omitted entirely on a first poll. */
@@ -395,6 +398,11 @@ export const REJECTED_SHAPE: Shape = {
   },
 };
 
+/** The shape of one say notice; its keys and outcomes are pinned in `say-notices.spec.ts`. */
+export const SAY_NOTICE_SHAPE: Shape = {
+  object: { sessionId: "string", text: "string", outcome: { enum: SAY_NOTICE_OUTCOMES } },
+};
+
 /** The shape of a {@link PollingSnapshot}, its answers' envelopes checked by {@link isAnswerEnvelope}. */
 const SNAPSHOT_SHAPE: Shape = {
   object: {
@@ -402,7 +410,8 @@ const SNAPSHOT_SHAPE: Shape = {
     rev: "count",
     answers: { array: { object: { seq: "count", envelope: "unknown" } } },
   },
-  optional: { state: BRIDGE_STATE_SHAPE },
+  // `notices` is display only, so its contents never decide whether the answer is readable.
+  optional: { state: BRIDGE_STATE_SHAPE, notices: "unknown" },
 };
 
 /** Whether `value` is a plain JSON object (not an array, not null). */
@@ -457,8 +466,13 @@ export function parseSnapshot(text: string): PollingSnapshot | null {
   for (const answer of answers) {
     if (!isRecord(answer) || !isAnswerEnvelope(answer["envelope"])) return null;
   }
-  // Every field was checked against SNAPSHOT_SHAPE (and each answer's envelope above).
-  return value as unknown as PollingSnapshot;
+  // Every field was checked against SNAPSHOT_SHAPE (and each answer's envelope above). The
+  // notices part is the one exception: it keeps only the items that pass SAY_NOTICE_SHAPE, and a
+  // part that is not a list is ignored, so an outcome this plugin does not know (a newer bridge)
+  // loses that line and never the band's health or its claims.
+  const { notices, ...rest } = value;
+  const drawable = Array.isArray(notices) ? notices.filter((item) => matches(SAY_NOTICE_SHAPE, item)) : [];
+  return { ...rest, ...(drawable.length === 0 ? {} : { notices: drawable }) } as unknown as PollingSnapshot;
 }
 
 /** The shapes of {@link PlaceCallResult}, one per outcome. */

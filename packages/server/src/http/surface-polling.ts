@@ -24,6 +24,17 @@
  * is queued as a `not-allowed` rejection and its result never reaches the queue. Events are not
  * polled: state alone is enough to render.
  *
+ * A `control` surface that names its own session in the `x-agentvox-session-id` header also
+ * receives, once, any say notices the bridge is holding for that session (`notices`, see
+ * `say-notice-handoff.ts`). They are a transient display hand-off, not state and not an answer:
+ * they carry no sequence, are never redelivered, and go to no other role or session. A caller
+ * that sends no such header (an older plugin) sees the answer exactly as before.
+ *
+ * A poll that names a session is therefore not idempotent: answering it removes what it hands over.
+ * Anything added around the snapshot route later (response caching, conditional responses,
+ * coalescing concurrent polls, retry wrappers) must vary on that header and must never replay or
+ * share such an answer.
+ *
  * It does not decide who may send what (the dispatcher's allow list) or what a role may see
  * (`surface-visibility.ts`).
  *
@@ -36,6 +47,7 @@ import {
   type AckEnvelope,
   type BridgeState,
   type RejectedEnvelope,
+  type SayNotice,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { z } from "zod";
@@ -66,6 +78,8 @@ export interface PollingSnapshot {
   readonly state?: BridgeState;
   /** Every answer for this surface above the caller's `seen`, oldest first. */
   readonly answers: readonly PollingAnswer[];
+  /** Transient say hand-offs for the caller's own session; present only when there are any. */
+  readonly notices?: readonly SayNotice[];
 }
 
 export interface SurfacePollingDeps {
@@ -73,7 +87,12 @@ export interface SurfacePollingDeps {
   readonly dispatch: CommandDispatcher["dispatch"];
   /** The global bound on queued answers; defaults to {@link DEFAULT_MAX_PENDING_ANSWERS}. */
   readonly maxPendingAnswers?: number;
+  /** Where a bound session's plugin collects its say notices; absent means none are offered. */
+  readonly notices?: { take(sessionId: string): readonly SayNotice[] };
 }
+
+/** The header naming the caller's own session, which a plugin sends to collect its notices. */
+export const SESSION_ID_HEADER = "x-agentvox-session-id";
 
 /** A non-negative integer given as a query parameter. */
 const cursorSchema = z.string().regex(/^\d{1,15}$/, "must be a non-negative integer").transform(Number);
@@ -97,6 +116,7 @@ export class SurfacePolling {
   readonly #store: BridgeStateStore;
   readonly #dispatch: CommandDispatcher["dispatch"];
   readonly #limit: number;
+  readonly #notices: SurfacePollingDeps["notices"];
   /** Queued answers by JSON `[surface id, command id]`, oldest first. */
   readonly #answers = new Map<string, QueuedAnswer>();
   /** The last sequence handed to each surface. */
@@ -106,6 +126,7 @@ export class SurfacePolling {
     this.#store = deps.store;
     this.#dispatch = deps.dispatch;
     this.#limit = Math.max(1, deps.maxPendingAnswers ?? DEFAULT_MAX_PENDING_ANSWERS);
+    this.#notices = deps.notices;
   }
 
   /** Mounts `GET` {@link SURFACE_SNAPSHOT_PATH} on `router`, behind its Host and Origin guards. */
@@ -118,7 +139,10 @@ export class SurfacePolling {
       }
       const { host, role, surfaceId, run, since, seen } = query.data;
       // Older bridges ignore this header; a query extension would fail their strict poll parser.
-      sendJson(res, 200, this.#snapshot({ host, role, id: surfaceId }, run, since, seen, req.headers["x-agentvox-call-drop"] === "1"));
+      const snapshot = this.#snapshot({ host, role, id: surfaceId }, run, since, seen, req.headers["x-agentvox-call-drop"] === "1");
+      const session = req.headers[SESSION_ID_HEADER];
+      const notices = role === "control" && typeof session === "string" ? (this.#notices?.take(session) ?? []) : [];
+      sendJson(res, 200, notices.length === 0 ? snapshot : { ...snapshot, notices });
     });
   }
 

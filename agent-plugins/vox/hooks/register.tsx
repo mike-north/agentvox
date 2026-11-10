@@ -46,6 +46,10 @@
  * cannot tell a press from any local process that claims the `control` role, so this is the
  * band's own guarantee.
  *
+ * The poll also carries, once, the bridge's say outcomes for this exact session (it names itself
+ * in a header), and each is written as one dim `$.ui.log` line. That display adds no request, model
+ * message or persisted notice; a notice the poll misses is lost, not replayed. See ./say-notices.ts.
+ *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
  *
@@ -64,6 +68,7 @@ import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
+import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
 import {
   createBridgeHttp,
   curlArgv,
@@ -500,9 +505,11 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const cursor: PollCursor | null =
       link.held === null ? null : { run: link.held.run, since: link.held.rev, seen: link.seen };
     let snapshot = null;
+    // Read before the request: the session this poll speaks for is the one its notices belong to.
+    const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1" },
+        headers: { "x-agentvox-call-drop": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -532,6 +539,13 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     }
     link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
+    // Say notices ride this poll, once: draw those for this session, still the one that polled.
+    for (const notice of snapshot.notices ?? []) {
+      if (notice.sessionId === pollSession && link.held.state.session?.id === pollSession &&
+        (await $.session.id()) === pollSession) {
+        $.ui.log(formatSayNotice(notice));
+      }
+    }
     for (const { seq, envelope } of snapshot.answers) {
       if (seq <= link.seen) continue;
       link.seen = seq;
