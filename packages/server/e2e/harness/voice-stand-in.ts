@@ -128,6 +128,8 @@ export class VoiceStandIn {
   #eventCounter = 0;
   #delegationCounter = 0;
   readonly #waiters = new Set<() => void>();
+  /** Set by {@link close}: no wait outlives the run, so a timed-out scenario stops waiting at once. */
+  #closed = false;
 
   /** The seam the bridge is composed with in place of OpenAI's API. */
   readonly deps: LiveSessionDeps = {
@@ -255,6 +257,13 @@ export class VoiceStandIn {
   waitFor<T>(what: string, check: () => T | undefined, timeoutMs = DEFAULT_WAIT_MS): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const attempt = (): void => {
+        if (this.#closed) {
+          this.#waiters.delete(attempt);
+          clearInterval(poll);
+          clearTimeout(timer);
+          reject(new Error(`stand-in: closed while waiting for ${what}`));
+          return;
+        }
         const value = check();
         if (value === undefined) return;
         this.#waiters.delete(attempt);
@@ -346,8 +355,10 @@ export class VoiceStandIn {
     if (this.#current !== null) this.#closeCall(this.#current, "remote_hangup");
   }
 
-  /** Closes every peer connection the stand-in opened. */
+  /** Closes every peer connection the stand-in opened, and ends every wait still pending. */
   async close(): Promise<void> {
+    this.#closed = true;
+    this.#wake();
     for (const call of this.#calls.values()) {
       call.sideband.close();
       await call.peer.close().catch(() => undefined);

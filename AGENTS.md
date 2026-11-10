@@ -58,10 +58,12 @@ Run from the repository root (Node 24, pnpm via `packageManager`).
 Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
 `pnpm install --frozen-lockfile`.
 
-A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A; add
-`-- --tier B` for a question about the voice model itself, which costs money). The loop picks its
-own free port and never touches 7331; `-- --checkout <dir>` runs it against another built
-checkout. A new scenario is one file in `packages/server/e2e/scenarios/`. See
+A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A). For a question
+about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real model: it costs
+money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-minutes` says
+otherwise. The loop picks its own free port, and a guard in the scratch session refuses any tool
+call naming 7331. `--checkout <dir>` runs the loop against another built checkout. A new scenario
+is one file in `packages/server/e2e/scenarios/`. See
 `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
