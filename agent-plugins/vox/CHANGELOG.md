@@ -1,5 +1,20 @@
 # @agtvox/plugin
 
+## 0.4.0
+
+### Minor Changes
+
+- [#37](https://github.com/mike-north/agentvox/pull/37) [`65dd1be`](https://github.com/mike-north/agentvox/commit/65dd1be8231c5b20e8f2fab96e259814e5ddf187) Thanks [@mike-north](https://github.com/mike-north)! - Cancel an unused phone link from its own band row: **Cancel link** on desktop and ❌ in the terminal. The phone sees a sealed cancellation notice and asks for a fresh link. If storage fails, the link remains disabled locally and the band reports that the phone could not be told.
+
+### Patch Changes
+
+- [#36](https://github.com/mike-north/agentvox/pull/36) [`096f5fa`](https://github.com/mike-north/agentvox/commit/096f5fac6a2e3e2deadf48bd96f3153111884407) Thanks [@mike-north](https://github.com/mike-north)! - The voice band is quieter and steadier. When nothing is wrong it shows only "📞 Begin voice call";
+  while a call starts it shows a spinner and what is happening, with 🛑 at the left where it stays
+  once the call is live. Controls are borderless icons (🗣️ go to the voice page, 🎙️/🔇 mute, 🛑 hang
+  up), a border marks a toggle that is on, and help opens below the band instead of replacing it.
+  Errors show as red lines at the bottom. A call in another session is shown faded with "Switch to
+  this session", which asks first (✅/❌) and explains that only one voice call can be active.
+
 ## 0.3.1
 
 ### Patch Changes
