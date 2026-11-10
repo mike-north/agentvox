@@ -134,6 +134,11 @@ Do not put the port in the command: `Bash(vox say:*)` does not match `VOX_PORT=7
 because Claude Code's allow rules look past a leading variable assignment only for a few
 known-safe variables, so that form asks for approval every time.
 
+On the CLI path Claude must also run `vox say "<text>"` as the only command in its Bash call: no
+`$(...)`, variable assignment, `;`, `&&` or pipe with it. A value it needs comes from an earlier call
+and is written into the text. A composed command waits at a permission prompt when any other part of
+it is not allowed, and with the sandbox on only a single command that begins with `vox` leaves it.
+
 ## Quick start
 
 1. Finish [Install](#install), including

@@ -369,6 +369,11 @@ approval every time (see
 [Configure permissions](https://code.claude.com/docs/en/permissions)). With the port in Claude
 Code's environment, the command stays `vox say "…"` and the rule matches.
 
+On the CLI path Claude must also run `vox say "<text>"` as the only command in its Bash call: no
+`$(...)`, variable assignment, `;`, `&&` or pipe with it. A value it needs comes from an earlier call
+and is written into the text. A composed command waits at a permission prompt when any other part of
+it is not allowed, and with the sandbox on only a single command that begins with `vox` leaves it.
+
 The plugin's hooks and its status bar always use port `7331`. A bridge on any other port works for
 speaking, but it receives no hook events, so the status bar, the Call button, Claude's progress
 and spoken permission answers only work with a bridge on `7331`.
