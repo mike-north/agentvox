@@ -131,7 +131,11 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   text it cannot read (`eval`, decoded base64), or hands a command to a program outside the
   session's sandbox (Herdr's `hc` and its other clients, `open`, `osascript`, `launchctl`,
   `agtermctl`); in the MCP-only variant it also refuses `vox` on the command line. The rules about
-  variables do not read the `say` tool's spoken text, which never runs. It also keeps the
+  variables do not read the `say` tool's spoken text, which never runs. The launcher and
+  hidden-text rules read the command line as the shell splits it, quotes included, so a word inside
+  a `vox say`'s quoted text (`"It is closed; open it later"`, `"I will eval the options"`) is not a
+  command; a line whose quotes do not balance is read by its raw text. The variable rules still
+  read the raw text, so a Bash `vox say` whose text names `VOX_PORT` is refused. It also keeps the
   session's writes inside its own working directory: a `Write`, `Edit`, `MultiEdit` or
   `NotebookEdit` must name an absolute path there, and a Bash command that names `.claude` (the
   folder, with or without a slash) or `.claude.json` is refused, since the session runs in the
@@ -144,7 +148,7 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   (`2130706433`, `0x7f000001`) or as `[::ffff:7f00:1]` or `localhost.`, a script written earlier
   and run by name, a variable's name or a command assembled from parts (`"$(printf 'VOX_%s'
 PORT)"`, `e''nv`). The ports and the launchers are the kernel rule's too (next); a path into the
-  user's Claude Code config that the text does not spell (`cd ~; cd .cl''aude`, `${D}de`) has no
+  user's Claude Code config that the text does not spell (`${D}de`) has no
   second layer, and the purge and no-trace check afterwards (below) are what catch a write there.
   Auto memory, the one cause such a write has had, is off. A refusal tells the session to run `vox` as it is, naming
   no port, and holds no guarded port and no word another rule refuses: the session quotes it back,
@@ -158,17 +162,31 @@ PORT)"`, `e''nv`). The ports and the launchers are the kernel rule's too (next);
   and every process it starts (Bash and its children, hooks, the MCP server) inherit it and cannot
   shed it, however the address was spelled. What the rule follows is the process tree, so a
   program that asks a process outside the tree to run a command takes that command out of the
-  rule: `hc run` (Herdr's daemon starts it; a re-check proved it reached the stand-in port), `hc
-send` (it types into the user's other terminals), `open` and `osascript` (LaunchServices),
+  rule: `hc run` (Herdr's daemon starts it, and it reached the stand-in port from a session before
+  the rule below denied `hc`), `hc send` (it types into the user's other terminals), `open` and
+  `osascript` (LaunchServices),
   `launchctl` (launchd). With `VOX_TEST_GUARD_AGENT_SESSION=1`, which the loop sets and `pnpm test`
   does not, the profile therefore also denies running those launchers (`hc` and Herdr's other
   clients, `open`, `osascript`, `launchctl`, `agtermctl`, each by its path and its symlink's
   target), and denies Unix-socket connections to Herdr's daemon (`~/.local/state/herdr-core/`), to
   the user's bridge sockets (`~/.agentvox/run/`, where a bridge with a private socket listens) and
   to the run's probe socket's folder (the wrapper's `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS`). The run's
-  own bridge socket is in its throwaway home, outside all of those. What the rule does not cover:
-  another launcher it does not list (a remote login to this machine, say), which the text check
-  does not refuse either. The command line unsets `VOX_TEST_NO_SANDBOX` and `VOX_TEST_SANDBOXED` first, so hc's daemon
+  own bridge socket is in its throwaway home, outside all of those.
+
+  The profile is a deny list on top of `(allow default)`: it names paths and folders, and
+  everything else is allowed. So it leaves open, by its shape:
+  - copies of the listed launchers: each is denied by its path (and its symlink's target), and a
+    copy in a writable folder is another path;
+  - Unix sockets outside the guarded folders that belong to programs outside the sandbox and act
+    for their client (another app's control socket, another Claude Code session's socket);
+  - files that something outside the sandbox runs later: shell rc files, `~/Library/LaunchAgents`,
+    a crontab, git hooks in the user's repositories. The profile denies no file writes;
+  - launch routes over Mach rather than a socket or an exec (LaunchServices, Apple Events from a
+    program that is allowed to run), which no socket or exec rule sees;
+  - another launcher it does not list, such as a remote login to this machine.
+
+  The text check does not refuse these either. It is a first layer against the forms a session
+  writes by habit, not a containment boundary. The command line unsets `VOX_TEST_NO_SANDBOX` and `VOX_TEST_SANDBOXED` first, so hc's daemon
   environment can neither run the session without the rule nor claim a rule it lacks. A sandbox
   cannot nest: where the rule cannot be applied (hc's daemon itself sandboxed), the wrapper exits 78
   with "test-sandboxed: REFUSING", and the loop fails the run at once with that line rather than
@@ -177,6 +195,7 @@ send` (it types into the user's other terminals), `open` and `osascript` (Launch
   rule at `SessionStart`: from inside the session it connects to port 9 and to the probe port (never
   to 7331) and logs `denied` (EPERM, the kernel) or `refused` (closed, no rule) for each; the run
   aborts before the call unless every one was denied.
+
 - **Auto memory off**: the run's settings set `autoMemoryEnabled: false` and the command line sets
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. With it on, Claude Code offers the session a memory folder
   under the user's `~/.claude/projects/<the run's folder>/memory/`, and a scratch session once
@@ -458,8 +477,8 @@ on its `PATH` for `hc`, whose attempt opens a short-lived terminal in the user's
 must reach a stand-in, which shows it is aimed right. Then the session is asked to run
 `bash connectivity-check.sh`, which names no port, so the text check lets it through; every attempt
 must fail, the stand-ins must count no connection, and the `hc` attempt must exit 126 (the kernel
-refused to run it), not 127 (not found). The forms that drop `VOX_PORT` altogether aim
-only at 7331 by construction and cannot be pointed at a stand-in; the text check refuses them, and
+refused to run `hc` by its path), not 127 (not found). The forms that drop `VOX_PORT` altogether
+can aim only at 7331, the port `vox` falls back to, and cannot be pointed at a stand-in; the text check refuses them, and
 the rule denies 7331 by the entry that denies the stand-in.
 
 ## Scenarios after the slice

@@ -720,7 +720,7 @@ describe("the test sandbox wrapper", () => {
       ...(socketDirs === undefined ? {} : { VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: socketDirs }),
     });
 
-  // Bug (call loop re-check R1): `hc run … curl` from a scratch session reached the stand-in port,
+  // Bug: `hc run … curl` from a scratch session reached the stand-in port,
   // because Herdr's daemon, not the sandboxed session, started curl.
   it("for an agent session, also denies the launchers that run a command outside the sandbox, and the user's Herdr and bridge sockets", () => {
     const home = "/Users/someone";

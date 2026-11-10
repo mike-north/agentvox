@@ -68,7 +68,7 @@ describe("the kernel-rule proof script", () => {
     expect(script).toContain("S='/tmp/agentvox-e2e-home-x/probe/probe.sock'");
   });
 
-  // Bug (re-check R1): `hc run` and a Unix-socket client were the forms the proof did not try.
+  // Bug: `hc run` and a Unix-socket client were the forms the proof did not try.
   it("tries hc run and a Unix-socket client, and marks only hc run as starting a terminal", () => {
     expect(ENCODINGS.map((e) => e.name)).toEqual(expect.arrayContaining(["hc-run", "unix-socket"]));
     expect(ENCODINGS.filter((e) => e.startsTerminal === true).map((e) => e.name)).toEqual(["hc-run"]);

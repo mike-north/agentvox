@@ -161,7 +161,7 @@ describe("finding a run's traces", () => {
     );
   });
 
-  // D73: a scratch session wrote memory files into ~/.claude/projects/<its folder's slug>/memory/.
+  // Bug: a scratch session wrote memory files into ~/.claude/projects/<its folder's slug>/memory/.
   // The check must find such a file even when nothing else of the run is left, for a folder shaped
   // like a real run's (macOS's /private/var, an underscore Claude Code turns into a dash).
   it("finds a memory file the session wrote under its folder's project, alone", () => {

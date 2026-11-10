@@ -97,7 +97,7 @@ describe("the scratch plugin copy", () => {
     }).toThrow(/scripts\/new-helper\.sh:1: curl/);
   });
 
-  // D91: the refusal must let the next plugin change be a quick update: it names the file, line
+  // The refusal must let the next plugin change be a quick update: it names the file, line
   // number and text of each new mention, and says where to list a harmless one.
   it("names each new mention by file, line and text, and says how to fix it", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
@@ -166,7 +166,7 @@ describe("the scratch session's own settings", () => {
     expect(settings["hooks"]).toEqual({ SessionStart: [{ hooks: guard }], PreToolUse: [{ matcher: "*", hooks: guard }] });
   });
 
-  // D73: with auto memory on, the session's model wrote memory files into the user's config.
+  // Bug: with auto memory on, the session's model wrote memory files into the user's config.
   it("turn auto memory off", () => {
     expect(settings["autoMemoryEnabled"]).toBe(false);
   });
@@ -209,7 +209,7 @@ describe("the guard's coverage of a session", () => {
     expect(() => vetGuardCoverage(debug, [passed("toolu_A"), passed("toolu_B")], "s1")).toThrow(/did not load/);
   });
 
-  // D71: a blocked attempt must be visible in the report, not only counted.
+  // A blocked attempt must be visible in the report, not only counted.
   it("lists each refused call with its tool, its masked input and the reason", () => {
     const refused = (tool: string, input: string, reason: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: null, tool, input, allow: false, reason });
     const log = [started, passed("toolu_A"), passed("toolu_B"), refused("Bash", "VOX_PORT=47200 vox say probe", "port guard: may not name port 47200"), refused("Write", '{"content":"unset X"}', "port guard: unset is off")];
@@ -260,7 +260,7 @@ describe("the kernel rule around the scratch session", () => {
     for (const port of [7331, SANDBOX_CANARY_PORT, 47_200]) expect(profile).toContain(`(deny network-outbound (remote ip "localhost:${String(port)}"))`);
   });
 
-  // Bug (re-check R1): `hc run` from the session started its program through Herdr's daemon,
+  // Bug: `hc run` from the session started its program through Herdr's daemon,
   // outside the rule, and reached the stand-in port.
   it("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
     const env = { PATH: "/usr/bin:/bin", HOME: "/Users/someone", VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };

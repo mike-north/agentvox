@@ -147,7 +147,7 @@ describe("the guard's rules", () => {
       "env -u HOME -i vox say hi",
       "env -iu HOME vox say hi",
       "true && env -i sh",
-      // Ways round the first spellings, from the round-3 re-check.
+      // Ways round the first spellings of these rules.
       'env -u "$(printf \'VOX_%s\' PORT)" vox say hi',
       "env --unset=HOME vox say hi",
       "bash -c 'exec -c vox say hi'",
@@ -162,7 +162,7 @@ describe("the guard's rules", () => {
     }
   });
 
-  // Bug (D73): a scratch session wrote memory files into the user's real Claude Code config
+  // Bug: a scratch session wrote memory files into the user's real Claude Code config
   // (~/.claude/projects/<its folder>/memory/) with the Write tool, and a run killed before its purge
   // would have left them there.
   it("lets the session write files only in its own folder", () => {
@@ -191,7 +191,7 @@ describe("the guard's rules", () => {
     expect(guardToolCall(config(), "Bash", bash("ls agent-plugins/vox/.claude-plugin")).allow).toBe(true);
   });
 
-  // Bug (round-3 re-check R1): `hc run … curl http://127.0.0.1:<probe>/` reached the stand-in from
+  // Bug: `hc run … curl http://127.0.0.1:<probe>/` reached the stand-in from
   // inside the session: Herdr's daemon started curl, outside the session's kernel rule.
   it("refuses handing a command to a program outside the session's sandbox", () => {
     for (const command of [
@@ -206,6 +206,14 @@ describe("the guard's rules", () => {
       "command osascript -e 1",
       "echo x | xargs open",
       "(cd /tmp && open .)",
+      // Inside a shell's -c argument or a substitution, the launcher is still a command.
+      "bash -c 'open x'",
+      'sh -c "hc run x"',
+      'vox say "$(open x)"',
+      "echo `osascript -e 1`",
+      "FOO=1 env BAR=2 open x",
+      // Quotes that do not balance are read by their raw text.
+      "echo 'x; open y",
     ]) {
       expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("outside its sandbox") as unknown } });
     }
@@ -215,10 +223,27 @@ describe("the guard's rules", () => {
   });
 
   it("refuses running text it cannot read", () => {
-    for (const command of ['eval "$(echo dm94IHNheSBoaQ== | base64 -d)"', "echo dm94 | base64 --decode | sh", "eval x"]) {
+    for (const command of ['eval "$(echo dm94IHNheSBoaQ== | base64 -d)"', "echo dm94 | base64 --decode | sh", "eval x", "bash -c 'eval x'", 'echo "$(eval x)"']) {
       expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });
     }
     expect(guardToolCall(config(), "Bash", bash("echo hi | base64")).allow).toBe(true);
+  });
+
+  // Bug: a reply composed with `vox say` was refused when its quoted text held a separator before a
+  // launcher's name, or the word "eval": the rules read the raw text, not the shell's words. A
+  // refused reply is a retry or a stall on a permission prompt.
+  it("does not take a word inside a vox say's quoted text for a command", () => {
+    for (const command of [
+      'vox say "It is closed; open it later"',
+      'vox say "I will eval the options"',
+      "vox say 'Done; osascript is not needed | hc either'",
+      'vox say --reply-token vrt_x "Base64 can decode it: base64 -d is one way."',
+      'git log --oneline # then open the report',
+    ]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: true } });
+    }
+    // As documented, the variable's name in a vox say's text is still refused.
+    expect(guardToolCall(config(), "Bash", bash('vox say "I left VOX_PORT alone"')).allow).toBe(false);
   });
 
   // Bug: a spoken reply that mentioned the variable was refused, though spoken text never runs.

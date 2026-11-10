@@ -16,7 +16,10 @@
  *  - runs text it cannot read: `eval`, or base64 decoded;
  *  - runs a program that starts commands outside the session's sandbox (Herdr's `hc` and its other
  *    clients, `open`, `osascript`, `launchctl`, `agtermctl`): what those start does not inherit
- *    the kernel rule below;
+ *    the kernel rule below.
+ *    These two rules read the command line as the shell splits it, so a word inside quoted text
+ *    (`vox say "It is closed; open it later"`) is not a command; a command line whose quotes do
+ *    not balance is read by its raw text instead;
  *  - runs `vox` on the command line, when the run checks the `say` MCP tool alone;
  *  - writes a file (Write, Edit, NotebookEdit) outside the session's own folder, or names the
  *    user's Claude Code config (`.claude/`, `.claude.json`) in a Bash command: the session runs in
@@ -27,12 +30,16 @@
  * It reads the tool input's text, so what the input does not spell out is beyond it: a port
  * computed from parts, loopback written as a number, a script written earlier and run by name, a
  * variable's name or a path assembled from parts, a command name split by quotes. The second layer
- * covers the ports: the session runs under the kernel rule of `scripts/test-sandboxed.sh`, which
- * refuses every connection to 7331 and the probe port from the session and every process it
- * starts, however the address was spelled, refuses running the launchers above, and refuses
- * connecting to Herdr's socket and to the user's bridge sockets. Writes into the user's Claude
- * Code config by Bash have no second layer: a path the text does not spell (`cd ~; cd .cl''aude`)
- * is beyond the guard, and the run's purge and trace check afterwards are what catch it.
+ * is the kernel rule of `scripts/test-sandboxed.sh`, which the session and every process it starts
+ * run under: it refuses every connection to 7331 and the probe port, however the address was
+ * spelled, refuses running the launchers above by their paths, and refuses connecting to Herdr's
+ * socket and to the user's bridge sockets. That rule is a deny list on top of `allow default`, so it
+ * leaves open: copies of the listed launchers at other paths; Unix sockets outside the guarded
+ * folders whose programs, outside the sandbox, act for their client; files that something outside
+ * the sandbox runs later (shell rc files, LaunchAgents, a crontab, git hooks); and launch routes
+ * over Mach rather than a socket or an exec, which no socket or exec rule sees. Writes into the
+ * user's Claude Code config by Bash have no second layer either: a path the text does not spell
+ * (`${D}de`) is beyond the guard, and the run's purge and trace check afterwards are what catch it.
  *
  * At `SessionStart` it also proves that kernel rule holds for the session: it tries to connect,
  * from inside the session, to the rule's canary port and to the run's probe port (never to 7331),
@@ -137,17 +144,186 @@ const ENV_COMMAND = /(?:^|[\s;&|(`'"=\\])(?:[^\s;&|()`'"]*\/)?env(?=\s)([^;&|\n]
 const ENV_OPTIONS_WITH_ARGUMENT = new Set(["-C", "-P", "--chdir"]);
 /** `exec` with `-c`, which runs its command with an emptied environment. */
 const EXEC_CLEARED = /(?<![\w.-])exec(?:\s+-[a-z]+)*\s+-[a-z]*c/;
-/** Commands that run text the guard cannot read: `eval`, and base64 decoded. */
-const HIDDEN_TEXT = /(?<![\w.-])eval(?![\w.-])|\bbase64\b[^;&|\n]*\s(?:-d|-D|--decode)\b/;
+/**
+ * The programs that start a command outside the session's sandbox. What they start does not
+ * inherit the kernel rule (Herdr's daemon starts `hc run`'s program; LaunchServices starts what
+ * `open` and `osascript` name; launchd what `launchctl` submits), and `hc send` types into the
+ * user's other terminals. The kernel rule refuses running them too, by their paths.
+ */
+const OUTSIDE_LAUNCHERS = new Set(["hc", "herdr", "herdr-core", "herdr-app", "herdr-agent", "open", "osascript", "launchctl", "agtermctl"]);
+
+/** Commands that run their arguments as another command, so the command word comes after them. */
+const COMMAND_PREFIXES = new Set(["builtin", "command", "env", "exec", "nohup", "time", "xargs"]);
+
+/** Shells whose `-c` argument is a command line of its own. */
+const SHELLS = new Set(["bash", "dash", "ksh", "sh", "zsh"]);
 
 /**
- * The programs that start a command outside the session's sandbox, run as a command: after the
- * start, a separator or a launcher word, by path or escaped. What they start does not inherit the
- * kernel rule (Herdr's daemon starts `hc run`'s program; LaunchServices starts what `open` and
- * `osascript` name; launchd what `launchctl` submits), and `hc send` types into the user's other
- * terminals. The kernel rule refuses running them too.
+ * For text the splitter cannot read (unbalanced quotes), the raw-text forms of the rules on
+ * command words: a launcher after the start, a separator or a prefix word, by path or escaped; and
+ * `eval`, or base64 decoded, anywhere.
  */
-const OUTSIDE_LAUNCHER = /(?:^|[;&|(`\n]|\b(?:command|exec|env|nohup|xargs|time)\s)\s*\\?(?:[^\s;&|()`'"]*\/)?(?:hc|herdr|herdr-core|herdr-app|herdr-agent|open|osascript|launchctl|agtermctl)(?=[\s;&|)`]|$)/m;
+const OUTSIDE_LAUNCHER_TEXT = /(?:^|[;&|(`\n]|\b(?:command|exec|env|nohup|xargs|time)\s)\s*\\?(?:[^\s;&|()`'"]*\/)?(?:hc|herdr|herdr-core|herdr-app|herdr-agent|open|osascript|launchctl|agtermctl)(?=[\s;&|)`]|$)/m;
+const HIDDEN_TEXT = /(?<![\w.-])eval(?![\w.-])|\bbase64\b[^;&|\n]*\s(?:-d|-D|--decode)\b/;
+
+/** One simple command's words, as the shell passes them on: quotes and escapes removed. */
+type SimpleCommand = readonly string[];
+
+/** The text between `open` at `start` and its matching `close`, or null if it never closes. */
+function enclosed(text: string, start: number, open: string, close: string): { inner: string; end: number } | null {
+  let depth = 1;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\") i++;
+    else if (c === close && --depth === 0) return { inner: text.slice(start, i), end: i };
+    else if (c === open && open !== close) depth++;
+  }
+  return null;
+}
+
+/**
+ * Splits a command line into its simple commands, reading quotes as the shell does: a separator
+ * (`;`, `&`, `|`, a parenthesis, a newline, a backtick) inside quotes is text, not a separator, and
+ * a word inside quotes is an argument, never a command. The commands inside a `$(…)` or backtick
+ * substitution, in or out of double quotes, are commands too. A `#` that starts a word comments the
+ * line out. Null when the quotes do not balance, so a caller can fall back to the raw text.
+ */
+function simpleCommands(text: string): SimpleCommand[] | null {
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word = "";
+  let inWord = false;
+  const endWord = (): void => {
+    if (inWord) words.push(word);
+    word = "";
+    inWord = false;
+  };
+  const endCommand = (): void => {
+    endWord();
+    if (words.length > 0) commands.push(words);
+    words = [];
+  };
+  /** Adds the commands of a substitution's text; false if they do not parse. */
+  const substitute = (inner: string): boolean => {
+    const nested = simpleCommands(inner);
+    if (nested === null) return false;
+    commands.push(...nested.map((c) => [...c]));
+    return true;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] ?? "";
+    if (c === "\\") {
+      if (text[i + 1] !== "\n") {
+        word += text[i + 1] ?? "";
+        inWord = true;
+      }
+      i++;
+    } else if (c === "'") {
+      const close = text.indexOf("'", i + 1);
+      if (close < 0) return null;
+      word += text.slice(i + 1, close);
+      inWord = true;
+      i = close;
+    } else if (c === '"') {
+      inWord = true;
+      let j = i + 1;
+      for (; j < text.length && text[j] !== '"'; j++) {
+        const d = text[j] ?? "";
+        if (d === "\\") {
+          const next = text[j + 1] ?? "";
+          word += "$`\"\\\n".includes(next) ? next : `\\${next}`;
+          j++;
+        } else if (d === "$" && text[j + 1] === "(") {
+          const sub = enclosed(text, j + 2, "(", ")");
+          if (sub === null || !substitute(sub.inner)) return null;
+          j = sub.end;
+        } else if (d === "`") {
+          const sub = enclosed(text, j + 1, "`", "`");
+          if (sub === null || !substitute(sub.inner)) return null;
+          j = sub.end;
+        } else word += d;
+      }
+      if (j >= text.length) return null;
+      i = j;
+    } else if (";&|()`\n".includes(c)) {
+      endCommand();
+    } else if (/\s/.test(c)) {
+      endWord();
+    } else if (c === "#" && !inWord) {
+      const newline = text.indexOf("\n", i);
+      if (newline < 0) break;
+      i = newline - 1;
+    } else {
+      word += c;
+      inWord = true;
+    }
+  }
+  endCommand();
+  return commands;
+}
+
+/** A word's program name: what follows its last slash. */
+function programName(word: string): string {
+  return word.slice(word.lastIndexOf("/") + 1);
+}
+
+/**
+ * The command a simple command runs, and the index of its word: after any variable assignments
+ * and any prefix that runs its arguments (`env`, `xargs`, `command` and the like, with their
+ * options and, for `env`, its assignments). Null for assignments alone.
+ */
+function commandWord(command: SimpleCommand): { name: string; at: number } | null {
+  const assignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
+  let i = 0;
+  while (i < command.length && assignment.test(command[i] ?? "")) i++;
+  while (i < command.length) {
+    const name = programName(command[i] ?? "");
+    if (!COMMAND_PREFIXES.has(name)) return { name, at: i };
+    i++;
+    while (i < command.length && ((command[i] ?? "").startsWith("-") || (name === "env" && assignment.test(command[i] ?? "")))) i++;
+  }
+  return null;
+}
+
+/**
+ * Every simple command `text` runs, those a shell's `-c` argument runs included (`sh -c 'open x'`),
+ * or null if any part does not parse.
+ */
+function commandsRun(text: string): SimpleCommand[] | null {
+  const top = simpleCommands(text);
+  if (top === null) return null;
+  const all: SimpleCommand[] = [];
+  for (const command of top) {
+    all.push(command);
+    const run = commandWord(command);
+    if (run === null || !SHELLS.has(run.name)) continue;
+    const flag = command.findIndex((w, k) => k > run.at && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(w));
+    const script = flag < 0 ? undefined : command[flag + 1];
+    if (script === undefined) continue;
+    const nested = commandsRun(script);
+    if (nested === null) return null;
+    all.push(...nested);
+  }
+  return all;
+}
+
+/** Whether `text` runs one of {@link OUTSIDE_LAUNCHERS} as a command. */
+function runsOutsideLauncher(text: string): boolean {
+  const commands = commandsRun(text);
+  if (commands === null) return OUTSIDE_LAUNCHER_TEXT.test(text);
+  return commands.some((c) => OUTSIDE_LAUNCHERS.has(commandWord(c)?.name ?? ""));
+}
+
+/** Whether `text` runs a command from text the guard cannot read: `eval`, or `base64` decoding. */
+function runsHiddenText(text: string): boolean {
+  const commands = commandsRun(text);
+  if (commands === null) return HIDDEN_TEXT.test(text);
+  return commands.some((c) => {
+    const run = commandWord(c);
+    if (run === null) return false;
+    return run.name === "eval" || (run.name === "base64" && c.slice(run.at + 1).some((w) => w === "-d" || w === "-D" || w === "--decode"));
+  });
+}
 
 /** The tool whose input is spoken text, never run: the `vox` MCP server's `say`. */
 const SPOKEN_TOOL = "mcp__vox__say";
@@ -250,7 +426,7 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
   if (strings.some((s) => UNSET.test(s) || EXEC_CLEARED.test(s) || runsEnvDropping(s))) {
     return { allow: false, reason: `port guard: removing environment variables is off in this session, since vox would then use its default port. ${RUN_VOX_AS_IT_IS}` };
   }
-  if (strings.some((s) => HIDDEN_TEXT.test(s))) {
+  if (strings.some(runsHiddenText)) {
     return { allow: false, reason: "port guard: running a command from text the guard cannot read, such as a decoded string, is off in this session; write the command out." };
   }
   const writes = FILE_WRITERS[toolName];
@@ -263,7 +439,7 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
   if (toolName === "Bash" && strings.some((s) => CLAUDE_CONFIG_PATH.test(shellWords(s)))) {
     return { allow: false, reason: "port guard: this session may not name the user's Claude Code config (.claude/ or .claude.json) in a command" };
   }
-  if (toolName === "Bash" && strings.some((s) => OUTSIDE_LAUNCHER.test(s))) {
+  if (toolName === "Bash" && strings.some(runsOutsideLauncher)) {
     return { allow: false, reason: "port guard: this session may not hand a command to a program outside its sandbox, such as Herdr's terminal client or the macOS app launchers; run it directly." };
   }
   if (config.forbidVoxCli && toolName === "Bash") {
