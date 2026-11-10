@@ -871,7 +871,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     expect(refused.body).toMatchObject({
       type: "rejected",
       reason: "unavailable",
-      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      message: "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     });
     expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY"] });
     expect(state().session).toBeNull();
@@ -904,7 +904,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     expect(refused.body).toMatchObject({
       type: "rejected",
       reason: "unavailable",
-      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      message: "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     });
     writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
     const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });

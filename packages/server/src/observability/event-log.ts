@@ -31,7 +31,6 @@ import type { CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventLevel, EventSink, LoggedEvent } from "./events.js";
 import {
   AGENTVOX_HOME,
-  PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   ensurePrivateDir,
   makePrivate,
@@ -116,6 +115,13 @@ export interface EventLogOptions {
   readonly now?: () => Date;
   readonly maxFileBytes?: number;
   readonly keepDays?: number;
+  /**
+   * Whether `dir` is the bridge's own, to be narrowed to the owner if it already exists with wider
+   * permissions. True by default only for {@link DEFAULT_EVENTS_DIR}: a directory named through
+   * `VOX_EVENTS_DIR` may be a home or a shared folder, so an existing one is left as it is (a new
+   * one is still created owner-only, and the event files in either are owner-only).
+   */
+  readonly narrowDir?: boolean;
   /** In-process consumers (the terminal), handed each event after redaction, in emit order. */
   readonly sinks?: readonly ((e: LoggedEvent) => void)[];
 }
@@ -140,6 +146,7 @@ export class EventLog {
   readonly #run: string;
   readonly #now: () => Date;
   readonly #maxFileBytes: number;
+  readonly #narrowDir: boolean;
   readonly #sinks: readonly ((e: LoggedEvent) => void)[];
   #seq = 0;
   #writeErrors = 0;
@@ -155,6 +162,7 @@ export class EventLog {
     this.#run = opts.run;
     this.#now = opts.now ?? (() => new Date());
     this.#maxFileBytes = opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    this.#narrowDir = opts.narrowDir ?? opts.dir === DEFAULT_EVENTS_DIR;
     this.#sinks = opts.sinks ?? [];
     this.#narrowExisting();
     this.#prune(opts.keepDays ?? DEFAULT_KEEP_DAYS);
@@ -261,9 +269,9 @@ export class EventLog {
     } catch {
       return;
     }
-    makePrivate(this.#dir, PRIVATE_DIR_MODE);
+    if (this.#narrowDir) makePrivate(this.#dir);
     for (const name of names) {
-      if (EVENT_FILE.test(name)) makePrivate(join(this.#dir, name), PRIVATE_FILE_MODE);
+      if (EVENT_FILE.test(name)) makePrivate(join(this.#dir, name));
     }
   }
 
@@ -308,7 +316,7 @@ export class EventLog {
       for (let batch = this.#queue.shift(); batch !== undefined; batch = this.#queue.shift()) {
         try {
           if (!this.#dirReady) {
-            ensurePrivateDir(this.#dir);
+            ensurePrivateDir(this.#dir, { narrowExisting: this.#narrowDir });
             this.#dirReady = true;
           }
           await appendFile(batch.path, batch.text, { encoding: "utf8", mode: PRIVATE_FILE_MODE });

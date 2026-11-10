@@ -300,7 +300,7 @@ describe("EventLog permissions", () => {
     expect(mode(join(events, TODAY_FILE))).toBe(0o600);
   });
 
-  it("narrows an existing directory and its event files at start-up, before any event", () => {
+  it("narrows an existing events directory and its event files at start-up when told it is the bridge's own", () => {
     const events = join(dir, "events");
     mkdirSync(events, { mode: 0o755 });
     chmodSync(events, 0o755);
@@ -310,10 +310,26 @@ describe("EventLog permissions", () => {
     const other = join(events, "notes.txt");
     writeFileSync(other, "", { mode: 0o644 });
     chmodSync(other, 0o644);
-    openLog({ dir: events });
+    openLog({ dir: events, narrowDir: true });
     expect(mode(events)).toBe(0o700);
     expect(mode(file)).toBe(0o600);
     // Only the log's own files are touched.
     expect(mode(other)).toBe(0o644);
+  });
+
+  // Regression: a VOX_EVENTS_DIR naming an existing directory (a home or a shared folder) had the
+  // directory itself narrowed. Only the event files the bridge wrote there are narrowed.
+  it("leaves an existing directory it did not create as it is, and narrows only the event files in it", async () => {
+    const shared = join(dir, "shared");
+    mkdirSync(shared, { mode: 0o755 });
+    chmodSync(shared, 0o755);
+    const file = join(shared, TODAY_FILE);
+    writeFileSync(file, "", { mode: 0o644 });
+    chmodSync(file, 0o644);
+    const log = openLog({ dir: shared });
+    log.emit(started());
+    await log.close();
+    expect(mode(shared)).toBe(0o755);
+    expect(mode(file)).toBe(0o600);
   });
 });

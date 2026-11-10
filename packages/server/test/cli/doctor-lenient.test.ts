@@ -19,7 +19,8 @@ import type { AddressInfo } from "node:net";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -27,7 +28,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readPackageVersion } from "../../src/package-version.js";
 
 const run = promisify(execFile);
-const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/**
+ * tsx by address, and a scratch working directory: the processes run away from the repository, so
+ * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
+ * configuration lines `doctor` adds, and tsx is still found.
+ */
+const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
+
 const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
@@ -87,8 +95,8 @@ afterEach(async () => {
 /** `vox doctor`'s stdout and exit code. */
 async function cli(): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, ["--import", "tsx", CLI_ENTRY, "doctor"], {
-      cwd: SERVER_ROOT,
+    const { stdout, stderr } = await run(process.execPath, ["--import", TSX_URL, CLI_ENTRY, "doctor"], {
+      cwd: SCRATCH_CWD,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")) },
     });
     return { code: 0, stdout, stderr };
@@ -105,8 +113,8 @@ async function mcp(): Promise<{ isError: boolean; text: string }> {
   await host.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: ["--import", "tsx", MCP_ENTRY],
-      cwd: SERVER_ROOT,
+      args: ["--import", TSX_URL, MCP_ENTRY],
+      cwd: SCRATCH_CWD,
       env: { VOX_PORT: String(port) },
       stderr: "pipe",
     }),

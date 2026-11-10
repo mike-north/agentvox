@@ -6,9 +6,13 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
+import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,7 +34,14 @@ import {
 } from "../say-texts.js";
 import { readPackageVersion } from "../../src/package-version.js";
 
-const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/**
+ * tsx by address, and a scratch working directory: the processes run away from the repository, so
+ * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
+ * configuration lines `doctor` adds, and tsx is still found.
+ */
+const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
+
 const ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
 interface RecordedRequest {
@@ -97,8 +108,8 @@ async function connectHost(env: Record<string, string>): Promise<Client> {
   const client = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", "tsx", ENTRY],
-    cwd: SERVER_ROOT,
+    args: ["--import", TSX_URL, ENTRY],
+    cwd: SCRATCH_CWD,
     env,
     stderr: "pipe",
   });

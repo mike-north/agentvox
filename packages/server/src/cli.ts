@@ -14,7 +14,9 @@
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
  *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
- *    (`doctor-command.ts`), the same report as the MCP `doctor` tool. It reads no settings file either, but points out a project `.env` that holds settings which are no longer read.
+ *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
+ *    It reads no settings file either, but points out a project `.env` that holds settings which
+ *    are no longer read.
  *
  * Each command has its own `--help` page.
  *
@@ -29,7 +31,6 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
-import { execFile } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -44,7 +45,7 @@ import {
   type Settings,
 } from "./env-file.js";
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
-import { scrubbedEnv } from "./claude/run-command.js";
+import { openBrowser } from "./open-browser.js";
 import {
   DEFAULT_EVENTS_DIR,
   EventLog,
@@ -209,18 +210,6 @@ async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
   return resolveSession(cli.session, { cwd: cli.cwd });
 }
 
-function openBrowser(url: string): void {
-  const [cmd, args] =
-    process.platform === "darwin"
-      ? ["open", [url]]
-      : process.platform === "win32"
-        ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-  execFile(cmd, args, { env: scrubbedEnv() }, () => {
-    // best effort; the URL is printed regardless
-  });
-}
-
 /**
  * Writes an event to the terminal as its human line. The line starts with the full UTC instant,
  * not just the time of day: the launcher appends stdout to one file across restarts and days, and
@@ -241,7 +230,7 @@ function openEventLog(
   settings: Readonly<Record<string, string | undefined>> = process.env,
 ): EventLog {
   const dir = eventsDirFromEnv(settings);
-  if (dir === DEFAULT_EVENTS_DIR) ensurePrivateDir(AGENTVOX_HOME);
+  if (dir === DEFAULT_EVENTS_DIR) ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
   return new EventLog({ dir, run, sinks: [printEvent] });
 }
 

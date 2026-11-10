@@ -191,12 +191,12 @@ function hangUpSource(role: SurfaceRole): Exclude<HangUpSource, "agent"> {
 
 /**
  * Why a call can't go ahead while voice settings are missing, naming them (never their values).
- * The bridge reads `.env` again on the next Call, so pressing it again is all that's needed once
+ * The bridge reads `~/.agentvox/.env` again on the next Call, so pressing it again is all that's needed once
  * they are added.
  */
 function cantCallMessage(missing: readonly VoiceSetting[]): string {
   const many = missing.length > 1;
-  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then press Call again.`;
+  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in ~/.agentvox/.env or your shell. Add ${many ? "them" : "it"}, then press Call again.`;
 }
 
 function muteWithNoCall(): void {

@@ -24,14 +24,16 @@ export const PRIVATE_DIR_MODE = 0o700;
 /** File permission for private state: only the owner may read or write. */
 export const PRIVATE_FILE_MODE = 0o600;
 
-/** Bits that grant anything to the group or to everyone else. */
+/** Bits that grant anything to the group or to everyone else: read, write or execute. */
 const GROUP_AND_OTHER = 0o077;
 
 /**
- * Whether `path` exists and grants any access to its group or to other users. A missing path is
- * not exposed.
+ * Whether `path` exists and its permissions grant anything (read, write or execute) to its group
+ * or to other users. A missing path grants nothing. Always false on Windows, where file modes do
+ * not describe who can read a file, so there is nothing to narrow or warn about.
  */
-export function isReadableByOthers(path: string): boolean {
+export function grantsOthersAccess(path: string): boolean {
+  if (process.platform === "win32") return false;
   try {
     return (statSync(path).mode & GROUP_AND_OTHER) !== 0;
   } catch {
@@ -40,30 +42,41 @@ export function isReadableByOthers(path: string): boolean {
 }
 
 /**
- * Narrows `path` to `mode`, dropping every group and other permission. Returns true when the path
- * was exposed and is now private; false when it was already private, is missing, or could not be
- * changed.
+ * Removes every group and other permission from `path`, keeping the owner's as they are: a file
+ * the owner made read-only stays read-only. Returns true when the path granted others access and
+ * no longer does; false when it was already private, is missing, or could not be changed.
  */
-export function makePrivate(path: string, mode: number): boolean {
-  if (!isReadableByOthers(path)) return false;
+export function makePrivate(path: string): boolean {
+  if (!grantsOthersAccess(path)) return false;
   try {
-    chmodSync(path, mode);
+    chmodSync(path, statSync(path).mode & 0o700);
     return true;
   } catch {
     return false;
   }
 }
 
+/** Options for {@link ensurePrivateDir}. */
+export interface EnsurePrivateDirOptions {
+  /**
+   * Also narrow `dir` when it already exists. Off by default, so a directory the user named and
+   * that is not the bridge's own (a home or a shared folder) is never changed; only directories the
+   * bridge creates, or ones that are its own by definition, are narrowed.
+   */
+  readonly narrowExisting?: boolean;
+}
+
 /**
- * Creates `dir` (and any missing parents) owner-only, and narrows it if it already exists with
- * wider permissions. Never throws; a directory that cannot be created is left for the first write
- * to fail on, as before.
+ * Creates `dir` (and any missing parents) owner-only. A directory that already exists is narrowed
+ * only when `narrowExisting` is set. Never throws; a directory that cannot be created is left for
+ * the first write to fail on.
  */
-export function ensurePrivateDir(dir: string): void {
+export function ensurePrivateDir(dir: string, { narrowExisting = false }: EnsurePrivateDirOptions = {}): void {
+  let created: string | undefined;
   try {
-    mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+    created = mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   } catch {
     return;
   }
-  makePrivate(dir, PRIVATE_DIR_MODE);
+  if (created !== undefined || narrowExisting) makePrivate(dir);
 }

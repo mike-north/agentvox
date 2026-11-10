@@ -62,6 +62,21 @@ describe("scrubbedEnv", () => {
     });
   });
 
+  // Regression: tmux outside a tmux session finds its socket through TMUX_TMPDIR, and xdg-open
+  // detects the desktop and browser from these.
+  it("keeps the tmux socket directory and the desktop and browser hints", () => {
+    const env = {
+      TMUX_TMPDIR: "/run/user/1000",
+      XDG_CURRENT_DESKTOP: "GNOME",
+      DESKTOP_SESSION: "gnome",
+      XDG_DATA_DIRS: "/usr/share",
+      XDG_CONFIG_DIRS: "/etc/xdg",
+      XDG_SESSION_TYPE: "wayland",
+      BROWSER: "firefox",
+    };
+    expect(scrubbedEnv(env)).toEqual(env);
+  });
+
   it("drops loader hooks, endpoints and secrets", () => {
     const env = scrubbedEnv({ PATH: "/usr/bin", ...DANGEROUS });
     expect(env).toEqual({ PATH: "/usr/bin" });

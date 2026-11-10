@@ -7,9 +7,11 @@
  *
  * @see https://nodejs.org/api/util.html#utilparseenvcontent
  */
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ENV_FILE_SETTINGS,
@@ -204,4 +206,58 @@ describe("ignoredProjectEnvFiles", () => {
     const own = settingsFile("OPENAI_API_KEY=sk-file\n");
     expect(ignoredProjectEnvFiles(join(root, ".agentvox"), own)).toEqual([]);
   });
+
+  it("matches names by line, so a commented or longer name is not a setting", () => {
+    const project = join(root, "project");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(
+      join(project, ".env"),
+      "# OPENAI_API_KEY=commented\nMY_OPENAI_API_KEY=other\nexport OPENAI_PROJECT_ID = proj\n  AWS_REGION=eu-west-1\n",
+    );
+    expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([
+      { file: join(project, ".env"), names: ["OPENAI_PROJECT_ID", "AWS_REGION"] },
+    ]);
+  });
+
+  // A `.env` that is a symlink is not followed: the scan is only a hint, and a link can name
+  // anything on the machine.
+  it("does not follow a symlinked .env", () => {
+    const project = join(root, "project");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(root, "real.env"), "OPENAI_API_KEY=x\n");
+    symlinkSync(join(root, "real.env"), join(project, ".env"));
+    expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+  });
+
+  it("skips a .env larger than a settings file can be", () => {
+    const project = join(root, "project");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, ".env"), `OPENAI_API_KEY=x\n${"A=b\n".repeat(40_000)}`);
+    expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+  });
+
+  // Regression: a repository can commit `.env` as a symlink to a pipe or device. Reading it
+  // blocked the whole process (inside the MCP server, its protocol stream) until it was written to.
+  // The scan runs in a child so a regression fails after the timeout instead of hanging the suite.
+  it.each(["fifo", "symlink-to-fifo"])("returns promptly for a .env that is a %s", (kind) => {
+    const project = join(root, "project");
+    mkdirSync(project, { recursive: true });
+    if (kind === "fifo") {
+      execFileSync("mkfifo", [join(project, ".env")]);
+    } else {
+      execFileSync("mkfifo", [join(root, "pipe")]);
+      symlinkSync(join(root, "pipe"), join(project, ".env"));
+    }
+    const module = fileURLToPath(new URL("../src/env-file.ts", import.meta.url));
+    const script = `import { ignoredProjectEnvFiles } from ${JSON.stringify(module)};\nconsole.log(JSON.stringify(ignoredProjectEnvFiles(${JSON.stringify(project)}, "/none")));`;
+    const run = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      timeout: 8_000,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(run.error).toBeUndefined();
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout.trim())).toEqual([]);
+  }, 15_000);
 });

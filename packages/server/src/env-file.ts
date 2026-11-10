@@ -18,12 +18,12 @@
  * The voice settings can be read again while the bridge runs, so a key added after start-up
  * reaches the next call without a restart.
  */
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { VoiceSettings } from "./config.js";
-import { PRIVATE_FILE_MODE, makePrivate } from "./private-files.js";
+import { makePrivate } from "./private-files.js";
 
 /**
  * Every setting the bridge takes from the settings file or the shell; no other variable is ever
@@ -83,7 +83,7 @@ export function readUserEnvFile(path: string = userEnvFilePath()): UserEnvFile {
   } catch {
     return { file: null, values: {}, tightened: false };
   }
-  const tightened = makePrivate(path, PRIVATE_FILE_MODE);
+  const tightened = makePrivate(path);
   try {
     return { file: path, values: pick(parseEnv(text)), tightened };
   } catch {
@@ -131,26 +131,49 @@ export interface IgnoredProjectEnvFile {
 }
 
 /**
+ * The most a `.env` can be and still be scanned for setting names. A real settings file is a few
+ * hundred bytes; anything larger is not what this hint is for.
+ */
+const MAX_SCANNED_ENV_BYTES = 64 * 1024;
+
+/** The line that sets `name`: optional `export`, the name, then `=`. Comments never match. */
+function settingLine(name: SettingName): RegExp {
+  return new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=`, "m");
+}
+
+/** The Agent Vox settings a `.env` file sets, by name; never read as values. */
+const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETTINGS.map((name) => [name, settingLine(name)]);
+
+/**
+ * The names of the Agent Vox settings that `file` sets, or none when it is not a plain, small
+ * regular file. The file is not followed if it is a symlink and is never opened if it is a pipe or
+ * a device, so a planted `.env` cannot make the scan block or grow without bound; the contents are
+ * matched line by line and only names are kept.
+ */
+function settingsNamedIn(file: string): SettingName[] {
+  try {
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return [];
+    const text = readFileSync(file, "utf8");
+    return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The `.env` files in `cwd` and up to {@link MAX_DEPTH} parents that set any Agent Vox setting,
  * excluding the user's own settings file at `userFile`. Used to tell someone who kept their keys
  * in a project where they now go. Reports names only.
  */
-export function ignoredProjectEnvFiles(
-  cwd: string,
-  userFile: string = userEnvFilePath(),
-): IgnoredProjectEnvFile[] {
+export function ignoredProjectEnvFiles(cwd: string, userFile: string = userEnvFilePath()): IgnoredProjectEnvFile[] {
   const found: IgnoredProjectEnvFile[] = [];
   let dir = cwd;
   for (let depth = 0; depth < MAX_DEPTH; depth += 1) {
     const file = join(dir, ".env");
     if (file !== userFile) {
-      try {
-        const values = pick(parseEnv(readFileSync(file, "utf8")));
-        const names = ENV_FILE_SETTINGS.filter((name) => values[name] !== undefined);
-        if (names.length > 0) found.push({ file, names });
-      } catch {
-        // No readable file here.
-      }
+      const names = settingsNamedIn(file);
+      if (names.length > 0) found.push({ file, names });
     }
     const parent = dirname(dir);
     if (parent === dir) break;

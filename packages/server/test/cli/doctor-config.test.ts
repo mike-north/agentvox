@@ -104,4 +104,27 @@ describe("doctor configuration lines", () => {
       "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
     );
   });
+
+  // Regression: with no bridge running (the usual state after an upgrade moved the keys), doctor
+  // answered only "not running" and said nothing about the project .env that is now ignored.
+  describe("when no bridge answers", () => {
+    const down: typeof fetch = () => Promise.reject(new TypeError("fetch failed"));
+
+    it("still points out an ignored project .env, with the reason there is no report", async () => {
+      writeFileSync(join(project, ".env"), "OPENAI_API_KEY=sk-fake-secret\n");
+      const outcome = await inspectBridge(7331, down, { cwd: project, home });
+      expect(outcome.ok).toBe(false);
+      const message = outcome.ok ? "" : outcome.message;
+      expect(message).toContain("Agent Vox is not running on port 7331");
+      expect(message).toContain(
+        `Note: ${join(project, ".env")} holds OPENAI_API_KEY, which Agent Vox no longer reads from a project; move them to ~/.agentvox/.env`,
+      );
+      expect(message).not.toContain("sk-fake-secret");
+    });
+
+    it("adds nothing when there is nothing to point out", async () => {
+      const outcome = await inspectBridge(7331, down, { cwd: project, home });
+      expect(outcome).toEqual({ ok: false, message: "Agent Vox is not running on port 7331; start it with /vox:voice" });
+    });
+  });
 });

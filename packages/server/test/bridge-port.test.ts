@@ -21,6 +21,11 @@ describe("bridgePortFromEnv", () => {
   it("reads leading zeros as decimal", () => {
     expect(port("08080")).toBe(8080);
     expect(port("007331")).toBe(7331);
+    // The shell entry points drop leading zeros before their length check, so these name the same
+    // ports on every surface.
+    expect(port("008080")).toBe(8080);
+    expect(port("000001")).toBe(1);
+    expect(port("0000000080")).toBe(80);
   });
 
   it("falls back to the default when unset or empty", () => {

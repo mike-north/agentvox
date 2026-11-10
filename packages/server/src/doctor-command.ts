@@ -37,7 +37,7 @@ import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { ignoredProjectEnvFiles, userEnvFilePath } from "./env-file.js";
-import { isReadableByOthers } from "./private-files.js";
+import { grantsOthersAccess } from "./private-files.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
@@ -171,7 +171,7 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
       `Note: ${file} holds ${names.join(", ")}, which Agent Vox no longer reads from a project; move them to ~/.agentvox/.env`,
     );
   }
-  if (isReadableByOthers(userFile)) {
+  if (grantsOthersAccess(userFile)) {
     lines.push(
       "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
     );
@@ -193,7 +193,7 @@ export async function inspectBridge(
     pollSnapshot(port, fetchImpl),
     readBridgeIdentity(port, fetchImpl),
   ]);
-  if (!polled.ok) return polled;
+  if (!polled.ok) return failure([polled.message, ...configLines(location, [])].join("\n"));
   const { snapshot, raw } = polled;
   return {
     ok: true,
