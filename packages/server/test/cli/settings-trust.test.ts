@@ -86,8 +86,12 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** Starts the real CLI and resolves once it has logged where its settings came from and started. */
-async function startBridge(shell: Record<string, string> = {}): Promise<void> {
+/**
+ * Spawns the real CLI on a free port. By default it binds through an absent inbox socket; with
+ * `lookup` it names a session instead (`--session`, as Call and `/vox:voice` do), so start-up looks
+ * the session up with `claude agents --json`.
+ */
+async function spawnBridge(shell: Record<string, string> = {}, lookup = false): Promise<void> {
   const port = await freePort();
   bridge = spawn(
     process.execPath,
@@ -99,10 +103,7 @@ async function startBridge(shell: Record<string, string> = {}): Promise<void> {
       "--port",
       String(port),
       "--no-open",
-      "--socket",
-      join(root, "none.sock"),
-      "--session-id",
-      "uat-session",
+      ...(lookup ? ["--session", "uat-session"] : ["--socket", join(root, "none.sock"), "--session-id", "uat-session"]),
       "--cwd",
       project,
     ],
@@ -114,6 +115,11 @@ async function startBridge(shell: Record<string, string> = {}): Promise<void> {
   );
   bridge.stdout?.on("data", (d: Buffer) => (output += d.toString("utf8")));
   bridge.stderr?.on("data", (d: Buffer) => (output += d.toString("utf8")));
+}
+
+/** Starts the real CLI and resolves once it has logged where its settings came from and started. */
+async function startBridge(shell: Record<string, string> = {}): Promise<void> {
+  await spawnBridge(shell);
   for (let i = 0; i < 100 && !output.includes("remote links"); i += 1)
     await new Promise((r) => setTimeout(r, 100));
   expect(output).toContain("remote links");
@@ -248,26 +254,37 @@ describe("vox start settings", { timeout: 30_000 }, () => {
  * Regression for the teardown flake where `rmSync(root)` failed with ENOTEMPTY: the bridge exited
  * on SIGTERM while its `claude agents --json` lookup was still running, and that orphaned child
  * then wrote `~/.claude.json` into the HOME being deleted. A bridge that stops must stop the
- * commands it started first.
+ * commands it started first, whether the lookup is the relocation of a lost session or the
+ * start-up lookup of `--session` (the path of Call and `/vox:voice`).
  */
 describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
-  it("leaves no claude agents child running, so nothing writes into HOME after it exits (the ENOTEMPTY teardown flake)", async () => {
+  /** Starts a bridge whose slow `claude` lookup is running, stops it, and checks nothing is left. */
+  async function stopMidLookup(lookup: boolean): Promise<void> {
     const pidFile = join(root, "claude.pid");
     // A slow `claude` that, like the real one, writes its state into HOME after a while.
     fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
-    await startBridge();
+    if (lookup) await spawnBridge({}, true);
+    else await startBridge();
     for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
     expect(existsSync(pidFile)).toBe(true);
-    const lookup = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
 
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
     bridge?.kill("SIGTERM");
     await exited;
 
     // The bridge waited for its lookup to exit before it did.
-    expect(() => process.kill(lookup, 0)).toThrow();
+    expect(() => process.kill(lookupPid, 0)).toThrow();
     // And nothing it started writes into HOME afterwards.
     await new Promise((r) => setTimeout(r, 2_500));
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
+  }
+
+  it("leaves no claude agents child running, so nothing writes into HOME after it exits (the ENOTEMPTY teardown flake)", async () => {
+    await stopMidLookup(false);
+  });
+
+  it("leaves no start-up claude agents child running on the --session path either", async () => {
+    await stopMidLookup(true);
   });
 });

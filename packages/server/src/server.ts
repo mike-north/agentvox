@@ -43,7 +43,7 @@ import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
-import { createCommandRunner } from "./claude/run-command.js";
+import { createCommandRunner, type CommandRunner } from "./claude/run-command.js";
 import { sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
@@ -125,6 +125,12 @@ export interface AgentVoxServerOptions {
    * replace it.
    */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /**
+   * The runner for every external command the bridge starts. A caller that ran commands before the
+   * bridge existed (the CLI's start-up session lookup) passes the runner it used, so one `close()`
+   * stops them all. The bridge makes its own when omitted.
+   */
+  readonly commands?: CommandRunner;
   /**
    * Shuts the process down after `POST /api/bridge/stop` agreed to a stop and its answer was
    * written. Without it the route is not mounted: a bridge nothing can exit from has nothing to
@@ -286,7 +292,7 @@ export class AgentVoxServer {
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
   /** Every external command the running bridge starts (session lookups, page focus, interrupts); {@link close} stops them. */
-  readonly #commands = createCommandRunner();
+  readonly #commands: CommandRunner;
   /** The TCP listener, which serves the page and, today, every route. */
   #http: HttpServer | null = null;
   /** The private socket's listener; null before {@link listen} and on Windows. */
@@ -360,6 +366,7 @@ export class AgentVoxServer {
 
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
+    this.#commands = opts.commands ?? createCommandRunner();
     this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
       agent: () => this.#adapter,
@@ -1042,9 +1049,12 @@ export class AgentVoxServer {
     const erasing = this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#surfaces.close();
+    // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
+    // mean no command is still running either.
+    await stoppingCommands;
     // Closing the socket's listener also removes its file, so a clean stop leaves no stale socket.
     await Promise.all([closeServer(this.#http), closeServer(this.#socketHttp)]);
-    await Promise.all([erasing, stoppingCommands]);
+    await erasing;
   }
 
   /**

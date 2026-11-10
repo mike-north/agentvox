@@ -29,10 +29,12 @@ import { privateHome } from "../support/private-home.js";
 /** A bridge run id, as the correlation contract defines it: `r_` and six hex characters. */
 const RUN_ID = expect.stringMatching(/^r_[0-9a-f]{6}$/) as unknown;
 
+import { guardedPath } from "../support/no-real-claude.js";
+
 const run = promisify(execFile);
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
-const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+const NODE_PATH = guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`);
 /** A port no bridge listens on: these runs print a version or list tools and make no request, but the client reads `VOX_PORT` and must not fall back to the default. */
 const UNUSED_PORT = "1";
 /** Generous: packing and extracting the tarball runs real subprocesses. */

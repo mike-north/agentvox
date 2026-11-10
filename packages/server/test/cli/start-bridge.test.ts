@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
+import { guardedPath } from "../support/no-real-claude.js";
 
 const SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
 
@@ -80,7 +81,7 @@ function run(scenario: Scenario = {}): Promise<{ code: number | null; stdout: st
     chmodSync(join(dir, "bin", "vox"), 0o755);
   }
   const env: Record<string, string> = {
-    PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${join(dir, "bin")}:${guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`)}`,
     HOME: join(dir, "home"),
     VOX_PORT: PORT,
     FAKE_LOG: join(dir, "curl.log"),

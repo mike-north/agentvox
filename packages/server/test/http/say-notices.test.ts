@@ -20,6 +20,7 @@ import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session
 import { bridgeNotRunningMessage } from "../../src/bridge-port.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { PUNCTUATION_AT_CAP } from "../say-texts.js";
+import { ALLOW_PLUGIN_TEST_ENV } from "../support/no-real-claude.js";
 import { getWithHost, postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
@@ -311,7 +312,7 @@ for (const surface of ["terminal", "desktop"] as const) {
 }
 `;
     await writeFile(join(fixture, "hooks/bridge-notice.test.tsx"), code);
-    return await exec("claude", ["plugin", "test", fixture]).then(
+    return await exec("claude", ["plugin", "test", fixture], { env: { ...process.env, [ALLOW_PLUGIN_TEST_ENV]: "1" } }).then(
       (result) => ({ code: 0, output: result.stdout + result.stderr }),
       (error: unknown) => {
         if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "number" ||

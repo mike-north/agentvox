@@ -9,17 +9,36 @@
  * needs session discovery injects a fake instead: `resolveBoundSession` or a `RunCommand` in
  * process, or its own fake `claude` ahead of this guard on a subprocess's `PATH`.
  *
- * One call passes through: `claude plugin test <fixture>`, which the hooks-module tests run on
- * purpose to check the vox plugin against Claude Code's real hooks engine. It runs a fixture
- * plugin's tests, not a session lookup.
+ * One call passes through, and only for a caller that opts in with {@link ALLOW_PLUGIN_TEST_ENV}:
+ * `claude plugin test <fixture>`, which `say-notices.test.ts` runs on purpose to check the vox
+ * plugin against Claude Code's real hooks engine. It runs a fixture plugin's tests, not a session
+ * lookup.
+ *
+ * A subprocess that builds its own `PATH` must put the guard first with {@link guardedPath}:
+ * where Claude Code is installed beside `node` (as CI does), a path of `dirname(node):/usr/bin`
+ * would otherwise find the real `claude`.
+ *
+ * The guard script stays on disk after the file's tests, so a process that outlives them still
+ * reaches the guard, not the real `claude`; only the call log is emptied.
  */
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll } from "vitest";
 
 /** The directory holding the guard `claude`, first on this test file's `PATH`. */
 export const CLAUDE_GUARD_DIR = mkdtempSync(join(tmpdir(), "vox-claude-guard-"));
+
+/** Set to `1` in the environment of a `claude plugin test` run to let that one call through to the real CLI. */
+export const ALLOW_PLUGIN_TEST_ENV = "VOX_TEST_ALLOW_CLAUDE_PLUGIN_TEST";
+
+/**
+ * `path` with the guard directory first. Use it for every `PATH` a test builds by hand for a
+ * subprocess; a `PATH` inherited from `process.env` already has the guard first.
+ */
+export function guardedPath(path: string): string {
+  return `${CLAUDE_GUARD_DIR}${delimiter}${path}`;
+}
 
 /** One line per guarded call: its arguments, space-separated. */
 const CALL_LOG = join(CLAUDE_GUARD_DIR, "calls.log");
@@ -44,7 +63,7 @@ const shellQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)
 
 const real = realClaude(process.env["PATH"] ?? "");
 const passThrough =
-  real === null ? "" : `if [ "$1" = plugin ] && [ "$2" = test ]; then exec ${shellQuote(real)} "$@"; fi\n`;
+  real === null ? "" : `if [ "\${${ALLOW_PLUGIN_TEST_ENV}:-}" = 1 ] && [ "$1" = plugin ] && [ "$2" = test ]; then exec ${shellQuote(real)} "$@"; fi\n`;
 writeFileSync(
   join(CLAUDE_GUARD_DIR, "claude"),
   "#!/bin/sh\n" +
@@ -75,9 +94,5 @@ export function assertNoClaudeCalls(): void {
 }
 
 afterAll(() => {
-  try {
-    assertNoClaudeCalls();
-  } finally {
-    rmSync(CLAUDE_GUARD_DIR, { recursive: true, force: true });
-  }
+  assertNoClaudeCalls();
 });
