@@ -31,7 +31,9 @@ and cannot be undone.
    `session.bind` surface command) unless the user asked for it.
 4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for
    `vox say`) runs a second bridge without disturbing the first. The plugin's hooks still report
-   to 7331, so the second bridge sees no hook events.
+   to 7331, so the second bridge sees no hook events. Each bridge also binds its own socket,
+   `~/.agentvox/run/<port>.sock`; never remove `7331.sock`, which is the live bridge's, and give
+   tests a throwaway `HOME` so their bridges' sockets live under it.
 5. **Page-only changes need no restart.** Rebuild and reload the page instead (see the
    `run-agentvox-locally` skill).
 

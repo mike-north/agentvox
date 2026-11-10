@@ -23,7 +23,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | server package, npm `agentvox`         | The bridge, the `vox` command and the companion page.                                                                                                                                                                                                                                                                                                                 |
 | `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                                                                                                                                                                                                                               |
 | `src/cli.ts`                           | `vox start` / `vox probe` / `vox link` / `vox doctor` / `vox stop`: argument parsing, loading `~/.agentvox/.env`, binding a session; `link-command.ts` mints a phone link as a `launcher` surface; `doctor-command.ts` is the one inspector behind `vox doctor` and the MCP `doctor` tool; `stop-command.ts` asks the bridge to exit through `POST /api/bridge/stop`. |
-| `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                                                                                                                                                                                                                      |
+| `src/server.ts`                        | Wires every component onto one router, served on the loopback port (7331) and the private socket `~/.agentvox/run/<port>.sock` (`private-socket.ts`).                                                                                                                                                                                                                 |
 | `src/claude/`                          | Claude Code side: `adapter.ts` (the bridge's `AgentAdapter`), inbox posting, the request envelope, the hook receiver, session discovery, interrupt.                                                                                                                                                                                                                   |
 | `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                                                                                                                                                                                                                                  |
 | `src/core/`                            | Transport-agnostic logic: the delegation router (all cross-party state), turns, triggers, the user's name in texts.                                                                                                                                                                                                                                                   |
@@ -81,8 +81,10 @@ These hold across the codebase; a change that breaks one needs a design discussi
 The product principles in [docs/product-principles.md](docs/product-principles.md) are the outcomes
 these invariants serve. Weigh a change against them; only the maintainer changes them.
 
-- **Loopback only.** The bridge listens on `127.0.0.1` and rejects requests whose `Host` is not a
-  loopback name. Remote access goes only through the sealed S3 mailbox.
+- **Loopback only.** The bridge listens on `127.0.0.1` and on its private socket
+  `~/.agentvox/run/<port>.sock` (a `0700` directory it refuses to use if it is not the user's
+  and private), and rejects requests whose `Host` is not a loopback name. Remote access goes only
+  through the sealed S3 mailbox.
 - **Secrets stay on the laptop.** The OpenAI key, project id and AWS credentials never reach the
   page, the bucket or a log line.
 - **The bridge never blocks Claude Code.** Hooks and `vox say` fail fast when no bridge is running;
