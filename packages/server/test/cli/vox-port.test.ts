@@ -1,6 +1,6 @@
 /**
  * UAT for a set-but-invalid `VOX_PORT` on every entry point that reads it: the real `bin/vox say`
- * and the plugin's `start-bridge.sh` (shell), and `vox link` and `vox doctor` (Node). Each
+ * and the plugin's `start-bridge.sh` (shell), and `vox link`, `vox doctor` and `vox stop` (Node). Each
  * refuses with the message that says what is wrong, exits non-zero, and does nothing else: no
  * request is made, nothing is spoken, no bridge is started. A valid value still works, and unset
  * still means 7331. The cases are the table shared with the Node rule's test.
@@ -56,6 +56,10 @@ function env(value: string | undefined, locale = "en_US.UTF-8"): Record<string, 
     HOME: join(dir, "home"),
     STUB_LOG: stubLog,
     LC_ALL: locale,
+    // These tests assert what each value does, the default included, with only a stub `curl` or a
+    // refusal in the way: the guard's backstops stay on, and the stub is handed the URL it records.
+    VOX_TEST_DEFAULT_PORT_BLOCKED: "1",
+    VOX_TEST_STUB_SEES_GUARDED_URL: "1",
   };
   if (value !== undefined) base["VOX_PORT"] = value;
   return base;
@@ -141,11 +145,11 @@ describe("start-bridge.sh with VOX_PORT", () => {
   });
 });
 
-describe("vox link and vox doctor with VOX_PORT", () => {
+describe("vox link, vox doctor and vox stop with VOX_PORT", () => {
   const node = (command: string, value: string): Promise<Outcome> =>
     exec(process.execPath, ["--import", TSX_URL, CLI_ENTRY, command], env(value));
 
-  it.each(["link", "doctor"])("%s refuses every invalid value, with the shared message", async (command) => {
+  it.each(["link", "doctor", "stop"])("%s refuses every invalid value, with the shared message", async (command) => {
     for (const { value, problem } of INVALID_PORT_CASES) {
       const out = await node(command, value);
       expect(out.code, `${command} ${JSON.stringify(value)}`).toBe(2);

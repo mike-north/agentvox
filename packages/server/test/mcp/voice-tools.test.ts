@@ -494,7 +494,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
     ["65536", "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331."],
   ])("answers say and doctor with a tool error for VOX_PORT=%s", async (value, message) => {
     const bridge = await withBridge();
-    const client = await connectHost({ VOX_PORT: value });
+    const client = await connectHost({ VOX_PORT: value, VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const say = await client.callTool({ name: "say", arguments: { text: "hello" } });
     expect(say.isError).toBe(true);
     expect(textOf(say)).toBe(message);
@@ -505,7 +505,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
   });
 
   it("still lists its tools, so the host can start it and the tools can explain", async () => {
-    const client = await connectHost({ VOX_PORT: "abc" });
+    const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
   });
