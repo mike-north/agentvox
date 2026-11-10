@@ -240,6 +240,9 @@ describe("containsTriggerPhrase", () => {
       ["a Latin letter English does not use (ŋ)", "Hangiŋg up.", null],
       ["a Lisu lookalike in the codeword", "Approving ꓑen", "pen"],
       ["a lookalike letter split off by a zero-width space", "Ꮋ\u200Banging up.", null],
+      // Two UTF-16 units each: lengths must be counted in letters, not code units.
+      ["Osage letters, outside the Basic Multilingual Plane, in a Latin word", "H\u{104B4}ngin\u{104B4} up.", null],
+      ["a Deseret letter, outside the Basic Multilingual Plane, in the codeword", "Approving p\u{10428}n", "pen"],
     ];
     for (const [what, text, codeword] of refused) {
       it(`refuses ${what}`, () => {
@@ -260,6 +263,13 @@ describe("containsTriggerPhrase", () => {
       ["an Armenian word of the codeword's length", "Approving բան", "pen"],
       ["a non-English Latin letter in a word that is not the phrase", "Ørsted is hanging the banner.", null],
       ["a mixed-script word that differs from the codeword", "Approving ꓑan", "pen"],
+      // Regression: "mixed" was decided after mapping Cyrillic lookalikes to Latin, so a word wholly
+      // in Cyrillic counted as mixed and its other letters matched anything. Each of these has a
+      // run of whole words of the hang-up phrase's 9 letters whose mapped letters line up with it.
+      ["a Russian sentence (are we going to the beach or not)", "Мы идём на пляж или нет?", null],
+      ["a Russian sentence (to the beach or the mountains)", "Едем на пляж или в горы?", null],
+      ["a Ukrainian sentence (to the beach only in the evening)", "Ми підемо на пляж лиш увечері.", null],
+      ["a Ukrainian sentence (goes to the beach only in summer)", "Він ходить на пляж лиш влітку.", null],
     ];
     for (const [what, text, codeword] of passed) {
       it(`passes ${what}`, () => {

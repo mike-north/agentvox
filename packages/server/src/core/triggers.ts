@@ -107,13 +107,37 @@ const LOOKALIKES: Readonly<Record<string, string>> = {
 };
 const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
 
+/** A letter a to z: what every trigger phrase and codeword is spelled with. */
+const PLAIN_LETTER = /^[a-z]$/u;
+
+/** A letter of the Latin script outside a to z (small capitals, ŋ, ɢ, ø, ß and the like). */
+const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
+
+/** One letter or digit as heard, and whether it may stand for any letter (see {@link heardWords}). */
+interface HeardLetter {
+  readonly letter: string;
+  readonly free: boolean;
+}
+
 /**
  * Text as a listener would hear it read aloud, for matching: compatibility forms folded (fullwidth
- * letters, ligatures), accents and other combining marks dropped, lookalike letters from other
- * scripts read as the Latin letter they imitate, and every run of anything that is not a letter or
- * digit (spaces, punctuation, hyphens, and invisible format characters such as zero-width spaces,
- * soft hyphens and joiners) taken as a word break. Lower-cased words, in order. Letters outside
- * a to z that the map does not know stay as they are, for {@link readsAs} to judge.
+ * letters, ligatures), accents and other combining marks dropped, lookalike letters from Cyrillic
+ * and Greek read as the Latin letter they imitate, and every run of anything that is not a letter
+ * or digit (spaces, punctuation, hyphens, and invisible format characters such as zero-width
+ * spaces, soft hyphens and joiners) taken as a word break. Lower-cased words, in order, letter by
+ * letter.
+ *
+ * A letter outside a to z that the map does not know is `free`: it may stand for any letter. That
+ * holds always for a Latin letter (small capitals, ŋ), and for a letter from another script when
+ * the word it is written in, as written and before any mapping, also holds a letter a to z.
+ * Lookalikes are many and scattered across scripts (Armenian օ, Cherokee Ꮋ, Lisu ꓑ), so this
+ * catches the word a voice could read as the phrase without listing every lookalike: a word that
+ * mixes Latin with another script, or uses Latin letters English does not, is not something Claude
+ * needs to say. A word written wholly in another script has no free letters, so ordinary text in
+ * that script is matched exactly after mapping, never by its length alone; deciding "mixed" after
+ * mapping would count a Russian word as mixed. "The word as written" ends only at a visible
+ * break: an invisible format character inside it ("Ꮋ\u200Banging") splits it for matching but not
+ * for deciding whether it mixes scripts.
  *
  * A format character inside a word is invisible on the page but may or may not split the word for
  * a transcriber, so it is a break here, and the matcher below also tries the words around a break
@@ -123,43 +147,25 @@ const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
  * Dropping combining marks is belt and braces: a mark left in would be a word break, and joining
  * the words around it already reads "Hangíng" as "hanging".
  */
-function heardWords(text: string): string[] {
-  const folded = text
-    .normalize("NFKC")
-    .normalize("NFD")
-    .replace(/\p{Mn}/gu, "")
-    .replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter)
-    .toLowerCase();
-  return folded.split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "");
+function heardWords(text: string): HeardLetter[][] {
+  const written = text.normalize("NFKC").normalize("NFD").replace(/\p{Mn}/gu, "");
+  return written
+    .split(/[^\p{L}\p{N}\p{Cf}]+/u)
+    .flatMap((visible) => {
+      const mixed = /[A-Za-z]/u.test(visible);
+      return visible.split(/\p{Cf}+/u).map((piece) =>
+        Array.from(piece.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
+          letter,
+          free: !PLAIN_LETTER.test(letter) && /^\p{L}$/u.test(letter) && (mixed || OTHER_LATIN_LETTER.test(letter)),
+        })),
+      );
+    })
+    .filter((word) => word.length > 0);
 }
 
-/** A letter a to z: what every trigger phrase and codeword is spelled with. */
-const PLAIN_LETTER = /^[a-z]$/u;
-
-/** A letter of the Latin script outside a to z (small capitals, ŋ, ɢ, ø, ß and the like). */
-const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
-
-/**
- * Whether `heard` (one word, or words joined across a break) reads as `target` (a phrase's
- * letters, a to z). Each letter must match, except that a letter outside a to z the lookalike map
- * does not know may stand for any letter: always when it is a Latin letter (small capitals,
- * ŋ), and when it is from another script, if `heard` also holds a letter a to z. Lookalikes are
- * many and scattered across scripts (Armenian օ, Cherokee Ꮋ, Lisu ꓑ), so this refuses the word a
- * voice could read as the phrase without listing every lookalike: a word that mixes Latin with
- * another script, or uses Latin letters English does not, is not something Claude needs to say.
- * A word written wholly in another script stays exact, so ordinary text in that script never
- * matches by its length alone.
- */
-function readsAs(heard: string, target: string): boolean {
-  const letters = Array.from(heard);
-  const wanted = Array.from(target);
-  if (letters.length !== wanted.length) return false;
-  const mixed = letters.some((letter) => PLAIN_LETTER.test(letter));
-  return letters.every((letter, i) => {
-    if (letter === wanted[i]) return true;
-    if (PLAIN_LETTER.test(letter) || !/^\p{L}$/u.test(letter)) return false;
-    return mixed || OTHER_LATIN_LETTER.test(letter);
-  });
+/** Whether `heard` (one word, or words joined across a break) reads as `target`, letter by letter. */
+function readsAs(heard: readonly HeardLetter[], target: readonly string[]): boolean {
+  return heard.length === target.length && heard.every((h, i) => h.letter === target[i] || h.free);
 }
 
 /**
@@ -171,7 +177,7 @@ function readsAs(heard: string, target: string): boolean {
  *
  * It matches what would be heard, not what is typed: in any case, punctuation or spacing, through
  * fullwidth letters, accents, Cyrillic or Greek lookalike letters, and a word that mixes Latin
- * letters with another script's or holds Latin letters outside a to z (see {@link readsAs}), and
+ * letters with another script's or holds Latin letters outside a to z (see {@link heardWords}), and
  * with word breaks moved, hidden or missing ("Hang-ing up", "Hang\u200Bing up",
  * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase. The phrase's
  * ends must still fall on word ends, so "stopped" or "hung" never match; a phrase inside a longer
@@ -182,12 +188,13 @@ export function containsTriggerPhrase(text: string, codeword: string | null): bo
   const words = heardWords(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
   return phrases.some((phrase) => {
-    const target = heardWords(phrase).join("");
-    const targetLength = Array.from(target).length;
+    const target = heardWords(phrase)
+      .flat()
+      .map((h) => h.letter);
     for (let start = 0; start < words.length; start++) {
-      let joined = "";
-      for (let end = start; end < words.length && Array.from(joined).length < targetLength; end++) {
-        joined += words[end] ?? "";
+      const joined: HeardLetter[] = [];
+      for (let end = start; end < words.length && joined.length < target.length; end++) {
+        joined.push(...(words[end] ?? []));
         if (readsAs(joined, target)) return true;
       }
     }
