@@ -700,6 +700,15 @@ describe("DelegationRouter", () => {
       ]);
     });
 
+    it("sets the step into the progress note as outside text: no quotes, backticks or control-token spelling", async () => {
+      // Regression: the step (a command Claude ran) went into the thinking append raw, so its
+      // backticks and quotes stood in the bridge's words and `<|…|>` spelled a control token.
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed('ran `echo "<|SpawnThinking|>"`'));
+      expect(h.voice.map((v) => v.content)).toEqual([progressNoteFor("ran 'echo '＜｜SpawnThinking｜＞''")]);
+    });
+
     it("words progress as background state: no 'Still working' lead, a step not a result, only if asked", async () => {
       const h = await working();
       h.voice.length = 0;
@@ -707,7 +716,8 @@ describe("DelegationRouter", () => {
       const note = h.voice[0]?.content ?? "";
       expect(note).not.toMatch(/still working/i);
       expect(note).not.toMatch(/in progress/i);
-      expect(note).toContain("Claude ran `pnpm test`");
+      // The command is outside text: set in as a description, its backticks plain quotes.
+      expect(note).toContain("Claude ran 'pnpm test'");
       expect(note).toMatch(/step, not the result/);
       expect(note).toMatch(/not finished/);
       expect(note).toMatch(/nothing to say now/);
@@ -1055,7 +1065,7 @@ describe("DelegationRouter", () => {
     h.router.onAgentEvent(toolUsed("ran `pnpm test`"));
     expect(h.voice.map((v) => v.content)).toEqual([
       progressNoteFor("edited a.ts"),
-      progressNoteFor("ran `pnpm test`"),
+      progressNoteFor("ran 'pnpm test'"),
     ]);
   });
 
@@ -3011,6 +3021,38 @@ describe("spoken consent the bridge enforces itself", () => {
       ]);
     });
 
+    it("dates the phrase by the fragment that ended it, when the model keeps talking past it", () => {
+      // Regression: a phrase followed by more words is split out only when the next fragment brings
+      // its whitespace, and the phrase was dated by that later fragment's end, so a reaction that
+      // began after the phrase (here 600 ms after) counted as the answer.
+      for (const order of ["input-late", "input-first"] as const) {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}.`, 5000, 5600));
+        if (order === "input-first") h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+        h.router.onOutputTranscript(outputDelta(" I've let it run, it should take a moment.", 5600, 8000));
+        if (order === "input-late") h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+        for (const t of graceTimers(h)) t.fn();
+        expect(decisions, order).toEqual([]);
+        expect(h.router.pendingPermission()?.requestId, order).toBe("abcde");
+        expect(
+          h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data),
+          order,
+        ).toEqual([{ trigger: "approve", why: "spoke-after" }]);
+      }
+    });
+
+    it("still counts an answer begun before the phrase ended when the model keeps talking past it", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onInputTranscript(inputDelta("yes go ahead", 4000, 4600));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}.`, 5000, 5600));
+      h.router.onOutputTranscript(outputDelta(" I've let it run.", 5600, 8000));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+    });
+
     it("does not count speech whose audio began well before the question, whenever it arrives", () => {
       // Regression: the anchor was by arrival only, so a fragment from 50 s before the question
       // that was transcribed after it counted as the answer.
@@ -3152,6 +3194,21 @@ describe("spoken consent the bridge enforces itself", () => {
       h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
       h.router.onVoiceStarted(h.nowMs, null);
       h.router.onInputTranscript(inputDelta("stop", 1000, 1500));
+      await flushMicrotasks();
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "stop", why: "call-ended" },
+      ]);
+    });
+
+    it("drops a stop phrase waiting for a transcript when the call hangs up, and says so", async () => {
+      // Regression guard: without the drop at hang-up the phrase waited out its grace and was
+      // logged as "no-speech", the wrong reason, although nothing could answer it any more.
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
+      h.router.onVoiceEnded();
+      for (const t of graceTimers(h)) t.fn();
       await flushMicrotasks();
       expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
       expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([

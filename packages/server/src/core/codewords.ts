@@ -7,8 +7,9 @@
  * 64 × 64 = 4,096 codewords. That size is chosen against text that merely has to be read out:
  * an approval phrase is at least 20 characters, so one 900-character `say` can list at most about
  * 40 of them, under 1% of the space, where a single list of two dozen words fit in one reply.
- * That bound is per reply; what keeps a listing from approving anything is the bridge's rule that
- * a verdict needs the user's own speech after the question.
+ * That bound is per reply. What keeps a listing from approving anything while the user is silent
+ * is the bridge's rule that a verdict needs the user's own speech after the question; once the
+ * user has said anything, a listed phrase can still approve, at the odds above.
  *
  * Words are common, two or three syllables, and phonetically distinct within each list. Short
  * words a transcriber might split or hear as other words ("icy" as "I see") are left out, as are
