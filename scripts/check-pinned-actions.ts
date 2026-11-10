@@ -58,7 +58,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const unpinned = await scanWorkflows(root);
   if (unpinned.length > 0) {
     console.error("Workflow actions must be pinned to a full commit SHA:");
-    for (const u of unpinned) console.error(`  ${u.file}:${u.line}  ${u.uses}`);
+    for (const u of unpinned) console.error(`  ${u.file}:${String(u.line)}${u.uses}`);
     process.exit(1);
   }
   console.log("All workflow actions are pinned to commit SHAs.");
