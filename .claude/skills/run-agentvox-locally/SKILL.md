@@ -70,4 +70,4 @@ tail -n 50 ~/.agentvox/server.log
 | `bin/vox`               | Nothing; the next run uses it.                                                       |
 | The plugin directory    | Reinstall the plugin from the local marketplace and start a new Claude Code session. |
 
-To stop a bridge (only once the user agreed): `lsof -ti tcp:7331` gives its pid; `kill` that pid.
+To stop a bridge (only once the user agreed): `lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it `lsof` also matches every Claude Code session connected to the bridge, and killing those ends them.
