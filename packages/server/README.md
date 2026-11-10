@@ -73,6 +73,32 @@ array instead of pasting over the file or adding a second `"permissions"` key (J
 one). Settings files are strict JSON: no comments, no trailing commas. Run `/status` in Claude
 Code to confirm the file loaded.
 
+**With Claude Code's sandbox on (CLI path).** The sandbox refuses the loopback connection `vox say`
+makes, so every spoken reply fails even though the bridge is running. Before that happens, add the
+exclusion and the allow rule together to your user settings, `~/.claude/settings.json` (the
+exclusion also ends the sandbox's auto-approval, so without the rule every reply asks for
+approval), or choose the MCP tool, which the sandbox does not confine:
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["vox say *", "vox doctor"]
+  },
+  "permissions": {
+    "allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]
+  }
+}
+```
+
+The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
+with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
+stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's `.claude/settings.json`
+works only when neither your user settings nor an organization's managed settings set
+`allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
+is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
+likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and
+organization-managed sandbox settings are untested.
+
 ### Check the setup
 
 Without an OpenAI key or a microphone, `vox --version`, `claude plugin list` (shows

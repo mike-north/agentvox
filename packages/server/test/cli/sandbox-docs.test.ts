@@ -1,0 +1,38 @@
+/**
+ * The sandbox advice is written in several places that must not drift apart: `bin/vox`'s message,
+ * the doctor line, both READMEs and the voice-etiquette skill. The code constants are pinned by
+ * their own tests; this one pins the prose copies to the same exclusion patterns and allow rule.
+ *
+ * Expected text is written by hand from the recommended settings, not read from the code.
+ *
+ * @see https://code.claude.com/docs/en/sandboxing
+ */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const read = (relative: string): string => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+
+const COPIES = [
+  ["the root README", "../../../../README.md"],
+  ["the server README", "../../README.md"],
+] as const;
+
+describe("sandbox advice in the docs", () => {
+  it.each(COPIES)("%s recommends excluding only vox say and vox doctor, with the allow rule", (_name, path) => {
+    const text = read(path);
+
+    expect(text).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+    expect(text).toContain('"Bash(vox say:*)", "Bash(vox doctor:*)"');
+    expect(text).not.toContain('"vox *"');
+    expect(text).toContain("~/.claude/settings.json");
+  });
+
+  it("the voice-etiquette skill names the exclusion pattern and the bare-command limit", () => {
+    const text = read("../../../../agent-plugins/vox/skills/voice-etiquette/SKILL.md");
+
+    expect(text).toContain("`vox say *`");
+    expect(text).toMatch(/matches only a single command that\s+begins with `vox`/);
+    expect(text).not.toContain("`vox *`");
+  });
+});
