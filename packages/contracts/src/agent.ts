@@ -126,8 +126,9 @@ export const agentDescriptionSchema = z.strictObject({
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
  *    assigned to the turn; a spoken reply never does.
  *  - `tool.used`: the agent used a tool, with a one-line summary. `bySubagent` is true when a
- *    subagent the agent started used it: that shows the subagent at work, not that the agent's own
- *    turn is running, since a background subagent can go on after the turn has ended.
+ *    subagent or in-process teammate the agent started used it: that shows the subagent at work,
+ *    not that the agent's own turn is running, since a background subagent can go on after the
+ *    turn has ended.
  *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
  *    under `id`, or the hold ended without a verdict from the bridge.
  *  - `agent.idle`: the agent is waiting for the user, and why.

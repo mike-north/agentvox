@@ -421,8 +421,10 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
         toolName,
         summary: summarizeToolUse(toolName, p["tool_input"]),
         callKey: toolCallKey(toolName, p["tool_input"]),
-        // Claude Code adds `agent_id` to a tool hook that fires inside a subagent or teammate.
-        bySubagent: str(p, "agent_id") !== null,
+        // Claude Code adds `agent_id` to a tool hook that fires inside a subagent or in-process
+        // teammate; `agent_type` alone (a session started with `--agent`) is the session's own
+        // thread, and an empty id names no agent.
+        bySubagent: (str(p, "agent_id") ?? "") !== "",
       };
     }),
     policy,
