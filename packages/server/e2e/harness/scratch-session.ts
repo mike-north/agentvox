@@ -417,6 +417,14 @@ export class ScratchSession {
     return exec("hc", ["read", this.terminal]);
   }
 
+  /**
+   * Types `text` into the session's prompt and submits it, as the user at the keyboard would: a
+   * turn of the user's own, not a spoken request. The harness (never the session) calls `hc`.
+   */
+  async type(text: string): Promise<void> {
+    await exec("hc", ["send", this.terminal, text]);
+  }
+
   /** Waits until the terminal's screen matches `pattern`, failing with `what` after `timeoutMs`. */
   async waitForScreen(what: string, pattern: { test(screen: string): boolean }, timeoutMs = 60_000, signal?: AbortSignal): Promise<string> {
     const deadline = Date.now() + timeoutMs;
