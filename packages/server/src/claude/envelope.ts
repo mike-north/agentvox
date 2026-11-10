@@ -23,13 +23,13 @@ export const VOICE_LINE_LABEL = "Voice agent";
  * choice put to the user is explained aloud (several are counted and named in one sentence with
  * the first in the same reply, then put one per reply; all at once if asked); detail stays in the
  * terminal. On the shell form it says `vox say` runs alone in its Bash call, because a composed
- * command misses the user's permission rule and waits at a prompt nobody answers. Only the
+ * command waits at a permission prompt nobody answers when any other part of it is not allowed. Only the
  * character cap (`SAY_MAX_CHARS`) is enforced; no sentence is counted. The plugin's band reads
  * the user's words from the lines above it and never matches this line, so its wording can
  * change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or, if the tool is missing, the `vox say` shell command as the only command in its Bash call (no `$(...)`, variable assignment, `;`, `&&` or pipe with it: get any value you need in an earlier call and write it into the text): as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
 
 /**
  * How Claude is told to use the call's reply token: on every `say`, on both surfaces, never aloud

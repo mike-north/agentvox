@@ -136,8 +136,8 @@ known-safe variables, so that form asks for approval every time.
 
 On the CLI path Claude must also run `vox say "<text>"` as the only command in its Bash call: no
 `$(...)`, variable assignment, `;`, `&&` or pipe with it. A value it needs comes from an earlier call
-and is written into the text, because a composed command matches neither the allow rule nor the
-sandbox exclusion and waits at a permission prompt.
+and is written into the text. A composed command waits at a permission prompt when any other part of
+it is not allowed, and with the sandbox on only a single command that begins with `vox` leaves it.
 
 ## Quick start
 
