@@ -20,14 +20,14 @@ export const VOICE_LINE_LABEL = "Voice agent";
 /**
  * The instruction that closes every envelope. It states the guidance for `say`: as short as
  * can be while giving the user what they need to understand and decide, at most six
- * sentences, a choice put to the user is explained aloud (several are counted, then put one per
- * reply), and detail stays in
+ * sentences, a choice put to the user is explained aloud (several are counted and named in one
+ * sentence, then put one per reply), and detail stays in
  * the terminal. Only the character cap (`SAY_MAX_CHARS`) is enforced; no sentence is counted. The
  * plugin's band reads the user's words from the lines above it and never matches this line, so its
  * wording can change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many, then one per reply, and wait for the answer. Code, paths, lists and long output stay in the terminal.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then one per reply, and wait for the answer. Code, paths, lists and long output stay in the terminal.";
 
 /**
  * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a

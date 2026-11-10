@@ -368,7 +368,7 @@ describe("one topic at a time", () => {
     const text = buildInstructions(CTX);
     const section = /# One topic at a time\n([^\n]*)/.exec(text)?.[1] ?? "";
     expect(section).toMatch(/several questions or decisions/i);
-    expect(section).toMatch(/how many/i);
+    expect(section).toMatch(/how many.*name them/i);
     expect(section).toMatch(/one per turn/i);
     expect(section).toMatch(/wait/i);
     expect(section).toMatch(/never read a list/i);
