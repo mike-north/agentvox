@@ -1,7 +1,9 @@
 /**
- * Structural guard: nothing the project ships opens the companion page with an `autostart`
- * request. A local page starts a call only for a placement the bridge is waiting on, so an opener
- * that asked for autostart would be asking for something the page no longer honors.
+ * Structural guards that the companion page never starts a call because of its URL. Nothing the
+ * project ships opens the page with an `autostart` request (a text tripwire, not a barrier), and
+ * the page entry reads the address bar only through a short allow-list: the transport (fragment),
+ * the user's name (query) and writing the query back unchanged. A local page starts a call only
+ * for a placement the bridge is waiting on.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -35,5 +37,26 @@ describe("shipped page openers", () => {
       return /autostart/i.test(text) && !path.endsWith("main.js");
     });
     expect(offenders.map((p) => relative(ROOT, p))).toEqual([]);
+  });
+});
+
+describe("page entry point", () => {
+  const main = readFileSync(join(ROOT, "packages", "server", "src", "web", "main.ts"), "utf8");
+
+  /** Every place the entry reads the page's address, as the trimmed source line. */
+  function urlReads(): string[] {
+    return main
+      .split("\n")
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .filter((line) => /\b(location\s*\.\s*(search|hash|href)|URLSearchParams|searchParams|document\s*\.\s*(URL|location))|\blocation\s*\[/.test(line))
+      .map((line) => line.trim());
+  }
+
+  it("reads the address bar only for the transport, the user's name, and writing the query back", () => {
+    expect(urlReads()).toEqual([
+      "location.hash,",
+      "userNameFromSearch(location.search),",
+      'history.replaceState(null, "", location.pathname + location.search);',
+    ]);
   });
 });
