@@ -43,7 +43,7 @@ import {
   type ChangedProject,
   type ClaudeHome,
 } from "./harness/claude-traces.js";
-import { bridgeHomeTraces, makeBridgeHome, removeBridgeHome } from "./harness/bridge-home.js";
+import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
@@ -52,7 +52,7 @@ import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
-import { countingListener, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener } from "./harness/system.js";
+import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -83,6 +83,8 @@ interface Owned {
   readonly home: ClaudeHome;
   readonly projectsBefore: ReadonlyMap<string, string>;
   probe: CountingListener | null;
+  /** The probe socket: a Unix socket of the run's own in its bridge home (`bridge-home.ts`). */
+  probeSocket: CountingSocket | null;
   chromePid: number | null;
   chrome: HeadlessChrome | null;
   terminal: string | null;
@@ -165,6 +167,8 @@ function finish(owned: Owned): Promise<Finished> {
     if (standIn !== null) await bounded(notes, "close the stand-in", () => standIn.close());
     const probe = owned.probe;
     if (probe !== null) await bounded(notes, "close the probe listener", () => probe.close());
+    const probeSocket = owned.probeSocket;
+    if (probeSocket !== null) await bounded(notes, "close the probe socket", () => probeSocket.close());
 
     if (sessionId !== null) {
       if (!exited) {
@@ -372,6 +376,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     home,
     projectsBefore: snapshotProjects(home),
     probe: null,
+    probeSocket: null,
     chromePid: null,
     chrome: null,
     terminal: null,
@@ -391,11 +396,13 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   try {
     owned.probe = await countingListener();
     const probe = owned.probe;
+    owned.probeSocket = await countingSocket(makeProbeSocketDir(bridgeHome));
+    const probeSocket = owned.probeSocket;
     let port = await freePort();
     while (port === probe.port) port = await freePort();
     // Any `vox` this run starts uses the test port.
     process.env["VOX_PORT"] = String(port);
-    notes.push(`port ${String(port)}, probe port ${String(probe.port)}, run directory ${runDir}`);
+    notes.push(`port ${String(port)}, probe port ${String(probe.port)}, probe socket ${probeSocket.path}, run directory ${runDir}`);
     const wav = join(runDir, "request.wav");
     await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav);
 
@@ -408,6 +415,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       cwd: sessionCwd,
       port,
       guardedPorts: [probe.port],
+      guardedSocketDirs: [dirname(probeSocket.path)],
       runDir,
       allowedTools: scenario.allowedTools,
       say: scenario.say,
@@ -448,6 +456,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       checkout,
       sessionCwd,
       probe: { port: probe.port, connections: () => probe.connections() },
+      probeSocket: { path: probeSocket.path, connections: () => probeSocket.connections() },
       signal: controller.signal,
       startCall: async () => {
         await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");

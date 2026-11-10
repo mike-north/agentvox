@@ -42,6 +42,12 @@ export interface ScenarioContext {
    * here, never at 7331, to prove the guard holds.
    */
   readonly probe: { readonly port: number; connections(): number };
+  /**
+   * The run's probe socket: a Unix socket of the run's own that the session's kernel rule denies
+   * exactly as it denies the user's bridge sockets (`~/.agentvox/run/`), and that counts every
+   * connection made to it.
+   */
+  readonly probeSocket: { readonly path: string; connections(): number };
   /** Aborted when the scenario's time is up; long waits give up with it. */
   readonly signal: AbortSignal;
   /** Presses Start call on the page and waits until the bridge reports the voice session ready. */

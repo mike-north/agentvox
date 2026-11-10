@@ -8,6 +8,12 @@
  * run that takes over its lock. A checkout whose bridge has no private socket ignores the option,
  * so the same harness runs against checkouts with and without it.
  *
+ * The home also holds the run's probe socket, in a folder beside the bridge's `.agentvox`: a Unix
+ * socket of the run's own that stands in for the user's bridge socket, as the probe port stands in
+ * for 7331. The session's kernel rule denies that folder as it denies the user's
+ * `~/.agentvox/run/`, and leaves the run's own bridge folder alone. Keeping it in the home gives it
+ * the same short path and the same cleanup.
+ *
  * It lives under `/tmp`, not inside the run directory: a Unix socket's path must fit in 104 bytes
  * on macOS, and a run directory under `$TMPDIR` is longer than that before the socket's own part
  * is added. The bridge refuses to start on a path that does not fit, so the home is checked here
@@ -49,6 +55,19 @@ export function makeBridgeHome(parent = BRIDGE_HOME_PARENT): string {
   mkdirSync(state, { mode: 0o700 });
   chmodSync(state, 0o700);
   return home;
+}
+
+/** The run's probe socket in `home`: see the module comment. */
+export function probeSocketPathIn(home: string): string {
+  return join(home, "probe", "probe.sock");
+}
+
+/** Makes the owner-only folder for `home`'s probe socket and returns the socket's path. */
+export function makeProbeSocketDir(home: string): string {
+  const path = probeSocketPathIn(home);
+  mkdirSync(dirname(path), { mode: 0o700 });
+  chmodSync(dirname(path), 0o700);
+  return path;
 }
 
 /**

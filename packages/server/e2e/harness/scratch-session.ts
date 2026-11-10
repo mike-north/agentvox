@@ -42,7 +42,10 @@ const GUARD_PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "port-guard.
 
 /**
  * The repository's kernel-rule wrapper, from the harness's own checkout (not the one under test):
- * the harness owns its safety. It denies 7331, its canary port and `VOX_TEST_GUARD_EXTRA_PORTS`.
+ * the harness owns its safety. It denies 7331, its canary port and `VOX_TEST_GUARD_EXTRA_PORTS`;
+ * for an agent session (`VOX_TEST_GUARD_AGENT_SESSION=1`) also running the programs that start a
+ * command outside the sandbox (Herdr's `hc`, `open`, `osascript`) and connecting to Herdr's socket,
+ * the user's bridge sockets and `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS`.
  */
 export const SANDBOX_WRAPPER = join(dirname(fileURLToPath(import.meta.url)), "../../../../scripts/test-sandboxed.sh");
 
@@ -261,12 +264,18 @@ export function scratchMcpConfig(checkout: string, port: number, say: SayPath, n
 
 /**
  * The scratch session's command inside its terminal: every `CLAUDE*` variable unset, then
- * `claude` with `claudeArgs` under the kernel rule, which also denies `extraPorts` (the probe).
+ * `claude` with `claudeArgs` under the kernel rule as an agent session, which also denies
+ * `extraPorts` (the probe port) and Unix sockets in `extraSocketDirs` (the probe socket's folder).
  * The wrapper's escape hatches are unset first: hc's daemon environment must not be able to run
  * the session without the rule (`VOX_TEST_NO_SANDBOX`) or claim a rule it does not have
  * (`VOX_TEST_SANDBOXED`, which would skip applying the extra ports).
  */
-export function scratchCommand(opts: { readonly port: number; readonly extraPorts: readonly number[]; readonly claudeArgs: readonly string[] }): string[] {
+export function scratchCommand(opts: {
+  readonly port: number;
+  readonly extraPorts: readonly number[];
+  readonly extraSocketDirs: readonly string[];
+  readonly claudeArgs: readonly string[];
+}): string[] {
   return [
     "/bin/sh",
     "-c",
@@ -278,6 +287,8 @@ export function scratchCommand(opts: { readonly port: number; readonly extraPort
     "-u",
     "VOX_TEST_SANDBOXED",
     `VOX_TEST_GUARD_EXTRA_PORTS=${opts.extraPorts.map(String).join(",")}`,
+    "VOX_TEST_GUARD_AGENT_SESSION=1",
+    `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS=${opts.extraSocketDirs.join(",")}`,
     // Set after the CLAUDE* scrub, which would otherwise drop it; the settings say the same.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
     `VOX_PORT=${String(opts.port)}`,
@@ -305,6 +316,8 @@ export interface ScratchSessionOptions {
   readonly port: number;
   /** Ports beside 7331 no tool call may name: the run's probe listener. */
   readonly guardedPorts: readonly number[];
+  /** Folders whose Unix sockets the session's kernel rule denies beside the user's own: the run's probe socket's. */
+  readonly guardedSocketDirs: readonly string[];
   /** The run's directory: the plugin copy, settings, guard log and debug log go here. */
   readonly runDir: string;
   /** Tools the session may use without a prompt, e.g. `Bash(git branch:*)`. */
@@ -383,7 +396,7 @@ export class ScratchSession {
       "--permission-mode",
       "default",
     ];
-    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, claudeArgs });
+    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, extraSocketDirs: opts.guardedSocketDirs, claudeArgs });
     const name = `vox-e2e-${sessionId.slice(0, 8)}`;
     // Recorded by name first: if hc started the terminal but its reply is unreadable, teardown
     // still ends it by the name this run gave it.

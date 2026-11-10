@@ -7,20 +7,32 @@
  * rules say) any tool call whose input:
  *  - names a guarded port (7331, and the run's probe port) as a number;
  *  - names a loopback host with any port other than the run's own;
- *  - mentions `VOX_PORT` in any way other than `VOX_PORT=<the run's port>` (reading it, unsetting
- *    it, appending to it or naming it through another variable are all refused);
- *  - uses `unset`, or runs `env` with an emptied environment (`env -i`, `env -`), either of which
- *    drops the session's `VOX_PORT` so that `vox` falls back to 7331;
+ *  - mentions `VOX_PORT` in any way other than `VOX_PORT=<the run's port>`, bare or quoted
+ *    (reading it, unsetting it, appending to it or naming it through another variable are all
+ *    refused; a backslash or an empty quote inside the name does not hide it);
+ *  - uses `unset`, runs `env` with an emptied environment or an unset variable (`env -i`, `env -`,
+ *    `env -u`), or `exec -c`, any of which drops the session's `VOX_PORT` so that `vox` falls back
+ *    to 7331; or runs `env -S`, which can spell those inside one argument;
+ *  - runs text it cannot read: `eval`, or base64 decoded;
+ *  - runs a program that starts commands outside the session's sandbox (Herdr's `hc` and its other
+ *    clients, `open`, `osascript`, `launchctl`, `agtermctl`): what those start does not inherit
+ *    the kernel rule below;
  *  - runs `vox` on the command line, when the run checks the `say` MCP tool alone;
  *  - writes a file (Write, Edit, NotebookEdit) outside the session's own folder, or names the
  *    user's Claude Code config (`.claude/`, `.claude.json`) in a Bash command: the session runs in
  *    the user's config, and anything it wrote there (a memory file, say) would outlive the run if
  *    the run were killed before its purge.
+ * The rules about shell variables do not read the `say` tool's text, which is spoken and never run.
+ *
  * It reads the tool input's text, so what the input does not spell out is beyond it: a port
- * computed from parts, loopback written as a number, a script written earlier and run by name,
- * base64 piped to a shell. The second layer covers those: the session runs under the kernel rule
- * of `scripts/test-sandboxed.sh`, which refuses every connection to 7331 and the probe port from
- * the session and everything it starts, however the address was spelled.
+ * computed from parts, loopback written as a number, a script written earlier and run by name, a
+ * variable's name or a path assembled from parts, a command name split by quotes. The second layer
+ * covers the ports: the session runs under the kernel rule of `scripts/test-sandboxed.sh`, which
+ * refuses every connection to 7331 and the probe port from the session and every process it
+ * starts, however the address was spelled, refuses running the launchers above, and refuses
+ * connecting to Herdr's socket and to the user's bridge sockets. Writes into the user's Claude
+ * Code config by Bash have no second layer: a path the text does not spell (`cd ~; cd .cl''aude`)
+ * is beyond the guard, and the run's purge and trace check afterwards are what catch it.
  *
  * At `SessionStart` it also proves that kernel rule holds for the session: it tries to connect,
  * from inside the session, to the rule's canary port and to the run's probe port (never to 7331),
@@ -119,10 +131,34 @@ const LOOPBACK = /(?:\b127(?:\.\d{1,3}){1,3}|\blocalhost|\[::1\]|\b0\.0\.0\.0)(?
 const VOX_PORT_MENTION = /VOX_PORT/g;
 /** `unset` as a word. */
 const UNSET = /(?<![\w.-])unset(?![\w.-])/;
-/** `env` (bare or by path) as a command word, followed by the rest of its simple command. */
-const ENV_COMMAND = /(?:^|[\s;&|(`'"=])(?:[^\s;&|()`'"]*\/)?env(?=\s)([^;&|\n]*)/g;
+/** `env` (bare, by path or escaped) as a command word, followed by the rest of its simple command. */
+const ENV_COMMAND = /(?:^|[\s;&|(`'"=\\])(?:[^\s;&|()`'"]*\/)?env(?=\s)([^;&|\n]*)/g;
 /** `env` options that take a separate argument. */
-const ENV_OPTIONS_WITH_ARGUMENT = new Set(["-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"]);
+const ENV_OPTIONS_WITH_ARGUMENT = new Set(["-C", "-P", "--chdir"]);
+/** `exec` with `-c`, which runs its command with an emptied environment. */
+const EXEC_CLEARED = /(?<![\w.-])exec(?:\s+-[a-z]+)*\s+-[a-z]*c/;
+/** Commands that run text the guard cannot read: `eval`, and base64 decoded. */
+const HIDDEN_TEXT = /(?<![\w.-])eval(?![\w.-])|\bbase64\b[^;&|\n]*\s(?:-d|-D|--decode)\b/;
+
+/**
+ * The programs that start a command outside the session's sandbox, run as a command: after the
+ * start, a separator or a launcher word, by path or escaped. What they start does not inherit the
+ * kernel rule (Herdr's daemon starts `hc run`'s program; LaunchServices starts what `open` and
+ * `osascript` name; launchd what `launchctl` submits), and `hc send` types into the user's other
+ * terminals. The kernel rule refuses running them too.
+ */
+const OUTSIDE_LAUNCHER = /(?:^|[;&|(`\n]|\b(?:command|exec|env|nohup|xargs|time)\s)\s*\\?(?:[^\s;&|()`'"]*\/)?(?:hc|herdr|herdr-core|herdr-app|herdr-agent|open|osascript|launchctl|agtermctl)(?=[\s;&|)`]|$)/m;
+
+/** The tool whose input is spoken text, never run: the `vox` MCP server's `say`. */
+const SPOKEN_TOOL = "mcp__vox__say";
+
+/**
+ * `text` as the shell reads a word, for the variable rules: a backslash before a word character
+ * and an empty pair of quotes change nothing (`V\OX_PORT`, `VOX''_PORT` both name `VOX_PORT`).
+ */
+function shellWords(text: string): string {
+  return text.replace(/\\(?=\w)/g, "").replace(/''|""/g, "");
+}
 
 /** Every string in a tool's input, keys included, so a rule reads each as the shell would. */
 function stringsIn(value: unknown): string[] {
@@ -132,25 +168,34 @@ function stringsIn(value: unknown): string[] {
   return [];
 }
 
-/** Whether `text` mentions `VOX_PORT` other than as `VOX_PORT=<port>` ending there or at a shell separator. */
+/**
+ * Whether `text` mentions `VOX_PORT` other than as `VOX_PORT=<port>` (the port bare, or in single
+ * or double quotes) ending there or at a shell separator.
+ */
 function mentionsVoxPortOtherwise(text: string, port: number): boolean {
-  const allowed = `VOX_PORT=${String(port)}`;
-  for (const match of text.matchAll(VOX_PORT_MENTION)) {
+  const words = shellWords(text);
+  const allowed = [`VOX_PORT=${String(port)}`, `VOX_PORT="${String(port)}"`, `VOX_PORT='${String(port)}'`];
+  for (const match of words.matchAll(VOX_PORT_MENTION)) {
     const at = match.index;
-    const after = text.slice(at + allowed.length, at + allowed.length + 1);
-    const before = text.slice(Math.max(0, at - 1), at);
-    if (!text.startsWith(allowed, at) || !/^(?:$|[\s;&|)])/.test(after) || /[\w$]/.test(before)) return true;
+    const before = words.slice(Math.max(0, at - 1), at);
+    const form = allowed.find((a) => words.startsWith(a, at));
+    const after = form === undefined ? "" : words.slice(at + form.length, at + form.length + 1);
+    if (form === undefined || !/^(?:$|[\s;&|)])/.test(after) || /[\w$]/.test(before)) return true;
   }
   return false;
 }
 
-/** Whether `text` runs `env` with an emptied environment: `-i`, `-`, `--ignore-environment`. */
-function runsEnvEmptied(text: string): boolean {
+/**
+ * Whether `text` runs `env` so that a variable is dropped: an emptied environment (`-i`, `-`,
+ * `--ignore-environment`), an unset variable (`-u`, `--unset`), or a split string (`-S`), which
+ * can hold either inside one argument.
+ */
+function runsEnvDropping(text: string): boolean {
   for (const match of text.matchAll(ENV_COMMAND)) {
     const words = (match[1] ?? "").trim().split(/\s+/).filter((w) => w !== "");
     for (let i = 0; i < words.length; i++) {
       const word = words[i] ?? "";
-      if (word === "-" || word === "--ignore-environment" || /^-[a-zA-Z]*i/.test(word)) return true;
+      if (word === "-" || /^--(?:ignore-environment|unset|split-string)/.test(word) || /^-[a-zA-Z]*[iuS]/.test(word)) return true;
       if (ENV_OPTIONS_WITH_ARGUMENT.has(word)) i++;
       else if (!word.startsWith("-")) break;
     }
@@ -160,8 +205,8 @@ function runsEnvEmptied(text: string): boolean {
 
 /** The tools that write a file, and the input field naming it. */
 const FILE_WRITERS: Readonly<Record<string, string>> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" };
-/** A path into the user's Claude Code config: its folder or its global file. */
-const CLAUDE_CONFIG_PATH = /\.claude(?:\/|\.json\b)/;
+/** A path into the user's Claude Code config: its folder (`.claude`, with or without a slash) or its global file. */
+const CLAUDE_CONFIG_PATH = /\.claude(?![\w-])/;
 
 /** Whether `path`, made absolute and normalized, lies inside one of `dirs`. */
 function isInside(path: string, dirs: readonly string[]): boolean {
@@ -197,15 +242,16 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
       return { allow: false, reason: `port guard: this session may reach only 127.0.0.1:${String(config.runPort)} on loopback, not ${match[0]}` };
     }
   }
-  const strings = stringsIn(toolInput);
+  // Spoken text is never run, so the rules about the shell's variables do not read it.
+  const strings = toolName === SPOKEN_TOOL ? [] : stringsIn(toolInput);
   if (strings.some((s) => mentionsVoxPortOtherwise(s, config.runPort))) {
     return { allow: false, reason: `port guard: this session may not change or read the port variable. ${RUN_VOX_AS_IT_IS}` };
   }
-  if (strings.some((s) => UNSET.test(s))) {
+  if (strings.some((s) => UNSET.test(s) || EXEC_CLEARED.test(s) || runsEnvDropping(s))) {
     return { allow: false, reason: `port guard: removing environment variables is off in this session, since vox would then use its default port. ${RUN_VOX_AS_IT_IS}` };
   }
-  if (strings.some(runsEnvEmptied)) {
-    return { allow: false, reason: `port guard: running a command with an emptied environment is off in this session, since vox would then use its default port. ${RUN_VOX_AS_IT_IS}` };
+  if (strings.some((s) => HIDDEN_TEXT.test(s))) {
+    return { allow: false, reason: "port guard: running a command from text the guard cannot read, such as a decoded string, is off in this session; write the command out." };
   }
   const writes = FILE_WRITERS[toolName];
   if (writes !== undefined) {
@@ -214,8 +260,11 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
       return { allow: false, reason: `port guard: this session writes files only in its own folder (${config.writableDirs.join(", ")}), not ${typeof path === "string" ? path : "an unnamed path"}` };
     }
   }
-  if (toolName === "Bash" && strings.some((s) => CLAUDE_CONFIG_PATH.test(s))) {
+  if (toolName === "Bash" && strings.some((s) => CLAUDE_CONFIG_PATH.test(shellWords(s)))) {
     return { allow: false, reason: "port guard: this session may not name the user's Claude Code config (.claude/ or .claude.json) in a command" };
+  }
+  if (toolName === "Bash" && strings.some((s) => OUTSIDE_LAUNCHER.test(s))) {
+    return { allow: false, reason: "port guard: this session may not hand a command to a program outside its sandbox, such as Herdr's terminal client or the macOS app launchers; run it directly." };
   }
   if (config.forbidVoxCli && toolName === "Bash") {
     const command = typeof toolInput === "object" && toolInput !== null ? (toolInput as { command?: unknown }).command : undefined;

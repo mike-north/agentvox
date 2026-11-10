@@ -15,7 +15,7 @@
  * @see ./bridge-guard/curl-shim.ts
  */
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -712,6 +712,57 @@ describe("the test sandbox wrapper", () => {
     expect(spawnSync("bash", [wrapper], { env: cleanEnv(), encoding: "utf8" }).status).toBe(2);
   });
 
+  /** The agent-session option's variables, with `home` as HOME and `socketDirs` guarded too. */
+  const agentEnv = (home: string, socketDirs?: string): Record<string, string> =>
+    cleanEnv({
+      HOME: home,
+      VOX_TEST_GUARD_AGENT_SESSION: "1",
+      ...(socketDirs === undefined ? {} : { VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: socketDirs }),
+    });
+
+  // Bug (call loop re-check R1): `hc run … curl` from a scratch session reached the stand-in port,
+  // because Herdr's daemon, not the sandboxed session, started curl.
+  it("for an agent session, also denies the launchers that run a command outside the sandbox, and the user's Herdr and bridge sockets", () => {
+    const home = "/Users/someone";
+    const profile = spawnSync("bash", [wrapper, "--print-profile"], {
+      env: agentEnv(home, "/tmp/guarded,relative,/tmp/also"),
+      encoding: "utf8",
+    }).stdout;
+    for (const launcher of [
+      `${home}/.local/bin/hc`,
+      `${home}/.local/bin/herdr-agent`,
+      "/opt/homebrew/bin/herdr",
+      "/usr/bin/open",
+      "/usr/bin/osascript",
+      "/bin/launchctl",
+    ]) {
+      expect(profile).toContain(`(deny process-exec (literal "${launcher}"))`);
+    }
+    for (const socketDir of [
+      `${home}/.local/state/herdr-core`,
+      `${home}/.agentvox/run`,
+      "/tmp/guarded",
+      "/tmp/also",
+    ]) {
+      expect(profile).toContain(
+        `(deny network-outbound (remote unix-socket (subpath "${socketDir}")))`,
+      );
+    }
+    expect(profile).not.toContain('"relative"');
+    // `pnpm test` does not set the option: its profile denies ports only.
+    expect(profileFor(undefined)).not.toMatch(/process-exec|unix-socket/);
+  });
+
+  it("for an agent session, refuses to run without HOME, which names the sockets to deny", () => {
+    const out = spawnSync("bash", [wrapper, "echo", "ran"], {
+      env: cleanEnv({ VOX_TEST_GUARD_AGENT_SESSION: "1" }),
+      encoding: "utf8",
+    });
+    expect(out.status).toBe(78);
+    expect(out.stderr).toMatch(/needs HOME/);
+    expect(out.stdout).toBe("");
+  });
+
   // These tests apply sandbox rules themselves, and sandbox-exec cannot nest: they run only where the
   // wrapper's own probe says a profile can be applied and the opt-out is not set.
   const skipReason = ((): string | undefined => {
@@ -893,6 +944,90 @@ describe("the test sandbox wrapper", () => {
         const out = await sandboxed(process.execPath, file);
         expect(out.stdout).toBe("blocked\n");
         expect(hits).toBe(0);
+      });
+
+      /** Runs a bash script under the agent-session profile, asynchronously so listeners answer. */
+      const agentSandboxed = (
+        home: string,
+        socketDirs: string,
+        bashScript: string,
+        ...args: string[]
+      ): Promise<string> =>
+        new Promise((resolve) => {
+          execFile(
+            "bash",
+            [wrapper, "/bin/bash", "-c", bashScript, "agent", ...args],
+            { env: agentEnv(home, socketDirs), timeout: 20_000 },
+            (_err, stdout) => {
+              resolve(stdout);
+            },
+          );
+        });
+
+      /** A Unix-socket listener at `path` that counts connections. */
+      const socketListener = async (
+        path: string,
+      ): Promise<{ count: () => number; close: () => void }> => {
+        let n = 0;
+        const server = net.createServer((socket) => {
+          n += 1;
+          socket.destroy();
+        });
+        await new Promise<void>((resolve) => server.listen(path, resolve));
+        return { count: () => n, close: () => server.close() };
+      };
+
+      /** A short owner-only folder under the real /tmp (socket paths are limited to 104 bytes). */
+      const shortDir = (prefix: string): string => realpathSync(mkdtempSync(join("/tmp", prefix)));
+
+      it("for an agent session, stops a launcher under HOME, open and osascript from running", async () => {
+        const home = shortDir("vox-guard-home-");
+        try {
+          mkdirSync(join(home, ".local", "bin"), { recursive: true });
+          writeFileSync(join(home, ".local", "bin", "hc"), "#!/bin/sh\necho ran\n", {
+            mode: 0o755,
+          });
+          // Control: outside the rule the stand-in launcher runs.
+          expect(execFileSync(join(home, ".local", "bin", "hc"), { encoding: "utf8" })).toBe(
+            "ran\n",
+          );
+          const out = await agentSandboxed(
+            home,
+            "",
+            '"$HOME/.local/bin/hc" >/dev/null 2>&1; echo "hc=$?"; /usr/bin/osascript -e 1 >/dev/null 2>&1; echo "osascript=$?"; /usr/bin/open -h >/dev/null 2>&1; echo "open=$?"; /usr/bin/true; echo "true=$?"',
+          );
+          // 126: the kernel refused to run it ("Operation not permitted").
+          expect(out).toBe("hc=126\nosascript=126\nopen=126\ntrue=0\n");
+        } finally {
+          rmSync(home, { recursive: true, force: true });
+        }
+      });
+
+      it("for an agent session, stops Unix-socket connections into the user's bridge folder and a guarded folder, and leaves others alone", async () => {
+        const home = shortDir("vox-guard-home-");
+        const guarded = shortDir("vox-guard-sock-");
+        const open = shortDir("vox-guard-open-");
+        mkdirSync(join(home, ".agentvox", "run"), { recursive: true });
+        const bridgeSocket = await socketListener(join(home, ".agentvox", "run", "7331.sock"));
+        const guardedSocket = await socketListener(join(guarded, "s.sock"));
+        const openSocket = await socketListener(join(open, "s.sock"));
+        try {
+          const out = await agentSandboxed(
+            home,
+            guarded,
+            'for s in "$@"; do /usr/bin/nc -U "$s" </dev/null >/dev/null 2>&1; echo "$?"; done',
+            join(home, ".agentvox", "run", "7331.sock"),
+            join(guarded, "s.sock"),
+            join(open, "s.sock"),
+          );
+          expect(out.trim().split("\n")).toHaveLength(3);
+          expect([bridgeSocket.count(), guardedSocket.count(), openSocket.count()]).toEqual([
+            0, 0, 1,
+          ]);
+        } finally {
+          for (const l of [bridgeSocket, guardedSocket, openSocket]) l.close();
+          for (const d of [home, guarded, open]) rmSync(d, { recursive: true, force: true });
+        }
       });
 
       it("leaves a port that is not guarded alone", async () => {

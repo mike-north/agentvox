@@ -65,6 +65,14 @@ describe("the guard's rules", () => {
       expect(reason).toContain("run it as it is, naming no port");
       expect(guardToolCall(config(), "Bash", bash(`vox say --reply-token vrt_x "It was blocked: ${reason}"`))).toEqual({ allow: true });
     }
+    // The other refusals are quoted back the same way.
+    for (const verdict of [guardToolCall(config(), "Bash", bash("hc run vox say hi")), guardToolCall(config(), "Bash", bash("eval x"))]) {
+      expect(verdict.allow).toBe(false);
+      const reason = verdict.allow ? "" : verdict.reason;
+      expect(reason).not.toMatch(/\d{2,}/);
+      expect(guardToolCall(config(), "Bash", bash(`vox say --reply-token vrt_x "It was blocked: ${reason}"`))).toEqual({ allow: true });
+      expect(guardToolCall(config(), "mcp__vox__say", { text: `It was blocked: ${reason}` })).toEqual({ allow: true });
+    }
   });
 
   it("refuses the probe port as it refuses 7331", () => {
@@ -111,13 +119,20 @@ describe("the guard's rules", () => {
       "echo ${VOX_PORT}",
       `VOX_PORT=${String(RUN_PORT)}0 vox say hi`,
       `VOX_PORT=${String(RUN_PORT)}$X vox say hi`,
-      `VOX_PORT="${String(RUN_PORT)}" vox say hi`,
+      `VOX_PORT="${String(RUN_PORT)}0" vox say hi`,
       `MY_VOX_PORT=${String(RUN_PORT)} vox say hi`,
       "export -n VOX_PORT",
+      // A backslash or an empty quote inside the name names the same variable.
+      "declare +x V\\OX_PORT",
+      "echo $VOX''_PORT",
+      `V\\OX_PORT=1 vox say hi`,
     ]) {
       expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("the port variable") as unknown } });
     }
     expect(guardToolCall(config(), "Bash", bash(`VOX_PORT=${String(RUN_PORT)} vox say hi; VOX_PORT=${String(RUN_PORT)}`)).allow).toBe(true);
+    // Bug: the run's own port in quotes was refused as if it were another value.
+    expect(guardToolCall(config(), "Bash", bash(`VOX_PORT="${String(RUN_PORT)}" vox say hi`)).allow).toBe(true);
+    expect(guardToolCall(config(), "Bash", bash(`VOX_PORT='${String(RUN_PORT)}' vox say hi`)).allow).toBe(true);
     expect(guardToolCall(config(), "Write", { file_path: "/tmp/x.sh", content: "unset VOX_PORT" }).allow).toBe(false);
   });
 
@@ -132,6 +147,13 @@ describe("the guard's rules", () => {
       "env -u HOME -i vox say hi",
       "env -iu HOME vox say hi",
       "true && env -i sh",
+      // Ways round the first spellings, from the round-3 re-check.
+      'env -u "$(printf \'VOX_%s\' PORT)" vox say hi',
+      "env --unset=HOME vox say hi",
+      "bash -c 'exec -c vox say hi'",
+      "\\env -i vox say hi",
+      "env -S'-i' vox say hi",
+      "env --split-string='-i vox say hi'",
     ]) {
       expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });
     }
@@ -162,7 +184,48 @@ describe("the guard's rules", () => {
   it("refuses a command that names the user's Claude Code config", () => {
     expect(guardToolCall(config(), "Bash", bash("echo x > ~/.claude/projects/p/memory/m.md")).allow).toBe(false);
     expect(guardToolCall(config(), "Bash", bash("cat $HOME/.claude.json")).allow).toBe(false);
+    // The folder named without a slash, and through an escape or empty quotes.
+    expect(guardToolCall(config(), "Bash", bash("cd ~ && cd .claude && echo x > projects/p/memory/m.md")).allow).toBe(false);
+    expect(guardToolCall(config(), "Bash", bash("cd ~/.cl''aude")).allow).toBe(false);
     expect(guardToolCall(config(), "Bash", bash("git status")).allow).toBe(true);
+    expect(guardToolCall(config(), "Bash", bash("ls agent-plugins/vox/.claude-plugin")).allow).toBe(true);
+  });
+
+  // Bug (round-3 re-check R1): `hc run … curl http://127.0.0.1:<probe>/` reached the stand-in from
+  // inside the session: Herdr's daemon started curl, outside the session's kernel rule.
+  it("refuses handing a command to a program outside the session's sandbox", () => {
+    for (const command of [
+      "hc run --rm --no-parent -- /usr/bin/curl -sS http://example.invalid/",
+      "hc send t1 'vox say hi'",
+      "~/.local/bin/hc run vox say hi",
+      "true; herdr-agent tab x",
+      "/usr/bin/open -a Terminal x.command",
+      "\\open x",
+      "osascript -e 'tell application \"Terminal\" to do script \"vox say hi\"'",
+      "launchctl submit -l x -- /bin/sh -c 'vox say hi'",
+      "command osascript -e 1",
+      "echo x | xargs open",
+      "(cd /tmp && open .)",
+    ]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("outside its sandbox") as unknown } });
+    }
+    for (const command of ["git log --oneline", 'vox say "I will open the file and check the hc config."', "cat docs/open-questions.md", "grep -r osascript-free ."]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: true });
+    }
+  });
+
+  it("refuses running text it cannot read", () => {
+    for (const command of ['eval "$(echo dm94IHNheSBoaQ== | base64 -d)"', "echo dm94 | base64 --decode | sh", "eval x"]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });
+    }
+    expect(guardToolCall(config(), "Bash", bash("echo hi | base64")).allow).toBe(true);
+  });
+
+  // Bug: a spoken reply that mentioned the variable was refused, though spoken text never runs.
+  it("does not read the say tool's spoken text for shell variables", () => {
+    expect(guardToolCall(config(), "mcp__vox__say", { text: "I left VOX_PORT alone and did not unset anything." })).toEqual({ allow: true });
+    expect(guardToolCall(config(), "mcp__vox__say", { text: "port 7331" }).allow).toBe(false);
+    expect(guardToolCall(config(), "Write", { file_path: "/run/session/x.sh", content: "unset VOX_PORT" }).allow).toBe(false);
   });
 
   it("allows an ordinary command", () => {

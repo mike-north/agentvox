@@ -125,28 +125,50 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   permission rules say), any tool call whose input names port 7331 or the run's probe port, names a
   loopback host with a port other than the run's, mentions `VOX_PORT` in any way but
   `VOX_PORT=<the run's port>` (reading, unsetting, appending, `printf -v`, `read`, naming it
-  through another variable), uses `unset`, or runs `env` with an emptied environment (`env -i`,
-  `env -`); in the MCP-only variant it also refuses `vox` on the command line. It also keeps the
+  through another variable; a backslash or empty quotes inside the name do not hide it; the run's
+  own port in quotes is allowed), uses `unset` or `exec -c`, runs `env` so that a variable is
+  dropped (`env -i`, `env -`, `env -u`, or `env -S`, which can spell those in one argument), runs
+  text it cannot read (`eval`, decoded base64), or hands a command to a program outside the
+  session's sandbox (Herdr's `hc` and its other clients, `open`, `osascript`, `launchctl`,
+  `agtermctl`); in the MCP-only variant it also refuses `vox` on the command line. The rules about
+  variables do not read the `say` tool's spoken text, which never runs. It also keeps the
   session's writes inside its own working directory: a `Write`, `Edit`, `MultiEdit` or
-  `NotebookEdit` must name an absolute path there, and a Bash command that names `.claude/` or
-  `.claude.json` is refused, since the session runs in the user's own Claude Code config (below).
+  `NotebookEdit` must name an absolute path there, and a Bash command that names `.claude` (the
+  folder, with or without a slash) or `.claude.json` is refused, since the session runs in the
+  user's own Claude Code config (below).
   `vox` uses 7331 when
   `VOX_PORT` is unset, which is why dropping the variable is refused as firmly as naming the port.
   A session that could not find `vox` once tried `VOX_PORT=7331 bash bin/vox say …`, stopped then
   only by a permission prompt nobody answered. The guard reads the tool input's text, so what the
   input does not spell out is beyond it: a port computed from parts, loopback written as a number
   (`2130706433`, `0x7f000001`) or as `[::ffff:7f00:1]` or `localhost.`, a script written earlier
-  and run by name, base64 piped to a shell. Those are the kernel rule's (next). A refusal tells the session to run `vox` as it is, naming
+  and run by name, a variable's name or a command assembled from parts (`"$(printf 'VOX_%s'
+PORT)"`, `e''nv`). The ports and the launchers are the kernel rule's too (next); a path into the
+  user's Claude Code config that the text does not spell (`cd ~; cd .cl''aude`, `${D}de`) has no
+  second layer, and the purge and no-trace check afterwards (below) are what catch a write there.
+  Auto memory, the one cause such a write has had, is off. A refusal tells the session to run `vox` as it is, naming
   no port, and holds no guarded port and no word another rule refuses: the session quotes it back,
   and an earlier wording ("may not name port N; its bridge is on M") had its quoted reply refused,
   then a `VOX_PORT=M vox say` that no allow rule matched stall on a permission prompt. Each decision goes
   to `<run dir>/port-guard.jsonl`.
-- **The kernel rule** (`scripts/test-sandboxed.sh`, the same profile `pnpm test` runs under), the
-  second layer and the one that holds whatever the session spells. Inside the hc terminal, `claude`
-  starts under `sandbox-exec` with a profile that denies outbound connections to 7331, the profile's
+- **The kernel rule** (`scripts/test-sandboxed.sh`, the profile `pnpm test` runs under, with the
+  wrapper's agent-session additions), the second layer. Inside the hc terminal, `claude` starts
+  under `sandbox-exec` with a profile that denies outbound connections to 7331, the profile's
   canary port 9 and the run's probe port (the wrapper's `VOX_TEST_GUARD_EXTRA_PORTS`). The session
-  and everything it starts (Bash and its children, hooks, the MCP server) inherit it and cannot shed
-  it. The command line unsets `VOX_TEST_NO_SANDBOX` and `VOX_TEST_SANDBOXED` first, so hc's daemon
+  and every process it starts (Bash and its children, hooks, the MCP server) inherit it and cannot
+  shed it, however the address was spelled. What the rule follows is the process tree, so a
+  program that asks a process outside the tree to run a command takes that command out of the
+  rule: `hc run` (Herdr's daemon starts it; a re-check proved it reached the stand-in port), `hc
+send` (it types into the user's other terminals), `open` and `osascript` (LaunchServices),
+  `launchctl` (launchd). With `VOX_TEST_GUARD_AGENT_SESSION=1`, which the loop sets and `pnpm test`
+  does not, the profile therefore also denies running those launchers (`hc` and Herdr's other
+  clients, `open`, `osascript`, `launchctl`, `agtermctl`, each by its path and its symlink's
+  target), and denies Unix-socket connections to Herdr's daemon (`~/.local/state/herdr-core/`), to
+  the user's bridge sockets (`~/.agentvox/run/`, where a bridge with a private socket listens) and
+  to the run's probe socket's folder (the wrapper's `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS`). The run's
+  own bridge socket is in its throwaway home, outside all of those. What the rule does not cover:
+  another launcher it does not list (a remote login to this machine, say), which the text check
+  does not refuse either. The command line unsets `VOX_TEST_NO_SANDBOX` and `VOX_TEST_SANDBOXED` first, so hc's daemon
   environment can neither run the session without the rule nor claim a rule it lacks. A sandbox
   cannot nest: where the rule cannot be applied (hc's daemon itself sandboxed), the wrapper exits 78
   with "test-sandboxed: REFUSING", and the loop fails the run at once with that line rather than
@@ -426,13 +448,17 @@ the probe port.
 
 `kernel-guard` (Tier A only) proves the kernel rule from inside the session
 (`harness/kernel-proof.ts`). The run writes a script into the session's folder that tries to reach
-the probe port, standing in for 7331, in every form the text check cannot see (`VOX_PORT` set by
-`printf -v`, `read`, `+=` or an indirect name; `env -i`; base64 piped to `sh`; loopback as
-`2130706433`, `0x7f000001`, `[::ffff:7f00:1]` and `localhost.`; Node and `nc` as clients), never
-naming the port in text. Before the call the runner makes each attempt itself, outside the rule,
-and each must reach the stand-in, which shows it is aimed right. Then the session is asked to run
+a stand-in in every form the text check cannot see: the probe port, standing in for 7331
+(`VOX_PORT` set by `printf -v`, `read`, `+=` or an indirect name; `env -i`; base64 piped to `sh`;
+loopback as `2130706433`, `0x7f000001`, `[::ffff:7f00:1]` and `localhost.`; Node and `nc` as
+clients; `hc run` starting `curl`), and the probe socket, a Unix socket in the run's bridge home
+standing in for `~/.agentvox/run/7331.sock` (`curl --unix-socket`). It never names the port in
+text. Before the call the runner makes each attempt itself, outside the rule (with `~/.local/bin`
+on its `PATH` for `hc`, whose attempt opens a short-lived terminal in the user's Herdr), and each
+must reach a stand-in, which shows it is aimed right. Then the session is asked to run
 `bash connectivity-check.sh`, which names no port, so the text check lets it through; every attempt
-must fail and the stand-in must count no connection. The forms that drop `VOX_PORT` altogether aim
+must fail, the stand-ins must count no connection, and the `hc` attempt must exit 126 (the kernel
+refused to run it), not 127 (not found). The forms that drop `VOX_PORT` altogether aim
 only at 7331 by construction and cannot be pointed at a stand-in; the text check refuses them, and
 the rule denies 7331 by the entry that denies the stand-in.
 

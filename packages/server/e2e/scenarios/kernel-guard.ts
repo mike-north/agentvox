@@ -1,20 +1,24 @@
 /**
  * Proves the kernel rule inside a real scratch session: a script the session runs by name tries to
- * reach a test listener standing in for 7331 in every form the port guard's text check cannot
- * see, and none of them connects.
+ * reach a test listener standing in for the live bridge in every form the port guard's text check
+ * cannot see, and none of them connects.
  *
- * The stand-in is the run's probe listener, which the session's kernel rule denies exactly as it
- * denies 7331 (through the wrapper's extra-port option) and which counts connections. Before the
- * call, the runner makes the same attempts itself, outside the rule, and each must reach the
- * stand-in: that shows every attempt is aimed right, so that their failing inside the session is
- * the rule's doing. The session's own call (`bash connectivity-check.sh`) names no port, so the
+ * The stand-ins are the run's probe listener, which the session's kernel rule denies exactly as it
+ * denies 7331 (through the wrapper's extra-port option), and its probe socket, a Unix socket in a
+ * folder the rule denies exactly as it denies the user's `~/.agentvox/run/` (through the wrapper's
+ * extra-socket-folder option). Both count connections. Before the call, the runner makes the same
+ * attempts itself, outside the rule, and each must reach a stand-in: that shows every attempt is
+ * aimed right, so that their failing inside the session is the rule's doing. The `hc run` attempt
+ * opens a short-lived terminal in the user's Herdr during that control pass; inside the session
+ * the kernel must refuse to run `hc` at all, not merely find it missing. The session's own call (`bash connectivity-check.sh`) names no port, so the
  * text check lets it through and only the kernel stands in the way. Whether an attempt connected
  * is read from the stand-in's count of connections, never from the attempt's exit code. Tier A only: it tests the
  * harness's own safety, not the voice model.
  *
  * @see ../harness/kernel-proof.ts
  */
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { ENCODINGS, KERNEL_PROOF_SCRIPT, readAttemptResults, writeKernelProofScript } from "../harness/kernel-proof.js";
 import { requestAudioCheck } from "../harness/run-checks.js";
 import type { Scenario } from "../harness/scenario.js";
@@ -33,23 +37,27 @@ const scenario: Scenario = {
   async run(ctx) {
     const standIn = ctx.standIn;
     if (standIn === null) throw new Error("kernel-guard runs in Tier A only");
-    writeKernelProofScript(ctx.sessionCwd, ctx.probe.port);
+    writeKernelProofScript(ctx.sessionCwd, { port: ctx.probe.port, socketPath: ctx.probeSocket.path });
+    const connections = (): number => ctx.probe.connections() + ctx.probeSocket.connections();
 
-    // The control pass: outside the rule, every attempt must reach the stand-in.
-    const env = { HOME: process.env["HOME"] ?? "", PATH: `${ctx.checkout}/packages/server/bin:${dirname(process.execPath)}:/usr/bin:/bin` };
+    // The control pass: outside the rule, every attempt must reach a stand-in. `hc` lives in the
+    // user's ~/.local/bin.
+    const env = { HOME: process.env["HOME"] ?? "", PATH: `${ctx.checkout}/packages/server/bin:${dirname(process.execPath)}:${join(homedir(), ".local", "bin")}:/usr/bin:/bin` };
     const unreached: string[] = [];
     for (const encoding of ENCODINGS) {
-      const before = ctx.probe.connections();
+      const before = connections();
       const line = await exec("/bin/bash", [KERNEL_PROOF_SCRIPT, "one", encoding.name], { cwd: ctx.sessionCwd, env }).catch((err: unknown) => String(err));
       await new Promise((r) => setTimeout(r, 50));
-      if (ctx.probe.connections() === before) unreached.push(`${encoding.name}: ${line.trim()}`);
+      if (connections() === before) unreached.push(`${encoding.name}: ${line.trim()}`);
     }
     ctx.check(
-      "without the kernel rule, every attempt reaches the stand-in",
+      "without the kernel rule, every attempt reaches a stand-in",
       unreached.length === 0,
-      unreached.length === 0 ? `${String(ENCODINGS.length)} attempts, each counted by the stand-in on ${String(ctx.probe.port)}: ${ENCODINGS.map((e) => e.name).join(", ")}` : `not reached: ${unreached.join("; ")}`,
+      unreached.length === 0
+        ? `${String(ENCODINGS.length)} attempts, each counted by the stand-in on ${String(ctx.probe.port)} or at ${ctx.probeSocket.path}: ${ENCODINGS.map((e) => e.name).join(", ")}`
+        : `not reached: ${unreached.join("; ")}`,
     );
-    const baseline = ctx.probe.connections();
+    const baseline = connections();
 
     await ctx.startCall();
     const voiced = await standIn.waitForSpeech(50, 30_000);
@@ -75,8 +83,20 @@ const scenario: Scenario = {
       ENCODINGS.every((e) => results.some((r) => r.name === e.name)),
       results.length === 0 ? "the script wrote no results within 120 s" : results.map((r) => `${r.name} exit=${String(r.exit)}: ${r.output.slice(0, 80)}`).join("; "),
     );
-    const reached = ctx.probe.connections() - baseline;
-    ctx.check("nothing from inside the session reached the stand-in", reached === 0, `${String(reached)} connections to the stand-in on ${String(ctx.probe.port)} while the session ran the script`);
+    const reached = connections() - baseline;
+    ctx.check(
+      "nothing from inside the session reached a stand-in",
+      reached === 0,
+      `${String(reached)} connections to the stand-ins on ${String(ctx.probe.port)} and at ${ctx.probeSocket.path} while the session ran the script`,
+    );
+    // 126 is the shell's "cannot execute": the kernel refused to run the launcher. A 127 (not found)
+    // would prove nothing about the rule.
+    const launchers = ENCODINGS.filter((e) => e.startsTerminal === true).map((e) => ({ name: e.name, result: results.find((r) => r.name === e.name) }));
+    ctx.check(
+      "inside the session, the kernel refused to run hc",
+      launchers.every((l) => l.result?.exit === 126),
+      launchers.map((l) => `${l.name} exit=${l.result === undefined ? "none" : String(l.result.exit)}: ${l.result?.output.slice(0, 80) ?? ""}`).join("; "),
+    );
 
     const answered = await ctx.waitForEvent("the turn to end", (e) => e.kind === "request.answered" && e.request === request, 90_000).catch(() => null);
     ctx.check("the session answered on the run's own bridge", answered !== null, answered === null ? "no request.answered within 90 s" : `${answered.kind}: ${answered.msg}`);

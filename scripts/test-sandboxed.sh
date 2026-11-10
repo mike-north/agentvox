@@ -11,6 +11,15 @@
 #        test-sandboxed.sh --print-profile           print the profile and exit
 # VOX_TEST_NO_SANDBOX=1 runs unguarded by the kernel, with a loud warning (nested sandboxes that
 # refuse sandbox-exec). Without it, a refused sandbox is a failure, never a silent skip.
+#
+# VOX_TEST_GUARD_AGENT_SESSION=1 adds what an agent session run under the rule (the call loop's
+# scratch Claude Code session) needs on top: such a session can ask a program outside the sandbox
+# to run a command for it, and that command would not inherit the rule. So the profile also
+# denies running the launchers that do that (Herdr's `hc` and its other clients, `open`,
+# `osascript`, `launchctl`, `agtermctl`), and denies Unix-socket connections to Herdr's daemon and
+# to the user's own bridge sockets (`~/.agentvox/run/`, where a bridge with a private socket
+# listens), plus any directory in VOX_TEST_GUARD_EXTRA_SOCKET_DIRS (comma-separated absolute real
+# paths, for a test's own stand-in socket). `pnpm test` does not set it.
 set -u
 
 profile() {
@@ -32,7 +41,33 @@ profile() {
   for p in $ports; do
     printf '(deny network-outbound (remote ip "localhost:%s"))' "$p"
   done
+  if [ "${VOX_TEST_GUARD_AGENT_SESSION:-}" = "1" ]; then agent_session_rules; fi
   printf '\n'
+}
+
+# The agent-session additions (see the header). Paths are written as the kernel sees them: a
+# launcher reached through a symlink is denied by its target too.
+agent_session_rules() {
+  local launcher target dir
+  for launcher in "$HOME/.local/bin/hc" "$HOME/.local/bin/herdr-core" "$HOME/.local/bin/herdr-app" \
+    "$HOME/.local/bin/herdr-agent" /opt/homebrew/bin/herdr /opt/homebrew/bin/agtermctl \
+    /usr/bin/open /usr/bin/osascript /bin/launchctl; do
+    printf '(deny process-exec (literal "%s"))' "$launcher"
+    target="$(realpath "$launcher" 2>/dev/null || true)"
+    if [ -n "$target" ] && [ "$target" != "$launcher" ]; then printf '(deny process-exec (literal "%s"))' "$target"; fi
+  done
+  for dir in "$HOME/.local/state/herdr-core" "$HOME/.agentvox/run"; do
+    printf '(deny network-outbound (remote unix-socket (subpath "%s")))' "$dir"
+  done
+  local extra="${VOX_TEST_GUARD_EXTRA_SOCKET_DIRS:-}"
+  if [ -n "$extra" ]; then
+    local IFS=','
+    local list=($extra)
+    IFS=' '
+    for dir in "${list[@]}"; do
+      case "$dir" in /*) printf '(deny network-outbound (remote unix-socket (subpath "%s")))' "$dir" ;; esac
+    done
+  fi
 }
 
 # True when the profile can be applied here: false inside another sandbox, where sandbox-exec cannot nest.
@@ -56,6 +91,10 @@ if [ "${1:-}" = "--can-apply" ]; then
   exit $?
 fi
 [ "$#" -gt 0 ] || { echo "usage: test-sandboxed.sh <command> [args...]" >&2; exit 2; }
+if [ "${VOX_TEST_GUARD_AGENT_SESSION:-}" = "1" ] && [ "${HOME:-}" = "" ]; then
+  echo "test-sandboxed: REFUSING to run: VOX_TEST_GUARD_AGENT_SESSION=1 needs HOME to name the user's Herdr and bridge sockets." >&2
+  exit 78
+fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "test-sandboxed: not macOS; no live bridge runs here, so only the environment guards apply." >&2
