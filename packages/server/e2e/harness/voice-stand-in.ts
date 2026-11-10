@@ -46,7 +46,17 @@ export interface StandInRecord {
    * were voiced: Opus spends a few dozen bytes on a 20 ms frame of silence and well over
    * {@link VOICED_PAYLOAD_BYTES} on one of speech, so voiced packets show the request audio arrived.
    */
-  readonly audio: { packets: number; bytes: number; voiced: number; firstPacketMs: number | null; firstVoicedMs: number | null };
+  readonly audio: {
+    packets: number;
+    bytes: number;
+    voiced: number;
+    firstPacketMs: number | null;
+    firstVoicedMs: number | null;
+    /** The payload sizes of the first {@link LEADING_PACKETS} packets, in arrival order. */
+    leadingSizes: number[];
+    /** Where the first voiced packets fell: index in the stream and arrival time, at most {@link LEADING_PACKETS}. */
+    voicedAt: { index: number; ms: number; bytes: number }[];
+  };
   /**
    * Everything the "model" received, as raw text: each call's creation request (its SDP left out),
    * every sideband command and every message the page sent on the data channel. A scenario-wide
@@ -110,6 +120,9 @@ interface StandInCall {
 /** Payload size above which an Opus packet carries sound rather than silence (see {@link StandInRecord.audio}). */
 export const VOICED_PAYLOAD_BYTES = 60;
 
+/** How many leading packets, and leading voiced packets, the record keeps the detail of. */
+export const LEADING_PACKETS = 50;
+
 /** How long a stand-in wait lasts before it fails the scenario, unless the scenario says otherwise. */
 export const DEFAULT_WAIT_MS = 60_000;
 
@@ -118,7 +131,7 @@ export class VoiceStandIn {
   readonly record: StandInRecord = {
     sessions: [],
     commands: [],
-    audio: { packets: 0, bytes: 0, voiced: 0, firstPacketMs: null, firstVoicedMs: null },
+    audio: { packets: 0, bytes: 0, voiced: 0, firstPacketMs: null, firstVoicedMs: null, leadingSizes: [], voicedAt: [] },
     sent: [],
     received: [],
   };
@@ -149,12 +162,16 @@ export class VoiceStandIn {
     peer.onTrack.subscribe((track) => {
       track.onReceiveRtp.subscribe((rtp) => {
         const audio = this.record.audio;
+        const ms = Date.now() - this.#createdAt;
+        const bytes = rtp.payload.length;
+        if (audio.leadingSizes.length < LEADING_PACKETS) audio.leadingSizes.push(bytes);
         audio.packets += 1;
-        audio.bytes += rtp.payload.length;
-        audio.firstPacketMs ??= Date.now() - this.#createdAt;
-        if (rtp.payload.length > VOICED_PAYLOAD_BYTES) {
+        audio.bytes += bytes;
+        audio.firstPacketMs ??= ms;
+        if (bytes > VOICED_PAYLOAD_BYTES) {
+          if (audio.voicedAt.length < LEADING_PACKETS) audio.voicedAt.push({ index: audio.packets - 1, ms, bytes });
           audio.voiced += 1;
-          audio.firstVoicedMs ??= Date.now() - this.#createdAt;
+          audio.firstVoicedMs ??= ms;
         }
         this.#wake();
       });

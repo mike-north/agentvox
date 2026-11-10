@@ -24,7 +24,15 @@ export interface ScenarioResult {
   /** The last lines of the scratch session's terminal. */
   readonly screenTail: string;
   /** Microphone packets the stand-in received (Tier A only). */
-  readonly audio: { readonly packets: number; readonly bytes: number; readonly voiced: number; readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null } | null;
+  readonly audio: {
+    readonly packets: number;
+    readonly bytes: number;
+    readonly voiced: number;
+    readonly firstPacketMs: number | null;
+    readonly firstVoicedMs: number | null;
+    readonly leadingSizes?: readonly number[];
+    readonly voicedAt?: readonly { readonly index: number; readonly ms: number; readonly bytes: number }[];
+  } | null;
 }
 
 /** A reply token as the bridge mints them; see `run-checks.ts`. */
@@ -70,7 +78,13 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     lines.push(`## ${r.name}  ${r.ok ? "PASS" : "FAIL"}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
     for (const c of r.checks) lines.push(`- [${c.ok ? "pass" : "FAIL"}] ${c.name}: ${c.evidence}`);
     if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
-    if (r.audio !== null) lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
+    if (r.audio !== null) {
+      lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
+      const leading = r.audio.leadingSizes ?? [];
+      if (leading.length > 0) lines.push(`- leading packet sizes (bytes): ${leading.slice(0, 20).join(" ")}`);
+      const voicedAt = (r.audio.voicedAt ?? []).slice(0, 5);
+      if (voicedAt.length > 0) lines.push(`- first voiced packets: ${voicedAt.map((v) => `#${String(v.index)} at ${String(v.ms)} ms (${String(v.bytes)} B)`).join(", ")}`);
+    }
     if (run.tier === "B") lines.push(`- call time: ${minutes.toFixed(2)} min`);
     lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes.map(maskReplyTokens), "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", maskReplyTokens(r.screenTail), "```", "", "</details>", "");
   }
