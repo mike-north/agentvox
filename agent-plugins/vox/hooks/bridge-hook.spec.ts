@@ -204,6 +204,31 @@ describe("the engine reading bridge-hook.sh's output", () => {
     expect(seen.map((s) => s.path)).toContain("/hooks/user-prompt-submit");
   }, 90_000);
 
+  /**
+   * Claude Code's sandbox confines its Bash tool, not hooks, so a user with `sandbox.enabled` (even
+   * with no allowed domains and local port binding off) must still have the hooks reach the bridge.
+   * The prompt hook runs before any model call, so this needs no credentials; the permission and
+   * stop hooks went through the same script in the sandboxed runs recorded when this was checked
+   * (Claude Code 2.1.322, macOS Seatbelt).
+   */
+  it("still receives the bridge's answer with Claude Code's sandbox on, network closed", async () => {
+    answer = { status: 200, body: '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"from the bridge"}}' };
+    const copy = pluginCopyFor(port);
+    dirs.push(copy.root);
+
+    const response = await firstPromptHookResponse(copy, {
+      sandbox: {
+        enabled: true,
+        allowUnsandboxedCommands: false,
+        network: { allowedDomains: [], allowLocalBinding: false },
+      },
+    });
+
+    expect(response.outcome).toBe("success");
+    expect(JSON.parse(response.stdout ?? "")).toEqual(JSON.parse(answer.body));
+    expect(seen.map((s) => s.path)).toContain("/hooks/user-prompt-submit");
+  }, 90_000);
+
   it("shows nothing for a bridge that answers 500", async () => {
     answer = { status: 500, body: '{"error":"boom"}' };
     const copy = pluginCopyFor(port);

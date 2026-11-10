@@ -13,8 +13,14 @@
 # bridge there is no line, and no other answer (an error status, plain text, several lines) reaches
 # Claude Code, which reads stdout that is not a JSON object as context for the model. A body that
 # passes this shape check but is not valid JSON is left to Claude Code, which reports it as a hook
-# error, as it did for an `http` hook. It never blocks: `curl` is
-# bounded by the second argument, which stays under the hook's own timeout in `hooks.json`.
+# error, as it did for an `http` hook. It never blocks: `curl` is bounded by the second argument,
+# which stays under the hook's own timeout in `hooks.json`.
+#
+# Claude Code's sandbox confines the Bash tool, not hooks: with `sandbox.enabled` the same `curl`
+# to this loopback port is refused from the Bash tool and succeeds from this script, including with
+# no allowed network domains, `allowLocalBinding` off and `allowUnsandboxedCommands` false
+# (Claude Code 2.1.322 on macOS; Linux not tested). The engine describes hooks as the unsandboxed
+# trust tier.
 #
 # Reaching the bridge (origin, headers, how the request is made) is kept here and nowhere else in
 # the hooks, so for the hooks a change in how the plugin addresses or authenticates the bridge is a

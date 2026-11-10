@@ -350,6 +350,11 @@ run no server. Bucket setup, the access policy and the full security model are i
 - **Hooks run wherever the plugin is enabled, and are harmless.** The plugin's hooks fire in every
   Claude Code session where it is enabled (with a user-scope install, every session of yours); the
   bridge ignores every session except the one it is bound to.
+- **Hooks reach the bridge with Claude Code's sandbox on.** The plugin's hooks run outside the
+  sandbox that confines Claude's Bash tool, so enabling `sandbox` in your Claude Code settings,
+  including with no allowed network domains and local port binding off, does not stop permission
+  relay, stop reports or progress from reaching the bridge. Checked on macOS (Seatbelt) with Claude
+  Code 2.1.322; Linux's bubblewrap sandbox was not tested.
 
 ## Project status
 
