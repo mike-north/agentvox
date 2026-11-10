@@ -206,7 +206,7 @@ describe("a refused upgrade is reported through the router's refusal log", () =>
         level: "warn",
         src: "bridge",
         kind: "http.refused",
-        msg: 'refused GET /socket: Host "evil.example:7331" is not a loopback name',
+        msg: 'refused GET /socket: Host "evil.example:7331" is not 127.0.0.1',
         data: { method: "GET", path: "/socket", reason: "host" },
       },
     ]);

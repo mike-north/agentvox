@@ -9,8 +9,9 @@
  * This module is transport glue only. It validates requests at the trust boundary and hands
  * typed values to injected dependencies; it owns no session or delegation state.
  *
- * Requests that carry a browser `Origin` header from anywhere other than localhost are
- * rejected, so a web page on another site cannot drive the local bridge (CSRF / DNS rebinding).
+ * Requests that carry a browser `Origin` header naming anything other than the bridge's own
+ * origin are rejected, so a web page on another site, or on another local port, cannot drive the
+ * local bridge (CSRF / DNS rebinding).
  * The router applies that check to every request at its entry point (see `router.ts`);
  * {@link registerLocalPost} repeats it per route so a route tested on its own, or mounted on
  * another router one day, still refuses. Non-browser callers (curl, the MCP server) send no
@@ -22,7 +23,7 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import { sayShape, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
-import { isLocalOrigin, sendJson, type RequestContext, type Router } from "./router.js";
+import { isBridgeOrigin, sendJson, type RequestContext, type Router } from "./router.js";
 import type { ClaudeEvent } from "../claude/events.js";
 
 /** Thrown when a call cannot start because voice is unavailable by configuration (e.g. no API key). */
@@ -89,7 +90,7 @@ export async function parseBody<S extends z.ZodType>(
 }
 
 /**
- * Registers a POST route that first rejects non-local browser origins. Shared with the other
+ * Registers a POST route that first rejects browser origins other than the bridge's own. Shared with the other
  * `/api/*` route modules so every state-changing route gets the same guard.
  */
 export function registerLocalPost(
@@ -98,7 +99,7 @@ export function registerLocalPost(
   handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
 ): void {
   router.on("POST", path, async (req, res, ctx) => {
-    if (!isLocalOrigin(req.headers.origin)) {
+    if (!isBridgeOrigin(req.headers.origin, req.socket.localPort ?? 0)) {
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }

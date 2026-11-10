@@ -81,7 +81,7 @@ const HOST_PORT = /^(\[[^\]]*\]|[^:[\]]*)(?::\d*)?$/;
  * page can point a name it controls at 127.0.0.1 and then reach the bridge as same-origin, reading
  * `/api/surface/snapshot` or driving the surface routes. Its requests still carry the hostile name in `Host`,
  * so only the exact address {@link BRIDGE_HOST}, with any port stripped, is accepted. A missing header is refused. This complements, not replaces, the
- * `Origin` check on state-changing routes in `api.ts`.
+ * router-wide {@link isBridgeOrigin} check.
  */
 export function isAllowedHost(host: string | undefined): boolean {
   if (host === undefined) return false;
@@ -105,20 +105,6 @@ export function isBridgeOrigin(origin: string | undefined, port: number): boolea
   try {
     // `URL.origin` leaves a scheme's default port out, as browsers do when serializing `Origin`.
     return origin === new URL(`http://${BRIDGE_HOST}:${String(port)}`).origin;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The host-level form of the cross-site guard, for a caller that does not know the bridge's port:
- * an absent `Origin`, or a page on {@link BRIDGE_HOST} at any port. The router enforces the exact
- * {@link isBridgeOrigin} first, so this only backs it up on routes mounted on a router.
- */
-export function isLocalOrigin(origin: string | undefined): boolean {
-  if (origin === undefined) return true;
-  try {
-    return new URL(origin).hostname === BRIDGE_HOST;
   } catch {
     return false;
   }
@@ -229,7 +215,7 @@ export class Router {
    */
   #refusal(req: IncomingMessage, method: string, pathname: string): { error: string } | null {
     if (!isAllowedHost(req.headers.host)) {
-      this.#refused(method, pathname, "host", `Host ${quoteHeader(req.headers.host)} is not a loopback name`);
+      this.#refused(method, pathname, "host", `Host ${quoteHeader(req.headers.host)} is not ${BRIDGE_HOST}`);
       return { error: "host not allowed" };
     }
     // The port the client actually reached: the one the bridge listens on, whatever it was told to bind.
