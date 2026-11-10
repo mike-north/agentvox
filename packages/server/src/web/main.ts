@@ -942,10 +942,6 @@ function onVoiceState(state: VoiceState): void {
   }
 }
 
-// Read before the transport strips the query: `?autostart=1` (set by the /voice command's
-// opener) starts the call as soon as the page loads, so the user need not press anything.
-const autostart = new URLSearchParams(location.search).get("autostart") === "1";
-
 const voice = new VoiceClient(
   remoteAudio,
   {
@@ -1046,17 +1042,13 @@ window.addEventListener("pagehide", () => {
   decide({ type: "pagehide" });
 });
 
-if (autostart) {
-  history.replaceState(null, "", location.pathname + location.search.replace(/[?&]autostart=1/, "").replace(/^&/, "?"));
-}
-
-/** How long a local page waits for the bridge's first state before an autostart goes ahead. */
+/** How long a local page waits for the bridge's first state before the page treats the bridge as unreachable. */
 const FIRST_STATE_WAIT_MS = 3000;
 
 // A remote link is opened to take the call, so its call starts on load (a browser that wants a
 // gesture first leaves the start button showing: one tap then starts it); a spent link starts
 // nothing. A local page holds off until it knows whether another tab already holds the call.
-decide({ type: "loaded", autostart, remote: !isLocal, linkSpent: linkSpentOnLoad });
+decide({ type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad });
 if (isLocal) {
   setTimeout(() => {
     decide({ type: "no-state-yet" });

@@ -11,15 +11,15 @@
  * Rules:
  *  - One tab per call. A page served by the bridge waits for its first bridge state before
  *    starting anything: a call that is not idle there belongs to another tab, so this one defers
- *    (`show-duplicate`); otherwise it starts its call if it was opened to autostart. If no state
- *    arrives in time, an autostart goes ahead anyway. A call this page itself started before any
- *    state arrived is its own, not another tab's.
+ *    (`show-duplicate`); otherwise it starts its call only for a placement the bridge is waiting
+ *    on. Opening the page never starts a call by itself, whatever its URL asks for. A call this
+ *    page itself started before any state arrived is its own, not another tab's.
  *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
  *    one-shot link is already spent. During its call, mailbox state can end its media but never
  *    starts another call.
  *  - A deferring tab whose other call ends within the handover window is a reload taking over
- *    (the old page's hang-up was still in flight), so it becomes the active tab and autostarts;
- *    after the window, the call simply ended elsewhere and the tab closes.
+ *    (the old page's hang-up was still in flight), so it becomes the active tab; after the
+ *    window, the call simply ended elsewhere and the tab closes.
  *  - A call placed from a session (`call.placement` waiting) is started by the active local page
  *    that sees it with no call of its own, on its first state or any later one: that is how
  *    pressing Call in a session reaches an open page. Each placement is started at most once, so
@@ -55,8 +55,8 @@ export type LocalCallPhase = "idle" | "connecting" | "live";
 
 /** Something that happened to the page. */
 export type PageSessionInput =
-  /** The page loaded: opened to autostart, from a remote link, with that link already spent. */
-  | { readonly type: "loaded"; readonly autostart: boolean; readonly remote: boolean; readonly linkSpent: boolean }
+  /** The page loaded: from a remote link or not, with that link already spent or not. */
+  | { readonly type: "loaded"; readonly remote: boolean; readonly linkSpent: boolean }
   /** A full confirmed snapshot; revisions order state only within its bridge run. */
   | { readonly type: "state"; readonly run: string; readonly rev: number; readonly state: BridgeState }
   /** The wait for a first state ran out (or the bridge could not be asked). */
@@ -104,7 +104,6 @@ interface OwnedLocalCall {
 export class PageSession {
   readonly #now: () => number;
   readonly #handoverMs: number;
-  #autostart = false;
   #remote = false;
   /** Whether the first-state decision (start, defer or wait) has been taken. */
   #decided = false;
@@ -138,7 +137,7 @@ export class PageSession {
   handle(input: PageSessionInput): PageSessionEffect[] {
     switch (input.type) {
       case "loaded":
-        return this.#loaded(input.autostart, input.remote, input.linkSpent);
+        return this.#loaded(input.remote, input.linkSpent);
       case "state":
         return this.#state(input.run, input.rev, input.state);
       case "no-state-yet":
@@ -179,8 +178,7 @@ export class PageSession {
     }
   }
 
-  #loaded(autostart: boolean, remote: boolean, linkSpent: boolean): PageSessionEffect[] {
-    this.#autostart = autostart;
+  #loaded(remote: boolean, linkSpent: boolean): PageSessionEffect[] {
     this.#remote = remote;
     if (!remote) return [];
     this.#decided = true;
@@ -247,16 +245,14 @@ export class PageSession {
         this.#duplicateSince = this.#now();
         return [{ kind: "show-duplicate" }];
       }
-      // Taken even under autostart, so the same placement does not start a second call later.
-      const takesPlacement = this.#take(placed);
-      return this.#autostart || takesPlacement ? [{ kind: "start-call" }] : [];
+      return this.#take(placed) ? [{ kind: "start-call" }] : [];
     }
 
     if (this.#duplicateSince !== null && !otherCallUp) {
       const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
       this.#duplicateSince = null;
       if (this.#take(placed)) return [{ kind: "leave-duplicate" }, { kind: "start-call" }];
-      if (handover) return this.#autostart ? [{ kind: "leave-duplicate" }, { kind: "start-call" }] : [{ kind: "leave-duplicate" }];
+      if (handover) return [{ kind: "leave-duplicate" }];
       return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
     }
     if (this.#duplicateSince === null && this.#localCall === "idle" && this.#take(placed)) return [{ kind: "start-call" }];
@@ -280,6 +276,6 @@ export class PageSession {
   #noStateYet(): PageSessionEffect[] {
     if (this.#decided) return [];
     this.#decided = true;
-    return this.#autostart && this.#localCall === "idle" ? [{ kind: "start-call" }] : [];
+    return [];
   }
 }
