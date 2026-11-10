@@ -3053,6 +3053,19 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
+    it("dates only the held sentence by the earlier fragment; a later sentence in the same fragment ends with it", () => {
+      // "Okay." was complete when the first fragment ended (5600 ms); the approval phrase is said
+      // within the second fragment, so it ends at 8000 ms, and an answer begun at 6000 ms began before it.
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onOutputTranscript(outputDelta("Okay.", 5000, 5600));
+      h.router.onInputTranscript(inputDelta("yes go ahead", 6000, 6600));
+      h.router.onOutputTranscript(outputDelta(` ${approvalPhrase("maple")}. It should take a moment.`, 5600, 8000));
+      for (const t of graceTimers(h)) t.fn();
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+    });
+
     it("does not count speech whose audio began well before the question, whenever it arrives", () => {
       // Regression: the anchor was by arrival only, so a fragment from 50 s before the question
       // that was transcribed after it counted as the answer.
