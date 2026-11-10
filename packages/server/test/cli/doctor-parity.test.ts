@@ -68,7 +68,7 @@ afterEach(async () => {
   await server.close();
 });
 
-async function cliReport(): Promise<{ stdout: string; stderr: string }> {
+async function cliReport(extra: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
   return run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
     cwd: workdir,
     env: {
@@ -76,11 +76,12 @@ async function cliReport(): Promise<{ stdout: string; stderr: string }> {
       HOME: home,
       VOX_PORT: String(port),
       VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")),
+      ...extra,
     },
   });
 }
 
-async function mcpReport(): Promise<string> {
+async function mcpReport(extra: Record<string, string> = {}): Promise<string> {
   const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
   client = host;
   await host.connect(
@@ -88,7 +89,7 @@ async function mcpReport(): Promise<string> {
       command: process.execPath,
       args: ["--import", TSX, MCP_ENTRY],
       cwd: workdir,
-      env: { VOX_PORT: String(port), HOME: home },
+      env: { VOX_PORT: String(port), HOME: home, ...extra },
       stderr: "pipe",
     }),
   );
@@ -121,5 +122,56 @@ describe("doctor on both agent surfaces", () => {
       expect(output).not.toContain(FAKE_SOCKET);
       expect(output).not.toContain("cc-socks");
     }
+  });
+
+  // D34-style environment lines come from the one inspector, so both surfaces say the same.
+  describe("environment lines", () => {
+    const SANDBOX_LINE =
+      'Note: Claude Code\'s sandbox is on for this command, and it can refuse a connection to the bridge that is running; if `vox say` fails, add "sandbox": {"excludedCommands": ["vox *"]} to your Claude Code settings or use the MCP tool';
+    const NO_CURL_LINE =
+      "Warning: curl was not found on PATH; hooks can not reach the bridge, and `vox say` needs it too";
+
+    it("says the sandbox is on, identically on both surfaces, when SANDBOX_RUNTIME=1", async () => {
+      const cli = await cliReport({ SANDBOX_RUNTIME: "1" });
+      const mcp = await mcpReport({ SANDBOX_RUNTIME: "1", PATH: process.env["PATH"] ?? "/usr/bin:/bin" });
+
+      expect(cli.stdout).toBe(`${mcp}\n`);
+      expect(mcp.split("\n")).toContain(SANDBOX_LINE);
+      expect(mcp).not.toContain("allowLocalBinding");
+    });
+
+    it("says nothing about the sandbox outside it", async () => {
+      const cli = await cliReport();
+
+      expect(cli.stdout).not.toMatch(/sandbox/i);
+    });
+
+    it("says hooks can not reach the bridge when curl is missing, identically on both surfaces", async () => {
+      const empty = mkdtempSync(join(tmpdir(), "agentvox-nopath-"));
+      const cli = await cliReport({ PATH: empty });
+      const mcp = await mcpReport({ PATH: empty });
+
+      expect(cli.stdout).toBe(`${mcp}\n`);
+      expect(mcp.split("\n")).toContain(NO_CURL_LINE);
+    });
+
+    it("says nothing about curl when it is on the PATH", async () => {
+      const cli = await cliReport();
+
+      expect(cli.stdout).not.toMatch(/curl/);
+    });
+
+    it("keeps both lines when no bridge answers, where the sandbox is the likeliest reason", async () => {
+      await server.close();
+      const empty = mkdtempSync(join(tmpdir(), "agentvox-nopath-"));
+      const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+        cwd: workdir,
+        env: { PATH: empty, HOME: home, VOX_PORT: String(port), SANDBOX_RUNTIME: "1" },
+      }).catch((error: { stderr: string; code: number }) => error);
+
+      expect((failed as { code: number }).code).toBe(1);
+      expect((failed as { stderr: string }).stderr).toContain(SANDBOX_LINE);
+      expect((failed as { stderr: string }).stderr).toContain(NO_CURL_LINE);
+    });
   });
 });

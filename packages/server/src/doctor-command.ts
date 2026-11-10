@@ -36,8 +36,9 @@
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
@@ -62,7 +63,9 @@ export const DOCTOR_HELP = `Usage:
 
 Reports what the running bridge is doing, without changing anything: the call, the bound
 session and whether it is reachable, the spoken requests in flight, a pending permission and
-whether remote links are configured. It prints no token, link or key.
+whether remote links are configured. It also says when Claude Code's sandbox is on for the
+command (it can refuse the connection to a running bridge) and when curl is missing (the hooks
+and \`vox say\` need it). It prints no token, link or key.
 
 The MCP tool \`doctor\` gives the same report. To let Claude run this without an approval prompt
 each time, allow the permission rule Bash(vox doctor:*) (or mcp__vox__doctor for the MCP tool).
@@ -185,6 +188,43 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
   return lines;
 }
 
+/** Whether an executable named `name` is on the `PATH` of `env`. */
+function onPath(name: string, env: Readonly<Record<string, string | undefined>>): boolean {
+  for (const dir of (env["PATH"] ?? "").split(delimiter)) {
+    if (dir === "") continue;
+    const candidate = join(dir, name);
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      // Not here: look in the next directory.
+    }
+  }
+  return false;
+}
+
+/**
+ * The report's lines about the environment this inspector runs in, which decides whether the
+ * agent's own commands can reach the bridge: Claude Code's sandbox (it sets `SANDBOX_RUNTIME=1`
+ * for the commands it confines, and refuses their loopback connections, so `vox say` may fail
+ * with a bridge running), and a missing `curl`, which the plugin's hooks and `vox say` need. Both
+ * agent surfaces get the same lines from here. The MCP server is not sandboxed, so there the
+ * sandbox line appears only when its own environment carries the marker.
+ */
+function environmentLines(env: Readonly<Record<string, string | undefined>>): string[] {
+  const lines: string[] = [];
+  if (env["SANDBOX_RUNTIME"] === "1") {
+    lines.push(
+      `Note: Claude Code's sandbox is on for this command, and it can refuse a connection to the bridge that is running; if \`vox say\` fails, add "sandbox": {"excludedCommands": ["vox *"]} to your Claude Code settings or use the MCP tool`,
+    );
+  }
+  if (!onPath("curl", env)) {
+    lines.push("Warning: curl was not found on PATH; hooks can not reach the bridge, and `vox say` needs it too");
+  }
+  return lines;
+}
+
 /**
  * Why the configured `VOX_USER_NAME` is not used, or null when it is usable or unset: the shell's
  * value where it set one, otherwise the user's settings file's, as `vox start` resolves it. The
@@ -200,7 +240,8 @@ function configuredNameNotUsed(env: Readonly<Record<string, string | undefined>>
  * Polls the bridge on `port` once, reads its version, and words what it reports, with a note when
  * the configured `VOX_USER_NAME` (`env`'s, else the settings file's) cannot be used. Never rejects. The report has no trailing
  * newline; `vox doctor` adds one. `location` says where the configuration lines look; by default
- * the working directory and the user's home.
+ * the working directory and the user's home. `env` is also what the environment lines (sandbox,
+ * `curl`) read; by default this process's.
  */
 export async function inspectBridge(
   port: number,
@@ -215,7 +256,7 @@ export async function inspectBridge(
   const nameNotUsed = configuredNameNotUsed(env, location.home);
   if (!polled.ok) {
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
-    return failure([polled.message, ...nameNote, ...configLines(location, [])].join("\n"));
+    return failure([polled.message, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"));
   }
   const { snapshot, raw } = polled;
   return {
@@ -223,6 +264,7 @@ export async function inspectBridge(
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed),
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
+      ...environmentLines(env),
     ].join("\n"),
   };
 }

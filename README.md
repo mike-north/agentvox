@@ -145,7 +145,8 @@ For the CLI:
 
 Both paths also give Claude a read-only `doctor`: it reports what the running bridge is doing
 (the call, the bound session, spoken requests in flight, a pending permission, whether remote
-links are configured) and prints no secret. Claude runs `vox doctor` on the CLI path and calls
+links are configured) and prints no secret. It also says when Claude Code's sandbox is on for the
+command, and when `curl` is missing, which the hooks and `vox say` need. Claude runs `vox doctor` on the CLI path and calls
 `mcp__vox__doctor` on the MCP path; allow `Bash(vox doctor:*)` or `mcp__vox__doctor` the same
 way as the rule for `say`.
 
