@@ -50,12 +50,12 @@ function stub(name: string, body: string): void {
   chmodSync(join(dir, "bin", name), 0o755);
 }
 
-function env(value: string | undefined): Record<string, string> {
+function env(value: string | undefined, locale = "en_US.UTF-8"): Record<string, string> {
   const base: Record<string, string> = {
     PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: join(dir, "home"),
     STUB_LOG: stubLog,
-    LC_ALL: "en_US.UTF-8",
+    LC_ALL: locale,
   };
   if (value !== undefined) base["VOX_PORT"] = value;
   return base;
@@ -97,6 +97,16 @@ describe("vox say with VOX_PORT", () => {
     const out = await exec(VOX, ["say", "hello"], env(value));
     expect(out.code).toBe(2);
     expect(out.stdout).toBe("");
+    expect(out.stderr).toBe(`vox: ${PORT_REFUSALS[problem]}\n`);
+    expect(requested()).toBe("");
+  });
+
+  // The shell's digit test must not depend on the locale: fullwidth digits and the whitespace rows
+  // are refused in the C locale too.
+  it.each(INVALID_PORT_CASES)("refuses $value ($problem) in the C locale as well", async ({ value, problem }) => {
+    stub("curl", STUB_CURL);
+    const out = await exec(VOX, ["say", "hello"], env(value, "C"));
+    expect(out.code).toBe(2);
     expect(out.stderr).toBe(`vox: ${PORT_REFUSALS[problem]}\n`);
     expect(requested()).toBe("");
   });

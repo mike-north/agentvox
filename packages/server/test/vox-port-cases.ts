@@ -49,6 +49,8 @@ export const INVALID_PORT_CASES: readonly InvalidPortCase[] = [
   { value: "+8080", problem: "not-digits" },
   { value: " 8080", problem: "not-digits" },
   { value: "8080 ", problem: "not-digits" },
+  { value: "8080\n", problem: "not-digits" },
+  { value: "\t8080", problem: "not-digits" },
   { value: "8080abc", problem: "not-digits" },
   { value: "abc", problem: "not-digits" },
   { value: "-1", problem: "not-digits" },
