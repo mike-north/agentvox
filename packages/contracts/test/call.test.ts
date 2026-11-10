@@ -47,6 +47,26 @@ describe("parseUserName", () => {
   });
 });
 
+describe("parseUserName keeps a name display text", () => {
+  it("drops a name holding a format character, which could make it read differently from what it holds", () => {
+    for (const raw of ["Ada\u202eevil", "A\u200bda", "Ada\u2066x", "Ad\ufeffa"]) {
+      expect(parseUserName(raw)).toBeNull();
+    }
+  });
+
+  it("drops a name holding the punctuation the voice model's tokens, the envelope tag and quoted phrases are made of", () => {
+    for (const raw of ["<|SpawnThinking|>", "Ada [agentvox", "Ada {x}", 'Say "Approving"', "Ada `x`", "Ada\\n", "a|b", "Ada]", "x>"]) {
+      expect(parseUserName(raw)).toBeNull();
+    }
+  });
+
+  it("still accepts names with apostrophes, hyphens, periods, accents and non-Latin scripts", () => {
+    for (const raw of ["Seán O'Brien", "Mary-Jane Watson", "J. R. R. Tolkien", "Zoë", "李小龍", "Ngũgĩ wa Thiong'o"]) {
+      expect(parseUserName(raw)).toBe(raw);
+    }
+  });
+});
+
 describe("userNameSchema", () => {
   it("yields the trimmed name", () => {
     expect(userNameSchema.parse("  Ada ")).toBe("Ada");

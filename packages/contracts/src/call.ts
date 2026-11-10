@@ -8,8 +8,13 @@
  * its trust boundary) share these definitions, so the two can never disagree.
  *
  * A name is spoken by the voice model and interpolated into its instructions and into the
- * message Claude receives, so only short, printable text is accepted: control characters could
- * forge extra lines in those texts or in a log line.
+ * message Claude receives, so it is display text only: short, printable, and without the
+ * characters those texts give structure to. Control and line-separator characters could forge
+ * extra lines; format characters (bidirectional overrides, zero-width marks) could make the name
+ * read differently from what it holds; and angle brackets, square and curly brackets, the vertical
+ * bar, double quotes, backticks and backslashes are what the voice model's control tokens
+ * (`<|SpawnThinking|>`), the request envelope's tag and the bridge's quoted phrases are made of.
+ * Whatever a name says, the bridge never takes it as an instruction.
  */
 import { z } from "zod";
 
@@ -19,18 +24,22 @@ export const MAX_USER_NAME_CHARS = 40;
 /** Name of the companion page's query parameter that carries the call's user name. */
 export const USER_NAME_PARAM = "user";
 
-/** Control characters (C0, DEL, C1) and the Unicode line and paragraph separators. */
-const CONTROL_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+/**
+ * Characters a name may not contain: control (C0, DEL, C1), format, and line and paragraph
+ * separator characters, and the punctuation that gives structure to the texts a name enters.
+ */
+const UNUSABLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>[\]{}|"`\\]/u;
 
 /**
  * The usable name in `raw`, trimmed, or null when there is none: absent, blank, longer than
- * {@link MAX_USER_NAME_CHARS} once trimmed, or containing a control character. A name that is too
- * long is dropped rather than cut, since a truncated name would be someone else's name.
+ * {@link MAX_USER_NAME_CHARS} once trimmed, or containing a character a name may not hold (see
+ * the module comment). An unusable name is dropped rather than cut or cleaned, since a changed
+ * name would be someone else's name.
  */
 export function parseUserName(raw: string | null | undefined): string | null {
   if (raw === null || raw === undefined) return null;
   const name = raw.trim();
-  if (name === "" || name.length > MAX_USER_NAME_CHARS || CONTROL_CHARS.test(name)) return null;
+  if (name === "" || name.length > MAX_USER_NAME_CHARS || UNUSABLE_CHARS.test(name)) return null;
   return name;
 }
 
@@ -47,7 +56,7 @@ export const userNameSchema = z
     if (name === null) {
       ctx.addIssue({
         code: "custom",
-        message: `must be 1 to ${String(MAX_USER_NAME_CHARS)} printable characters`,
+        message: `must be 1 to ${String(MAX_USER_NAME_CHARS)} printable characters, without brackets, quotes, backticks, backslashes or a vertical bar`,
       });
       return z.NEVER;
     }
