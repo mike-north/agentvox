@@ -95,7 +95,7 @@ export function readManifests(runsDir: string): RunManifest[] {
   });
 }
 
-/** A process as `pgrep -lf` lists it: its pid and full command line. */
+/** A process in a process group: its pid and full command line. */
 export interface ProcessRow {
   readonly pid: number;
   readonly command: string;
@@ -104,7 +104,7 @@ export interface ProcessRow {
 /** What clean-up may do to the machine, injected so tests can stand in for hc, ps and purge. */
 export interface CleanupDeps {
   readonly home: ClaudeHome;
-  /** The processes in process group `pgid`, with their full command lines (`pgrep -g <pgid> -lf`). */
+  /** The processes in process group `pgid`, with their full command lines (`processGroupMembers`). */
   groupMembers(pgid: number): Promise<readonly ProcessRow[]>;
   isRunning(pid: number): boolean;
   /** Signals one process (`pid` > 0) or a process group (`pid` < 0). */

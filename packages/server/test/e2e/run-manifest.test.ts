@@ -5,6 +5,8 @@
  * session; hc and `claude purge` are recorded, never run, and the Claude home is a scratch one.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
+ * @see https://man.freebsd.org/cgi/man.cgi?query=pgrep (BSD pgrep, as on macOS: `-l` with `-f`)
+ * @see https://man7.org/linux/man-pages/man1/pgrep.1.html (procps-ng pgrep: `-l` is the name, `-a` the command line)
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,7 +15,7 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { BRIDGE_HOME_PREFIX } from "../../e2e/harness/bridge-home.js";
 import { waitForExit, type ClaudeHome } from "../../e2e/harness/claude-traces.js";
 import { cleanUpDeadRun, ManifestWriter, MANIFEST_FILE, readManifests, type CleanupDeps, type RunManifest } from "../../e2e/harness/run-manifest.js";
-import { isRunning, processGroupMembers } from "../../e2e/harness/system.js";
+import { isRunning, pgrepFullCommandArgs, processGroupMembers } from "../../e2e/harness/system.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
 afterAll(removeScratchDirs);
@@ -34,6 +36,13 @@ afterEach(() => {
     }
   }
 });
+
+/**
+ * How long a test waits for a process it expects gone. It stays under vitest's 5 s test timeout so
+ * a process that never exits fails as that assertion, after the test's other assertions have said
+ * what clean-up did, rather than as a bare timeout.
+ */
+const EXIT_WAIT_MS = 4000;
 
 /** A process group leader standing for Chrome: node, with `--user-data-dir=<profileDir>` on its command line. */
 function fakeChrome(profileDir: string): number {
@@ -124,6 +133,23 @@ describe("a run's manifest", () => {
   });
 });
 
+describe("a process group's members", () => {
+  // Bug: on Linux, `pgrep -lf` prints only each process's name, so clean-up never saw a Chrome's
+  // profile, took the run's own Chrome for another program and left it running.
+  it("are listed with their full command lines on this platform, profile included", async () => {
+    const profileDir = join(scratchDir("agentvox-e2e-group-"), "chrome");
+    const leader = fakeChrome(profileDir);
+    const rows = await processGroupMembers(leader);
+    expect(rows).toEqual([{ pid: leader, command: `${process.execPath} -e setInterval(() => {}, 1000) -- --user-data-dir=${profileDir}` }]);
+  });
+
+  it("are asked of pgrep with the options each pgrep prints full command lines for", () => {
+    // BSD: `-l` with `-f` prints the full argument list. procps-ng: `-a` does; its `-l` is the name only.
+    expect(pgrepFullCommandArgs("darwin")).toEqual(["-lf"]);
+    expect(pgrepFullCommandArgs("linux")).toEqual(["-a"]);
+  });
+});
+
 describe("cleaning up after a run killed outright", () => {
   // Bug: a SIGKILLed run left its scratch session, its Chrome and its config traces, and the next
   // run took over its lock without a word.
@@ -134,7 +160,6 @@ describe("cleaning up after a run killed outright", () => {
     const home = homeWithTraces(sessionCwd);
     const calls: string[] = [];
     const did = await cleanUpDeadRun(writer.manifest, deps(home, calls));
-    expect(await waitForExit(chrome, 5000)).toBe(true);
     expect(calls).toEqual(expect.arrayContaining(["hc kill vox-e2e-11111111", "hc rm vox-e2e-11111111", `signal -${String(chrome)} SIGTERM`, `claude purge ${sessionCwd}`]));
     expect(calls.indexOf("hc kill vox-e2e-11111111")).toBeLessThan(calls.indexOf(`claude purge ${sessionCwd}`));
     expect(existsSync(join(home.dir, "session-env", SESSION))).toBe(false);
@@ -148,6 +173,7 @@ describe("cleaning up after a run killed outright", () => {
       "no trace of it remains in the user's Claude Code config",
     ]);
     expect(existsSync(bridgeHome)).toBe(false);
+    expect(await waitForExit(chrome, EXIT_WAIT_MS)).toBe(true);
   });
 
   // A damaged or planted manifest may name any directory as the bridge home.
@@ -210,14 +236,14 @@ describe("cleaning up after a run killed outright", () => {
         resolve(Number(d.toString().trim()));
       });
     });
-    await waitForExit(leader, 5000);
+    expect(await waitForExit(leader, EXIT_WAIT_MS)).toBe(true);
     expect(isRunning(helper)).toBe(true);
     writer.update({ chrome: { pid: leader, executable: process.execPath, profileDir } });
     const calls: string[] = [];
     const did = await cleanUpDeadRun(writer.manifest, deps(homeWithTraces(sessionCwd), calls));
-    expect(await waitForExit(helper, 5000)).toBe(true);
     expect(calls).toEqual([`signal ${String(helper)} SIGKILL`]);
     expect(did[0]).toContain(`killed 1 of its helpers by pid (${String(helper)})`);
+    expect(await waitForExit(helper, EXIT_WAIT_MS)).toBe(true);
   });
 
   it("says Chrome had already exited when nothing of it is left", async () => {

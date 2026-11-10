@@ -38,14 +38,28 @@ export function isRunning(pid: number): boolean {
 }
 
 /**
- * The processes in process group `pgid` with their full command lines, as `pgrep -g <pgid> -lf`
- * lists them; none when the group is empty. `pgrep`, not `ps`: macOS's `ps` is setuid, and a
- * sandboxed process (the test runner, under the kernel rule) may not run setuid programs.
+ * The `pgrep` options that print each match's pid and full command line. BSD `pgrep` (macOS)
+ * prints the full argument list for `-l` only together with `-f`; procps-ng `pgrep` (Linux) prints
+ * just the process name for `-l`, whatever `-f` says, and the full command line for `-a`, which on
+ * macOS means something else (include ancestors).
+ *
+ * @see https://man.freebsd.org/cgi/man.cgi?query=pgrep (BSD: `-l`, `-f`, `-a`)
+ * @see https://man7.org/linux/man-pages/man1/pgrep.1.html (procps-ng: `-l`, `-a`)
+ */
+export function pgrepFullCommandArgs(platform: NodeJS.Platform): string[] {
+  return platform === "linux" ? ["-a"] : ["-lf"];
+}
+
+/**
+ * The processes in process group `pgid` with their full command lines, as `pgrep -g <pgid>` lists
+ * them with `pgrepFullCommandArgs`; none when the group is empty. `pgrep`, not `ps`: macOS's `ps`
+ * is setuid, and a sandboxed process (the test runner, under the kernel rule) may not run setuid
+ * programs.
  */
 export async function processGroupMembers(pgid: number): Promise<{ pid: number; command: string }[]> {
   let out = "";
   try {
-    out = await exec("/usr/bin/pgrep", ["-g", String(pgid), "-lf"]);
+    out = await exec("/usr/bin/pgrep", ["-g", String(pgid), ...pgrepFullCommandArgs(process.platform)]);
   } catch (err) {
     // pgrep exits 1 when nothing matches.
     if ((err as { code?: unknown }).code !== 1) throw err;
