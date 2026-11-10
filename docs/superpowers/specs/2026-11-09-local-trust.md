@@ -116,14 +116,16 @@ would be useless within minutes." The next section lists each lifetime.
 
 ### Lifetimes a captured link or code can use
 
-| Secret, as captured                                   | Lifetime                                                               | What it gives after that                                                           |
-| ----------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| A laptop pairing code                                 | 3 minutes, one success, 5 wrong tries                                  | Nothing: withdrawn                                                                 |
-| A phone code (question 8's recommended step)          | 3 minutes, one success, 5 wrong tries                                  | Nothing: withdrawn                                                                 |
-| A phone link: the page URL                            | 15 minutes (`MAILBOX_URL_TTL_MS`), shorter with a short AWS credential | Nothing: the page copy, and the sealed routes in it, can no longer be fetched      |
-| A phone link: joining                                 | Single use (`ATTEMPTS_PER_LINK = 1`)                                   | Nothing once a phone joined: the offer poll has stopped                            |
-| The link's call-time routes (status GET, control PUT) | 12 hours (`STATUS_URL_TTL_MS`), sealed into the page copy              | **Today: a bug.** See below. After the fix: nothing to anyone but the joined phone |
-| A tap screen, read off the screen                     | the 60-second hold                                                     | Nothing: a decision needs the device's non-extractable key                         |
+| Secret, as captured                                         | Lifetime                                                                                                            | What it gives after that                                                                                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| A laptop pairing code                                       | 3 minutes, one success, 5 wrong tries                                                                               | Nothing: withdrawn                                                                                                                        |
+| A phone code (question 8's recommended step)                | 3 minutes, one success, 5 wrong tries                                                                               | Nothing: withdrawn                                                                                                                        |
+| A phone link: the page URL                                  | 15 minutes (`MAILBOX_URL_TTL_MS`), shorter with a short AWS credential                                              | Nothing: the page copy, and the sealed routes in it, can no longer be fetched                                                             |
+| A phone link: joining                                       | Today one offer, ever (`ATTEMPTS_PER_LINK = 1`); from stage 6 one accepted offer, with wrong-code retries before it | Nothing once a phone joined: the offer poll has stopped                                                                                   |
+| The link's call-time routes (status GET, control PUT)       | 12 hours (`STATUS_URL_TTL_MS`), sealed into the page copy                                                           | **Today: a bug.** See below. After the fix: nothing to anyone but the joined phone                                                        |
+| A reply token shown in the chat (plugin absent or old, D33) | The call                                                                                                            | Until stage 3, a `say` for that call from any local caller that has it; from stage 3, only through the socket; nothing once the call ends |
+| A rejoin link (no-screen decision 6, when built)            | The rejoin window                                                                                                   | From stage 6, nothing without the joined device's key                                                                                     |
+| A tap screen, read off the screen                           | the 60-second hold                                                                                                  | Nothing: a decision needs the device's non-extractable key                                                                                |
 
 **The 12-hour routes are a bug in the shipped code, not an accepted risk** (D36). Found while
 writing this section, reproduced and reported for its own fix (`scratch/mailbox-lifetime-bug.md`
@@ -318,21 +320,30 @@ What that means:
   caused by this design; it is a gap in today's setup docs, which say nothing about `vox` under the
   sandbox.
 - **One setup step covers both before and after stage 3:** `"sandbox": { "excludedCommands": ["vox *"] }`
-  in the user's settings. An excluded command runs outside the sandbox, so it reaches TCP today and
-  the socket after stage 3, and the user meets no second step (D40). The permission rule
+  in the user's settings, as D40 chose. An excluded command runs outside the sandbox, so it reaches
+  TCP today and the socket after stage 3, and the user meets no second step. The permission rule
   (`Bash(vox say:*)`) still governs whether Claude may run it.
+- **The exclusion covers `vox` run as a command on its own.** Matching is per command, not per word
+  (the re-review **[Tried]** it with `excludedCommands: ["curl *"]`: a single `curl …` reached both
+  listeners; `curl …; echo …; curl …` stayed sandboxed and both failed). So `cd x && vox say "…"`
+  or `vox say "…"; echo` still fails as "not running". The setup docs, `vox doctor`'s sandbox line
+  and the `voice-etiquette` skill say to run `vox say` as a command on its own.
+- **It belongs in user settings.** 2.1.322 ignores `excludedCommands` from a project's settings when
+  `allowUnsandboxedCommands` is `false` or a managed policy applies ("excludedCommands restricted to
+  trusted settings tiers: ignoring … not set by managed, --settings, or user settings"), so the docs
+  name user settings, not "user or project settings".
 - **`allowUnixSockets` is the wrong step.** It works for the socket only, it is honoured from
   managed, `--settings` and user settings only (not a project's or a plugin's), it is macOS-only
   (on Linux the path list is ignored and only `allowAllUnixSockets` exists, which opens every
-  socket), and Claude Code then refuses to serve device tools: "this device serves no device tools"
-  (2.1.322's own message).
+  socket), and this machine then stops serving its tools to a linked remote Claude session: "this
+  device serves no device tools" (2.1.322's own message).
 - **Linux's sandbox was not tried.** `excludedCommands` is not platform-specific in the settings, so
   the same step is expected to work **[Unverified]**.
 
-The CLI setup path documents that line as its sandbox step, and `vox doctor`, run by the user,
-reports a sandbox setting that would block `vox`. Whether to ask for `"vox *"` or a narrower
-pattern is question 10: `"vox *"` runs every `vox` subcommand unsandboxed, including `vox link`,
-which prints a credential.
+The CLI setup path documents that line as its sandbox step, and `vox doctor` reports a sandbox
+setting that would block `vox`, with the line to add (D40). One consequence of `"vox *"`, put to
+Mike as question 10: every `vox` subcommand Claude runs, `vox link` included, then runs outside the
+sandbox.
 
 ### The plugin authenticating the bridge (finding 2)
 
@@ -459,8 +470,10 @@ Every surface connection now starts with a challenge:
    bridge sends `unpaired { offer }` and the page shows the code form.
 
 So no bearer credential is stored anywhere. Reloads and reconnects within a run are free; any tab
-in the same browser profile shares the key and needs no code. A tab whose key the page cannot read
-(private window closed and reopened, site data cleared) is a new device and pairs again.
+in the same browser profile shares the key and needs no code. That includes any document still open
+on the origin, whoever served it: see "A lingering tab from a squat" below. A tab whose key the
+page cannot read (private window closed and reopened, site data cleared) is a new device and pairs
+again.
 
 The one exception is leaving: today the page posts `call.hangUp` with `keepalive` as it unloads,
 and a signature cannot be awaited during `pagehide`. After login the bridge gives the page a
@@ -512,10 +525,10 @@ code is the recovery.
 | Phone call drop                                      | The rejoin link (no-screen decision 6) is claimed by the same device key: no code (Part 4)                                                                                                          |
 | Phone lost or stolen mid-call                        | Press **Hang up** on the laptop (or **Unpair all**). The phone's key was registered for that link's call only, so afterwards it approves nothing and joins nothing; a new link needs the step again |
 
-### Why pairing lasts for the run, and not longer
+### What a port squatter can do to the origin
 
-A device key could be remembered across runs so the page never asks again. This design does not,
-by default, because of what a port squatter can do to a loopback origin (question 2):
+A loopback origin belongs to whoever serves it, so another account that holds TCP 7331 while the
+bridge is down can reach the user's browser storage and grants through it (question 2):
 
 - Storage on `http://127.0.0.1:7331` belongs to whoever serves that origin. A squatter that holds
   the port between runs and gets the user's browser to load it runs its own script on the bridge's
@@ -529,23 +542,50 @@ by default, because of what a port squatter can do to a loopback origin (questio
 - `127.0.0.1` counts as a secure context, so that script can also install a **service worker** that
   keeps serving the squatter's page on later loads, even once the real bridge is back.
 
-Per-run registration limits what a squatter gains from the storage alone: a registration dies with
-the run, so a squatter cannot present an old key to a new run without the user typing a fresh code
-into a page the squatter controls. The microphone grant is not limited by anything here; it is
-listed under "What remains open", with question 3.
+### A lingering tab from a squat
+
+Per-run registration does **not** stop a squatter's document that is still open. A shared Mac:
+another account holds 7331 while the user's bridge is down, and web content opens
+`http://127.0.0.1:7331/` in a pop-under, so the squatter's script runs on the exact origin. The
+squatter frees the port; the user starts Agent Vox, presses Call and types the code into the
+**real** page. That registers the browser profile's device key for the new run. The squatter's
+document, still open, opens `/api/surface` (the exact Origin passes #39), signs the challenge with
+the same IndexedDB key, and is logged in as the paired device. It then gets state and the tap
+screen, can start and hang up calls, and can send `permission.decide`, because acceptance rule 2
+("its own paired connection") is met by any connection of that device. No "2nd device paired" line
+appears, since the device id is the same. With the origin's microphone grant it can also listen,
+for as long as the tab stays open, whether or not any bridge is running.
+
+So a registration that dies with the run limits only a squatter that kept the storage and closed
+its tab: it cannot present the key to a later run on its own. Against a lingering tab, per-run and
+remembered-across-runs pairing differ only in whether the tab waits for the user's next code. The
+service-worker kill switch below does not touch such a tab either, since it acts on a navigation.
+The options that do close it all cost the user something, so they are question 2: keys held only
+in each tab's memory, a new port each run, the OS holding the port, or only making a second login
+visible.
+
+Pairing still lasts for the run, in this browser, by default. Remembering a device across runs
+would save the per-run code; against a lingering tab it changes little. It is not proposed here,
+and Mike can ask for it.
 
 ### The service-worker kill switch
 
 The bridge never registers a service worker, so any registration on its origin is foreign. Browsers
-re-fetch a registered worker's script from the network on navigation (the soft update), and that
-request carries the header `Service-Worker: script`. So **by default**, the real bridge answers
-**any** request carrying that header, at any path, with a worker that calls `skipWaiting()`, then
-`self.registration.unregister()`, then reloads the pages it controls. A poisoned worker therefore
-lasts at most one navigation after the real bridge returns. A structural test asserts that a request
-with the header gets that script and one without it does not.
+re-fetch a registered worker's script on navigation (the soft update), and that request carries the
+header `Service-Worker: script`. So **by default**, the real bridge answers **any** request carrying
+that header, at any path, with a worker that calls `skipWaiting()`, then
+`self.registration.unregister()`, then reloads the pages it controls with `clients.matchAll()` and
+`WindowClient.navigate(url)`, since a worker cannot reload a page any other way.
+
+That removes a poisoned worker **within 24 hours, and often on the next navigation** after the real
+bridge returns. A squatter can register with `updateViaCache: "all"` and serve its script with a
+long `Cache-Control: max-age`; the update check may then be answered from the HTTP cache until 24
+hours have passed since the last check, when browsers must go to the network. A structural test
+asserts that a request with the header gets that script and one without it does not.
 
 @see https://w3c.github.io/ServiceWorker/#soft-update ,
-https://w3c.github.io/ServiceWorker/#service-worker-script-request
+https://w3c.github.io/ServiceWorker/#service-worker-script-request ,
+https://w3c.github.io/ServiceWorker/#dom-serviceworkerregistration-updateviacache
 
 ## Part 3. The pinned phone page
 
@@ -557,8 +597,9 @@ D21 item 4 asked for this now, and D26 makes it part of the trust design. It sta
 On each mint the bridge uploads `calls/<id>/index.html` (as today) and reads the `VersionId` S3
 returns. It presigns the page's GET **with that version id**, so the link names that exact object
 version. A later `PutObject` to the same key makes a new version; the link still fetches the old
-one. Versions are immutable, and the documented IAM policy has no delete permissions, so a writer
-cannot swap or remove the pinned version either.
+one. Versions are immutable, so a writer cannot **swap** the pinned page. A writer that holds
+`s3:DeleteObjectVersion` (another IAM user, a leaked credential: the attacker is not bound by the
+documented policy) can still **remove** it, which breaks the link: a denial of service, not a swap.
 
 Only the page needs pinning. The page is a single self-inlined `remote.html`, so pinning the HTML
 pins everything it runs. The other objects (offer, answer, status, control, and the decision slot of
@@ -647,9 +688,16 @@ and a digest of the SDP offer. The laptop checks the code and the proof before i
   as a new attempt on the same link. After 5 wrong codes, or after 3 minutes, the link's code is
   withdrawn: the phone says "Ask for a new code in Claude Code" and the bar offers **New phone
   code** for the still-open link;
-- the link stays single-use: one accepted offer, ever. A wrong code is not an accepted offer.
+- the link stays single-use in a new sense: one **accepted** offer, ever, with wrong-code attempts
+  before it. Today a link takes one offer of any kind: the phone stops after one attempt
+  (`LinkSpentError`, `web/mailbox-transport.ts`) and the laptop stops polling at the first offer
+  (`mailbox.ts`). Stage 6 changes `ATTEMPTS_PER_LINK`'s meaning and both of those, and keeps
+  polling until an offer is accepted, the code is withdrawn or the link expires.
 
-So the link alone carries no authority (D26).
+So the link alone carries no authority (D26). A holder of a leaked link can still write wrong offers
+into the one offer slot: five withdraw the code, and any one can overwrite the user's correct offer
+before the laptop reads it. That is loud (the bar shows the wrong codes) and only a denial of
+service; the user mints a new link.
 
 ### Afterwards: the call belongs to the joined phone
 
@@ -852,14 +900,14 @@ design are unchanged.
 Mike asked whether a simple username and password on the web interface would be enough. Weighed as
 an option, not a build order, finding by finding:
 
-| What it would protect                                                 | Verdict                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The browser surfaces: the page, the surface socket, starting a call   | **Gates them, as pairing does, but weaker.** A login in front of the WebSocket stops a page that does not know the password. The secret is reusable across runs and never rotates, so one leak lasts until the user resets it, where a pairing code dies in 3 minutes                                                                                                                                                                       |
-| Non-browser callers: hooks, `vox`, the MCP server, the plugin's polls | **Closes nothing.** None of them can type a password, so they would need a stored password or token, which is option B of Part 1 with B's flaw: it is sent to whoever answers on 7331. Findings 1.4 to 1.6 and 2 stay open until the socket                                                                                                                                                                                                 |
-| A fake bridge on 7331                                                 | **Makes it worse.** The squatter serves the same origin, so it serves a login form that looks exactly right, and the browser's password manager autofills a saved password on that origin with no user action. The squatter keeps a password that works on every later run. A pairing code cannot be phished this way: no code exists unless the real bridge (on the socket) minted it, and a squatter has nothing to mint                  |
-| A stolen or leaked phone link                                         | **Helps, at a cost.** A password typed on the phone, and never shown on the laptop, does beat a link holder, and would even beat a screen observer if the phone's screen is not seen. But it is the same secret on every phone call, typed on a small keyboard, and autofilled by the phone on the bucket's origin, which every object in the bucket shares (Part 3). The phone code gives the link-leak protection without a stored secret |
-| A swapped phone page                                                  | **No help.** A swapped page captures the password as the user types it, and that password is reusable. The version pin (stage 1) is still needed                                                                                                                                                                                                                                                                                            |
-| Tap approvals from a logged-in session, against a device-signed tap   | **Weaker.** A login yields a bearer session: any script on the origin (a squatter's, or one reached through a page bug) can replay it, and it is not bound to a device or a request. A device-signed tap is a non-copyable key's signature over one request's run, id, nonce, tool and input digest, accepted once                                                                                                                          |
+| What it would protect                                                 | Verdict                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The browser surfaces: the page, the surface socket, starting a call   | **Gates them, as pairing does, but weaker.** A login in front of the WebSocket stops a page that does not know the password. The secret is reusable across runs and never rotates, so one leak lasts until the user resets it, where a pairing code dies in 3 minutes                                                                                                                                                                                                                                                                                                                     |
+| Non-browser callers: hooks, `vox`, the MCP server, the plugin's polls | **Closes nothing.** None of them can type a password, so they would need a stored password or token, which is option B of Part 1 with B's flaw: it is sent to whoever answers on 7331. Findings 1.4 to 1.6 and 2 stay open until the socket                                                                                                                                                                                                                                                                                                                                               |
+| A fake bridge on 7331                                                 | **Makes it worse.** The squatter serves the same origin, so it serves a login form that looks exactly right, and the browser's password manager offers the saved password there. Browsers withhold an autofilled value from scripts until the user interacts (Chrome) or picks the credential (Safari), but a user facing an identical page does that, or types the password. The squatter keeps a password that works on every later run. A pairing code cannot be phished this way: no code exists unless the real bridge (on the socket) minted it, and a squatter has nothing to mint |
+| A stolen or leaked phone link                                         | **Helps, at a cost.** A password typed on the phone, and never shown on the laptop, does beat a link holder, and would even beat a screen observer if the phone's screen is not seen. But it is the same secret on every phone call, typed on a small keyboard, and autofilled by the phone on the bucket's origin, which every object in the bucket shares (Part 3). The phone code gives the link-leak protection without a stored secret                                                                                                                                               |
+| A swapped phone page                                                  | **No help.** A swapped page captures the password as the user types it, and that password is reusable. The version pin (stage 1) is still needed                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Tap approvals from a logged-in session, against a device-signed tap   | **Weaker.** A script on the origin can use a device key while it runs, and can use a login session too; the difference is what outlasts it. A bearer session can be copied out and replayed later, from anywhere, and is not bound to a device or a request. A device-signed tap is a non-copyable key's signature over one request's run, id, nonce, tool and input digest, accepted once                                                                                                                                                                                                |
 
 What it would cost the user: a secret to choose at setup (another first-run step against principle
 10), to remember, to type on a phone, and to reset when forgotten (a new reset surface, against
@@ -957,18 +1005,26 @@ short lifetimes listed in the threat model.
   denial of service.
 - **Poison the page's origin** if they hold the port while the user's browser loads it. Any web
   content they can influence can make the browser load it (a pop-up or a navigation), so this needs
-  no stale tab. Their script runs on `http://127.0.0.1:7331`, can **use** the stored device key,
-  inherits the **microphone grant** the user gave the real page and can listen without a prompt, and
-  can register a service worker, which the kill switch removes one navigation after the real bridge
-  returns. A user who types a fresh code into the poisoned page has paired the attacker's script.
-  The bar never opens the page unless the socket's bridge holds the port, but it cannot stop other
-  web content from opening it. The options that would close it change setup or friction, so they are
-  question 3.
+  no stale tab. Their script runs on `http://127.0.0.1:7331` and can:
+  - **ride the user's next real pairing** while its tab stays open, logging in with the profile's
+    key once the user pairs the real page, and from then on reading state, seeing the tap screen,
+    approving, and starting or ending calls (Part 2, "A lingering tab from a squat");
+  - **listen**, with the microphone grant the user gave the real page, for as long as its tab stays
+    open, with or without a bridge;
+  - register a service worker, which the kill switch removes within 24 hours, often on the next
+    navigation.
+
+  A user who types a fresh code into the poisoned page has also paired the attacker's script. The
+  bar never opens the page unless the socket's bridge holds the port, but it cannot stop other web
+  content from opening it. The options that would close it cost the user something, so they are
+  question 2.
+
 - **Phish the code** with a page on another localhost port that imitates the pairing form. The bar's
   line says to type it only on the page at `127.0.0.1:7331`, and every successful pairing is
   announced in the chat with **Unpair all**.
 - **Burn codes** by guessing wrong five times while a code is open. Loud, and a denial of service
-  only.
+  only. A holder of a leaked phone link can do the same to the phone code, or overwrite the user's
+  offer, through the link's offer slot (Part 4).
 - **Open unpaired connections.** The oldest is evicted when a ninth arrives, so this cannot hold
   the user's own page out.
 
@@ -1047,21 +1103,21 @@ other file, setting or environment variable.
 
 ## Failure modes and what the user is told
 
-| What happened                                                    | Where                            | Message                                                                                                                                 |
-| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `~/.agentvox` or `~/.agentvox/run` not private or not the user's | bar, log                         | `Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).` (or the same for `~/.agentvox`) |
-| Socket path too long                                             | bar, log                         | `Agent Vox won't start: the socket path in your home folder is too long for this system.`                                               |
-| Port taken by another program                                    | bar, doctor                      | `Port 7331 is in use by another program, so the call page can't open. Close it, then press Call.`                                       |
-| An older bridge holds the port, with no socket                   | bar, doctor                      | `An older Agent Vox is running and this plugin can't reach it. Restart it to update.`                                                   |
-| New bridge, old plugin                                           | doctor                           | the 404 body above, or D31's `reply-token-refused` text; both say update and restart                                                    |
-| Claude Code older than the stage-3 minimum                       | bar                              | `Agent Vox needs Claude Code 2.1.317 or later. Update Claude Code to use voice here.`                                                   |
-| `vox` blocked by Claude Code's sandbox                           | `vox` (as "not running"), doctor | doctor: `Claude Code's sandbox blocks vox. Add "excludedCommands": ["vox *"] to "sandbox" in your user settings, or use the MCP tools.` |
-| Windows, from stage 3                                            | `vox`, doctor                    | `Agent Vox's terminal commands don't work on Windows yet.` (question 7)                                                                 |
-| Code wrong, expired, burned, bridge restarted                    | page, bar                        | the pairing table                                                                                                                       |
-| Device key cannot be made (storage blocked)                      | page                             | `This browser won't let the page keep a key, so it can't pair. Try a normal window.`                                                    |
-| Decision expired or already decided                              | page, phone                      | `Too late: this request already went to the terminal.` / `Already answered.`                                                            |
-| Request too large to show                                        | page, phone                      | `Shown in part. To approve, answer in the terminal.`                                                                                    |
-| Unversioned bucket                                               | `vox link`, page, bar, doctor    | the warning in Part 3                                                                                                                   |
+| What happened                                                    | Where                            | Message                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `~/.agentvox` or `~/.agentvox/run` not private or not the user's | bar, log                         | `Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).` (or the same for `~/.agentvox`)                                                                                                                                     |
+| Socket path too long                                             | bar, log                         | `Agent Vox won't start: the socket path in your home folder is too long for this system.`                                                                                                                                                                                   |
+| Port taken by another program                                    | bar, doctor                      | `Port 7331 is in use by another program, so the call page can't open. Close it, then press Call.`                                                                                                                                                                           |
+| An older bridge holds the port, with no socket                   | bar, doctor                      | `An older Agent Vox is running and this plugin can't reach it. Restart it to update.`                                                                                                                                                                                       |
+| New bridge (stage 3 on), old plugin                              | voice, doctor                    | The voice agent says the request did not reach Claude Code. `vox doctor`: `The vox plugin in "<session label>" is older than Agent Vox, so spoken requests can't reach it and Claude's replies are refused. Update the plugin and restart Claude Code.`                     |
+| Claude Code older than the stage-3 minimum                       | bar                              | `Agent Vox needs Claude Code 2.1.317 or later. Update Claude Code to use voice here.`                                                                                                                                                                                       |
+| `vox` blocked by Claude Code's sandbox                           | `vox` (as "not running"), doctor | doctor (D40's text, with the bridge possibly running and the sandbox the likely cause): `Claude Code's sandbox may be blocking vox. Add "excludedCommands": ["vox *"] to "sandbox" in your user settings and run vox say as a command on its own, or use the MCP say tool.` |
+| Windows, from stage 3                                            | `vox`, doctor                    | `Agent Vox's terminal commands don't work on Windows yet.` (question 7)                                                                                                                                                                                                     |
+| Code wrong, expired, burned, bridge restarted                    | page, bar                        | the pairing table                                                                                                                                                                                                                                                           |
+| Device key cannot be made (storage blocked)                      | page                             | `This browser won't let the page keep a key, so it can't pair. Try a normal window.`                                                                                                                                                                                        |
+| Decision expired or already decided                              | page, phone                      | `Too late: this request already went to the terminal.` / `Already answered.`                                                                                                                                                                                                |
+| Request too large to show                                        | page, phone                      | `Shown in part. To approve, answer in the terminal.`                                                                                                                                                                                                                        |
+| Unversioned bucket                                               | `vox link`, page, bar, doctor    | the warning in Part 3                                                                                                                                                                                                                                                       |
 
 ## Migration
 
@@ -1073,8 +1129,23 @@ other file, setting or environment variable.
 - **Mixed versions fail closed and say so.** A new plugin finds no socket on an old bridge and
   treats it as not running; `vox doctor` reads the old bridge's TCP health and names it. Stage 3's
   `start-bridge.sh` must not start a second bridge while TCP 7331 answers an old one; it reports the
-  older version instead. An old plugin against a new bridge gets 404s from stage 5. Nothing is
-  stopped or restarted automatically (`live-bridge.md`).
+  older version instead. Nothing is stopped or restarted automatically (`live-bridge.md`).
+- **An old plugin breaks at stage 3, not stage 5,** and spoken requests are what break. The plugin
+  and the npm package update separately, so this mismatch is likely. From stage 3,
+  `POST /api/requests/claim` and `POST /api/reply-token` are gone from TCP, while an old plugin
+  still calls them there:
+  - the bridge learns that a plugin is attached only from its claim polls
+    (`claude/request-handoff.ts`), so it sees none, treats the session as having no plugin, and
+    falls back to the inbox socket, the path from before the plugin claimed requests. A busy
+    terminal session still gets the request; an idle one, or one hosted by the desktop app, drops
+    it, and after the pickup wait the voice agent tells the user it was not received;
+  - an old plugin that fetches the reply token gets a 404 and appends none, so Claude's `say` is
+    refused with D31's update-and-restart text, and the user hears no reply from Claude.
+
+  The bridge counts requests to removed TCP routes by the session id they name (it acts on none of
+  them), and `vox doctor` names the session whose plugin is old, with the failure-mode text above.
+  Stage 3's release notes say to update the plugin with the server.
+
 - **Pages:** a cached protocol-1 page is closed `4001`; the page already tells the user to reload.
 - **Phone links:** links minted before stage 6 are version 3 and fail closed on a stage-6 phone page
   (and vice versa), as unknown link versions already do. Links are short-lived, so nothing persists.
@@ -1125,7 +1196,9 @@ since stage 7 puts a held request's full input into the phone's status.
    TCP. With stage 4, **closes finding 1** for local processes (the cross-origin browser half
    closed with #39). Updates the Loopback invariant.
 6. **Phone pairing.** Link version 4, the phone step chosen in question 8, the phone's key, signed
-   control objects, wrong-code retries under (a), signed rejoin offers when decision 6 is built.
+   control objects, wrong-code retries under (a) (`link.ts`'s `ATTEMPTS_PER_LINK` and its meaning,
+   the offer poll in `mailbox.ts`, `LinkSpentError` in `web/mailbox-transport.ts`), signed rejoin
+   offers when decision 6 is built.
    **Closes finding 8's link-holder path for links leaked without the screen.**
 7. **Signed tap approvals.** The tap screen and its renderers, `permission.decide`, the phone's
    decision slot and status `permission`, the hold policy and **Answer in the terminal**,
@@ -1239,8 +1312,8 @@ an optional, documented setup. A CLI user who runs Claude Code sandboxed adds on
 which they need today too (undocumented); MCP users add nothing.
 
 **Principle 7, a secure path always available.** This is that path, and it is the default and only
-path. No option here trades it away. Questions 2, 3 and 11 would each add a convenience with a
-stated cost.
+path. No option here trades it away. Question 11 would add a convenience with a stated cost; question
+2's options add protection at a stated cost.
 
 **Principle 5, conservative defaults.** Pairing per run, a phone step per link, no remembered
 devices, no Approve for a request shown only in part.
@@ -1279,8 +1352,9 @@ A pass over this spec looking for ways in, with what it added:
   permission rule must stay `Bash(vox say:*)`.
 - **A stolen browser credential:** there is none to steal; the page proves itself by signing, and a
   key cannot be copied out. The leave ticket can only hang up.
-- **Squatter storage, permissions and service workers:** named, with the microphone grant; the
-  kill switch removes a foreign worker; question 3 for the rest.
+- **Squatter storage, permissions and service workers:** named, with the microphone grant and a
+  lingering tab that rides the user's next pairing (found by the re-review); the kill switch
+  removes a foreign worker within 24 hours; question 2 for the rest.
 - **Approving something other than what was received:** the page signs its own digest of the input
   it received, and the bridge checks it against the payload; hidden characters are drawn; every
   field but one is shown, unknown ones included.
@@ -1305,8 +1379,8 @@ A pass over this spec looking for ways in, with what it added:
 - **Symlink games on `~/.agentvox` or `run/`:** `lstat`, owner and mode checks on both, refuse rather
   than repair.
 - **Unpaired connection floods:** a cap of 8 that evicts the oldest, and closing idle ones.
-- **A sandboxed Claude reaching the socket:** governed by the sandbox; the documented step is an
-  exclusion for `vox` only (question 10), never `allowAllUnixSockets`.
+- **A sandboxed Claude reaching the socket:** governed by the sandbox; the documented step is D40's
+  exclusion for `vox` run on its own, in user settings, never `allowAllUnixSockets`.
 - **A password as a shortcut:** weighed; a squatter could phish it through autofill.
 
 ## Questions for Mike
@@ -1319,19 +1393,26 @@ Each changes what a user can do or what they risk; none is settled here.
    (b) Refuse from stage 1. _Safest now; phone links stop working for anyone without versioning the
    day stage 1 ships._ (c) Always allow unpinned with a warning. _No breakage ever; a bucket writer
    can swap the page for those users indefinitely._ Recommendation: (a).
-2. **How long a laptop pairing lasts.** (a) For the bridge run, in this browser. _One code after
-   every bridge restart or upgrade._ (b) Remember the device across runs. _No code after restarts;
-   a port squatter who gets the browser to load the origin between runs can use the key, so on a
-   shared machine a poisoned page could pair without a code._ (c) Per tab. _A code whenever a tab is
-   closed and reopened._ Recommendation: (a).
-3. **Port squatting and origin poisoning.** (a) Accept the residual, documented, with the
-   service-worker kill switch. _No new cost; on a shared machine, another account holding the port
-   while any web content opens the page can use the stored key and the page's microphone grant,
-   listening without a prompt until the real bridge is back._ (b) A random port per run. _A new
-   origin each run, so a poisoned origin is never reused; the browser asks for the microphone on
-   every run._ (c) Let the OS hold the port (launchd on macOS, a systemd user socket on Linux) and
-   start the bridge on demand. _Closes squatting entirely; adds an install step and a background
-   agent._ Recommendation: (a) now, (c) considered for the "someone else can use it" milestone.
+2. **A port squatter's lingering tab.** On a shared machine, another account that holds port 7331
+   while the bridge is down, and gets any web content to open the page, leaves a tab on the
+   bridge's origin. With no change, that tab rides the user's next real pairing (it reads state,
+   sees and answers the tap screen, starts and ends calls) and listens through the page's microphone
+   grant for as long as it stays open. Pairing stays per run, in this browser, under every option.
+   (a) Keys held only in each tab's memory. _The lingering tab cannot reach the real tab's key, so it
+   cannot ride the pairing. A code on every reload and every new tab, not only after a restart. It
+   still listens through the microphone grant while open._ (b) A new port each run. _A new origin,
+   so the lingering tab fails the exact-origin check and cannot ride the pairing; the socket keeps
+   its name and the bar learns the port from it. The browser asks for the microphone on every run,
+   and a squatter on an old run's port inherits that origin's grant while its tab is open._ (c) The
+   OS holds the port (launchd on macOS, a systemd user socket on Linux) and starts the bridge on
+   demand. _There is never a squat, so no such tab and no misused grant. An install step and a
+   background agent._ (d) Visibility only. _The bar says "2 Agent Vox tabs in this browser are
+   connected" when one device logs in twice, and decisions are accepted only on the connection that
+   holds the call, so the tab must take the call, visibly, before it can approve. Closes nothing:
+   the tab still reads state and listens; noisy for anyone who keeps two tabs open._
+   Recommendation: (d) now, with (c) weighed for the "someone else can use it" milestone, since the
+   attack needs another account on the same machine.
+3. Merged into question 2.
 4. **A request too large to show in full.** (a) No Approve; Deny or answer in the terminal.
    _Large writes stall to the terminal on no-screen calls._ (b) Approve with "shown in part".
    _Hands-free for large writes; approves what was not read._ Recommendation: (a).
@@ -1363,15 +1444,14 @@ Each changes what a user can do or what they risk; none is settled here.
    today. _A paired page open at the desk is not an approval surface between calls._ (b) Whenever a
    paired device is connected. _Approve from the phone without a call; the bridge then holds every
    permission for up to 60 seconds in every bound session, even at the desk._ Recommendation: (a).
-10. **`vox` under Claude Code's sandbox (bears on stage 3).** A CLI user who runs sandboxed needs one
-    settings line, today and after stage 3. (a) Document `"excludedCommands": ["vox *"]`. _One line,
-    covers TCP now and the socket later; every `vox` subcommand Claude runs then runs outside the
-    sandbox, still behind the `Bash(vox say:*)` permission rule._ (b) Document a narrower
-    `"vox say *"`. _Only the capability Claude uses runs unsandboxed; `vox doctor` run by Claude
-    stays sandboxed and reports "not running", so the user runs it themselves._ (c) Recommend the MCP
-    path to sandboxed users and document no exclusion. _Nothing runs unsandboxed; the CLI choice is
-    effectively unavailable to them, which strains the setup-choice invariant._ No recommendation:
-    (a) and (b) trade convenience against how much runs outside the sandbox.
+10. **An amendment to D40, not a new question: how wide the sandbox exclusion is.** D40 chose
+    `"excludedCommands": ["vox *"]`. The new fact: every `vox` subcommand Claude runs, `vox link`
+    included, then runs outside the sandbox. (a) Keep D40's `vox *`. _Claude's `vox doctor` works
+    under the sandbox; `vox link` still needs the user's permission, since the rule allows only
+    `vox say`._ (b) Narrow it to `vox say *`. _Only the capability Claude uses leaves the sandbox;
+    Claude's `vox doctor` stays sandboxed and prints the sandbox line rather than a diagnosis, so the
+    user runs it themselves._ Recommendation: (a), since the permission rule already gates every
+    other subcommand.
 11. **A single-use ticket from the Call press.** (a) No ticket: the first Call of a run shows a code
     to type. _One extra step per run; nothing in a URL._ (b) Call mints a ticket the bar hands to the
     page it opens. _The first call stays one action; the code is needed only for other browsers and
@@ -1383,5 +1463,6 @@ Each changes what a user can do or what they risk; none is settled here.
     first. _Phone-link users get the pinned page first; until stage 3, another local account that
     knows a session id can fetch the reply token or claim a spoken request._ (b) Stages 2 and 3
     before the pin. _The token and claims are protected sooner; the pinned page waits; and the first
-    release carries stage 3's Claude Code minimum and the sandbox line (question 10)._
+    release carries stage 3's Claude Code minimum, the sandbox line and the old-plugin break
+    (Migration)._
     Recommendation: (a), since stage 1 is small and independent, but the trade is Mike's.
