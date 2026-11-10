@@ -104,11 +104,13 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
   };
   const server = new Server(options);
   const port = await server.listen();
-  events.emit({ level: "info", src: "cli", kind: "bridge.started", msg: `call-loop bridge on ${String(port)}`, data: { version: "e2e", port, pid: process.pid } });
+  // Read through `unknown`: a checkout without a private socket has no such property.
   const reported = (server as unknown as { readonly socketPath?: unknown }).socketPath;
+  const socketPath = typeof reported === "string" ? reported : null;
+  events.emit({ level: "info", src: "cli", kind: "bridge.started", msg: `call-loop bridge on ${String(port)}`, data: { version: "e2e", port, socket: socketPath, pid: process.pid } });
   return {
     port,
-    socketPath: typeof reported === "string" ? reported : null,
+    socketPath,
     server,
     run,
     events: recorded,
