@@ -369,8 +369,10 @@ describe("one topic at a time", () => {
     const section = /# One topic at a time\n([^\n]*)/.exec(text)?.[1] ?? "";
     expect(section).toMatch(/several questions or decisions/i);
     expect(section).toMatch(/how many.*name them/i);
+    expect(section).toMatch(/first one in that same turn/i);
     expect(section).toMatch(/one per turn/i);
     expect(section).toMatch(/wait/i);
-    expect(section).toMatch(/never read a list/i);
+    expect(section).toMatch(/asks for them all at once, give them all/i);
+    expect(section).toMatch(/never read code or long output/i);
   });
 });

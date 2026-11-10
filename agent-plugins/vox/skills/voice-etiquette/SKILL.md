@@ -1,7 +1,7 @@
 ---
 name: voice-etiquette
 user-invocable: false
-description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with a reply as short as you can make it while giving the user what they need to understand and decide, at most six spoken sentences, explain any choice or question you put to the user aloud (with several, say how many, name them, and put one per reply), and keep code, paths, lists and long output in the terminal.
+description: How to answer when a user message starts with "[agentvox · request". Those messages are the user's spoken requests, relayed by the Agent Vox voice bridge; finish the turn by calling the `say` tool (or running `vox say` when the tool is missing) with a reply as short as you can make it while giving the user what they need to understand and decide, at most six spoken sentences, explain any choice or question you put to the user aloud (with several, say how many, name them, and put one per reply; all at once if asked), and keep code, paths, lists and long output in the terminal.
 ---
 
 # Answering spoken requests
@@ -52,8 +52,10 @@ started, not a repeat of what the user said.
    with the options and why they matter, rather than telling the user to look in the terminal;
    the user may not be looking at it. Then wait.
    When you have several questions or decisions for the user, say how many and name them in one
-   sentence, then put one to the user per reply, explained aloud as above, and wait for the answer before the next. The full
-   list stays in the terminal.
+   sentence and put the first in that same reply ("Three things: A, B and C. First, A: ...?"), then put one to
+   the user per reply, explained aloud as above, and wait for the answer before the next. If the user asks for
+   them all at once, give them all (still no code, paths or long output aloud). The full list stays in the
+   terminal.
 7. **If `say` reports `no-live-call` ("Not spoken: no live call could accept this reply") or
    that the voice bridge is not running**, give your reply in the terminal. Do not retry `say`
    or investigate it as a bug: nobody heard the reply, and a later call must not replay it.
