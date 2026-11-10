@@ -90,6 +90,11 @@ Treat a phone link like a password for your agent session:
   pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
   place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
   exposed.
+- **Once your phone has joined, the link gives nobody else anything.** The link only lets a
+  phone join. The call's status and controls go only to the phone that joined, inside the sealed
+  answer only that phone can open. Someone else who opened the same link cannot see the call's
+  state (your session's name, folder or permission questions), and cannot mute or hang up your
+  call. A later call uses a new link and new keys.
 - **Write access to the bucket is the same as call access.** The phone runs the page that is
   stored in the bucket. Anyone or anything that can write to `calls/*` can replace that page
   after the link is minted and take the link's key when you open it. Sealing protects the offer
@@ -166,6 +171,13 @@ bind or tool routes.
 - **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
   and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
   at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
+- **The call belongs to the phone that joined, not to the link.** The bridge gives that phone,
+  and only that phone, a fresh key for the call and the addresses of the call's status and
+  controls, sealed under a key only its offer carried. The page copy every holder of the link
+  can open has no route to them. The bridge ignores a control object that does not open under the
+  call's key and logs that it did, without its contents. About 20 seconds after the call ends,
+  the bridge overwrites the call's status with nothing, so its last state (session name, folder
+  and id) is not left in the bucket for the 12 hours its address stays valid.
 - **Bucket write access is call access.** An attacker with write access to the bucket cannot read
   audio, or the offer or answer, from what is stored. They can, however, replace the page for a
   call that has been minted but not yet opened, and that page can take the link's key and with it

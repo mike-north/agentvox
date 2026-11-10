@@ -13,8 +13,8 @@
  * state and only that phone's statements change it. Another holder of the same link learns
  * nothing about the call and cannot mute it or hang it up.
  *
- * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
- * @see ../../../../docs/superpowers/specs/2026-11-09-local-trust.md ("Lifetimes a captured link or code can use")
+ * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md ("Answer", "The call-time objects")
+ * @see ../../../../docs/phone-link.md ("The link is a credential")
  */
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
