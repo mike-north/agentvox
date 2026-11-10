@@ -99,7 +99,7 @@ voice contract below). Another voice model would be another implementation of th
 
 Request delivery into the agent, activity out of it, and the agent-facing tools. This is the
 `AgentAdapter` seam of the agent adapters design, with one addition: delivery is acknowledged
-(below). Implementations: Claude Code (inbox socket, http hooks, the `say` tool and `vox say`),
+(below). Implementations: Claude Code (inbox socket, command hooks that post to the bridge, the `say` tool and `vox say`),
 Codex (app-server), and whatever the idle-session fix adds for the desktop app.
 
 ### 5. Surfaces

@@ -27,7 +27,7 @@ Three edges are tied to Claude Code:
 1. **Request in.** `claude/inbox.ts` writes to the session's inbox socket
    (`/tmp/cc-socks/<pid>.sock`); `claude/sessions.ts` finds sessions with `claude agents`.
    `claude/interrupt.ts` stops a turn by sending Escape to the terminal.
-2. **Activity out.** `claude/hooks-receiver.ts` takes Claude Code `http` hooks (Stop,
+2. **Activity out.** `claude/hooks-receiver.ts` takes the plugin's hooks, which run `scripts/bridge-hook.sh` to post (Stop,
    PostToolUse, PermissionRequest, Notification) and turns them into `ClaudeEvent`s.
 3. **Packaging.** The plugin's `/vox:voice` command, its `hooks.json`, and the band drawn above
    the prompt by the hooks module (a Claude Code mod).

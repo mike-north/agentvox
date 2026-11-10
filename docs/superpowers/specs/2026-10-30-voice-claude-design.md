@@ -195,7 +195,7 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
 
 ### Permissions: hook hold-open vs. terminal prompt (my call, verified by Spike 3)
 
-The `PermissionRequest` http hook holds the response open for up to 60 s waiting on a voice
+The `PermissionRequest` hook (a command hook running `scripts/bridge-hook.sh`, originally an http hook) holds the response open for up to 60 s waiting on a voice
 verdict, then returns no decision so Claude Code falls through to its normal terminal dialog.
 Spike 3 (2026-10-30, Claude Code 2.1.314) established that the terminal dialog is shown
 concurrently while the hook is pending, that whichever answer arrives first wins, that a hook

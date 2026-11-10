@@ -15,7 +15,7 @@ decide whether its plugin counts as attached) are included.
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bind`     | The bridge is bound to the session. `session` is `known` when binding knew its id, `unknown` when the id was adopted from the first hook.                                          |
 | `handover` | The voice model delegated spoken request `A` or `B`. The harness supplies the words and the request id.                                                                            |
-| `hook`     | A Claude Code http hook posted `body` to `/hooks/<hook>`.                                                                                                                          |
+| `hook`     | A Claude Code hook posted `body` to `/hooks/<hook>`.                                                                                                                               |
 | `plugin`   | The session's `vox` plugin called `/api/requests/<call>` (`claim`, `delivered`, `dropped`) with `body`.                                                                            |
 | `say`      | Claude's `say` tool posted `body` to `/api/tools/say`.                                                                                                                             |
 | `voice`    | The voice model spoke a trigger phrase: `approve` (the approval phrase with the permission's codeword) or `stop`.                                                                  |
