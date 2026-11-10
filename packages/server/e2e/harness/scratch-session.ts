@@ -182,6 +182,28 @@ export function vetPluginCopies(debugLog: string, pluginDir: string): string[] {
 }
 
 /**
+ * Waits for Claude Code's debug log to show the `SessionStart` hook that runs the guard, and
+ * returns that line. The guard records its own start the moment it runs, which is before Claude
+ * Code logs that the hook completed, so a log read taken once the record exists can still lack the
+ * line; this polls `readLog` until the line appears or `timeoutMs` passes, then fails saying so.
+ */
+export async function awaitGuardHookLine(readLog: () => string, guardProgram: string, timeoutMs: number, pollMs = 100): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let log = "";
+    try {
+      log = readLog();
+    } catch {
+      log = "";
+    }
+    const line = log.split("\n").find((l) => /Hooks: SessionStart:\S+ \[/.test(l) && l.includes(guardProgram));
+    if (line !== undefined) return line;
+    if (Date.now() >= deadline) throw new Error(`port guard: the debug log showed no SessionStart hook running the guard within ${String(timeoutMs)} ms`);
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/**
  * Proves the guard was live for the whole session: it ran at `SessionStart` for this session, and
  * every tool call Claude Code dispatched (each `tool_dispatch_start` in the debug log) had passed
  * it first. A refused call is never dispatched, so refusals appear only in the guard log. Returns
@@ -475,7 +497,6 @@ export class ScratchSession {
       evidence.push(`${patch.file}: ${patch.to(this.port)}`);
     }
     evidence.push(`plugin copy: no runtime file names ${String(LIVE_BRIDGE_PORT)}`);
-    evidence.push(...vetPluginCopies(readFileSync(this.debugFile, "utf8"), this.pluginDir));
 
     const deadline = Date.now() + timeoutMs;
     let started = this.#sessionStart();
@@ -484,10 +505,9 @@ export class ScratchSession {
       await new Promise((r) => setTimeout(r, 250));
       started = this.#sessionStart();
     }
-    const hookLine = readFileSync(this.debugFile, "utf8")
-      .split("\n")
-      .find((line) => /Hooks: SessionStart:\S+ \[/.test(line) && line.includes(GUARD_PROGRAM));
-    if (hookLine === undefined) throw new Error("port guard: the debug log shows no SessionStart hook running the guard");
+    await awaitGuardHookLine(() => readFileSync(this.debugFile, "utf8"), GUARD_PROGRAM, Math.max(0, deadline - Date.now()));
+    // Read after the session-start wait: plugin loading is logged before the hooks run, so the log is complete by now.
+    evidence.push(...vetPluginCopies(readFileSync(this.debugFile, "utf8"), this.pluginDir));
     evidence.push(`debug log: SessionStart ran the guard (${GUARD_PROGRAM})`);
     if (started.voxPort !== String(this.port)) throw new Error(`isolation: the session's VOX_PORT is ${String(started.voxPort)}, not ${String(this.port)}`);
     if (started.envFile === null) throw new Error("isolation: the session gave its SessionStart hook no CLAUDE_ENV_FILE, so its Bash environment cannot be set");
