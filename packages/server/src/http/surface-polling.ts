@@ -30,6 +30,11 @@
  * they carry no sequence, are never redelivered, and go to no other role or session. A caller
  * that sends no such header (an older plugin) sees the answer exactly as before.
  *
+ * A poll that names a session is therefore not idempotent: answering it removes what it hands over.
+ * Anything added around the snapshot route later (response caching, conditional responses,
+ * coalescing concurrent polls, retry wrappers) must vary on that header and must never replay or
+ * share such an answer.
+ *
  * It does not decide who may send what (the dispatcher's allow list) or what a role may see
  * (`surface-visibility.ts`).
  *

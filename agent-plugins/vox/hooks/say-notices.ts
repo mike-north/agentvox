@@ -22,9 +22,20 @@ export interface SayNotice {
 /** Maximum entire display line, in Unicode code points, including the icon, reason and ellipsis. */
 export const SAY_NOTICE_MAX_POINTS = 240;
 
+/**
+ * Replaces a control or format character with nothing, except the format characters that shape
+ * text rather than reorder or hide it: the joiner inside emoji sequences (U+200D), the non-joiner
+ * that Persian and Indic words need (U+200C), and the tag run that spells flag emoji
+ * (U+E0020 to U+E007F). Bidirectional overrides, isolates and zero-width spaces are removed.
+ */
+function keepJoiningFormat(mark: string): string {
+  const point = mark.codePointAt(0) ?? 0;
+  return point === 0x200d || point === 0x200c || (point >= 0xe0020 && point <= 0xe007f) ? mark : "";
+}
+
 /** Keeps the entire notice to one safe line; sent describes handoff, never confirmed playout. */
 export function formatSayNotice(notice: SayNotice): string {
-  const text = notice.text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, (mark) => (mark === "\u200d" ? mark : "")).trim();
+  const text = notice.text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, keepJoiningFormat).trim();
   const prefix = notice.outcome === "sent" ? "🔊 " : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS

@@ -37,11 +37,13 @@ older plugin, another role, another session or a poll with no header sees the an
 before. While bound and idle, notices add no request: the count stays the existing one poll per
 second.
 
-This is a hand-off, not a replay queue. The bridge keeps a notice in memory for at most three
-seconds (the plugin polls each second, and its `curl` fallback adds a process spawn to each poll,
-so three poll periods cover jitter and one slow or lost poll; longer would only keep reply text in
-memory after nobody will show it), at most eight at once (the oldest dropped first), and each
-text is cut to 4096 UTF-16 units, far beyond the 240-point line. A poll takes what is held for
+This is a hand-off, not a replay queue. The bridge keeps a notice in memory for at most six
+seconds, at most eight at once (the oldest dropped first), and each text is cut to 4096 UTF-16
+units, far beyond the 240-point line. The window covers the plugin's worst ordinary delay: the
+plugin polls each second while bound, but a failed poll drops it to its five-second idle cadence
+until one succeeds, so the next collecting poll can come five seconds plus one bound period after
+the failure. A test pins the window to those two constants in the plugin. Longer would only keep
+reply text in memory after nobody will show it. A poll takes what is held for
 its session and removes it in the same step: a notice is handed over once and is never offered
 again, whether or not the answer arrives. A notice nobody collects in the window is dropped. A
 rebind (even to the same session), an unbind, a different bound session, a new bridge run and
@@ -49,12 +51,16 @@ shutdown clear everything held. Nothing is written to disk, a log or an event, a
 for or sent to another session. There is no redelivery on reconnect or resume, no receipt and no
 spool; the bridge cannot tell whether a line was drawn.
 
-The mod draws a notice only if its session id equals the id the poll was made for and is still the
-session's id when the answer is processed. A poll answer is read whole by a strict reader: a
-`notices` part that fails its shape makes the answer unreadable, as for any other malformed part,
-and nothing is drawn from it. One Unicode-safe formatter collapses whitespace to spaces, removes
-terminal control and format characters (so bidirectional overrides and zero-width characters
-cannot reorder or hide text; the joiner inside emoji sequences is kept), and limits the entire
+The mod draws a notice only if its session id equals the id the poll was made for, the held
+state still names that session, and the session's id is unchanged when the answer is processed. The
+state check duplicates the bridge's own, and stays because a later change may hide the session id
+from roles that do not need it while the plugin's control role must keep seeing it. Notices never
+affect the band's health: the reader keeps only the items that pass the notice shape, ignores a
+`notices` part that is not a list, and an item it does not know (a newer bridge's outcome) loses
+only its own line, never the answer, the band's reachability or its claims. One Unicode-safe formatter collapses whitespace to spaces, removes
+terminal control and format characters (so bidirectional overrides and zero-width spaces cannot
+reorder or hide text), keeping the emoji joiner, the non-joiner that Persian and Indic words need
+and the tag run that spells flag emoji, and limits the entire
 line to 240 Unicode code points, replacing a cut suffix with one ellipsis. It preserves code points
 rather than splitting UTF-16 surrogate pairs. The tool call retains its own supplied text as
 before; the mod adds no transcript message containing the text.
@@ -63,7 +69,9 @@ before; the mod adds no transcript message containing the text.
 
 When the bridge is unreachable neither surface gets a notice; its existing tool result remains.
 A reply whose poll does not arrive within the window (a stopped or busy plugin, a lost answer,
-a rebind or restart in between) shows no line, and a line is never shown late. There is no claim
+a rebind or restart in between) shows no line, and a line is never shown late. Where two plugin
+instances serve one session (a desktop and a terminal attached to it, or the plugin enabled at both
+user and project scope) the first to poll collects the notice and the other draws nothing. There is no claim
 of exactly-once presentation, and no retry of speech. This costs some failure visibility
 (principle 4) to avoid new text storage and retention rules. The poll answer gains one optional
 part (principle 6); it adds no request, so the polling cost (principle 9) is unchanged.

@@ -96,6 +96,8 @@ export interface FakeBridge {
   nextNotices: unknown[] | null;
   /** The session id header of every snapshot poll, in order; undefined where the poll sent none. */
   readonly pollSessionHeaders: (string | undefined)[];
+  /** Runs while the bridge serves the next snapshot poll, then clears: a change mid-request. */
+  duringPoll: (() => void) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
   readonly claims: { id: string; text: string }[];
   /** Every request the band made, in order. */
@@ -173,6 +175,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollBody: null,
     nextNotices: null,
     pollSessionHeaders: [],
+    duringPoll: null,
     claims: [],
     hits: [],
     respond: (posted) => {
@@ -289,6 +292,9 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
         return { value: { status: 200, ok: true, headers: {}, text: bridge.pollBody } };
       }
       bridge.pollSessionHeaders.push(headers["x-agentvox-session-id"]);
+      const during = bridge.duringPoll;
+      bridge.duringPoll = null;
+      during?.();
       const query = Object.fromEntries(url.searchParams);
       const surfaceId = query["surfaceId"] ?? "";
       const sameRun = query["run"] === bridge.run;

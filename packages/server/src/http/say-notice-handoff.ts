@@ -14,11 +14,13 @@ import type { BridgeStateStore } from "../bridge/state-store.js";
 
 /**
  * How long an uncollected notice survives. The plugin polls once a second while its session is
- * bound, and its `curl` fallback adds a process spawn to each poll, so a window of three poll
- * periods collects a notice through jitter and one slow or lost poll; longer would only keep
- * reply text in memory after nobody is going to show it.
+ * bound, but a poll that fails drops it to its idle cadence (five seconds) until one succeeds, so
+ * the next collecting poll can come as late as that backoff plus one bound period after the
+ * failure. The window must cover both (`say-notice-handoff.test.ts` pins this against the
+ * plugin's own constants); it is still seconds, because a longer hold would only keep reply text
+ * in memory after nobody is going to show it.
  */
-export const SAY_NOTICE_HANDOFF_MS = 3000;
+export const SAY_NOTICE_HANDOFF_MS = 6000;
 /** The most notices held at once; the oldest is dropped first. Replies come a few seconds apart. */
 export const SAY_NOTICE_HANDOFF_LIMIT = 8;
 /**

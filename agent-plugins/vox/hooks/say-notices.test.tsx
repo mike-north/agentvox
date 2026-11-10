@@ -45,16 +45,79 @@ for (const surface of ["terminal", "desktop"] as const) {
     expect(lines).toEqual(["🔊 First.", "🔇 Not spoken (no-live-call): Second."]);
   });
 
-  test(`notices cost no request beyond the poll the band already makes (${surface})`, async ($, on) => {
+  for (const transport of ["fetch", "curl"] as const) {
+    test(`notices cost no request beyond the poll and claim a bound band already makes (${surface}, ${transport})`, async ($, on) => {
+      const clock = mock.clock(on, { now: 1_700_000_000_000 });
+      const engine = standIn(on, HERE, liveState(HERE));
+      if (transport === "curl") engine.fetchRefusal = "nonessential network traffic is disabled for this session";
+      await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+      await clock.advance(10_000);
+      const requests = engine.bridge.hits.filter((hit) => hit.via === transport);
+      // One snapshot poll at start and one each second after; a claim each second; nothing else.
+      expect(requests.filter((hit) => hit.path === "/api/surface/snapshot")).toHaveLength(11);
+      expect(new Set(requests.map((hit) => hit.path))).toEqual(new Set(["/api/surface/snapshot", "/api/requests/claim"]));
+      // Every poll names the session so the bridge can hand over its notices.
+      expect(new Set(engine.bridge.pollSessionHeaders)).toEqual(new Set([HERE]));
+    });
+  }
+
+  test(`one failed poll delays a notice to the next successful poll, which draws it (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
-    const engine = standIn(on, HERE, idleState(HERE));
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
-    await clock.advance(10_000);
-    expect(engine.bridge.hits.filter((hit) => hit.path.includes("notice"))).toEqual([]);
-    // Every poll names the session so the bridge can hand over its notices.
-    const polls = engine.bridge.pollSessionHeaders;
-    expect(polls.length).toBeGreaterThanOrEqual(9);
-    expect(new Set(polls)).toEqual(new Set([HERE]));
+    await clock.advance(1000);
+    engine.bridge.down = true;
+    await clock.advance(1000);
+    engine.bridge.down = false;
+    engine.bridge.nextNotices = [note("sent", "After the gap.")];
+    // A failed poll slows the band to its idle cadence; the next success still draws the line.
+    await clock.advance(8000);
+    expect(lines).toEqual(["🔊 After the gap."]);
+  });
+
+  test(`a bad notice beside a good one loses only the bad one; the band stays reachable and claims (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(1000);
+    engine.bridge.nextNotices = [{ ...note("sent", "Unknown outcome."), outcome: "held" }, note("sent", "Good."), "junk"];
+    const claimsBefore = engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length;
+    await clock.advance(3000);
+    expect(lines).toEqual(["🔊 Good."]);
+    expect(engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length).toBeGreaterThanOrEqual(claimsBefore + 3);
+    expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(4);
+  });
+
+  // The state check duplicates the bridge's own: a later change may hide the session id from roles
+  // that do not need it, and this control role must keep seeing it for the check to hold.
+  test(`a notice is dropped when the held state no longer names this session (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(1000);
+    engine.bridge.nextNotices = [note("sent", "Stale binding.")];
+    engine.bridge.duringPoll = () => { engine.bridge.change({ session: liveState("someone-else").session }); };
+    await clock.advance(1000);
+    expect(lines).toEqual([]);
+  });
+
+  test(`a session id that changes while a poll is in flight draws nothing from it (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(1000);
+    engine.bridge.nextNotices = [note("sent", "Old session's reply.")];
+    engine.bridge.duringPoll = () => { engine.sessionId = "cleared-id"; };
+    await clock.advance(1000);
+    expect(lines).toEqual([]);
   });
 
   test(`resuming under a different id rejects the old session's notice (${surface})`, async ($, on) => {
@@ -78,15 +141,16 @@ for (const surface of ["terminal", "desktop"] as const) {
     [{ sessionId: HERE, text: "Missing outcome." }],
     "not an array",
   ]) {
-    test(`a misaddressed or invalid notice draws nothing (${surface}, ${JSON.stringify(notices)})`, async ($, on) => {
+    test(`a misaddressed or invalid notice draws nothing and leaves the band healthy (${surface}, ${JSON.stringify(notices)})`, async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
-      const engine = standIn(on, HERE, idleState(HERE));
+      const engine = standIn(on, HERE, liveState(HERE));
       const lines: string[] = [];
       on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
       engine.bridge.nextNotices = notices as unknown[];
       await $.session.start({ cwd: "/repo", surface, isInteractive: true });
-      await clock.advance(2000);
+      await clock.advance(3000);
       expect(lines).toEqual([]);
+      expect(engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length).toBeGreaterThanOrEqual(2);
     });
   }
 

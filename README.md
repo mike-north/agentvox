@@ -227,7 +227,7 @@ Claude's work in the first session carries on.
   `🔇 Not spoken (no-live-call):` when no call could take it. This is not confirmation that audio
   played. The line is shortened to 240 characters. Refused input shows no line (the tool's result
   carries the error). The bridge hands each line over on the plugin's next one-second poll and
-  keeps it for at most three seconds, so a line is lost when the bridge is down or the plugin does
+  keeps it for at most six seconds, so a line is lost when the bridge is down or the plugin does
   not poll in time, and is never shown late. These notices add no request, model message or
   replay history; Claude Code also mirrors `ui.log` notices in its own debug logging. Agent Vox
   adds no notice files or event-log text.

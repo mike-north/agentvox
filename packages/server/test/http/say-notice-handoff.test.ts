@@ -4,6 +4,8 @@
  * limits are written from the specification.
  * @see ../../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import type { BridgeState } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
@@ -41,8 +43,25 @@ describe("SayNoticeHandoff", () => {
     expect(handoff.take("me")).toEqual([{ sessionId: "me", text: "Hello.", outcome: "sent" }]);
     expect(handoff.take("me")).toEqual([]);
   });
+  // After one failed poll the plugin waits its idle period, then polls again; the window must reach
+  // that poll or a reply made just after the failure is lost. The plugin's constants are read from
+  // its source so the relation cannot drift apart unnoticed.
+  it("covers the plugin's backoff after a failed poll plus one bound poll period", async () => {
+    const source = await readFile(fileURLToPath(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url)), "utf8");
+    const idle = Number(/const IDLE_POLL_MS = (\d+);/.exec(source)?.[1]);
+    const bound = Number(/const BOUND_POLL_MS = (\d+);/.exec(source)?.[1]);
+    expect(idle).toBeGreaterThan(0);
+    expect(bound).toBeGreaterThan(0);
+    expect(SAY_NOTICE_HANDOFF_MS).toBeGreaterThanOrEqual(idle + bound);
+  });
+  it("does not keep a process alive for an uncollected notice", () => {
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    handoff.publish({ sessionId: "me", text: "Unref." }, "sent");
+    const timer = timers.mock.results.at(-1)?.value as { hasRef(): boolean };
+    expect(timer.hasRef()).toBe(false);
+    timers.mockRestore();
+  });
   it("drops an uncollected notice once the window passes, and not a moment before", () => {
-    expect(SAY_NOTICE_HANDOFF_MS).toBe(3000);
     handoff.publish({ sessionId: "me", text: "Late." }, "no-live-call");
     vi.advanceTimersByTime(SAY_NOTICE_HANDOFF_MS - 1);
     expect(handoff.take("me")).toHaveLength(1);
