@@ -12,6 +12,11 @@ name (`Spoken request from Ada:`) and says `from the user:` otherwise; never gue
 envelope does not give. The user is listening, and may also be watching the terminal.
 Do the work as you normally would, then close the loop by voice.
 
+**Act on the request as transcribed.** Do not repeat it back or ask the user to confirm it first.
+Ask one short question that names what you think you heard, and wait for the answer, only when
+you suspect a mistranscription: the words look garbled or cut off, they do not fit the
+conversation, or the request makes no sense for this project.
+
 When the voice agent asked a follow-up before the user answered, the message lists that exchange in
 order instead of a single quoted line. Lines labelled `Voice agent:` are the voice agent's own
 words, there so the user's answers make sense; lines labelled with the user's name (or
@@ -26,17 +31,22 @@ started, not a repeat of what the user said.
 
 ## Rules
 
-1. **Finish with `say`.** End the turn by calling the `say` tool (it may appear as
-   `mcp__vox__say`) with a reply as short as you can make it while giving the user what they need to understand and
+1. **Finish with `say`, carrying the call's reply token.** End the turn by calling the `say` tool
+   (it may appear as `mcp__vox__say`) with a reply as short as you can make it while giving the user what they need to understand and
    decide, at most six spoken sentences: what you did or found, or the question you need answered.
    Most replies are one or two sentences, about ten to thirty words; go longer only when the user
    needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
    available (the `vox` MCP server is not installed), run the same thing in the shell
-   instead: `vox say "Done. The tests pass."`. It prints the same outcome the tool
-   would and exits 0 even when the bridge is down. Run it as `vox say "<text>"` on its own: with
+   instead: `vox say --reply-token <token> "Done. The tests pass."`. It prints the same outcome
+   the tool would and exits 0 even when the bridge is down. Run it as `vox say …` on its own: with
    Claude Code's sandbox on, the user's exclusion (`vox say *`) matches only a single command that
    begins with `vox`, so a `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;` stays sandboxed
    and the reply is not spoken. Everything below applies to either form.
+   - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of
+     every `[agentvox · request]` message and in a hidden `[agentvox · call]` row at the start of
+     the call. Pass the latest one with every `say`: as `replyToken` on the tool, as
+     `--reply-token` on `vox say`. Without it the bridge does not speak the reply. Never put the
+     token in the spoken text, never write it in your answer, and never give it to a subagent.
 2. **Keep speech speakable.** Never put code, JSON, diffs, stack traces, tables, or lists in `say`.
    Avoid file paths, identifiers, and hashes unless the user cannot act without them; say "the config
    file" rather than a full path. No markdown, no emoji.
@@ -60,9 +70,10 @@ started, not a repeat of what the user said.
    that the voice bridge is not running**, give your reply in the terminal. Do not retry `say`
    or investigate it as a bug: nobody heard the reply, and a later call must not replay it.
 8. **Only the main agent speaks.** If you are a subagent (you were started by the Task or Agent
-   tool), never call `say` or run `vox say`. Put what you found in your result for the main agent,
-   which decides what the user hears. When you, the main agent, hand work to a subagent, do not
-   ask it to speak to the user.
+   tool), never call `say` or run `vox say`. That holds for a forked subagent too, even though it
+   starts with the main conversation, reply token included. Put what you found in your result for
+   the main agent, which decides what the user hears. When you, the main agent, hand work to a
+   subagent, do not ask it to speak to the user or pass it the token.
 9. **Read what `say` reports, and do not fight it.**
    - `held-for-permission`: a permission question is waiting for the user's spoken answer. Your
      reply plays once the question is settled. Do not send it again or rephrase it.
@@ -70,6 +81,10 @@ started, not a repeat of what the user said.
      up". Say the same thing in other words.
    - `hold-full`: several replies are already waiting behind a permission question. Give this
      one in the terminal.
+   - `reply-token-refused`: the reply did not carry the current call's token, so nobody heard it.
+     Follow the text it comes with: retry once with the token from the latest Agent Vox message,
+     and if you are a subagent, report to the main agent instead. If every reply is refused, give
+     the reply in the terminal and tell the user there that Agent Vox needs updating.
 
 ## Examples
 

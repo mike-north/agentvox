@@ -100,6 +100,11 @@ export interface FakeBridge {
   duringPoll: (() => void) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
   readonly claims: { id: string; text: string }[];
+  /**
+   * What `POST /api/reply-token` answers: a status and body, as the bridge's route would (its
+   * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
+   */
+  replyToken: { status: number; body: unknown };
   /** Every request the band made, in order. */
   readonly hits: Hit[];
   /** Moves the state on by one revision. */
@@ -177,6 +182,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollSessionHeaders: [],
     duringPoll: null,
     claims: [],
+    replyToken: { status: 404, body: { error: "not found" } },
     hits: [],
     respond: (posted) => {
       const rev = bridge.rev;
@@ -319,6 +325,9 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       const posted = body as Posted;
       commandSender.set(posted.command.id, posted.surface.id);
       return posted.answer === "poll" ? json(202, { ok: true }) : json(200, bridge.respond(posted));
+    }
+    if (url.pathname === "/api/reply-token") {
+      return json(bridge.replyToken.status, bridge.replyToken.body);
     }
     if (url.pathname === "/api/requests/claim") {
       return json(200, { request: bridge.claims.shift() ?? null });

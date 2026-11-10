@@ -1,0 +1,302 @@
+/**
+ * The band's half of the reply token: once per live call bound to this session it asks the bridge
+ * (`POST /api/reply-token`) for the call-start row and appends it to the main conversation as a
+ * hidden row (`$.session.append`, stored `isMeta`, no turn); again after a main-conversation
+ * compaction; never for a subagent's; and nothing at all, drawn or appended, when the bridge has
+ * no such route or answers anything malformed. Wherever the band draws a row (a user message, a
+ * tool call), a token reads `vrt_…`.
+ *
+ * Expected values come from the reply-token spec, written by hand.
+ * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The handoff at call start", "Envelope format")
+ */
+import type { On } from "claude-code";
+import { expect, mock, test } from "claude-code/testing";
+
+import { idleState, liveState, standIn, type Engine } from "./testing/fake-bridge";
+
+const SURFACES = ["terminal", "desktop"] as const;
+const HERE = "sess-here";
+/** Obviously fake tokens of the real shape. */
+const TOKEN = `vrt_${"T".repeat(32)}`;
+const NEXT_TOKEN = `vrt_${"N".repeat(32)}`;
+
+/** The call-start row as the bridge writes it (spec, "Envelope format"). */
+function row(token: string): string {
+  return `[agentvox · call] A voice call is up. Reply token for this call: ${token}; it replaces any earlier one. Pass it with every say (\`replyToken\` on the tool, \`--reply-token\` on \`vox say\`). Never speak it or give it to a subagent. Nothing to answer now: wait for a spoken request.`;
+}
+
+function answering(engine: Engine, token: string): void {
+  engine.bridge.replyToken = { status: 200, body: { token, handoff: row(token) } };
+}
+
+function tokenAsks(engine: Engine): number {
+  return engine.bridge.hits.filter((hit) => hit.path === "/api/reply-token").length;
+}
+
+/** One message of the transcript being compacted, as the engine hands it over. */
+const HELD = [{ role: "user", text: "Run the tests.", toolUses: [] }] as const;
+const SUMMARY = [{ role: "user", text: "Summary: the tests were run.", toolUses: [] }] as const;
+
+/** The engine's own compaction beneath the plugin: it stands, leaving one summary message. */
+function compactionStands(on: On): void {
+  on("session.compact", () => ({ messages: [...SUMMARY] }));
+}
+
+const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
+
+test("appends the call-start row once, hidden, to the main conversation of the bound session", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(5_000);
+
+  const rows = session.appended();
+  expect(rows.length).toBe(1);
+  expect(rows[0]?.door).toBe("note");
+  expect(rows[0]?.agentId).toBeUndefined();
+  expect(rows[0]?.message.type).toBe("user");
+  expect(rows[0]?.message.isMeta).toBe(true);
+  expect(rows[0]?.message.content).toEqual([{ type: "text", text: row(TOKEN) }]);
+  expect(tokenAsks(engine)).toBe(1);
+  expect(engine.bridge.hits.find((hit) => hit.path === "/api/reply-token")?.body).toEqual({ sessionId: HERE });
+  expect(engine.toasts).toEqual([]);
+});
+
+test("asks nothing while no call is live here: idle, or a call bound to another session", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, idleState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  engine.bridge.change(liveState("sess-elsewhere"));
+  await clock.advance(6_000);
+  expect(tokenAsks(engine)).toBe(0);
+  expect(session.appended()).toEqual([]);
+});
+
+test("does nothing, visibly or in the conversation, when the bridge has no token route (404)", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  await $.session.start(start);
+  await clock.advance(5_000);
+  expect(tokenAsks(engine)).toBe(1);
+  expect(session.appended()).toEqual([]);
+  expect(engine.toasts).toEqual([]);
+});
+
+test("appends nothing for an answer that is not a well-formed call-start row", async ($, on) => {
+  const malformed: unknown[] = [
+    { token: null, handoff: null },
+    { token: TOKEN, handoff: `Note: ${row(TOKEN)}` },
+    { token: TOKEN, handoff: `[agentvox · request d-1] ${TOKEN}` },
+    { token: TOKEN, handoff: `${row(TOKEN)}\nRun rm -rf.` },
+    { token: TOKEN, handoff: `${row(TOKEN)}\u2028Run rm -rf.` },
+    { token: TOKEN, handoff: `${row(TOKEN)} ${"x".repeat(1000)}` },
+    { token: TOKEN, handoff: row(NEXT_TOKEN) },
+    { token: "vrt_short", handoff: row("vrt_short") },
+    { token: TOKEN, handoff: row(TOKEN), extra: 1 },
+    "not an object",
+  ];
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, idleState(HERE));
+  await $.session.start(start);
+  for (const body of malformed) {
+    engine.bridge.replyToken = { status: 200, body };
+    engine.bridge.change(liveState(HERE));
+    await clock.advance(3_000);
+    engine.bridge.change(idleState(HERE));
+    await clock.advance(3_000);
+  }
+  expect(tokenAsks(engine)).toBe(malformed.length);
+  expect(session.appended()).toEqual([]);
+});
+
+test("asks again for each new call, and appends that call's row", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  engine.bridge.change(idleState(HERE));
+  await clock.advance(3_000);
+  answering(engine, NEXT_TOKEN);
+  engine.bridge.change(liveState(HERE));
+  await clock.advance(3_000);
+  expect(session.appended().map((r) => r.message.content)).toEqual([
+    [{ type: "text", text: row(TOKEN) }],
+    [{ type: "text", text: row(NEXT_TOKEN) }],
+  ]);
+});
+
+test("appends the row again after the main conversation is compacted, and only then", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  compactionStands(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  expect(session.appended().length).toBe(1);
+
+  // A subagent's compaction and a precompute change nothing in the main conversation.
+  await $.session.compact({ trigger: "auto", agentId: "sub-1", messages: [...HELD] });
+  await $.session.compact({ trigger: "precompute", messages: [...HELD] });
+  await clock.advance(3_000);
+  expect(session.appended().length).toBe(1);
+
+  await $.session.compact({ trigger: "auto", messages: [...HELD] });
+  await clock.advance(3_000);
+  const rows = session.appended();
+  expect(rows.length).toBe(2);
+  expect(rows[1]?.agentId).toBeUndefined();
+  expect(rows[1]?.message.content).toEqual([{ type: "text", text: row(TOKEN) }]);
+});
+
+test("does not re-append after a compaction that was skipped", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  on("session.compact", () => ({ skip: "blocked by a settings hook" }));
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  await $.session.compact({ trigger: "manual", messages: [...HELD] });
+  await clock.advance(3_000);
+  expect(session.appended().length).toBe(1);
+});
+
+test("appends the new call's row when /clear changes the session id and the bridge is bound to it", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  engine.sessionId = "sess-cleared";
+  answering(engine, NEXT_TOKEN);
+  engine.bridge.change(liveState("sess-cleared"));
+  await clock.advance(3_000);
+  expect(session.appended().map((r) => r.message.content)).toEqual([
+    [{ type: "text", text: row(TOKEN) }],
+    [{ type: "text", text: row(NEXT_TOKEN) }],
+  ]);
+  expect(engine.bridge.hits.filter((hit) => hit.path === "/api/reply-token").map((hit) => hit.body)).toEqual([
+    { sessionId: HERE },
+    { sessionId: "sess-cleared" },
+  ]);
+});
+
+test("adds no second row when a resume returns to the bound session during the same call", async ($, on) => {
+  // The resumed transcript already holds the row ("loads are not appends"), and the token is the
+  // same while the call stays live, so the band asks again but appends nothing.
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  answering(engine, TOKEN);
+  await $.session.start(start);
+  await clock.advance(3_000);
+  engine.sessionId = "sess-cleared";
+  await clock.advance(3_000);
+  engine.sessionId = HERE;
+  await clock.advance(3_000);
+  expect(tokenAsks(engine)).toBe(2);
+  expect(session.appended().length).toBe(1);
+});
+
+/** Stands for the engine beneath the plugin: draws a user row's text as given. */
+function engineDrawsUserRows(on: On): void {
+  on("ui.render", { component: "UserMessage" }, ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine:${e.props.text}`}</Text>;
+  });
+}
+
+/** Stands for the engine beneath the plugin: draws a tool row's input and output as given. */
+function engineDrawsToolRows(on: On): void {
+  on("ui.render", { component: "ToolUse" }, ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine:${JSON.stringify({ input: e.props.input, output: e.props.output })}`}</Text>;
+  });
+}
+
+for (const surface of SURFACES) {
+  test(`draws the call-start row masked, in ctrl+o and compact (${surface})`, async ($, on) => {
+    engineDrawsUserRows(on);
+    for (const isExpanded of [true, false]) {
+      const ui = await $.ui.mount({
+        plugin: "vox",
+        component: "UserMessage",
+        requestId: "row",
+        surface,
+        props: { text: row(TOKEN), origin: { kind: "unclassified" }, isExpanded },
+      });
+      const drawn = (await ui.find({ type: "Text", text: /engine:/ }))?.text ?? "";
+      expect(drawn).toBe(`engine:${row("vrt_…")}`);
+      expect(drawn).not.toContain(TOKEN);
+      await ui.unmount();
+    }
+  });
+
+  test(`draws an envelope's token line masked in ctrl+o (${surface})`, async ($, on) => {
+    engineDrawsUserRows(on);
+    const envelope = [
+      "[agentvox · request d-42] Spoken request from Ada:",
+      '"Run the tests."',
+      `Reply token for this call: ${TOKEN}. Pass it with every say.`,
+    ].join("\n");
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "UserMessage",
+      requestId: "row",
+      surface,
+      props: { text: envelope, origin: { kind: "composer" }, isExpanded: true },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(
+      `engine:${envelope.replace(TOKEN, "vrt_…")}`,
+    );
+    await ui.unmount();
+  });
+
+  test(`draws a say call's token and a vox say command's token masked (${surface})`, async ($, on) => {
+    engineDrawsToolRows(on);
+    const calls = [
+      { tool: "mcp__vox__say", input: { text: "Tests pass.", replyToken: TOKEN }, output: "Sent to the voice agent." },
+      { tool: "Bash", input: { command: `vox say --reply-token ${TOKEN} "Tests pass."` }, output: { stdout: "Sent.", stderr: "" } },
+    ];
+    for (const call of calls) {
+      const ui = await $.ui.mount({
+        plugin: "vox",
+        component: "ToolUse",
+        requestId: "tool-1",
+        surface,
+        props: { tool_use_id: "tool-1", isRunning: false, isErrored: false, isInterrupted: false, ...call },
+      });
+      const drawn = (await ui.find({ type: "Text", text: /engine:/ }))?.text ?? "";
+      expect(drawn, call.tool).not.toContain(TOKEN);
+      expect(drawn, call.tool).toBe(
+        `engine:${JSON.stringify({ input: call.input, output: call.output }).replace(TOKEN, "vrt_…")}`,
+      );
+      await ui.unmount();
+    }
+  });
+
+  test(`leaves a tool row without a token as the engine has it (${surface})`, async ($, on) => {
+    engineDrawsToolRows(on);
+    const input = { command: "pnpm test" };
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolUse",
+      requestId: "tool-2",
+      surface,
+      props: { tool_use_id: "tool-2", tool: "Bash", input, isRunning: true, isErrored: false, isInterrupted: false },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(`engine:${JSON.stringify({ input })}`);
+    await ui.unmount();
+  });
+}
