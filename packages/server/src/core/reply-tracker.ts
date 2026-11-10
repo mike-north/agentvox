@@ -15,12 +15,20 @@
  * the sentences of one stretch of the model's speech, since the model may split one reply over
  * several short sentences. The stretch ends when the user speaks or the model falls silent for
  * longer than the turn gap; words heard before that are forgotten, so unrelated talk spread over
- * a conversation never adds up to the reply. A sentence the model began before the reply was
- * offered cannot be the reply (a lead-in or a question it was already asking) and adds nothing.
- * A reply with enough content words is compared on those; a short one ("Done.",
- * "Yes, all done.") on all its words, function words included, since its content words alone
- * would be matched by almost anything. A backchannel ("Mm-hmm.") or a sentence that only repeats
- * the user's own words never counts: neither says the reply.
+ * a conversation never adds up to the reply. Only text that reached the bridge after the reply
+ * was offered can carry it: a lead-in or a question the model had already said adds nothing, while
+ * a reply folded into a sentence the model had begun ("Okay, so … the parser is fixed") still
+ * counts from the words that came after. Arrival is judged on the tracker's own clock, never by
+ * comparing the call's timeline with it.
+ *
+ * Words the user supplied (in the request, in the words a stale reply was framed with, or since the
+ * offer) never count towards the match: the model saying them back ("So you want me to merge
+ * it?") is restating the question, not saying the reply. A reply with at least three content words
+ * of its own is compared on those; a shorter one ("Done.", "Yes, all done.") on all its words that
+ * the user did not supply, function words included, since its content words alone would be
+ * matched by almost anything. A reply made only of the user's words ("Merged." for "merge it")
+ * therefore cannot be recognised, and is judged unheard: re-offered, so heard twice at worst. A
+ * backchannel ("Mm-hmm.") or a sentence made only of the user's words never counts either.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
  * verdict leads to (the router re-offers or records it) or for wording anything the
@@ -47,18 +55,23 @@ export const DEFAULT_REPLY_HEARD_WINDOW_MS = 10_000;
 /**
  * Words the model's sentences must share with the reply for it to count as said (or all of the
  * reply's, when it has fewer). Low enough for a paraphrase, high enough that a lead-in such as
- * "Right, I'll pass that along" rarely matches. A reply with fewer content words than this is
- * compared on all its words instead.
+ * "Right, I'll pass that along" rarely matches. A reply with fewer content words than this that
+ * the user did not supply is compared on all its words the user did not supply instead.
  */
 export const REPLY_MATCH_MIN_WORDS = 3;
 
-/**
- * Where a sentence the model spoke lies on the tracker's clock: from the start of its first
- * transcript fragment to the end of the fragment that held its last word.
- */
-export interface SpokenSpan {
+/** One complete sentence the voice model spoke. */
+export interface SpokenSentence {
+  readonly text: string;
+  /**
+   * Where it lies on the call's timeline, from the start of its first transcript fragment to the
+   * end of the fragment that held its last word: compared only with other sentences' spans, to
+   * find the pauses between them.
+   */
   readonly startMs: number;
   readonly endMs: number;
+  /** The part of its text that reached the bridge at or after `atMs` on the tracker's clock. */
+  arrivedSince(atMs: number): string;
 }
 
 /** A reply being followed. */
@@ -103,28 +116,32 @@ export interface ReplyTrackerDeps {
   readonly speechGapMs?: number;
 }
 
-/**
- * How a reply is recognised in what the model says: the words compared (`stemsOf`), the reply's
- * own (`words`), and how many of them must be heard.
- */
-interface ReplyMatch {
-  readonly stemsOf: (text: string) => Set<string>;
-  readonly words: ReadonlySet<string>;
-  readonly needed: number;
+/** The words a reply is recognised by: its content words, and all its words. */
+interface ReplyWords {
+  readonly content: ReadonlySet<string>;
+  readonly all: ReadonlySet<string>;
 }
 
-/** How `reply` is recognised: on its content words when it has enough, else on all its words. */
-export function replyMatch(reply: string): ReplyMatch {
-  const content = contentStems(reply);
-  if (content.size >= REPLY_MATCH_MIN_WORDS) return { stemsOf: contentStems, words: content, needed: REPLY_MATCH_MIN_WORDS };
-  const all = wordStems(reply);
-  return { stemsOf: wordStems, words: all, needed: Math.min(REPLY_MATCH_MIN_WORDS, all.size) };
+/**
+ * The words that recognise `reply`, given the words the user supplied, and how many must be heard:
+ * its content words the user did not supply, when there are enough; else all its words the user
+ * did not supply. Null when none is left: the reply cannot be told from the user's words back.
+ */
+export function replyMatch(reply: ReplyWords, userWords: ReadonlySet<string>): { readonly words: ReadonlySet<string>; readonly needed: number } | null {
+  const own = (words: ReadonlySet<string>): Set<string> => new Set([...words].filter((w) => !userWords.has(w)));
+  const content = own(reply.content);
+  if (content.size >= REPLY_MATCH_MIN_WORDS) return { words: content, needed: REPLY_MATCH_MIN_WORDS };
+  const all = own(reply.all);
+  return all.size === 0 ? null : { words: all, needed: Math.min(REPLY_MATCH_MIN_WORDS, all.size) };
 }
 
 interface Pending {
   readonly reply: TrackedReply;
-  readonly match: ReplyMatch;
-  /** The reply's words heard so far, in the current stretch of the model's speech. */
+  readonly words: ReplyWords;
+  /**
+   * Every word the model's counted sentences said in the current stretch of its speech (text that
+   * arrived after the offer), compared with the reply's words when judging it.
+   */
   readonly heard: Set<string>;
   /**
    * Every word the user said in the request, in the words a stale reply was framed with, and
@@ -158,7 +175,7 @@ export class ReplyTracker {
     this.supersede(reply.requestId);
     const entry: Pending = {
       reply: { ...reply, offeredAt: this.#deps.now() },
-      match: replyMatch(reply.text),
+      words: { content: contentStems(reply.text), all: wordStems(reply.text) },
       heard: new Set(),
       userWords: wordStems(`${reply.askedWith} ${reply.staleSince ?? ""}`),
       cancel: () => undefined,
@@ -168,18 +185,17 @@ export class ReplyTracker {
   }
 
   /**
-   * The voice model spoke a sentence over `span`: it adds the words it shares with each pending
-   * reply offered before the sentence began, and every reply whose words have now been heard
-   * within one stretch of speech is voiced.
+   * The voice model spoke `sentence`: for each pending reply, the words of it that arrived after
+   * the reply was offered are heard, and every reply whose words have now been heard within one
+   * stretch of speech is voiced.
    */
-  voiceSaid(sentence: string, span: SpokenSpan): void {
-    if (this.#lastVoiceEndMs !== null && span.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
-    this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? span.endMs, span.endMs);
+  voiceSaid(sentence: SpokenSentence): void {
+    if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
+    this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
     for (const entry of [...this.#pending]) {
-      const counts = span.startMs >= entry.reply.offeredAt && this.#counts(sentence, entry);
-      if (counts) {
-        for (const word of entry.match.stemsOf(sentence)) if (entry.match.words.has(word)) entry.heard.add(word);
-      }
+      const since = sentence.arrivedSince(entry.reply.offeredAt);
+      const counts = since !== "" && this.#counts(since, entry);
+      if (counts) for (const word of wordStems(since)) entry.heard.add(word);
       if (this.#voiced(counts, entry)) {
         this.#settle(entry, { kind: "voiced", reply: entry.reply, afterMs: this.#deps.now() - entry.reply.offeredAt });
       } else {
@@ -237,8 +253,10 @@ export class ReplyTracker {
   /** Whether enough of the reply has been heard, `counted` saying whether the latest sentence may count. */
   #voiced(counted: boolean, entry: Pending): boolean {
     // A reply with no words at all is voiced by the first sentence that may count.
-    if (entry.match.needed === 0) return counted;
-    return entry.heard.size >= entry.match.needed;
+    if (entry.words.all.size === 0) return counted;
+    const match = replyMatch(entry.words, entry.userWords);
+    if (match === null) return false;
+    return [...match.words].filter((w) => entry.heard.has(w)).length >= match.needed;
   }
 
   #arm(entry: Pending): void {

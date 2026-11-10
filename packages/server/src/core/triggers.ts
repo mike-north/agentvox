@@ -245,26 +245,56 @@ const SENTENCE_END = /[.!?…]+["'”’)\]]*(?=\s)/u;
 const TERMINATED = /[.!?…]+["'”’)\]]*$/u;
 
 /**
+ * A complete sentence, with when each part of its text reached the splitter: a stamp is whatever
+ * clock the caller pushes with (the router's own clock, for when a fragment arrived).
+ */
+export interface StampedSentence {
+  readonly text: string;
+  /**
+   * The part of the sentence that arrived at or after `stamp`, from the start of the first word
+   * that finished arriving then: "" when all of it arrived earlier, the whole text when all of it
+   * arrived since.
+   */
+  arrivedSince(stamp: number): string;
+}
+
+/** Where, within buffered text, a fragment pushed with `stamp` begins. */
+interface Arrival {
+  readonly at: number;
+  readonly stamp: number;
+}
+
+const WORD_CHAR = /[\p{L}\p{N}'’-]/u;
+
+/**
  * Incrementally splits streamed transcript text into complete sentences.
  *
  * Invariants: sentences are emitted in order, trimmed and non-empty; text after the last
  * terminator stays buffered until more text arrives or {@link flush} is called. Because a final
- * sentence has no following whitespace, callers must `flush()` after the speaker goes quiet.
+ * sentence has no following whitespace, callers must `flush()` after the speaker goes quiet. Each
+ * stamped sentence knows when every part of its text was pushed, so a caller can tell the words
+ * that arrived after some moment from those already under way before it.
  */
 export class SentenceSplitter {
   #buffer = "";
+  /** Where each pushed fragment begins in the buffer, oldest first; the first is at 0. */
+  #arrivals: Arrival[] = [];
 
   /** Adds a transcript fragment and returns every sentence it completed. */
   push(delta: string): string[] {
+    return this.pushStamped(delta, 0).map((s) => s.text);
+  }
+
+  /** Adds a transcript fragment that arrived at `stamp` and returns every sentence it completed. */
+  pushStamped(delta: string, stamp: number): StampedSentence[] {
+    if (delta !== "") this.#arrivals.push({ at: this.#buffer.length, stamp });
     this.#buffer += delta;
-    const sentences: string[] = [];
+    const sentences: StampedSentence[] = [];
     for (;;) {
       const match = SENTENCE_END.exec(this.#buffer);
       if (match === null) break;
-      const end = match.index + match[0].length;
-      const sentence = this.#buffer.slice(0, end).trim();
-      this.#buffer = this.#buffer.slice(end);
-      if (sentence !== "") sentences.push(sentence);
+      const sentence = this.#take(match.index + match[0].length);
+      if (sentence !== null) sentences.push(sentence);
     }
     return sentences;
   }
@@ -287,8 +317,36 @@ export class SentenceSplitter {
 
   /** Emits whatever is buffered as a final sentence (or null if nothing is) and resets. */
   flush(): string | null {
-    const rest = this.#buffer.trim();
-    this.#buffer = "";
-    return rest === "" ? null : rest;
+    return this.flushStamped()?.text ?? null;
+  }
+
+  /** {@link flush}, keeping when each part of the sentence arrived. */
+  flushStamped(): StampedSentence | null {
+    return this.#take(this.#buffer.length);
+  }
+
+  /** Removes the buffer's first `end` characters, returning them as a sentence (null if blank). */
+  #take(end: number): StampedSentence | null {
+    const raw = this.#buffer.slice(0, end);
+    const lead = raw.length - raw.trimStart().length;
+    const text = raw.trim();
+    const pieces = this.#arrivals.filter((a) => a.at < end).map((a) => ({ from: Math.max(0, a.at - lead), stamp: a.stamp }));
+    const carried = pieces.at(-1);
+    this.#buffer = this.#buffer.slice(end);
+    this.#arrivals = this.#arrivals.filter((a) => a.at >= end).map((a) => ({ at: a.at - end, stamp: a.stamp }));
+    // The rest of the fragment that completed this sentence arrived with it.
+    if (carried !== undefined && this.#buffer !== "" && this.#arrivals[0]?.at !== 0) this.#arrivals.unshift({ at: 0, stamp: carried.stamp });
+    if (text === "") return null;
+    return {
+      text,
+      arrivedSince(stamp: number): string {
+        const first = pieces.find((p) => p.stamp >= stamp);
+        if (first === undefined) return "";
+        let from = Math.min(first.from, text.length);
+        // A word split across two fragments finished arriving with the later one.
+        while (from > 0 && WORD_CHAR.test(text[from - 1] ?? "") && WORD_CHAR.test(text[from] ?? "")) from--;
+        return text.slice(from).trim();
+      },
+    };
   }
 }

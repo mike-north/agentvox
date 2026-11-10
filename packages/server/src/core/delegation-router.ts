@@ -90,10 +90,10 @@ import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
-import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type Trigger } from "./triggers.js";
+import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type StampedSentence, type Trigger } from "./triggers.js";
 import { TranscriptAssembler, type RequestCut } from "./turns.js";
 import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
-import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type SpokenSpan, type TrackedReply } from "./reply-tracker.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
   permissionPhraseInstructions,
@@ -270,6 +270,12 @@ interface SpeechAnchor {
 
 /** A fragment counts as the user speaking only if it holds a letter or a digit; its words are not read. */
 const SPOKEN_CHARS = /[\p{L}\p{N}]/u;
+
+/** Where a sentence of the voice model's lies on the call's timeline. */
+interface SentenceSpan {
+  readonly startMs: number;
+  readonly endMs: number;
+}
 
 interface PendingPermission {
   readonly requestId: string;
@@ -655,7 +661,8 @@ export class DelegationRouter {
     // any later one began within this fragment.
     const firstStartMs = this.#sentenceStartMs ?? fragmentStartMs;
     this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, this.#assembler.absoluteMs(delta.end_ms));
-    const sentences = this.#splitter.push(delta.delta);
+    // Stamped with when it arrived: only words that arrive after a reply is offered can say it.
+    const sentences = this.#splitter.pushStamped(delta.delta, this.#now());
     sentences.forEach((sentence, i) => {
       this.#handleAssistantSentence(sentence, { startMs: i === 0 ? firstStartMs : fragmentStartMs, endMs: i === 0 && heldEndMs !== null ? heldEndMs : this.#lastOutputEndMs });
     });
@@ -665,13 +672,13 @@ export class DelegationRouter {
     // terminated "Hanging up." cannot plausibly be the start of a longer token, so act on it now.
     const terminated = this.#splitter.peekTerminated();
     if (terminated !== null && detectTrigger(terminated, null)?.kind === "hangUp") {
-      this.#splitter.flush();
-      this.#handleAssistantSentence(terminated, this.#heldSentenceSpan());
+      const hangUp = this.#splitter.flushStamped();
+      if (hangUp !== null) this.#handleAssistantSentence(hangUp, this.#heldSentenceSpan());
     }
     this.#cancelQuietTimer?.();
     this.#cancelQuietTimer = this.#setTimer(() => {
       this.#earlyOutcomeWords.quiet();
-      const tail = this.#splitter.flush();
+      const tail = this.#splitter.flushStamped();
       if (tail !== null) this.#handleAssistantSentence(tail, this.#heldSentenceSpan());
     }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
   }
@@ -1884,7 +1891,7 @@ export class DelegationRouter {
    * Where the sentence the splitter just released, held since its fragments arrived, lies on the
    * call's timeline; the splitter then holds nothing.
    */
-  #heldSentenceSpan(): SpokenSpan {
+  #heldSentenceSpan(): SentenceSpan {
     const span = { startMs: this.#sentenceStartMs ?? this.#lastOutputEndMs, endMs: this.#lastOutputEndMs };
     this.#sentenceStartMs = null;
     return span;
@@ -1894,12 +1901,13 @@ export class DelegationRouter {
    * One complete sentence of the voice model's, spoken over `span` on the call's timeline: from
    * the start of its first output fragment to the end of the fragment that held its terminator.
    */
-  #handleAssistantSentence(sentence: string, span: SpokenSpan): void {
+  #handleAssistantSentence(stamped: StampedSentence, span: SentenceSpan): void {
+    const sentence = stamped.text;
     const phraseEndMs = span.endMs;
     // The pending permission's codeword is a one-time consent token: it never reaches the log,
     // even inside the sentence that speaks it.
     const said = this.#pending === null ? sentence : maskWords(sentence, this.#pending.codeword, "[codeword]");
-    this.#replies.voiceSaid(sentence, span);
+    this.#replies.voiceSaid({ text: sentence, startMs: span.startMs, endMs: span.endMs, arrivedSince: (atMs) => stamped.arrivedSince(atMs) });
     this.#emit({
       level: "info",
       kind: "voice.said",

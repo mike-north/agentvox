@@ -56,7 +56,8 @@ function rig(): Rig {
   const say = (sentence: string, forMs = 0): void => {
     const startMs = now;
     advance(forMs);
-    tracker.voiceSaid(sentence, { startMs, endMs: now });
+    // The whole sentence reached the bridge as it began.
+    tracker.voiceSaid({ text: sentence, startMs, endMs: now, arrivedSince: (atMs) => (startMs >= atMs ? sentence : "") });
   };
   return { tracker, verdicts, advance, say };
 }
@@ -141,26 +142,84 @@ describe("what counts as the model saying a reply", () => {
     });
   });
 
-  // A sentence already under way when the reply arrived was taken for the reply: the model's
-  // lead-in, or the question it was asking, shared enough of the reply's words.
-  it("never takes a sentence begun before the offer for the reply (bug: a lead-in or question voiced the reply)", () => {
-    const begunBefore = (reply: string, sentence: string, askedWith: string): ReplyVerdict["kind"][] => {
-      const { tracker, verdicts, advance } = rig();
-      advance(5_000);
-      // The model is 600 ms into the sentence when the reply is offered.
+  // Text the model had already said when the reply arrived was taken for the reply: its lead-in
+  // shared enough of the reply's words.
+  it("never takes text that arrived before the offer for the reply (bug: a lead-in voiced the reply)", () => {
+    const { tracker, verdicts, advance } = rig();
+    advance(5_000);
+    tracker.offer({ ...offer, text: "The parser bug is fixed and the parser tests pass now.", askedWith: "" });
+    advance(900);
+    // Every fragment of the lead-in arrived before the offer; only its closing whitespace after.
+    tracker.voiceSaid({ text: "Let me see about the parser bug and its tests.", startMs: 4_400, endMs: 4_900, arrivedSince: (atMs) => (atMs <= 4_400 ? "Let me see about the parser bug and its tests." : "") });
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts.map((v) => v.kind)).toEqual(["unheard"]);
+  });
+
+  // The model began "Okay, so" before the reply arrived and carried on into the reply with no full
+  // stop: the whole sentence was dated by its start and the reply re-offered, so heard twice.
+  it("counts the words that arrived after the offer in a sentence begun before it (bug: a reply folded into a sentence counted unheard)", () => {
+    const { tracker, verdicts, advance } = rig();
+    advance(5_000);
+    tracker.offer({ ...offer, text: "The parser is fixed, and its tests pass.", askedWith: "fix the parser" });
+    advance(2_500);
+    const text = "Okay so Claude says the parser is fixed and the tests pass.";
+    tracker.voiceSaid({ text, startMs: 4_400, endMs: 7_500, arrivedSince: (atMs) => (atMs <= 4_400 ? text : atMs <= 5_100 ? "Claude says the parser is fixed and the tests pass." : "") });
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  // The call's timeline and the tracker's clock agree only as far as the session's start was
+  // timed: a sentence the model began promptly after the offer was dated before it, and the
+  // reply counted unheard.
+  it("judges a sentence by when it arrived, not where the call's timeline places it (bug: a prompt reply dated before its offer)", () => {
+    const { tracker, verdicts, advance } = rig();
+    advance(5_000);
+    tracker.offer({ ...offer, text: "This checkout is on main, two commits ahead.", askedWith: "which branch is this" });
+    advance(1_000);
+    const text = "You're on main, two commits ahead.";
+    // Timeline 300 ms before the offer, as a late-anchored session would place it; arrived after.
+    tracker.voiceSaid({ text, startMs: 4_700, endMs: 5_600, arrivedSince: (atMs) => (atMs <= 5_200 ? text : "") });
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  // The model restating the user's question shared the reply's one word, and the reply was
+  // recorded as heard though the user never heard it.
+  describe("never counts a word the user supplied towards the reply (bug: restating the question voiced the reply)", () => {
+    function judged(reply: string, askedWith: string, sentences: readonly string[]): ReplyVerdict["kind"][] {
+      const { tracker, verdicts, advance, say } = rig();
       tracker.offer({ ...offer, text: reply, askedWith });
-      advance(900);
-      tracker.voiceSaid(sentence, { startMs: 4_400, endMs: 5_900 });
+      for (const sentence of sentences) say(sentence, 800);
       advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
       return verdicts.map((v) => v.kind);
-    };
-    expect(begunBefore("The parser bug is fixed and the parser tests pass now.", "Let me see about the parser bug and its tests.", "fix the parser bug")).toEqual(["unheard"]);
-    expect(begunBefore("Merged.", "So you want me to merge it?", "can you merge my PR")).toEqual(["unheard"]);
-    // The same sentence begun after the offer is the model speaking, and may carry the reply.
-    const { tracker, verdicts } = rig();
-    tracker.offer({ ...offer, text: "Merged.", askedWith: "can you merge my PR" });
-    tracker.voiceSaid("Yes, it's merged.", { startMs: 300, endMs: 1_200 });
-    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+    }
+
+    it("is not voiced by the model asking the question back", () => {
+      expect(judged("Merged.", "merge the PR", ["So you want me to merge it?"])).toEqual(["unheard"]);
+    });
+
+    it("is not voiced by a lead-in made of the request's words, spoken after the offer", () => {
+      const reply = "The parser bug is fixed and the parser tests pass now.";
+      const asked = "fix the parser bug and its tests";
+      expect(judged(reply, asked, ["Let me see about the parser bug and its tests."])).toEqual(["unheard"]);
+      expect(judged(reply, asked, ["Yes, it is fixed, and the tests pass now."])).toEqual(["voiced"]);
+    });
+
+    it("cannot recognise a reply made only of the user's words, so it is judged unheard and offered again", () => {
+      expect(judged("Merged.", "merge the PR", ["Yes, it's merged."])).toEqual(["unheard"]);
+    });
+
+    it("still gathers a split reply on its own words", () => {
+      expect(judged("Yes, the PR is merged and CI is green.", "merge the PR", ["Yep, it's merged.", "And CI is green too."])).toEqual(["voiced"]);
+    });
+
+    it("counts the user's words since the offer as theirs too", () => {
+      const { tracker, verdicts, say } = rig();
+      tracker.offer({ ...offer, text: "Done, it shipped.", askedWith: "" });
+      tracker.userSpoke("has it shipped yet");
+      say("Has it shipped yet?");
+      expect(verdicts).toEqual([]);
+      say("It's done, it shipped.");
+      expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+    });
   });
 
   // "Done." has no content words, so any sentence at all voiced it, including the
@@ -183,17 +242,9 @@ describe("what counts as the model saying a reply", () => {
   it("never takes the user's own words back for the reply (bug: restating the question voiced a short reply)", () => {
     expect(voices("Merged.", ["Is the PR merged?"], "is the PR merged?")).toBe(false);
     expect(voices("Merged.", ["The PR merged?"], "is the PR merged?")).toBe(false);
-    expect(voices("Merged.", ["Yes, it's merged."], "is the PR merged?")).toBe(true);
-  });
-
-  it("counts the user's words since the offer as theirs too", () => {
-    const { tracker, verdicts, say } = rig();
-    tracker.offer({ ...offer, text: "Merged.", askedWith: "" });
-    tracker.userSpoke("is it merged yet");
-    say("Is it merged yet?");
-    expect(verdicts).toEqual([]);
-    say("It's merged.");
-    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+    // "Merged." is made only of the user's words, so nothing the model says can be told from them.
+    expect(voices("Merged.", ["Yes, it's merged."], "is the PR merged?")).toBe(false);
+    expect(voices("Yes, it's merged and released.", ["Yes, it's merged and released."], "is the PR merged?")).toBe(true);
   });
 });
 

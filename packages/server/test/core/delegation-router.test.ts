@@ -2978,20 +2978,45 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
     });
 
-    // The model's lead-in, already under way when the reply arrived, shared enough of its words
-    // and was taken for the reply, so the reply was never offered again.
-    it("dates a sentence from its first fragment, so one begun before the reply arrived never voices it (bug: a lead-in voiced the reply)", async () => {
+    // The model began "Okay, so" before the reply arrived and carried on into it with no full stop:
+    // the sentence was dated by its first fragment, and the reply was offered again.
+    it("counts the words that arrived after the reply in a sentence begun before it (bug: a reply folded into a sentence counted unheard)", async () => {
       const h = harness();
       await aTakenUp(h);
-      const offeredAt = h.nowMs - 1_000_000; // where the reply is sent, on the session timeline
+      const offeredAt = h.nowMs + 200 - 1_000_000; // where the reply is sent, on the session timeline
+      h.router.onOutputTranscript(outputDelta("Okay, so ", offeredAt - 800, offeredAt - 400));
+      h.nowMs += 200; // the fragment arrived 200 ms before the reply
+      h.router.acceptSay(REPLY);
+      h.nowMs += 500;
+      h.router.onOutputTranscript(outputDelta("Claude says the parser is fixed and the tests pass. ", offeredAt + 100, offeredAt + 2_500));
+      expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
+    });
+
+    // The call's timeline is anchored when the voice session was set up, which can be later than
+    // its true 0 ms: a reply the model began promptly was placed before the say, and counted unheard.
+    it("judges the model's words by when they arrived, not where the call's timeline puts them (bug: a prompt reply dated before its say)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      const offeredAt = h.nowMs - 1_000_000;
       h.router.acceptSay(REPLY);
       h.nowMs += 900;
-      h.router.onOutputTranscript(outputDelta("Let me look at the parser ", offeredAt - 600, offeredAt - 100));
-      h.router.onOutputTranscript(outputDelta("and see whether its tests pass. ", offeredAt + 50, offeredAt + 800));
-      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", offeredAt - 300, offeredAt + 1_800));
+      expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
+    });
 
-      // The model's next sentence, begun after the reply arrived, does say it.
-      h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", offeredAt + 1_000, offeredAt + 3_000));
+    // The model's lead-in, said before the reply arrived, shared enough of its words.
+    it("never takes words that arrived before the reply for it (bug: a lead-in voiced the reply)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      const offeredAt = h.nowMs + 200 - 1_000_000;
+      h.router.onOutputTranscript(outputDelta("Let me check whether the parser is fixed and its tests pass.", offeredAt - 2_200, offeredAt - 300));
+      h.nowMs += 200; // the fragment arrived 200 ms before the reply
+      h.router.acceptSay(REPLY);
+      h.nowMs += 300;
+      // The whitespace that completes the lead-in arrives after the reply; its words did not.
+      h.router.onOutputTranscript(outputDelta(" ", offeredAt + 200, offeredAt + 250));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      h.router.onOutputTranscript(outputDelta("It is: the parser is fixed and the tests pass. ", offeredAt + 400, offeredAt + 2_500));
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
