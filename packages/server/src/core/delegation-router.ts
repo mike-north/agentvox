@@ -74,8 +74,8 @@ import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type Trigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
+import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
 import {
-  HANDOVER_NOTE_PHRASES,
   MAX_ACTION_DESCRIPTION_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
@@ -292,33 +292,6 @@ export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
  * working on one long step is not cut short.
  */
 export const DEFAULT_BUSY_SILENCE_MS = 600_000;
-
-/**
- * What every hand-over note adds: the work is not finished, and how to acknowledge it. The note
- * usually arrives after GPT-Live's automatic acknowledgement has played (the hand-over waits out
- * the inbox's reply window, longer than the acknowledgement delay), so it asks for an
- * acknowledgement only if none was given, and one about passing the request on, never an outcome.
- */
-const NOT_DONE_YET =
-  "It is not finished. If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added. Claude's result will arrive as commentary.";
-
-/** What the voice model is told once a request is handed over to an idle session with nothing ahead of it. */
-const HANDED_OVER_ACK = `The request was handed to Claude Code, which is ${HANDOVER_NOTE_PHRASES.working}. ${NOT_DONE_YET}`;
-
-/**
- * What the voice model is told once a request is handed over behind work already in progress: a
- * spoken request still in flight, or a turn the session is running for anything else. It is what
- * the model answers from when asked whether its words went through at once.
- */
-const QUEUED_ACK = `The request was handed to Claude Code and is ${HANDOVER_NOTE_PHRASES.queued}. ${NOT_DONE_YET}`;
-
-/**
- * What the voice model is told when a request it was told is queued is taken up: it no longer
- * waits. Silent context, like a progress note, so nothing is said unprompted; without it the
- * queued note would stay the latest word on a request that is running, and the model would keep
- * saying it waits.
- */
-const STARTED_NOTE = `Background only, nothing to say now. The request that was queued is no longer waiting: Claude Code ${HANDOVER_NOTE_PHRASES.started}. It is not finished. Mention this only if asked whether it went through or how it is going.`;
 
 /**
  * What the voice model is told when the turn that took a request up ends after Claude spoke: what
@@ -625,8 +598,9 @@ export class DelegationRouter {
       this.#ledger.delivered(id);
       const record = this.#inFlight(id);
       if (record === null) return;
-      // Taken up during the hand-over (the turn ahead of it ended meanwhile): it is not waiting.
-      const queued = behind && record.state !== "taken-up";
+      // Read again after the hand-over, which takes time: a turn the session started meanwhile is
+      // ahead of it too, and one taken up meanwhile (the turn ahead ended) is not waiting.
+      const queued = (behind || this.#sessionBusy) && record.state !== "taken-up";
       if (this.#voiceAbout(id, "thinking", queued ? QUEUED_ACK : HANDED_OVER_ACK) && queued) this.#toldQueued.add(id);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

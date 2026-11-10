@@ -12,13 +12,13 @@ import {
   approvalPhrase,
   buildInstructions,
   denialPhrase,
-  HANDOVER_NOTE_PHRASES,
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   untrustedText,
 } from "../../src/openai/prompt.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 
 const CTX = {
   userName: "Ada",
@@ -285,6 +285,25 @@ describe("buildInstructions", () => {
       expect(section).toMatch(/Acknowledge the hand-over, not an outcome/);
       expect(section).toContain('"On it."');
       expect(section).toContain('"Let me write that down."');
+    });
+
+    it("keeps the ordinary acknowledgement for an idle hand-over word for word", () => {
+      expect(section).toContain(
+        '- Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens',
+      );
+    });
+
+    // A queued request's acknowledgement says it waits, in the first person, in place of the
+    // usual line, and is driven by the bridge's queued note.
+    it("scripts the queued acknowledgement from the shared phrase, replacing the usual line", () => {
+      expect(section).toContain(
+        `When the note for a hand-over says the request is queued and you have not acknowledged it yet, your one line says so instead, in the first person: "${HANDOVER_NOTE_PHRASES.queuedAcknowledgement}" It replaces your usual line; never say both, and say nothing more if you already acknowledged it.`,
+      );
+    });
+
+    it("puts the queued acknowledgement in the first person, without naming Claude", () => {
+      expect(HANDOVER_NOTE_PHRASES.queuedAcknowledgement).toMatch(/^I'll\b.*\bI'm\b/u);
+      expect(HANDOVER_NOTE_PHRASES.queuedAcknowledgement).not.toMatch(/Claude/);
     });
 
     it("names the outcome words heard on real calls as off limits before the result", () => {

@@ -30,7 +30,8 @@ import {
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
-import { approvalPhrase, HANDOVER_NOTE_PHRASES, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
+import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 
@@ -705,8 +706,31 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_2", 1500));
       const note = h.voice[0]?.content ?? "";
       expect(note).toMatch(/queued behind/);
-      expect(note).toMatch(/It is not finished\./);
-      expect(note).toMatch(/do not say it is done, noted or added/);
+      expect(note).toMatch(/It has not started\./);
+      expect(note).toMatch(/do not say it is done, noted or added/i);
+    });
+
+    // A queued request's acknowledgement says it waits, in place of the ordinary one: one line,
+    // in the first person, and nothing more when the model has already acknowledged it.
+    it("asks for the queued acknowledgement in place of the usual one, only if none was given", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onInputTranscript(inputDelta("and run the tests", 900, 1400));
+      await h.router.onDelegation(delegation("d_2", 1500));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toContain(`such as "${HANDOVER_NOTE_PHRASES.queuedAcknowledgement}", in place of your usual acknowledgement`);
+      expect(note).toMatch(/If you have not acknowledged it yet, acknowledge it with one short line that says so in the first person/);
+      expect(note).toMatch(/if you already acknowledged it, say nothing more now/);
+      expect(note).not.toMatch(/say briefly that you are on it/);
+    });
+
+    it("keeps the ordinary acknowledgement for a request handed over to an idle session", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("add that as a principle", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      const note = h.voice[0]?.content ?? "";
+      expect(note).toMatch(/If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added\./);
+      expect(note).not.toContain(HANDOVER_NOTE_PHRASES.queuedAcknowledgement);
     });
 
     // Regression: a request handed over while the session ran a turn typed in the terminal (no
@@ -829,6 +853,45 @@ describe("DelegationRouter", () => {
       busy.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
       expect(notesAbout(busy, "d_1")[0]).toContain(HANDOVER_NOTE_PHRASES.queued);
       expect(notesAbout(busy, "d_1")[1]).toContain(HANDOVER_NOTE_PHRASES.started);
+    });
+
+    // The call that heard "queued" is gone, and the call now up never heard of the request, so
+    // the note that it started would mean nothing there.
+    it("sends no started note to a later call when the call that heard queued has ended", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await handOver(h, "d_1");
+      expect(notesAbout(h, "d_1")[0]).toMatch(/queued behind/);
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(2_000_000, null);
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      expect(h.voice.filter((v) => v.content.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
+    });
+
+    it("sends no started note when the queued note itself never reached the voice", async () => {
+      const h = harness();
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      h.voiceUp = false;
+      await handOver(h, "d_1");
+      h.voiceUp = true;
+      h.router.onAgentEvent({ kind: "turn.started", requestId: "d_1" });
+      expect(notesAbout(h, "d_1").filter((n) => n.includes(HANDOVER_NOTE_PHRASES.started))).toEqual([]);
+    });
+
+    // Regression: whether work was ahead was read only before the hand-over, so a turn typed in
+    // the terminal that started while the hand-over was settling left the request told it was
+    // being worked on, though it waited for that turn.
+    it("says queued when a typed turn starts during the hand-over", async () => {
+      const h = harness();
+      h.duringHandOver = () => {
+        h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      };
+      await handOver(h, "d_1");
+      const notes = notesAbout(h, "d_1");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain(HANDOVER_NOTE_PHRASES.queued);
     });
 
     it("sends no started note for a request that was told it is being worked on", async () => {

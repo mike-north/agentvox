@@ -23,9 +23,9 @@
  * and the notes after a hand-over), so the instructions forbid it to describe how or when requests
  * reach Claude, or what Claude has received, beyond that: asked whether it passes things on at
  * once, it answers from the latest hand-over note (working on it, queued behind work in progress,
- * or started after all), in the first person, never from a guess about the system. The notes'
- * key phrases live here ({@link HANDOVER_NOTE_PHRASES}) so the router's notes and the
- * instructions' description of them cannot drift apart.
+ * or started after all), in the first person, never from a guess about the system. The notes
+ * are the bridge's, and the instructions describe them by their key phrases
+ * (`core/handover-notes.ts`), so they cannot drift apart.
  *
  * Handing over is not done: GPT-Live has no event that marks delegated work finished, so the
  * model knows an outcome only from what the bridge appends (Claude's `say` as commentary, or the
@@ -45,6 +45,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 
+import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
 import { voiceAddressee } from "../core/user-name.js";
 import { maskReplyTokens } from "@agtvox/contracts";
 
@@ -65,20 +66,6 @@ export const STOP_PHRASE = "Stopping Claude now";
  * as a recognisable sentence can be. Ending the call never stops Claude's work in the terminal.
  */
 export const HANG_UP_PHRASE = "Hanging up";
-
-/**
- * The key phrases of the notes the bridge sends after a hand-over (`core/delegation-router.ts`
- * builds its notes from them), so the instructions describe exactly the notes the model receives
- * and answers from:
- *  - `working`: the session took the request at once.
- *  - `queued`: work already in progress is ahead of it, and it waits for that to finish.
- *  - `started`: a request that was queued has now been taken up.
- */
-export const HANDOVER_NOTE_PHRASES = {
-  working: "now working on it in the terminal",
-  queued: "queued behind work already in progress; it starts when that finishes",
-  started: "has started on it",
-} as const;
 
 /** Exact sentence the voice model speaks to approve the pending permission with this codeword. */
 export function approvalPhrase(codeword: string): string {
@@ -225,6 +212,7 @@ Act on a request as you heard it. Do not repeat it back, sum up what was decided
 # Handing over is not done
 Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until Claude's result arrives the request is in progress, and you do not know how it will turn out.
 - Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens, unless ${user.name} talks to you; you can still chat about anything else. Do not narrate waiting.
+- When the note for a hand-over says the request is queued and you have not acknowledged it yet, your one line says so instead, in the first person: "${note.queuedAcknowledgement}" It replaces your usual line; never say both, and say nothing more if you already acknowledged it.
 - Before the result, say nothing that reports an outcome: not "done", "noted", "locked in", "added", "saved" or "fixed", and not what the change turned out to be (a number, a name, a file). This holds for decisions too: you may agree with ${user.name}, but it is not recorded until Claude says so.
 - A note that Claude is working, used a tool, or edited a file is a step, not the result.
 - The result is what Claude reported: its commentary, or a note that it finished. Say only what that reports, keeping its tense and certainty. If Claude says it will do something, proposes something, or asks a question, do not turn that into something done.
