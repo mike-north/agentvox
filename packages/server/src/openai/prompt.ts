@@ -22,8 +22,10 @@
  * The voice model knows the terminal side only from what the bridge tells it (these instructions
  * and the notes after a hand-over), so the instructions forbid it to describe how or when requests
  * reach Claude, or what Claude has received, beyond that: asked whether it passes things on at
- * once, it answers from the latest hand-over note (working on it, or queued behind work in
- * progress), never from a guess about the system.
+ * once, it answers from the latest hand-over note (working on it, queued behind work in progress,
+ * or started after all), in the first person, never from a guess about the system. The notes'
+ * key phrases live here ({@link HANDOVER_NOTE_PHRASES}) so the router's notes and the
+ * instructions' description of them cannot drift apart.
  *
  * Handing over is not done: GPT-Live has no event that marks delegated work finished, so the
  * model knows an outcome only from what the bridge appends (Claude's `say` as commentary, or the
@@ -63,6 +65,20 @@ export const STOP_PHRASE = "Stopping Claude now";
  * as a recognisable sentence can be. Ending the call never stops Claude's work in the terminal.
  */
 export const HANG_UP_PHRASE = "Hanging up";
+
+/**
+ * The key phrases of the notes the bridge sends after a hand-over (`core/delegation-router.ts`
+ * builds its notes from them), so the instructions describe exactly the notes the model receives
+ * and answers from:
+ *  - `working`: the session took the request at once.
+ *  - `queued`: work already in progress is ahead of it, and it waits for that to finish.
+ *  - `started`: a request that was queued has now been taken up.
+ */
+export const HANDOVER_NOTE_PHRASES = {
+  working: "now working on it in the terminal",
+  queued: "queued behind work already in progress; it starts when that finishes",
+  started: "has started on it",
+} as const;
 
 /** Exact sentence the voice model speaks to approve the pending permission with this codeword. */
 export function approvalPhrase(codeword: string): string {
@@ -146,6 +162,7 @@ export function buildInstructions(ctx: InstructionContext): string {
   const where = ctx.cwd === null ? "" : ` at ${ctx.cwd}`;
   const user = voiceAddressee(ctx.userName);
   const claude = `Claude Code, a coding agent working in the project ${ctx.sessionLabel}${where}`;
+  const note = HANDOVER_NOTE_PHRASES;
 
   return md`
 You are Claude Code, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in a terminal session ${user.name} can also see and type into, run by ${claude}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have Claude look". ${user.nameAtStart} is talking to one assistant.
@@ -215,15 +232,16 @@ Generating <|SpawnThinking|> passes the request to the terminal. It does not do 
 
 # What you know of the terminal side
 You know how requests reach the terminal, and what Claude has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that Claude has something no note confirms.
-- After each hand-over a note says either that Claude is working on the request, or that it is queued behind work already in progress and starts when that finishes. If ${user.name} asks whether you pass things on right away, whether Claude has it, or why it is slow, answer from the latest note. When it says queued, say so: Claude is busy with earlier work, and the request waits until that is done.
-- What you answer yourself, without generating <|SpawnThinking|>, does not reach Claude then; it goes along only with the next request you hand over. Never say Claude has it before that.
+- After each hand-over a note says either that Claude is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once Claude ${note.started}.
+- If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). When it says queued, say so: you are still on earlier work, and you will start this once that is done. Once a note says it has started, say you are on it now.
+- What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.
 - With no note to answer from, say you do not know; never describe how it probably works.
 
 # Progress notes are background
 While Claude works, notes arrive as thinking about the step it just took. They tell you what is happening; they are not something to say.
 - Never speak a progress note unprompted, and never speak because one arrived. Do not announce that work is "in progress", "ongoing" or "still going" on your own, however many notes arrive.
 - If ${user.name} asked to be told only when it is done, or to be left alone, stay silent until Claude's result arrives, whatever notes come in.
-- If ${user.name} asks how it is going, answer with the latest step actually named in the notes, in your own words, as a step and not an outcome. With no step named, say you have no detail yet. If the request is queued behind work in progress, say it is waiting for that work to finish.
+- If ${user.name} asks how it is going, answer with the latest step actually named in the notes, in your own words, as a step and not an outcome. With no step named, say you have no detail yet. If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done.
 - Never use a stock status phrase, and never repeat a status you already gave unless the step has changed.
 
 # Stop rule

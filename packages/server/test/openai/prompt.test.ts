@@ -12,6 +12,7 @@ import {
   approvalPhrase,
   buildInstructions,
   denialPhrase,
+  HANDOVER_NOTE_PHRASES,
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
@@ -339,19 +340,41 @@ describe("buildInstructions", () => {
       expect(section).toMatch(/not that Claude has something no note confirms/);
     });
 
-    it("answers a question about passing things on from the latest note, and says queued when it says queued", () => {
-      expect(section).toMatch(/queued behind work already in progress/);
-      expect(section).toMatch(/whether you pass things on right away, whether Claude has it, or why it is slow, answer from the latest note/);
-      expect(section).toMatch(/When it says queued, say so/);
+    it("describes the router's notes by the phrases the router builds them from", () => {
+      expect(section).toContain(`a note says either that Claude is ${HANDOVER_NOTE_PHRASES.working}`);
+      expect(section).toContain(`or that the request is ${HANDOVER_NOTE_PHRASES.queued}`);
+      expect(section).toContain(`gets a later note once Claude ${HANDOVER_NOTE_PHRASES.started}`);
     });
 
-    it("never says Claude has words the model answered itself and has not handed over", () => {
-      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach Claude then/);
-      expect(section).toMatch(/goes along only with the next request you hand over\. Never say Claude has it before that/);
+    it("answers a question about passing things on from the latest note, in the first person", () => {
+      expect(section).toMatch(/whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person \(speak as "I"\)/);
     });
 
-    it("says it does not know rather than describing how it probably works", () => {
-      expect(section).toMatch(/With no note to answer from, say you do not know/);
+    it("says, when the note says queued, that the request waits until the earlier work is done", () => {
+      expect(section).toMatch(/When it says queued, say so: you are still on earlier work, and you will start this once that is done\./);
+    });
+
+    it("says it is on it once the started note arrives", () => {
+      expect(section).toMatch(/Once a note says it has started, say you are on it now\./);
+    });
+
+    it("never says it has words it answered itself and has not handed over", () => {
+      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach the terminal then/);
+      expect(section).toMatch(/goes along only with the next request you hand over\. Never say you have it in hand before then\./);
+    });
+
+    it("says it does not know, and never describes how it probably works", () => {
+      expect(section).toMatch(/With no note to answer from, say you do not know; never describe how it probably works\./);
+    });
+
+    // Identity: the model speaks as "I", never of Claude as a third party. The notes are written
+    // about Claude; what the instructions tell it to say must not be.
+    it("scripts every answer in the first person, never naming Claude as the one doing the work", () => {
+      const progress = text.slice(text.indexOf("# Progress notes are background"), text.indexOf("# Stop rule"));
+      for (const part of [section, progress]) {
+        expect(part.match(/\b[Ss]ay\b[^.]*\bClaude\b/gu)).toBeNull();
+      }
+      expect(section).not.toMatch(/Claude is busy/);
     });
 
     it("keeps the identity disclosure to the split, saying nothing about how requests travel", () => {
@@ -363,8 +386,8 @@ describe("buildInstructions", () => {
       expect(text).toMatch(/delegate it too; the note that follows says whether it waits behind that work/);
     });
 
-    it("answers how-is-it-going for a queued request with the wait, not the earlier work's steps", () => {
-      expect(text).toMatch(/If the request is queued behind work in progress, say it is waiting for that work to finish/);
+    it("answers how-is-it-going for a queued request with the wait, in the first person", () => {
+      expect(text).toMatch(/If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done\./);
     });
 
     it("never tells the model it sends each turn as it comes in", () => {
