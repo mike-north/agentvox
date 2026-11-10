@@ -21,6 +21,7 @@ import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall } from "./http/helpers.js";
+import { privateHome } from "./support/private-home.js";
 
 /** A sideband the test drives: it records what the bridge sends and lets the test close it. */
 class ScriptedSideband implements SidebandLike {
@@ -79,6 +80,7 @@ beforeEach(async () => {
   minted = 0;
   failCreate = false;
   server = new AgentVoxServer({
+    home: privateHome(),
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: (event) => {

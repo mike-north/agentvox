@@ -32,7 +32,7 @@
  *    (`call.place`) is answered, atomically with any bind, with whether a call is up elsewhere;
  *    only their yes ends that call, and a bind to another session is refused while one is up.
  */
-import { callDropReason, type CallDropReason } from "@agtvox/contracts";
+import { bridgeSocketPath, callDropReason, type CallDropReason } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -62,7 +62,7 @@ import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
-import { listenPrivately, preparePrivateSocket, privateSocketSupported } from "./private-socket.js";
+import { listenPrivately, preparePrivateSocket, privateSocketSupported, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
@@ -948,11 +948,26 @@ export class AgentVoxServer {
     const host = privateSocketSupported(platform)
       ? { home: this.#opts.home, platform, uid: process.getuid?.() ?? -1 }
       : null;
-    let socketPath = host !== null && requested !== 0 ? await preparePrivateSocket(host, requested) : null;
-    const port = await this.#listenTcp();
+    // TCP binds first, for a fixed port as well as port 0: a bridge holds its TCP port for its
+    // whole life, so once this process holds the port no bridge for it can still be alive, and
+    // whatever socket file is at the path is not a live bridge's to protect. A live bridge that
+    // cannot answer a connect (a full listen queue reads as ECONNREFUSED on macOS) is thereby
+    // refused by EADDRINUSE before its socket is touched, and two starts racing for one port
+    // cannot both reach the socket. The port listens for a moment before a socket refusal.
+    let port: number;
+    try {
+      port = await this.#listenTcp();
+    } catch (err) {
+      // A taken port in the same home may be another bridge: say so, rather than the raw error.
+      if (host !== null && requested !== 0 && (err as NodeJS.ErrnoException).code === "EADDRINUSE") {
+        const path = bridgeSocketPath(host.home, requested);
+        if (socketPathFits(path, platform)) await refuseIfBridgeAnswers(path);
+      }
+      throw err;
+    }
     if (host === null) return port;
     try {
-      socketPath ??= await preparePrivateSocket(host, port);
+      const socketPath = await preparePrivateSocket(host, port);
       const socketServer = this.#router.createServer("socket");
       await listenPrivately(socketServer, socketPath);
       this.#socketHttp = socketServer;

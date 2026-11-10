@@ -21,6 +21,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall } from "./http/helpers.js";
+import { privateHome } from "./support/private-home.js";
 
 /** A sideband the test drives: it records every client event the bridge sends. */
 class RecordingSideband implements SidebandLike {
@@ -75,6 +76,7 @@ beforeEach(async () => {
   sidebands = [];
   created = [];
   server = new AgentVoxServer({
+    home: privateHome(),
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: () => undefined,

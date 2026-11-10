@@ -9,6 +9,11 @@
  * or something else — and binding it so the file is created owner-only. Every refusal is a
  * {@link PrivateSocketRefusal} whose message is what the user is told.
  *
+ * Invariant: no bridge for this port can still be alive once this process holds the port, so the
+ * checks run after TCP is bound (see `AgentVoxServer.listen`). The liveness probe below is
+ * defense in depth, not the protection: on macOS a live bridge whose listen queue is full refuses
+ * connections exactly as a dead one does.
+ *
  * Invariant: only a socket that refuses a connection is removed. Any other answer from an existing
  * socket (it accepts, it hangs, or the connect fails for a reason such as `EACCES` or `EPERM`)
  * may be a live bridge this process is not allowed to reach, so the file is left alone and the
@@ -244,6 +249,17 @@ export async function clearStaleSocket(path: string, connectTo: ConnectToSocket 
     unlinkSync(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
+/**
+ * Refuses with "already running" when something accepts a connection on the socket at `path`;
+ * otherwise returns. Read-only: it never removes anything. For a start whose TCP port is taken, so
+ * that a second bridge in the same home names the live one instead of a raw `EADDRINUSE`.
+ */
+export async function refuseIfBridgeAnswers(path: string, connectTo: ConnectToSocket = connect): Promise<void> {
+  if ((await probeLiveness(path, connectTo)).kind === "live") {
+    throw new PrivateSocketRefusal("already-running", "Agent Vox is already running.");
   }
 }
 

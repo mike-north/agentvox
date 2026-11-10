@@ -306,19 +306,15 @@ describe("start-up refusals", () => {
     expect((await send(first.tcp, "GET", "/api/health")).status).toBe(200);
   });
 
-  // Regression (B1): a start on a live bridge's port that was not allowed to connect to its socket
-  // took the failed connect for a stale file and deleted the live bridge's socket, before TCP's
-  // EADDRINUSE could stop it.
-  it("refuses, and leaves alone, a live bridge's socket it may not connect to, on that bridge's port", async () => {
+  // Regression (B1): a start whose connect to the port's socket was denied took the failed connect
+  // for a stale file and deleted it. The port is free here, so the socket check is reached.
+  it("refuses, and leaves alone, a socket it may not connect to", async () => {
     const home = privateHome();
     const port = await freePort();
     const path = bridgeSocketPath(home, port);
     mkdirWithMode(join(home, ".agentvox"), 0o700);
     mkdirWithMode(join(home, ".agentvox", "run"), 0o700);
-    // A live bridge as this process sees it when connects are denied: its TCP port held, and its
-    // socket listening with a file this process may not connect to (mode 000 gives EACCES).
-    const tcpHolder = createServer();
-    await new Promise<void>((resolve) => tcpHolder.listen(port, "127.0.0.1", resolve));
+    // A listening socket whose mode-000 file this process may not connect to (EACCES).
     const socketHolder = createServer();
     const previous = process.umask(0o777);
     try {
@@ -338,10 +334,32 @@ describe("start-up refusals", () => {
         `Agent Vox won't start: it can't tell whether a running Agent Vox owns ~/.agentvox/run/${String(port)}.sock (EACCES), so it left the file alone.`,
       );
       expect(lstatSync(path).isSocket()).toBe(true);
+      // The refused start released the port it had bound.
+      await expect(send({ port }, "GET", "/api/health")).rejects.toThrow();
     } finally {
       await new Promise<void>((resolve) => socketHolder.close(() => { resolve(); }));
-      await new Promise<void>((resolve) => tcpHolder.close(() => { resolve(); }));
     }
+  });
+
+  // Regression (B2): with the socket checked before TCP, two starts racing for one port in one home
+  // both reached the socket; the loser unlinked the winner's fresh socket, then died on EADDRINUSE,
+  // and its close left the winner with no socket file.
+  it("leaves the winner its socket when two starts race for one port in one home", async () => {
+    const home = privateHome();
+    const port = await freePort();
+    // Every start finds the same stale file, as after a bridge killed without closing.
+    mkdirWithMode(join(home, ".agentvox"), 0o700);
+    mkdirWithMode(join(home, ".agentvox", "run"), 0o700);
+    const child = spawn(process.execPath, [
+      "-e",
+      `require("node:net").createServer().listen(${JSON.stringify(bridgeSocketPath(home, port))}, () => process.kill(process.pid, "SIGKILL"))`,
+    ]);
+    await new Promise((resolve) => child.once("exit", resolve));
+    const results = await Promise.allSettled(Array.from({ length: 6 }, () => bridge(home, port).listen()));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const path = bridgeSocketPath(home, port);
+    expect(lstatSync(path).isSocket()).toBe(true);
+    expect((await send({ socketPath: path }, "GET", "/api/health")).status).toBe(200);
   });
 
   it("removes a stale socket a stopped bridge left behind, and starts", async () => {

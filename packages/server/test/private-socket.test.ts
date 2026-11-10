@@ -311,6 +311,19 @@ describe("clearStaleSocket", () => {
     },
   );
 
+  // A socket that accepts the connection but never answers is held by something, not stale.
+  it("refuses with 'already running', keeping the file, when the connect neither succeeds nor fails in time", async () => {
+    const path = join(runDir(), "7331.sock");
+    await staleSocketAt(path);
+    // Waits out the real liveness timeout: a socket's own timer is not one the fake clock drives.
+    await expectRefusalAsync(
+      clearStaleSocket(path, () => new Socket()),
+      "already-running",
+      "Agent Vox is already running.",
+    );
+    expect(lstatSync(path).isSocket()).toBe(true);
+  });
+
   it("removes the socket only when the connect is refused (ECONNREFUSED)", async () => {
     const path = join(runDir(), "7331.sock");
     await staleSocketAt(path);

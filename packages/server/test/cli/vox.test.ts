@@ -14,7 +14,7 @@
  */
 import { spawn } from "node:child_process";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
-import { connect, createServer, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import {
   chmodSync,
   copyFileSync,
@@ -995,6 +995,14 @@ describe("vox usage", () => {
  * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
  * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
  */
+/**
+ * `vox start` records its events: the terminal shows each as a human line that starts with the
+ * full UTC instant, the level, the source and the kind, and the events directory gets the same
+ * event as one JSON line in the UTC day's file, under the bridge's run id.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
+ * @see https://jsonlines.org/
+ */
 // Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
 // bridge guard's preload in the child; the default 5 s leaves no margin.
 describe("vox link", { timeout: 15_000 }, () => {
@@ -1934,14 +1942,6 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
 });
 
 /**
- * `vox start` records its events: the terminal shows each as a human line that starts with the
- * full UTC instant, the level, the source and the kind, and the events directory gets the same
- * event as one JSON line in the UTC day's file, under the bridge's run id.
- *
- * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
- * @see https://jsonlines.org/
- */
-/**
  * The private socket's start-up refusals, through the real `vox start`: a run directory that is
  * not private, a symlinked one, a home whose socket path is too long, and a bridge already on the
  * port. Each exits 1 with the design's message and leaves nothing listening; each case has its own
@@ -1951,7 +1951,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
  */
 describe("vox start refusing an unsafe private socket", () => {
   /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
-  function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; stop: () => Promise<void> }> {
+  function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
     const child = spawn(
       installFixture({ built: true }),
       [
@@ -1978,11 +1978,11 @@ describe("vox start refusing an unsafe private socket", () => {
       let stderr = "";
       child.stdout.on("data", (c: Buffer) => {
         stdout += c.toString("utf8");
-        if (stdout.includes("companion page: ")) resolve({ started: true, code: null, stderr, stop });
+        if (stdout.includes("companion page: ")) resolve({ started: true, code: null, stderr, pid: child.pid, stop });
       });
       child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
       void exited.then((code) => {
-        resolve({ started: false, code, stderr, stop });
+        resolve({ started: false, code, stderr, pid: child.pid, stop });
       });
     });
   }
@@ -2059,6 +2059,43 @@ describe("vox start refusing an unsafe private socket", () => {
       await first.stop();
     }
   });
+
+  // Regression (B2): on macOS a live bridge whose listen queue is full refuses connections exactly
+  // as a dead one does, so a second start on its port took the socket for stale and unlinked it
+  // before the port could stop it. A stopped process (SIGSTOP) is a bridge that cannot accept.
+  it("leaves a stalled bridge its socket when a second start finds its listen queue full", async () => {
+    const home = privateHome();
+    const bridgePort = await freePort();
+    const path = join(home, ".agentvox", "run", `${String(bridgePort)}.sock`);
+    const first = await start(home, bridgePort);
+    const held: Socket[] = [];
+    try {
+      expect(first.started).toBe(true);
+      if (first.pid === undefined) throw new Error("no pid");
+      process.kill(first.pid, "SIGSTOP");
+      // Hold connections open until one is refused: the queue is then full.
+      let refused = false;
+      for (let i = 0; i < 2_000 && !refused; i += 1) {
+        refused = await new Promise<boolean>((resolve) => {
+          const c = connect(path);
+          held.push(c);
+          c.once("connect", () => { resolve(false); });
+          c.once("error", () => { resolve(true); });
+        });
+      }
+      expect(refused).toBe(true);
+
+      const second = await start(home, bridgePort);
+
+      expect(second.started).toBe(false);
+      expect(second.code).toBe(1);
+      expect(lstatSync(path).isSocket()).toBe(true);
+    } finally {
+      for (const c of held) c.destroy();
+      if (first.pid !== undefined) process.kill(first.pid, "SIGCONT");
+      await first.stop();
+    }
+  }, 30_000);
 
   // Regression (B1): a start that could not connect to a live bridge's socket deleted it.
   it("exits 1, leaving the file alone, when it cannot check the port's socket", async () => {
