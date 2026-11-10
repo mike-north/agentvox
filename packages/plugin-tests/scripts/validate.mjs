@@ -1,15 +1,20 @@
-// Validates the plugin's static files: JSON syntax and the structural rules Claude Code relies on.
-// Exits non-zero with a list of problems. Run via `pnpm check` in this package.
+// Validates what users install and what contributors load: the vox plugin's static files (JSON
+// syntax and the structural rules Claude Code relies on), that nothing but user-facing material is
+// in the installed directory, and that the contributor plugin is marked as such. Exits non-zero
+// with a list of problems. Run via `pnpm check` in this package.
+//
+// Usage: node scripts/validate.mjs [plugin directory]   (default: the repo's user plugin)
 //
 // Schema references:
 //   https://code.claude.com/docs/en/plugins/components  (plugin layout, hooks/hooks.json)
 //   https://code.claude.com/docs/en/hooks               (hook fields)
 //   https://code.claude.com/docs/en/plugins/create-marketplace (marketplace.json)
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const here = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = resolve(process.argv[2] ?? join(here, "..", "..", "..", "agent-plugins", "vox"));
 const repoRoot = resolve(pluginRoot, "..", "..");
 const problems = [];
 
@@ -152,6 +157,44 @@ if (!existsSync(startBridgePath)) {
   }
 }
 
+// --- nothing but user-facing material ships ------------------------------------------------
+// A marketplace install copies the whole plugin directory to every user's machine. Contributor
+// skills live in the repo's .claude/skills and the plugin's tests,
+// fixtures and test config in packages/plugin-tests; neither may drift back into this directory.
+const USER_SKILLS = new Set(["voice-etiquette"]);
+const NOT_SHIPPED_FILE = [
+  [/\.(?:test|spec)\.[cm]?[jt]sx?$/, "a test or spec file"],
+  [/^vitest\.(?:config|workspace)\./, "a vitest config"],
+  [/^vitest\..*\.[cm]?[jt]s$/, "a vitest config"],
+];
+const NOT_SHIPPED_DIRECTORY = new Set(["testing", "__tests__", "__mocks__", "fixtures", "fakes"]);
+const SHIPPED_ROOTS_SKIPPED = new Set(["node_modules", ".claude-plugin/types"]);
+
+function walkInstalled(dir, relativeDir = "") {
+  for (const name of readdirSync(dir)) {
+    const relativePath = relativeDir === "" ? name : `${relativeDir}/${name}`;
+    if (SHIPPED_ROOTS_SKIPPED.has(name) || SHIPPED_ROOTS_SKIPPED.has(relativePath)) continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) {
+      if (NOT_SHIPPED_DIRECTORY.has(name))
+        fail(`${relativePath}/: testing fakes and fixtures must not ship in the installed plugin (they belong in packages/plugin-tests)`);
+      else walkInstalled(path, relativePath);
+      continue;
+    }
+    for (const [pattern, what] of NOT_SHIPPED_FILE) {
+      if (pattern.test(name))
+        fail(`${relativePath}: ${what} must not ship in the installed plugin (it belongs in packages/plugin-tests)`);
+    }
+  }
+}
+walkInstalled(pluginRoot);
+if (existsSync(join(pluginRoot, "skills"))) {
+  for (const name of readdirSync(join(pluginRoot, "skills"))) {
+    if (!USER_SKILLS.has(name))
+      fail(`skills/${name}: not a user-facing skill; contributor skills belong in the repo's .claude/skills`);
+  }
+}
+
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
 if (marketplace) {
@@ -167,6 +210,20 @@ if (marketplace) {
       fail(`marketplace.json: source ${entry.source} does not contain .claude-plugin/plugin.json`);
     }
   }
+}
+
+// --- contributor skills --------------------------------------------------------------------
+// Contributor skills live in the repo's .claude/skills: they load for people working in this
+// checkout and are in no plugin, so no install carries them. Each says so in its description, so it
+// is never mistaken for part of the product beside the vox plugin's skills.
+const contributorSkills = join(repoRoot, ".claude", "skills");
+for (const name of existsSync(contributorSkills) ? readdirSync(contributorSkills) : []) {
+  if (USER_SKILLS.has(name)) fail(`.claude/skills/${name}: a user-facing skill belongs in the vox plugin`);
+  const meta = frontmatter(join(contributorSkills, name, "SKILL.md"));
+  if (!new RegExp(`^name:\\s*${name}\\s*$`, "m").test(meta))
+    fail(`.claude/skills/${name}: frontmatter \`name\` must be ${name}`);
+  if (!/^description:\s*Contributor tooling for this repo\b/m.test(meta))
+    fail(`.claude/skills/${name}: description must open with "Contributor tooling for this repo"`);
 }
 
 if (problems.length > 0) {

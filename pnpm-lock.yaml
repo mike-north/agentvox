@@ -66,11 +66,7 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@24.19.2)(jiti@2.7.0)(supports-color@8.1.1)(tsx@4.23.15)(yaml@2.9.1)
 
-  agent-plugins/vox:
-    devDependencies:
-      '@agtvox/contracts':
-        specifier: workspace:*
-        version: link:../../packages/contracts
+  agent-plugins/vox: {}
 
   packages/contracts:
     dependencies:
@@ -81,6 +77,12 @@ importers:
       js-tiktoken:
         specifier: 1.0.21
         version: 1.0.21
+
+  packages/plugin-tests:
+    devDependencies:
+      '@agtvox/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/server:
     dependencies:

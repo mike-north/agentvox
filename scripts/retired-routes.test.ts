@@ -26,7 +26,7 @@ const FILES = ["AGENTS.md", "CONTRIBUTING.md"] as const;
 const RETIRED_ROUTE = /\/api\/state|\/api\/voice\/(?:mute|end)|\/api\/page\/focus|\/api\/bind/;
 
 /** Directories that hold dependencies or build output, never source. */
-const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(["node_modules", "dist", "coverage", ".git"]);
+const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set(["node_modules", "dist", "coverage", ".git", ".stage"]);
 /** Changelogs are history. Binary and map files are not text. */
 const SKIPPED_FILE = /(?:^|\/)CHANGELOG\.md$|\.(?:png|ico|map|tgz)$/;
 
@@ -35,8 +35,8 @@ const NAMES_THEM_TO_FORBID_THEM: ReadonlySet<string> = new Set([
   "scripts/retired-routes.test.ts",
   "packages/server/test/http/api.test.ts",
   "packages/server/test/http/retired-routes.test.ts",
-  "agent-plugins/vox/scripts/validate.mjs",
-  "agent-plugins/vox/hooks/polling.test.tsx",
+  "packages/plugin-tests/scripts/validate.mjs",
+  "packages/plugin-tests/tests/hooks/polling.test.tsx",
 ]);
 
 function* walk(directory: string): Generator<string> {
