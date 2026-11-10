@@ -26,7 +26,7 @@ permissions.
   another, and on a re-bind. A rejoin after a drop is a new call with a new token.
 - **Any number of says may use it while the call is live.** No per-request consumption.
 - **A say with no token, a wrong token or a retired token is refused** with one outcome,
-  `no-reply-token`, on both surfaces, from one schema. It is never spoken and never relayed to the
+  `reply-token-refused`, on both surfaces, from one schema. It is never spoken and never relayed to the
   voice model.
 - **Silent handoff at call start.** Claude holds the token from the moment the call is up, with
   nothing spoken and nothing the user has to do ([Handoff](#the-handoff-at-call-start)).
@@ -44,8 +44,8 @@ permissions.
 1. Session filter, as today: a call naming another session is `not-bound-session`.
 2. No live call: `no-live-call`, as today. With no call there is nothing to speak into, and that
    is what Claude needs to know. It also means a retired token after a hang-up is reported as
-   `no-live-call`, not `no-reply-token`.
-3. Token: missing, malformed, unknown or retired while a call is live gives `no-reply-token`.
+   `no-live-call`, not `reply-token-refused`.
+3. Token: missing, malformed, unknown or retired while a call is live gives `reply-token-refused`.
    Compared in constant time (`crypto.timingSafeEqual` over equal-length buffers).
 4. Then the existing handoff to the voice model (`sent`), or a hold while a permission is pending
    (D21 item 3: a held say has already passed this check).
@@ -253,10 +253,22 @@ text check find it anywhere.
 
 ### The refusal outcome and its text
 
-`no-reply-token` joins `SAY_OUTCOMES`. Older clients misread an unknown 200 outcome as sent: the
-MCP tool falls back to "sent" when the outcome does not parse, and `bin/vox` prints "Sent to the
-voice agent." for any other body. So the bridge answers this refusal with **HTTP 403**, body
-`{ "error": "<text>", "outcome": "no-reply-token" }`:
+**Names (working names from the build, adopted):** the request field is `replyToken` and the
+outcome is `reply-token-refused`. The outcome name covers all three cases (missing, wrong,
+retired) better than this spec's first draft, `no-reply-token`, which read as "missing" only.
+
+`reply-token-refused` joins `SAY_OUTCOMES`. Older clients misread an unknown 200 outcome as sent:
+an older MCP server falls back to "sent" when the outcome does not parse, and an older `bin/vox`
+prints "Sent to the voice agent." for any 200 body it does not recognise. Both print the body of a
+non-200 answer. So the bridge answers this refusal with **HTTP 403**, body
+`{ "ok": false, "outcome": "reply-token-refused", "error": "<text>" }`, where `error` is the text
+below, telling the user to update Agent Vox or restart the session:
+
+**Which outcomes are 403 and which stay 200:** only the token refusal is a 403. Every other
+outcome, including the other ones the consent work adds, stays a 200 like `sent`,
+`not-bound-session` and `no-live-call`. An older client never sends a token, so against a newer
+bridge it always stops at the token refusal and never reaches the others. Only clients that know
+those outcomes ever see them.
 
 - An older MCP server shows "Agent Vox rejected the call (403): …" as an error result.
 - An older `vox` prints the same on stderr and exits 1.
@@ -265,7 +277,7 @@ voice agent." for any other body. So the bridge answers this refusal with **HTTP
 - Newer clients read `outcome` and print the shared text as a non-error result (exit 0), like
   `not-bound-session`.
 
-The text, `SAY_RESULT_TEXT["no-reply-token"]`, repeated in `bin/vox` and pinned by its UAT:
+The text, `SAY_RESULT_TEXT["reply-token-refused"]`, repeated in `bin/vox` and pinned by its UAT:
 
 > Not spoken: this reply did not carry the reply token for the current call. Use the token from
 > the latest Agent Vox message in this conversation; subagents never speak, so report to the main
@@ -273,7 +285,7 @@ The text, `SAY_RESULT_TEXT["no-reply-token"]`, repeated in `bin/vox` and pinned 
 > plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code
 > session.
 
-**The D16 notice line** (bridge-fed, the bound session only): `🔇 Not spoken (no-reply-token): <text>`.
+**The D16 notice line** (bridge-fed, the bound session only): `🔇 Not spoken (reply-token-refused): <text>`.
 A subagent's attempt therefore shows in the main session's chat, which is honest: something tried
 to speak and was stopped. The notice never contains the token: the say text cannot hold one, and
 the mod's line passes through the same masking.
@@ -336,7 +348,7 @@ the mod's line passes through the same masking.
 
 **Contracts** (`packages/contracts/src`):
 
-- `tools.ts`: `replyToken` in `sayShape`, the token-in-text refinement, `no-reply-token` in
+- `tools.ts`: `replyToken` in `sayShape`, the token-in-text refinement, `reply-token-refused` in
   `SAY_OUTCOMES` and `SAY_RESULT_TEXT`.
 - New `reply-token.ts`: the token's prefix, length and pattern. One home for the bridge, plugin
   and redaction.
@@ -361,7 +373,7 @@ the mod's line passes through the same masking.
   after a main compaction or a session-id change. Mask `vrt_…` in `UserMessage` and in say
   `ToolUse` rows, collapsed and expanded.
 - `skills/voice-etiquette/SKILL.md`: pass the token with every say. Subagents never call `say` and
-  report to the main agent. On `no-reply-token`, follow the result text.
+  report to the main agent. On `reply-token-refused`, follow the result text.
 
 **Tests:**
 
