@@ -612,23 +612,65 @@ describe("placing a call from another session while Claude works on a spoken req
     expect(state().agent.movedFrom).toBeNull();
   });
 
-  it("starts the newly bound session with no last request when one in the other session never reached Claude", async () => {
+  /** The call in session A ends, and Call in session B re-binds the bridge to B. */
+  async function hangUpThenCallInB(): Promise<void> {
+    sideband.close();
+    await eventually(() => (eventKinds.includes("request.voice-ended") ? true : undefined));
+    expect(await fromBand("call.place", { sessionId: "sess-other" }, "p1")).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+    expect(state().session?.id).toBe("sess-other");
+  }
+
+  it("starts the newly bound session with no last request, naming A, when the move withdrew one A's plugin had not claimed", async () => {
     // Regression: a request of session A that ended undelivered became B's last request, and B's
-    // band and page reported it as B's own, though B never had it.
+    // band and page reported it as B's own, though B never had it. And the move's withdraw went to
+    // B's adapter, which never held it, so it was not taken back from A's plugin at all.
     expect(await claim()).toBeNull(); // A's plugin attaches
     speakAndDelegate("d_waiting", "and the docs");
     await eventually(() => (state().agent.requests.some((r) => r.id === "d_waiting") ? true : undefined));
-    sideband.close();
-    await eventually(() => (eventKinds.includes("request.voice-ended") ? true : undefined));
+    await hangUpThenCallInB();
 
-    expect(await fromBand("call.place", { sessionId: "sess-other" }, "p1")).toMatchObject({ type: "ack", result: { outcome: "placing" } });
-
-    expect(state().session?.id).toBe("sess-other");
-    // Truly not received, so it is undelivered; but it was A's, so B's own last request is none,
-    // and B's state names A, by the label surfaces show for it, as where it was lost.
+    // Taken back from A's plugin before any claim, so truly not received: undelivered, and B's
+    // state names A, by the label surfaces show for it, as where it was withdrawn.
+    expect(eventKinds).toContain("request.withdrawn");
     expect(eventKinds).toContain("request.undelivered");
+    expect(eventKinds).not.toContain("request.stopped-following");
     expect(state().agent.requests).toEqual([]);
     expect(state().agent.lastEnded).toBeNull();
-    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_waiting" });
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_waiting", status: "withdrawn" });
+  });
+
+  it("reports a request A's plugin claimed but had not submitted as still with A, not as not received", async () => {
+    // Regression: Claude in A was busy, so its plugin claimed the request and held it for the end
+    // of A's turn. The move called it undelivered, and B's band said Claude in A did not receive
+    // it, though A runs it once its current work ends.
+    expect(await claim()).toBeNull();
+    speakAndDelegate("d_claimed", "and the docs");
+    const claimed = await eventually(async () => (await claim()) ?? undefined);
+    expect(claimed.id).toBe("d_claimed");
+    expect(state().agent.requests).toEqual([{ id: "d_claimed", delivery: "delivered" }]);
+    await hangUpThenCallInB();
+
+    expect(eventKinds).not.toContain("request.withdrawn");
+    expect(eventKinds).not.toContain("request.undelivered");
+    expect(eventKinds).toContain("request.stopped-following");
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_claimed", status: "handed-over" });
+  });
+
+  it("reports a request posted to A's inbox as still with A, not as not received", async () => {
+    // Regression: with no plugin polling, the request went into A's inbox, where Claude Code queues
+    // it behind the running turn. The move called it undelivered and "withdrew" it, which an inbox
+    // message cannot be, and B's band said Claude in A did not receive it.
+    speakAndDelegate("d_posted", "and the docs");
+    await eventually(() => inboxLines[0]);
+    await eventually(() => (state().agent.requests.some((r) => r.id === "d_posted" && r.delivery === "delivered") ? true : undefined));
+    await hangUpThenCallInB();
+
+    expect(eventKinds).not.toContain("request.withdrawn");
+    expect(eventKinds).not.toContain("request.undelivered");
+    expect(eventKinds).toContain("request.stopped-following");
+    expect(state().agent.lastEnded).toBeNull();
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_posted", status: "handed-over" });
   });
 });

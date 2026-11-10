@@ -532,14 +532,15 @@ export class AgentVoxServer {
   bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
     this.#sayNotices.clear();
     this.#dropped = null;
-    // The previous adapter goes first: requests held for its plugin must not reach the new
-    // session, and a permission it holds goes to its own terminal. Its late hooks and claims then
-    // name a session the new adapter ignores.
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
-    // The session the call moves from, by the name surfaces already show for it.
-    const previousLabel = this.#adapter?.session.label ?? null;
+    // The previous adapter stops reporting first: its late hooks and claims name a binding the
+    // router has finished with. It stays open until the router has ended its requests, so a request
+    // it still holds for its plugin is withdrawn from that session (never from the new one), and
+    // one it already handed over is known to be there. Then it closes, and a permission it holds
+    // goes to its own terminal.
+    const previous = this.#adapter;
     this.#unsubscribeAdapter?.();
-    this.#adapter?.close();
+    this.#unsubscribeAdapter = null;
     // A placement belongs to the session that placed it.
     if (!sameSession) this.#clearCallNotices();
     const adapter = new ClaudeCodeAdapter({
@@ -556,7 +557,9 @@ export class AgentVoxServer {
     this.#unsubscribeAdapter = adapter.events.subscribe((event) => {
       this.#onAgentEvent(event);
     });
-    this.#delegation.onSessionBound({ sameSession, previousLabel });
+    // The session the call moves from goes by the name surfaces already show for it.
+    this.#delegation.onSessionBound({ sameSession, previous: previous === null ? null : { label: previous.session.label, adapter: previous } });
+    previous?.close();
     // The previous session's token dies with its binding; a call still live gets a fresh one for
     // the newly bound session, which its plugin or its next spoken request hands over. Binding the
     // same session again (a resume in a new process, a repeated bind) keeps the token: that

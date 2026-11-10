@@ -339,7 +339,7 @@ describe("a request cut inside the user's turn (bug: the last word slipped into 
     const pending = r.router.onDelegation(delegation("d_1", 1600));
     await microtasks();
     r.nowMs = START_MS + 1800;
-    r.router.onSessionBound({ sameSession: false, previousLabel: null });
+    r.router.onSessionBound({ sameSession: false, previous: null });
     r.nowMs = START_MS + 2400;
     r.router.onInputTranscript(words("now list the files", 1900, 2400));
     fire(r, 400, 2800);
@@ -480,7 +480,7 @@ describe("cut timing telemetry", () => {
     r.router.onInputTranscript(words("fix the parser", 200, 900));
     await r.router.onDelegation(delegation("d_1", 1000));
     expect(r.handed).toHaveLength(1);
-    r.router.onSessionBound({ sameSession: false, previousLabel: null });
+    r.router.onSessionBound({ sameSession: false, previous: null });
     r.nowMs = START_MS + 1500;
     r.router.onInputTranscript(words("hello", 1400, 1500));
     expect(kinds(r, "request.speech-after-handover")).toEqual([]);

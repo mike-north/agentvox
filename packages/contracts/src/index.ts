@@ -112,6 +112,9 @@ export {
   type CallPlacement,
   type EndedDelivery,
   type MovedFrom,
+  MOVED_REQUEST_STATUSES,
+  type MovedRequestStatus,
+  ENDED_DELIVERIES,
   type RequestInFlight,
   type VoiceSetting,
 } from "./surface-state.js";

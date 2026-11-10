@@ -354,18 +354,22 @@ describe("RequestLedger: stopping following a request the agent has", () => {
     expect(seen.at(-1)).toEqual({ id: "a", state: "stopped-following", at: 1_500 });
   });
 
-  it("refuses a request the agent has not taken up, which has not been shown to reach it", () => {
-    const { ledger } = setup();
-    ledger.queue("q");
+  it("stops following a delivered request its adapter could not take back, with no turn", () => {
+    const { ledger, seen } = setup();
     ledger.queue("d");
     ledger.delivered("d");
+    expect(ledger.stopFollowing("d")).toBe(true);
+    expect(ledger.inFlight()).toEqual([]);
+    expect(ledger.lastEnded()).toMatchObject({ id: "d", state: "stopped-following", turn: null });
+    expect(seen.at(-1)).toMatchObject({ id: "d", state: "stopped-following" });
+  });
+
+  it("refuses a queued request, which was never handed over, and an unknown id", () => {
+    const { ledger } = setup();
+    ledger.queue("q");
     expect(ledger.stopFollowing("q")).toBe(false);
-    expect(ledger.stopFollowing("d")).toBe(false);
     expect(ledger.stopFollowing("unknown")).toBe(false);
-    expect(ledger.inFlight().map((r) => [r.id, r.state])).toEqual([
-      ["q", "queued"],
-      ["d", "delivered"],
-    ]);
+    expect(ledger.inFlight().map((r) => [r.id, r.state])).toEqual([["q", "queued"]]);
   });
 
   it("is terminal: a late answer or undeliver cannot rewrite it", () => {

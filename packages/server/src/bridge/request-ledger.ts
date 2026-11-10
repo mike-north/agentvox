@@ -13,7 +13,8 @@
  *    nonterminal state. Requests queue, and none is ever superseded by a later one.
  *  - `unfinished` is terminal from `taken-up` only: the agent had the request, then its session
  *    went away before the turn ended, so it may not have finished. It is never `undelivered`.
- *  - `stopped-following` is terminal from `taken-up` only: the agent has the request, but the
+ *  - `stopped-following` is terminal from `delivered` or `taken-up`: the agent has the request
+ *    (it took it up, or its adapter could not take back a request already handed over), but the
  *    bridge no longer follows it (it was re-bound to a session), so it will see no answer. It is
  *    never `undelivered`, which means the request did not reach the session. It is the bridge's own
  *    bookkeeping: no surface is shown it, so it is not one of the contract's delivery states.
@@ -30,14 +31,14 @@
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 26")
  */
-import type { DeliveryState } from "@agtvox/contracts";
+import type { DeliveryState, EndedDelivery } from "@agtvox/contracts";
 
 /**
- * Every state the ledger records: the contract's delivery states, which surfaces are shown, plus
- * `stopped-following`, the bridge-only ending of a request it stopped following after the agent
- * took it up.
+ * Every state the ledger records: the contract's delivery states and endings, which surfaces are
+ * shown, plus `stopped-following`, the bridge-only ending of a request it stopped following once
+ * the agent had it.
  */
-export type RequestState = DeliveryState | "stopped-following";
+export type RequestState = DeliveryState | EndedDelivery | "stopped-following";
 
 /** The states a request ends in; once in one, it never changes. */
 export type EndedState = "answered" | "undelivered" | "unfinished" | "stopped-following";
@@ -181,13 +182,14 @@ export class RequestLedger {
   }
 
   /**
-   * `taken-up → stopped-following`: the agent has the request, but the bridge stops following it,
-   * so no answer for it will be seen. False for any other state or an unknown id: a request not yet
-   * taken up has not been shown to have reached the agent, and ends `undelivered` instead.
+   * `delivered | taken-up → stopped-following`: the agent has the request, but the bridge stops
+   * following it, so no answer for it will be seen. The caller vouches that a `delivered` request
+   * reached the agent (its adapter could not take it back). False for `queued`, which was never
+   * handed over and ends `undelivered` instead, and for an ended or unknown id.
    */
   stopFollowing(requestId: string): boolean {
     const entry = this.#inFlight.get(requestId);
-    if (entry?.state !== "taken-up") return false;
+    if (entry?.state !== "taken-up" && entry?.state !== "delivered") return false;
     this.#end(entry, "stopped-following");
     return true;
   }

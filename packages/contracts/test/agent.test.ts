@@ -31,17 +31,18 @@ import {
 } from "../src/index.js";
 
 describe("delivery states", () => {
-  it("are the six names of the agent contract, in order", () => {
-    // `unfinished`: the session took the request up, then went away before its turn ended.
-    expect(DELIVERY_STATES).toEqual(["queued", "delivered", "taken-up", "answered", "undelivered", "unfinished"]);
-    expectTypeOf<DeliveryState>().toEqualTypeOf<"queued" | "delivered" | "taken-up" | "answered" | "undelivered" | "unfinished">();
+  it("are the five names of the agent contract, in order", () => {
+    expect(DELIVERY_STATES).toEqual(["queued", "delivered", "taken-up", "answered", "undelivered"]);
+    expectTypeOf<DeliveryState>().toEqualTypeOf<"queued" | "delivered" | "taken-up" | "answered" | "undelivered">();
   });
 
-  it.each(["queued", "delivered", "taken-up", "answered", "undelivered", "unfinished"])("accepts %s", (state) => {
+  it.each(["queued", "delivered", "taken-up", "answered", "undelivered"])("accepts %s", (state) => {
     expect(deliveryStateSchema.parse(state)).toBe(state);
   });
 
-  it.each(["superseded", "posted", "stalled"])("rejects %s, which is not a delivery state", (state) => {
+  // `unfinished` is only how a request ended (the session went away mid-turn), never a state a
+  // request in flight is in.
+  it.each(["superseded", "posted", "stalled", "unfinished"])("rejects %s, which is not a delivery state", (state) => {
     expect(deliveryStateSchema.safeParse(state).success).toBe(false);
   });
 });

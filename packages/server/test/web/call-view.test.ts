@@ -586,18 +586,28 @@ describe("deriveCallView requestDelivery", () => {
     });
   });
 
-  it("names the session the call moved from when its last request never reached Claude there", () => {
-    const moved = { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8" } } };
+  it("names the session the call moved from when its last request was withdrawn there", () => {
+    const moved = { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8", status: "withdrawn" as const } } };
     expect(viewWith([], null, moved).requestDelivery).toEqual({
       tone: "problem",
       text: "Claude did not receive the last request in other-repo",
     });
   });
 
+  it("says plainly, as no problem, that a request handed over before the move waits in the session the call left", () => {
+    // Regression: it read "did not receive … in other-repo", though that session had the request
+    // and runs it after its current work.
+    const moved = { agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8", status: "handed-over" as const } } };
+    expect(viewWith([], null, moved).requestDelivery).toEqual({
+      tone: "pending",
+      text: "Your last request is still with other-repo: Claude picks it up there after its current work",
+    });
+  });
+
   it("does not blame the session the call moved to for a request lost in the one it left", () => {
     const moved: BridgeState = {
       ...withSession({ activitySeen: false }),
-      agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8" } },
+      agent: { requests: [], lastEnded: null, movedFrom: { label: "other-repo", request: "r-8", status: "withdrawn" } },
     };
     expect(node({ ...LIVE_LOCAL, bridge: { stream: "open", state: moved } }, "session")).toMatchObject({
       state: "on",

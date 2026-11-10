@@ -86,7 +86,10 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         input.lastEndedRequest === null
           ? null
           : { id: input.lastEndedRequest.id, delivery: input.lastEndedRequest.delivery },
-      movedFrom: input.movedFrom === null ? null : { label: input.movedFrom.label, request: input.movedFrom.request },
+      movedFrom:
+        input.movedFrom === null
+          ? null
+          : { label: input.movedFrom.label, request: input.movedFrom.request, status: input.movedFrom.status },
     },
     permission:
       pendingPermission === null

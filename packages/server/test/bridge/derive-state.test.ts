@@ -94,8 +94,8 @@ describe("deriveBridgeState", () => {
   });
 
   it("passes the session the call moved from through, and validates against the contract", () => {
-    const state = deriveBridgeState({ ...QUIET, movedFrom: { label: "other-repo", request: "r9" } });
-    expect(state.agent.movedFrom).toEqual({ label: "other-repo", request: "r9" });
+    const state = deriveBridgeState({ ...QUIET, movedFrom: { label: "other-repo", request: "r9", status: "handed-over" } });
+    expect(state.agent.movedFrom).toEqual({ label: "other-repo", request: "r9", status: "handed-over" });
     expect(bridgeStateSchema.parse(state)).toEqual(state);
   });
 
