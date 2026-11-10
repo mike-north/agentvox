@@ -204,9 +204,9 @@ user corrects the guess by saying so; release 4 adds that switch and visible con
 
 **Accepted direction [Decided 1, 2]: E, extended with a current-mode toggle on both the band
 (desktop app and terminal) and the call's web page.** Spoken changes are confirmed aloud; this
-remains required even when a mode change is easy to undo. It stands on its own: it reports a change
-of state the user may not have meant, since the switch itself is recognised from the voice model's
-speech, and it is not a read-back of a decision before acting. The spoken switch and both visible controls ship together in release 4. There is no automatic
+remains required even when a mode change is easy to undo. It stands on its own: the fixed
+sentence is itself the trigger, so it announces the new state as it changes. It is not a read-back
+before acting. The spoken switch and both visible controls ship together in release 4. There is no automatic
 switching. C remains a rejected option: page visibility is wrong when the terminal is watched
 behind a hidden page, and a switch the user did not request may go unnoticed. The original
 recommendation to start with spoken-only switching is superseded by Mike's request for both
@@ -293,11 +293,12 @@ In that case the agent asks one short question rather than acting on a guess. Th
 what it thinks it heard and does not act until the user answers. When none of those signs is
 present, the agent acts on the request as heard.
 
-The accepted cost is that a misheard request which looked sensible is acted on. The rule narrows
-the chance of that, it does not remove it, and it neither grants permission nor changes how consent
-is given: today's clear user answer and exact voice-model trigger phrases, including the pending
-permission's codeword, remain required **[Decided 4]**. A permission ask before the user's answer is
-not a confirmation of that answer. This design specifies the rule; it does not claim that a voice
+The accepted cost is that a misheard request which looked sensible is acted on. The codeword
+mechanism is unchanged: today's clear user answer and exact voice-model trigger phrases, including
+the pending permission's codeword, remain required **[Decided 4]**. But approvals, call endings and
+other acts can now rest on a misheard answer with no read-back to catch it, unless the transcript
+looked garbled. What remains is that the ask itself names what is being approved, and the terminal
+dialog. This design specifies the rule; it does not claim that a voice
 model's judgement of "looks mistranscribed" has been verified on real calls.
 
 Expected-behaviour examples for later implementation review (illustrative words, not new triggers):
@@ -641,7 +642,6 @@ model and Claude no longer read a decision back before acting on it, whatever it
 confirm what they heard only when the speech looks wrongly transcribed, as section 4 states.
 
 Choice 2's spoken confirmation of a mode change stays. It does not depend on a read-back rule: the
-switch is recognised from the voice model's own speech, so the confirmation is how the user learns
-which state they are now in and can correct a switch they did not mean. Choice 4 is unchanged. The
+fixed sentence is itself the trigger, so it announces the new state as it changes. Choice 4 is unchanged. The
 change authorizes no implementation. Design revisions require independent adversarial review and a
 maintainer merge decision; preferences, other held work and issue #14 remain held.
