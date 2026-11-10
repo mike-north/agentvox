@@ -107,6 +107,14 @@ export interface FakeBridge {
   replyToken: { status: number; body: unknown };
   /** Runs while the bridge serves the next `POST /api/reply-token`, then clears: a change mid-request. */
   duringReplyToken: (() => void) | null;
+  /**
+   * When true, the next `POST /api/reply-token` (by fetch) is answered, with what {@link replyToken}
+   * held when it arrived, only once the test calls {@link releaseReplyToken}; then clears. Lets a
+   * test run polls while an ask is in flight.
+   */
+  holdReplyToken: boolean;
+  /** Delivers every held `POST /api/reply-token` answer, oldest first. */
+  releaseReplyToken(): void;
   /** The token-number opt-in header of every snapshot poll, in order; undefined where the poll sent none. */
   readonly pollTokenGenerationHeaders: (string | undefined)[];
   /** Every request the band made, in order. */
@@ -174,6 +182,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   const answers = new Map<string, (PollingAnswer & { surfaceId: string })[]>();
   const lastSeq = new Map<string, number>();
   const commandSender = new Map<string, string>();
+  /** The held `POST /api/reply-token` answers, each delivered by calling it (see `holdReplyToken`). */
+  const heldReplyTokens: (() => void)[] = [];
 
   const bridge: FakeBridge = {
     run: "run-1",
@@ -188,6 +198,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     claims: [],
     replyToken: { status: 404, body: { error: "not found" } },
     duringReplyToken: null,
+    holdReplyToken: false,
+    releaseReplyToken() {
+      for (const release of heldReplyTokens.splice(0)) release();
+    },
     pollTokenGenerationHeaders: [],
     hits: [],
     respond: (posted) => {
@@ -376,7 +390,14 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return { deny: engine.fetchRefusal };
     }
     const sent = Object.fromEntries(Object.entries(e.init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
-    return serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
+    const served = serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
+    if (!bridge.holdReplyToken || new URL(e.url).pathname !== "/api/reply-token") return served;
+    bridge.holdReplyToken = false;
+    return new Promise<typeof served>((resolve) => {
+      heldReplyTokens.push(() => {
+        resolve(served);
+      });
+    });
   });
   return engine;
 }
