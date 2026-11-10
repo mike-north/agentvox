@@ -8,13 +8,16 @@
  * the state directory are owner-only, narrowed at start-up when they are not.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
- * places a call, and is stopped.
+ * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
+ * with `claude agents --json`; a fake `claude` first on its PATH answers, so the real one never
+ * runs and never writes into the throwaway HOME.
  *
  * @see https://nodejs.org/api/os.html#oshomedir
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
+  readFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -37,6 +40,16 @@ let home: string;
 let project: string;
 let bridge: ChildProcess | null;
 let output: string;
+/** Where the fake `claude` lives; first on the bridge's PATH. */
+let fakeBin: string;
+
+/** A fake `claude` that answers `claude agents --json` with no sessions. */
+const NO_SESSIONS_CLAUDE = `#!/bin/sh\necho '[]'\n`;
+
+/** Writes `script` as the `claude` the bridge will find first on its PATH. */
+function fakeClaude(script: string): void {
+  writeFileSync(join(fakeBin, "claude"), script, { mode: 0o755 });
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "vox-settings-"));
@@ -44,6 +57,9 @@ beforeEach(() => {
   project = join(root, "project");
   mkdirSync(home);
   mkdirSync(project);
+  fakeBin = join(root, "bin");
+  mkdirSync(fakeBin);
+  fakeClaude(NO_SESSIONS_CLAUDE);
   bridge = null;
   output = "";
 });
@@ -92,7 +108,7 @@ async function startBridge(shell: Record<string, string> = {}): Promise<void> {
     ],
     {
       cwd: SERVER_ROOT,
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, ...shell },
+      env: { PATH: `${fakeBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, HOME: home, ...shell },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -225,5 +241,33 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(state, 0o755);
     await startBridge({ VOX_EVENTS_DIR: join(root, "elsewhere", "events") });
     expect(mode(state)).toBe(0o700);
+  });
+});
+
+/**
+ * Regression for the teardown flake where `rmSync(root)` failed with ENOTEMPTY: the bridge exited
+ * on SIGTERM while its `claude agents --json` lookup was still running, and that orphaned child
+ * then wrote `~/.claude.json` into the HOME being deleted. A bridge that stops must stop the
+ * commands it started first.
+ */
+describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
+  it("leaves no claude agents child running, so nothing writes into HOME after it exits (the ENOTEMPTY teardown flake)", async () => {
+    const pidFile = join(root, "claude.pid");
+    // A slow `claude` that, like the real one, writes its state into HOME after a while.
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    await startBridge();
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookup = Number(readFileSync(pidFile, "utf8").trim());
+
+    const exited = new Promise((resolve) => bridge?.once("exit", resolve));
+    bridge?.kill("SIGTERM");
+    await exited;
+
+    // The bridge waited for its lookup to exit before it did.
+    expect(() => process.kill(lookup, 0)).toThrow();
+    // And nothing it started writes into HOME afterwards.
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(existsSync(join(home, ".claude.json"))).toBe(false);
   });
 });

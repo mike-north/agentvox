@@ -43,7 +43,8 @@ import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
-import { execRunCommand } from "./claude/run-command.js";
+import { createCommandRunner } from "./claude/run-command.js";
+import { sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
@@ -284,6 +285,8 @@ export class AgentVoxServer {
   readonly #hookArrivals = new HookArrivals({ emit: (event) => { this.#emit(event); } });
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
+  /** Every external command the running bridge starts (session lookups, page focus, interrupts); {@link close} stops them. */
+  readonly #commands = createCommandRunner();
   /** The TCP listener, which serves the page and, today, every route. */
   #http: HttpServer | null = null;
   /** The private socket's listener; null before {@link listen} and on Windows. */
@@ -529,6 +532,7 @@ export class AgentVoxServer {
       session,
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
       relocate: (sessionId) => this.#lookUpSession(sessionId),
+      sendInterrupt: (capability) => sendEscape(capability, { runCommand: this.#commands.run }),
       emit: this.#emit,
       userName: () => this.#delegation.callUserName(),
       replyToken: () => this.#replyTokens.current,
@@ -1016,13 +1020,14 @@ export class AgentVoxServer {
   /** Raises the browser tab showing this bridge's page, if a browser on this machine has one. */
   focusPage(): Promise<boolean> {
     if (this.#port === null) return Promise.resolve(false);
-    return focusPage(`http://127.0.0.1:${String(this.#port)}`, execRunCommand);
+    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run);
   }
 
   /**
-   * Stops the bridge: its adapter, mailbox, live call, surfaces and listener. Resolves once the
-   * listener has closed and the mailbox's erasures have landed or its short wait has run out, so a
-   * caller that exits the process right after leaves no phone call's state in the bucket.
+   * Stops the bridge: its adapter, the commands it started, mailbox, live call, surfaces and
+   * listener. Resolves once the listener has closed, every command it started has exited, and the
+   * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
+   * process right after leaves no phone call's state in the bucket and no child running.
    */
   async close(): Promise<void> {
     this.#sayNotices.close();
@@ -1030,13 +1035,16 @@ export class AgentVoxServer {
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
     this.#adapter?.close();
+    // No command the bridge started may outlive it: a `claude agents` lookup left running would
+    // still write the user's Claude state after the bridge has gone.
+    const stoppingCommands = this.#commands.close();
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
     if (this.#live !== null) await this.#live.close();
     this.#surfaces.close();
     // Closing the socket's listener also removes its file, so a clean stop leaves no stale socket.
     await Promise.all([closeServer(this.#http), closeServer(this.#socketHttp)]);
-    await erasing;
+    await Promise.all([erasing, stoppingCommands]);
   }
 
   /**
@@ -1244,16 +1252,22 @@ export class AgentVoxServer {
    */
   async #lookUpSession(sessionId: string): Promise<BoundSession | null> {
     try {
-      return await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
+      return await this.#resolveBoundSession(sessionId);
     } catch {
       return null;
     }
   }
 
+  /** The session `sessionId` names now: the injected resolver, else the real `claude agents` lookup run as one of the bridge's commands. */
+  #resolveBoundSession(sessionId: string): Promise<BoundSession> {
+    if (this.#opts.resolveBoundSession !== undefined) return this.#opts.resolveBoundSession(sessionId);
+    return resolveSession(sessionId, { cwd: process.cwd(), runCommand: this.#commands.run });
+  }
+
   /** Resolves a surface's session id to the live session it names, refusing one that is gone. */
   async #resolveForSurface(sessionId: string): Promise<BoundSession> {
     try {
-      return await (this.#opts.resolveBoundSession ?? defaultResolveBoundSession)(sessionId);
+      return await this.#resolveBoundSession(sessionId);
     } catch (err) {
       if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
       throw err;
@@ -1452,11 +1466,6 @@ export class AgentVoxServer {
     const call = this.#live?.sessionId ?? null;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
-}
-
-/** Resolves a surface's `session.bind` id with the real `claude agents` lookup; the exact id wins before cwd. */
-function defaultResolveBoundSession(sessionId: string): Promise<BoundSession> {
-  return resolveSession(sessionId, { cwd: process.cwd() });
 }
 
 /** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
