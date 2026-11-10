@@ -71,11 +71,12 @@ export const DELIVERY_STATES = [
   "taken-up",
   "answered",
   "undelivered",
+  "unfinished",
 ] as const;
 export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
 /** How a spoken request ended. */
-export const ENDED_DELIVERIES = ["answered", "undelivered"] as const;
+export const ENDED_DELIVERIES = ["answered", "undelivered", "unfinished"] as const;
 export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 
 /** Why the bridge did not apply a command. */
@@ -122,6 +123,11 @@ export interface BridgeState {
     readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
     /** The last request that ended in this binding; null for a newly bound session. */
     readonly lastEnded: { readonly id: string; readonly delivery: EndedDelivery } | null;
+    /**
+     * The session the call moved from, when the move left its last request never having reached
+     * Claude there; null otherwise, and absent from older bridges.
+     */
+    readonly movedFrom?: { readonly label: string; readonly request: string } | null;
   };
   /** The permission question the session is holding for a spoken answer. */
   readonly permission: {
@@ -376,6 +382,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
         requests: { array: { object: { id: "string", delivery: { enum: DELIVERY_STATES } } } },
         lastEnded: { nullable: { object: { id: "string", delivery: { enum: ENDED_DELIVERIES } } } },
       },
+      optional: { movedFrom: { nullable: { object: { label: "string", request: "string" } } } },
     },
     permission: {
       nullable: { object: { id: "string", toolName: "string", description: "string" } },

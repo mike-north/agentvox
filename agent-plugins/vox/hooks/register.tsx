@@ -366,8 +366,15 @@ function healthOf(state: BridgeState, receipt: ReceiptEvidence | null): VoiceSta
   const session = state.session;
   if (session === null) return null;
   if (!session.reachable) return { text: "Claude's session isn't answering", known: true };
-  if (state.agent.requests.length === 0 && state.agent.lastEnded?.delivery === "undelivered") {
-    return { text: "Claude didn't receive your last request", known: true };
+  if (state.agent.requests.length === 0) {
+    const ended = state.agent.lastEnded?.delivery;
+    if (ended === "undelivered") return { text: "Claude didn't receive your last request", known: true };
+    // Claude had it, then its session went away mid-turn: it was received, perhaps not finished.
+    if (ended === "unfinished") return { text: "Your last request may not have finished", known: true };
+    // A move from another session left that session's last request unreceived there; named by
+    // the label the band shows that session by elsewhere.
+    const moved = state.agent.movedFrom;
+    if (moved !== undefined && moved !== null) return { text: `Claude didn't receive your last request in ${moved.label}`, known: true };
   }
   if (
     state.agent.requests.some(
