@@ -31,30 +31,33 @@ type EndEvent = Pick<LoggedEvent, "kind" | "data">;
 /** The voice session's own end events, which carry GPT-Live's close reason (or "disconnected"). */
 const VOICE_END_KINDS: ReadonlySet<string> = new Set(["voice.ended", "voice.closed"]);
 
+/** What a drop is called when its end event carries no usable reason. */
+const MISSING_REASON = "(missing)";
+
 /**
  * Finds a call that ended without the run ending it: a voice end whose reason the bridge counts
  * as a drop (`callDropReason`, the same classification the page shows) and that no hang-up
  * preceded. A hang-up is a `call.ended` event, which the bridge logs for the scenario's hang-up
- * and for the cap's alike, or the cap having fired. After one of those, the voice session's close
- * (even a late `disconnected`) is the run's own doing. Returns the first drop's reason, or null.
+ * and for the cap's alike. After one, the voice session's close (even a late `disconnected`) is
+ * the run's own doing; a drop logged before any is still a drop, whether or not the cap fires
+ * later. The log is read back from JSONL, so `data.reason` is not trusted to be a string: a voice
+ * end without a usable reason fails closed, as a drop with reason "(missing)". Returns the first
+ * drop's reason, or null.
  */
-export function findDrop(events: readonly EndEvent[], capReached = false): string | null {
-  if (capReached) return null;
+export function findDrop(events: readonly EndEvent[]): string | null {
   for (const event of events) {
     if (event.kind === "call.ended") return null;
     if (!VOICE_END_KINDS.has(event.kind)) continue;
     const reason = (event.data as { reason?: unknown } | null | undefined)?.reason;
-    if (typeof reason === "string" && callDropReason(reason) !== null) return reason;
+    if (typeof reason !== "string") return MISSING_REASON;
+    if (callDropReason(reason) !== null) return reason;
   }
   return null;
 }
 
 /** The failed check a dropped call adds to the run; null when the call did not drop. */
-export function dropCheck(
-  events: readonly EndEvent[],
-  capReached = false,
-): { name: string; ok: false; evidence: string } | null {
-  const reason = findDrop(events, capReached);
+export function dropCheck(events: readonly EndEvent[]): { name: string; ok: false; evidence: string } | null {
+  const reason = findDrop(events);
   if (reason === null) return null;
   return {
     name: "the call stayed up until the run hung it up",
@@ -110,7 +113,7 @@ export interface HangUpSteps {
  * the reason, since a call that fell away is not one the run hung up.
  */
 export async function hangUp(steps: HangUpSteps): Promise<"hung up" | "already over"> {
-  const reason = findDrop(steps.events, steps.capReached());
+  const reason = findDrop(steps.events);
   if (reason !== null) throw new Error(`the call dropped before the hang-up (reason: ${reason})`);
   if (steps.capReached() || callHasEnded(steps.events)) return "already over";
   await steps.pressEnd();

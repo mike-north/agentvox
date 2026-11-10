@@ -553,7 +553,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
 
   const events = owned.bridge?.events ?? [];
   // A call that fell away is a failure, whenever it happened; teardown's own hang-up comes after this.
-  const dropped = dropCheck(events, callCap?.reached ?? false);
+  const dropped = dropCheck(events);
   if (dropped !== null) checks.push(dropped);
   const finished = await finish(owned);
   pending.delete(owned);

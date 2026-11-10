@@ -137,8 +137,22 @@ describe("a dropped call", () => {
     expect(findDrop([hungUp("agent"), ended("voice.closed", "connection_lost")])).toBeNull();
   });
 
-  it("is not the cap's end, even when the cap's hang-up never logged one", () => {
-    expect(findDrop([ended("voice.ended", "disconnected")], true)).toBeNull();
+  it("is not the cap's end: the cap's hang-up logs call.ended, then the voice session closes", () => {
+    expect(findDrop([other("voice.ready"), hungUp(), ended("voice.closed", "close_requested"), ended("voice.ended", "close_requested")])).toBeNull();
+  });
+
+  // Bug: once the cap fired, a drop logged before it was hidden.
+  it("is still found when the cap fires after it", () => {
+    const events = [other("voice.ready"), ended("voice.ended", "disconnected"), hungUp()];
+    expect(findDrop(events)).toBe("disconnected");
+    expect(dropCheck(events)?.evidence).toContain("disconnected");
+  });
+
+  // Bug: the log is read back from JSONL, and a voice end without a string reason passed.
+  it.each([{}, null, undefined, { reason: 7 }, { reason: null }])("fails closed when a voice end carries %j", (data) => {
+    for (const kind of ["voice.ended", "voice.closed"] as const) {
+      expect(findDrop([{ kind, data } as Kind])).toBe("(missing)");
+    }
   });
 
   it("adds one failed check to the run, naming the reason", () => {
