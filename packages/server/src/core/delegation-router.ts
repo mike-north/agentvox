@@ -317,6 +317,14 @@ const REMEMBERED_SAYS = 8;
 const REMEMBERED_REQUESTS = 16;
 
 /**
+ * How long after a hand-over, and for how many fragments, the user's speech is timed against the
+ * request (`request.speech-after-handover`): long enough to cover the wait's cap and a slow last
+ * word, short enough that a user talking straight on adds only a few lines.
+ */
+const SPEECH_AFTER_HANDOVER_WINDOW_MS = 5_000;
+const SPEECH_AFTER_HANDOVER_MAX = 8;
+
+/**
  * Default settle: the quiet window and the cap on how long a request waits for the end of the
  * user turn its delegation fell inside (see {@link SpeechSettleTimings}).
  */
@@ -418,6 +426,8 @@ export class DelegationRouter {
   readonly #speechListeners = new Set<() => void>();
   /** The most recent cut: its request and when its delegation arrived (router clock). */
   #lastCut: { readonly id: string; readonly delegatedAt: number } | null = null;
+  /** The latest hand-over, while the speech after it is still being timed. */
+  #afterHandover: { readonly id: string; readonly at: number; readonly offsetMs: number; reported: number } | null = null;
   /** Every reply from `say`, followed until the voice model visibly speaks it. */
   readonly #replies: ReplyTracker;
   /**
@@ -573,6 +583,7 @@ export class DelegationRouter {
    */
   onInputTranscript(delta: InputTranscriptDeltaEvent): void {
     const arrival = this.#assembler.feedInput(delta);
+    if (arrival !== "before-binding") this.#timeSpeechAfterHandover(delta);
     for (const listener of [...this.#speechListeners]) listener();
     if (arrival === "late" && this.#lastCut !== null) {
       const sinceDelegationMs = this.#now() - this.#lastCut.delegatedAt;
@@ -634,6 +645,15 @@ export class DelegationRouter {
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
     const delegatedAt = this.#now();
+    const offsetAbsMs = this.#assembler.absoluteMs(event.offset_ms);
+    const latestEnd = this.#assembler.latestInputEndMs();
+    this.#emit({
+      level: "debug",
+      kind: "request.delegation-timing",
+      msg: `delegated at ${String(event.offset_ms)} ms; ${latestEnd === null ? "no user speech received yet" : `latest user fragment ends ${String(latestEnd - offsetAbsMs)} ms from the offset`}`,
+      ids: { request: id },
+      data: { offsetMs: event.offset_ms, latestEndMinusOffsetMs: latestEnd === null ? null : latestEnd - offsetAbsMs },
+    });
     const cut = this.#cutChain.then(() => this.#cutRequest(id, event.offset_ms, delegatedAt));
     this.#cutChain = cut.then(
       () => undefined,
@@ -697,6 +717,7 @@ export class DelegationRouter {
         },
         durMs: handoverMs,
       });
+      this.#afterHandover = { id, at: this.#now(), offsetMs: offsetAbsMs, reported: 0 };
       // False when the session already took it up during the hand-over, or it has ended.
       this.#ledger.delivered(id);
       const record = this.#inFlight(id);
@@ -723,6 +744,24 @@ export class DelegationRouter {
         tell: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell ${this.#user().name}.`,
       });
     }
+  }
+
+  /** Times a user fragment against the latest hand-over, within its window (timings only). */
+  #timeSpeechAfterHandover(delta: InputTranscriptDeltaEvent): void {
+    const after = this.#afterHandover;
+    if (after === null) return;
+    const sinceHandoverMs = this.#now() - after.at;
+    if (sinceHandoverMs > SPEECH_AFTER_HANDOVER_WINDOW_MS || after.reported >= SPEECH_AFTER_HANDOVER_MAX) return;
+    after.reported += 1;
+    const startMinusOffsetMs = this.#assembler.absoluteMs(delta.start_ms) - after.offsetMs;
+    const endMinusOffsetMs = this.#assembler.absoluteMs(delta.end_ms) - after.offsetMs;
+    this.#emit({
+      level: "debug",
+      kind: "request.speech-after-handover",
+      msg: `user speech arrived ${String(sinceHandoverMs)} ms after the hand-over, at ${String(startMinusOffsetMs)} to ${String(endMinusOffsetMs)} ms from the offset`,
+      ids: { request: after.id },
+      data: { sinceHandoverMs, startMinusOffsetMs, endMinusOffsetMs },
+    });
   }
 
   /**
@@ -906,6 +945,7 @@ export class DelegationRouter {
     this.#dropUnheard("re-bound");
     this.#replies.clear();
     this.#assembler.beginBinding(this.#now());
+    this.#afterHandover = null;
     this.#spokenSays.length = 0;
     this.#requestWords.clear();
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");

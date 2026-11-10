@@ -183,6 +183,23 @@ export interface EventCatalogue {
    * (`ids.request`) was cut, so the next request carries its `chars` characters instead.
    */
   "request.late-speech": { readonly sinceDelegationMs: number; readonly chars: number };
+  /**
+   * Where the transcript stood when a delegation arrived: its `offsetMs` (`offset_ms`, on the voice
+   * session's timeline), and how far the latest user fragment received by then reached past it
+   * (`latestEndMinusOffsetMs`; negative when it ended before the offset, null when none had
+   * arrived). Timings only, for judging how long a request must wait for the user's last words.
+   */
+  "request.delegation-timing": { readonly offsetMs: number; readonly latestEndMinusOffsetMs: number | null };
+  /**
+   * A user fragment arrived `sinceHandoverMs` after the request (`ids.request`) was handed over;
+   * it spans `startMinusOffsetMs` to `endMinusOffsetMs` relative to that request's delegation
+   * offset. Timings only. Recorded for the first few fragments shortly after each hand-over.
+   */
+  "request.speech-after-handover": {
+    readonly sinceHandoverMs: number;
+    readonly startMinusOffsetMs: number;
+    readonly endMinusOffsetMs: number;
+  };
   /** No path to the session accepted the request. */
   "request.post-failed": { readonly error: string };
   /** The request was held for the bound session's plugin to claim. */

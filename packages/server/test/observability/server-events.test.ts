@@ -173,6 +173,14 @@ describe("the bridge's events carry the ids in scope", () => {
 });
 
 describe("the hops that were silent", () => {
+  it("records where the transcript stood when the delegation arrived, against the request and call", async () => {
+    await handOverRequest();
+    const timing = await until("request.delegation-timing");
+    expect(timing.ids).toMatchObject({ request: "item_1", call: "live_1", session: SESSION_ID });
+    expect(timing.data).toEqual({ offsetMs: 700, latestEndMinusOffsetMs: -100 });
+  });
+
+
   it("reports how long the inbox connect took on inbox.post.done", async () => {
     await handOverRequest();
     const done = await until("inbox.post.done");

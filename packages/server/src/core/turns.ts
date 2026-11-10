@@ -190,8 +190,13 @@ export class TranscriptAssembler {
    */
   userTurnOpenAt(offsetMs: number): boolean {
     const cutMs = this.absoluteMs(offsetMs);
-    const latest = this.#input.reduce<number | null>((end, f) => (end === null ? f.endMs : Math.max(end, f.endMs)), null);
+    const latest = this.latestInputEndMs();
     return latest !== null && latest + this.#turnGapMs >= cutMs;
+  }
+
+  /** Absolute end of the latest-ending user fragment received, or null when none is kept. */
+  latestInputEndMs(): number | null {
+    return this.#input.reduce<number | null>((end, f) => (end === null ? f.endMs : Math.max(end, f.endMs)), null);
   }
 
   /** Records an assistant speech fragment. */

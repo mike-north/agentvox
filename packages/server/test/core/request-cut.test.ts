@@ -217,3 +217,88 @@ describe("a fragment that arrives after its request was cut (bug: late words van
     expect(r.events.some((e) => e.kind === "request.late-speech")).toBe(false);
   });
 });
+
+/**
+ * Timing telemetry for judging how long a request must wait for the user's last words: where the
+ * transcript stood when the delegation arrived, and when the user's speech came after the
+ * hand-over. Timings and counts only: no event carries the user's words.
+ */
+describe("cut timing telemetry", () => {
+  const kinds = (r: Rig, kind: EventKind): EmitInput<EventKind>[] => r.events.filter((e) => e.kind === kind);
+
+  it("records the delegation's offset and how far the latest fragment reached past it", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Is that a one-time thing, or per call", 1000, 2700));
+    await r.router.onDelegation(delegation("d_1", 2800));
+    expect(kinds(r, "request.delegation-timing").map((e) => [e.ids?.request, e.data])).toEqual([["d_1", { offsetMs: 2800, latestEndMinusOffsetMs: -100 }]]);
+  });
+
+  it("records a fragment ending past the offset as a positive reach, and none as null", async () => {
+    const r = rig(OFF);
+    await r.router.onDelegation(delegation("d_0", 500));
+    r.router.onInputTranscript(words("fix the parser", 1000, 3100));
+    await r.router.onDelegation(delegation("d_1", 2800));
+    expect(kinds(r, "request.delegation-timing").map((e) => e.data)).toEqual([
+      { offsetMs: 500, latestEndMinusOffsetMs: null },
+      { offsetMs: 2800, latestEndMinusOffsetMs: 300 },
+    ]);
+  });
+
+  it("times each fragment after the hand-over against the request's offset", async () => {
+    const r = rig(OFF);
+    r.nowMs = START_MS + 2700;
+    r.router.onInputTranscript(words("Is that a one-time thing, or per call", 1000, 2700));
+    r.nowMs = START_MS + 2800;
+    await r.router.onDelegation(delegation("d_1", 2800));
+    r.nowMs = START_MS + 3300;
+    r.router.onInputTranscript(words(" basis?", 2850, 3200));
+    expect(kinds(r, "request.speech-after-handover").map((e) => [e.ids?.request, e.data])).toEqual([
+      ["d_1", { sinceHandoverMs: 500, startMinusOffsetMs: 50, endMinusOffsetMs: 400 }],
+    ]);
+  });
+
+  it("stops timing after the window, and after the most fragments it records per hand-over", async () => {
+    const r = rig(OFF);
+    r.nowMs = START_MS + 1000;
+    r.router.onInputTranscript(words("fix the parser", 200, 900));
+    await r.router.onDelegation(delegation("d_1", 1000));
+    for (let i = 0; i < 12; i++) {
+      r.nowMs = START_MS + 1100 + i * 100;
+      r.router.onInputTranscript(words(" and more", 1100 + i * 100, 1180 + i * 100));
+    }
+    expect(kinds(r, "request.speech-after-handover")).toHaveLength(8);
+
+    const r2 = rig(OFF);
+    r2.nowMs = START_MS + 1000;
+    r2.router.onInputTranscript(words("fix the parser", 200, 900));
+    await r2.router.onDelegation(delegation("d_1", 1000));
+    r2.nowMs = START_MS + 1000 + 5_001;
+    r2.router.onInputTranscript(words("later", 6000, 6400));
+    expect(kinds(r2, "request.speech-after-handover")).toEqual([]);
+  });
+
+  it("does not time speech from after a re-bind against a request from before it", async () => {
+    const r = rig(OFF);
+    r.nowMs = START_MS + 1000;
+    r.router.onInputTranscript(words("fix the parser", 200, 900));
+    await r.router.onDelegation(delegation("d_1", 1000));
+    expect(r.handed).toHaveLength(1);
+    r.router.onSessionBound();
+    r.nowMs = START_MS + 1500;
+    r.router.onInputTranscript(words("hello", 1400, 1500));
+    expect(kinds(r, "request.speech-after-handover")).toEqual([]);
+  });
+
+  it("carries no words in either event", async () => {
+    const r = rig(OFF);
+    r.nowMs = START_MS + 2700;
+    r.router.onInputTranscript(words("secret plans", 1000, 2700));
+    r.nowMs = START_MS + 2800;
+    await r.router.onDelegation(delegation("d_1", 2800));
+    r.nowMs = START_MS + 3000;
+    r.router.onInputTranscript(words(" more secret plans", 2850, 3000));
+    const timing = [...kinds(r, "request.delegation-timing"), ...kinds(r, "request.speech-after-handover")];
+    expect(timing).toHaveLength(2);
+    for (const e of timing) expect(JSON.stringify(e)).not.toContain("secret");
+  });
+});
