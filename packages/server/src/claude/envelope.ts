@@ -11,7 +11,7 @@
  * from` wording. Transcript text is always on a labelled line, or inside the quoted line, and
  * never carries a line break.
  */
-import type { ExchangeLine } from "@agtvox/contracts";
+import { CALL_START_TAG, type ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
 
 /** How the envelope labels the voice model's lines, telling them apart from the user's. */
@@ -27,7 +27,29 @@ export const VOICE_LINE_LABEL = "Voice agent";
  * wording can change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal.";
+  "Reply for voice with the `say` tool, or the `vox say` shell command, run on its own, if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
+
+/**
+ * How Claude is told to use the call's reply token: on every `say`, on both surfaces, never aloud
+ * and never passed to a subagent. Shared by the envelope's last line and the call-start row.
+ */
+const REPLY_TOKEN_USE =
+  "Pass it with every say (`replyToken` on the tool, `--reply-token` on `vox say`). Never speak it or give it to a subagent.";
+
+/** The envelope's last line while a call is live: the call's reply token, again, for a session that lost it. */
+function replyTokenLine(token: string): string {
+  return `Reply token for this call: ${token}. ${REPLY_TOKEN_USE}`;
+}
+
+/**
+ * The hidden row the vox plugin appends to the bound session's main conversation when a call
+ * starts: the call's reply token, with nothing for Claude to answer. Rendered by the bridge, next
+ * to the envelope, so its wording changes with the bridge; one line, opening with
+ * {@link CALL_START_TAG}.
+ */
+export function renderCallStartRow(token: string): string {
+  return `${CALL_START_TAG} A voice call is up. Reply token for this call: ${token}; it replaces any earlier one. ${REPLY_TOKEN_USE} Nothing to answer now: wait for a spoken request.`;
+}
 
 /**
  * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a
@@ -59,6 +81,9 @@ function userLineLabel(userName: string | null): string {
  * and etiquette skill match this tag and the `Spoken request from <name>:` line, which open every
  * envelope unchanged.
  *
+ * While a call is live the envelope ends with a line carrying the call's reply token, so a session
+ * that lost it (after compaction or `/clear`) holds it again from the next spoken request.
+ *
  * A request whose exchange holds only the user's words is one quoted line, as it has always been.
  * One that carries the voice model's lines lists the exchange in order, a line per speaker turn,
  * each labelled (`Voice agent: "…"`, `Ada: "…"`), so Claude reads a follow-up question directly
@@ -68,6 +93,7 @@ export function renderDelegationEnvelope(
   delegationId: string,
   exchange: readonly ExchangeLine[],
   userName: string | null,
+  replyToken: string | null = null,
 ): string {
   const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
   const hasVoice = exchange.some((line) => line.speaker === "voice");
@@ -82,7 +108,7 @@ export function renderDelegationEnvelope(
             .join(" "),
         )}"`,
       ];
-  return [header, ...body, REPLY_LINE].join("\n");
+  return [header, ...body, REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
 }
 
 /**

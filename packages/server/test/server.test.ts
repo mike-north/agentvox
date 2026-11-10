@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall } from "./http/helpers.js";
+import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 
 /**
  * A sideband that ignores appends and drops as soon as the session asks to close, the way the
@@ -83,6 +83,7 @@ beforeEach(async () => {
     },
   };
   server = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
     config: {
       ...DEFAULT_CONFIG,
       port: 0,
@@ -157,6 +158,7 @@ describe("a call on a bridge without voice configured", () => {
   it("is refused as unavailable, naming the missing key, and opens no voice session", async () => {
     const created: unknown[] = [];
     const keyless = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       liveSessionDeps: {
@@ -187,6 +189,7 @@ describe("the bound session's presence, from the system to the page's status", (
   beforeEach(async () => {
     session.alive = true;
     presenceServer = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: null, openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       presence: {
@@ -271,14 +274,14 @@ function boundSessionId(): Promise<unknown> {
 
 describe("say-no-call: never claim a dropped reply was sent", () => {
   it("reports no-live-call for anonymous and bound callers without a call", async () => {
-    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." })).toEqual({
+    expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply." })).toEqual({
       status: 200, body: { ok: true, outcome: "no-live-call" },
     });
     bindTo("sess-bound");
-    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: "sess-bound" })).toEqual({
+    expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply.", sessionId: "sess-bound" })).toEqual({
       status: 200, body: { ok: true, outcome: "no-live-call" },
     });
-    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: "other" })).toEqual({
+    expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply.", sessionId: "other" })).toEqual({
       status: 200, body: { ok: true, outcome: "not-bound-session" },
     });
   });
@@ -287,7 +290,7 @@ describe("say-no-call: never claim a dropped reply was sent", () => {
     await startCall(baseUrl, { clientId: "tab-1" });
     const live = sidebands[0];
     if (live === undefined) throw new Error("missing fake sideband");
-    const say = () => postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." });
+    const say = () => postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply." });
     const unspoken = { status: 200, body: { ok: true, outcome: "no-live-call" } };
     live.isOpen = false;
     expect(await say()).toEqual(unspoken);
@@ -311,7 +314,7 @@ describe("say-no-call: never claim a dropped reply was sent", () => {
     let release = (): void => undefined;
     creationGate = new Promise<void>((resolve) => { release = resolve; });
     const replacing = startCall(baseUrl, { clientId: "tab-2" });
-    const say = () => postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." });
+    const say = () => postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply." });
     try {
       await expect.poll(() => old.sent.some((e) => e.type === "session.close")).toBe(true);
       expect(await say()).toEqual({ status: 200, body: { ok: true, outcome: "no-live-call" } });
@@ -331,7 +334,7 @@ describe("say-no-call: never claim a dropped reply was sent", () => {
     const starting = startCall(baseUrl, { clientId: "tab-1" });
     await expect.poll(() => created.length).toBe(1);
     try {
-      expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply." })).toEqual({
+      expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply." })).toEqual({
         status: 200, body: { ok: true, outcome: "no-live-call" },
       });
     } finally { release(); await starting; }
@@ -347,7 +350,7 @@ describe("B2: say is spoken only for the bound session", () => {
   it("B2: a say from another session is not spoken, and the caller is told it is not the bound session", async () => {
     bindTo("sess-bound");
 
-    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Not my call.", sessionId: "sess-other" });
+    const res = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Not my call.", sessionId: "sess-other" });
 
     expect(spokenCommentary()).toEqual([]);
     expect(res).toEqual({ status: 200, body: { ok: true, outcome: "not-bound-session" } });
@@ -356,8 +359,8 @@ describe("B2: say is spoken only for the bound session", () => {
   it("B2: a say from the bound session, and one with no session id, are still spoken", async () => {
     bindTo("sess-bound");
 
-    const own = await postJson(`${baseUrl}/api/tools/say`, { text: "Tests pass.", sessionId: "sess-bound" });
-    const anonymous = await postJson(`${baseUrl}/api/tools/say`, { text: "Lint is clean." });
+    const own = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Tests pass.", sessionId: "sess-bound" });
+    const anonymous = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Lint is clean." });
 
     expect(own).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
     expect(anonymous).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
@@ -365,7 +368,7 @@ describe("B2: say is spoken only for the bound session", () => {
   });
 
   it("B2: a say naming a session while nothing is bound is not spoken", async () => {
-    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Hello?", sessionId: "sess-other" });
+    const res = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Hello?", sessionId: "sess-other" });
 
     expect(spokenCommentary()).toEqual([]);
     expect(res).toEqual({ status: 200, body: { ok: true, outcome: "not-bound-session" } });
@@ -374,7 +377,7 @@ describe("B2: say is spoken only for the bound session", () => {
   it("B2: while the bound id is unknown a say is spoken, and its id is never adopted", async () => {
     bindTo(null);
 
-    const res = await postJson(`${baseUrl}/api/tools/say`, { text: "Done.", sessionId: "sess-maybe" });
+    const res = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Done.", sessionId: "sess-maybe" });
 
     expect(res).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
     expect(spokenCommentary()).toEqual(["Done."]);

@@ -32,10 +32,12 @@ import { callDropReason, type CallDropReason } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
+import { ReplyTokens } from "./bridge/reply-token.js";
 import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
 import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
+import { renderCallStartRow } from "./claude/envelope.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { execRunCommand } from "./claude/run-command.js";
 import { focusPage } from "./host/browser-tabs.js";
@@ -70,6 +72,7 @@ import type {
   CorrelationIds,
   CallMedia,
   CallPhase,
+  ReplyTokenAnswer,
   SayOutcome,
   StopBridgeResponse,
   SurfaceEventBody,
@@ -98,6 +101,8 @@ export interface AgentVoxServerOptions {
   readonly run?: string;
   /** Network seams of the GPT-Live session; OpenAI's real API when omitted (tests replace it). */
   readonly liveSessionDeps?: LiveSessionDeps;
+  /** Mints each call's reply token; random 192-bit tokens when omitted (tests fix it). */
+  readonly mintReplyToken?: () => string;
   /** How the bound session's presence is checked; the real system calls when omitted. */
   readonly presence?: WatchPresenceOptions;
   /**
@@ -251,6 +256,8 @@ export class AgentVoxServer {
   /** Pending hang-up after the owning page's socket vanished; cancelled if it reconnects. */
   #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
+  /** The live call's reply token (see `bridge/reply-token.ts`); never in state, logs or notices. */
+  readonly #replyTokens: ReplyTokens;
   /** Reports hook arrivals as events, rate-limiting sessions other than the bound one. */
   readonly #hookArrivals = new HookArrivals({ emit: (event) => { this.#emit(event); } });
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
@@ -370,6 +377,7 @@ export class AgentVoxServer {
     this.#mailbox = mailbox;
     this.#stateStore = new BridgeStateStore(this.#deriveState(), opts.run ?? newRunId());
     this.#sayNotices = new SayNoticeHandoff(this.#stateStore);
+    this.#replyTokens = new ReplyTokens(opts.mintReplyToken);
     if (mailbox !== null) {
       this.#stateStore.subscribe(() => {
         mailbox.noteStateChanged();
@@ -418,7 +426,10 @@ export class AgentVoxServer {
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
       dropped: (report) => this.#adapter?.dropped(report) ?? false,
     });
-    registerApiRoutes(this.#router, { say: (call) => this.#say(call) });
+    registerApiRoutes(this.#router, {
+      say: (call) => this.#say(call),
+      replyToken: (sessionId) => this.#replyTokenFor(sessionId),
+    });
     const polling = new SurfacePolling({
       store: this.#stateStore,
       dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
@@ -491,6 +502,7 @@ export class AgentVoxServer {
       relocate: (sessionId) => this.#lookUpSession(sessionId),
       emit: this.#emit,
       userName: () => this.#delegation.callUserName(),
+      replyToken: () => this.#replyTokens.current,
       requestInScope: () => this.#delegation.requestInScope(),
     });
     this.#adapter = adapter;
@@ -498,6 +510,10 @@ export class AgentVoxServer {
       this.#onAgentEvent(event);
     });
     this.#delegation.onSessionBound();
+    // The previous session's token dies with its binding; a call still live gets a fresh one for
+    // the newly bound session, which its plugin or its next spoken request hands over.
+    this.#replyTokens.retire();
+    if (this.#live !== null) this.#replyTokens.begin();
     this.#emit({
       level: "info",
       src: "bridge",
@@ -788,6 +804,8 @@ export class AgentVoxServer {
       throw new CallSetupCancelledError();
     }
     this.#live = live;
+    // The call is now the live call: it gets its own reply token, and none from before works.
+    this.#replyTokens.begin();
     if (this.#muted) this.#mirrorMute(live, true);
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
@@ -841,6 +859,7 @@ export class AgentVoxServer {
     const ended = (why: string) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#replyTokens.retire();
       // A requested close (hang-up, replacement or phone handoff) is never a dropped call.
       this.#dropped = this.#closing > 0 ? null : callDropReason(why);
       this.#delegation.onVoiceEnded();
@@ -939,18 +958,39 @@ export class AgentVoxServer {
    *
    * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
    * or refused by the transport, and for a reply held behind a permission question only when it
-   * plays or is dropped. A reply the bridge refuses (trigger phrase, hold full) shows none; Claude
-   * already has the refusal as its tool result.
+   * plays or is dropped. A reply refused for its reply token shows one too, since something tried
+   * to speak in this session and was stopped. A reply refused for its text or the hold's size
+   * (trigger phrase, hold full) shows none; Claude already has the refusal as its tool result.
    */
+  /**
+   * What the bound session's plugin gets from `POST /api/reply-token`: the live call's token and
+   * the row that hands it to the main conversation, only for the bound session's exact, known id
+   * while a call is live.
+   */
+  #replyTokenFor(sessionId: string): ReplyTokenAnswer {
+    const token = this.#replyTokens.current;
+    const bound = this.boundSession?.sessionId ?? null;
+    if (token === null || bound === null || bound !== sessionId) return { token: null, handoff: null };
+    return { token, handoff: renderCallStartRow(token) };
+  }
+
   #say(call: SayCall): SayOutcome {
-    const deliver = (): SayOutcome =>
-      this.#delegation.acceptSay(call.text, (fate) => {
+    // After the session filter: no call means nothing to speak into, which is what Claude needs to
+    // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
+    // carrying its token reaches the router.
+    const deliver = (): SayOutcome => {
+      if (this.#live === null) return "no-live-call";
+      if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
+      return this.#delegation.acceptSay(call.text, (fate) => {
         this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");
       });
+    };
     const adapter = this.#adapter;
     if (adapter !== null) {
       const outcome = adapter.acceptSay(call, deliver);
-      if (outcome === "sent" || outcome === "no-live-call") this.#sayNotices.publish(call, outcome);
+      if (outcome === "sent" || outcome === "no-live-call" || outcome === "reply-token-refused") {
+        this.#sayNotices.publish(call, outcome);
+      }
       return outcome;
     }
     const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";

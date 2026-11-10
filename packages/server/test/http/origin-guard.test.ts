@@ -43,6 +43,7 @@ beforeEach(async () => {
     },
   });
   registerApiRoutes(router, {
+    replyToken: () => ({ token: null, handoff: null }),
     say: (call) => {
       onEvent(call);
       return "sent";

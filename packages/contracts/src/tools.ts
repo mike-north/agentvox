@@ -7,6 +7,7 @@
  * about it. The agent's other capability, `doctor`, takes no input; its schema lives here too.
  */
 import { z } from "zod";
+import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
 import { estimateSayTokens, sayTooManyTokensMessage, SAY_TOKEN_BUDGET } from "./say-tokens.js";
 
 /**
@@ -38,6 +39,12 @@ function codePointLength(text: string): number {
   return points;
 }
 
+/**
+ * Longest `replyToken` a call may carry. Real tokens are 36 characters; the cap keeps a wrong
+ * value from being an unbounded string while leaving room for a later, longer shape.
+ */
+export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
+
 /** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
 export const sayShape = {
   text: z
@@ -50,7 +57,27 @@ export const sayShape = {
     // Text already refused as empty or over the cap gets only that reason, not a second one.
     .refine((text) => text === "" || codePointLength(text) > SAY_MAX_CHARS || estimateSayTokens(text) <= SAY_TOKEN_BUDGET, {
       error: (issue) => sayTooManyTokensMessage(typeof issue.input === "string" ? estimateSayTokens(issue.input) : SAY_TOKEN_BUDGET + 1),
-    }),
+    })
+    // A token read aloud would hand the call to whoever heard it; text refused for its size gets
+    // only that reason.
+    .refine(
+      (text) =>
+        text === "" ||
+        codePointLength(text) > SAY_MAX_CHARS ||
+        estimateSayTokens(text) > SAY_TOKEN_BUDGET ||
+        !containsReplyToken(text),
+      { error: SAY_HOLDS_REPLY_TOKEN_MESSAGE },
+    ),
+  /**
+   * The live call's reply token, from the latest Agent Vox message in the conversation. Optional
+   * here so a newer client still works against an older bridge, whose messages carry none; the
+   * bridge refuses a say without the live call's token.
+   */
+  replyToken: z
+    .string()
+    .max(REPLY_TOKEN_FIELD_MAX_CHARS)
+    .optional()
+    .describe("The reply token from the latest Agent Vox message in this conversation (it starts with vrt_)."),
 };
 
 /** Complete `say` input as advertised to Claude. */
@@ -70,7 +97,10 @@ export const sayInputSchema = z.object(sayShape);
  * `hold-full`: as many replies as the bridge holds behind a question already wait, so this one
  * was not spoken. `contains-trigger-phrase`: the text holds a phrase the bridge acts on when the
  * voice agent speaks it (stopping Claude, hanging up, or the pending permission's answer), so it
- * was not spoken.
+ * was not spoken. `reply-token-refused`: a call is live, but the say did not carry its reply token
+ * (missing, wrong or retired), so it did not come through the bound session's main agent and was
+ * not spoken; the bridge answers it with HTTP 403, so a client too old to know the outcome shows
+ * the text as a rejection rather than as sent.
  */
 export const SAY_OUTCOMES = [
   "sent",
@@ -79,6 +109,7 @@ export const SAY_OUTCOMES = [
   "held-for-permission",
   "hold-full",
   "contains-trigger-phrase",
+  "reply-token-refused",
 ] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
 
@@ -101,7 +132,19 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
     "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
   "contains-trigger-phrase":
     "Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.",
+  "reply-token-refused":
+    "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.",
 };
+
+/**
+ * The bridge's 403 answer to a `say` refused for its reply token. `error` is the outcome's result
+ * text, so a client that predates the outcome, and prints a rejection's body, still shows it.
+ */
+export const sayTokenRefusalSchema = z.strictObject({
+  ok: z.literal(false),
+  outcome: z.literal("reply-token-refused"),
+  error: z.string(),
+});
 
 /**
  * The `doctor` tool's input: none. `doctor` reports what the running bridge is doing, read-only,

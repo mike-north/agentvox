@@ -268,6 +268,17 @@ Claude's work in the first session carries on.
   and into the indicators on the page.
 - **Claude answers aloud with `vox say`** (or the `say` tool), which asks the bridge to have the
   voice model speak a reply as short as can be while giving you what you need to understand and decide, at most six sentences. Nothing else Claude writes is ever spoken.
+- **Only the session's main agent speaks.** Each call has a reply token, which the plugin hands to
+  Claude's main conversation silently when the call starts, and which every spoken request
+  repeats. A reply must carry it (`--reply-token` on `vox say`, `replyToken` on the tool), so a
+  subagent reporting aloud, or injected text that cannot run commands, is not heard. The plugin
+  draws the token as `vrt_…`; without the plugin, or with an older one, you see it in full in the
+  transcript. It is never spoken. The token proves possession, not identity: an agent that runs
+  commands, a forked subagent, or anything that reads the session transcript can still use it.
+- **Replies cannot settle a permission.** A reply holding "Stopping Claude now", "Hanging up" or
+  the pending permission's codeword is refused. A reply that arrives while a permission waits for
+  your answer is held, up to four of them, and plays once the question is settled (at most about
+  a minute); it is dropped if the call ends or the bridge is re-bound first.
 - **Reply outcomes stay visible.** With the bridge and vox plugin updated, a reply received from
   the bound session can leave a dim chat line: `🔊` for text handed to the voice transport, or
   `🔇 Not spoken (no-live-call):` when no call could take it. This is not confirmation that audio

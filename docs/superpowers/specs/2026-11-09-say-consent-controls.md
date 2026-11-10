@@ -1,7 +1,8 @@
 # What `say` may carry while consent is at stake
 
-Status: accepted for the say-hold and trigger-phrase refusal. Main-agent-only `say` (the reply
-token) is described under [Open](#open) and is not built.
+Status: accepted and built: the say-hold, the trigger-phrase refusal, and main-agent-only `say`
+through the per-call reply token ([Main-agent-only `say`](#main-agent-only-say); its design is
+[the reply-token spec](2026-11-09-reply-token.md)).
 
 ## Why
 
@@ -45,11 +46,12 @@ user has spoken since the question (or the call's start). Two holes stay open:
 Each case is a `say` outcome, shared by the MCP tool and `vox say` (`tools.ts`). Names describe
 the situation, like `no-live-call` and `not-bound-session`.
 
-| Outcome                   | Result text                                                                                                                                                                                                            |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `held-for-permission`     | Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it. |
-| `hold-full`               | Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.                                                                                      |
-| `contains-trigger-phrase` | Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer). Rephrase it without that phrase.                                                                 |
+| Outcome                   | Result text                                                                                                                                                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `held-for-permission`     | Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it.                           |
+| `hold-full`               | Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.                                                                                                                |
+| `contains-trigger-phrase` | Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer). Rephrase it without that phrase.                                                                                           |
+| `reply-token-refused`     | Not spoken: the reply did not carry the current call's reply token (HTTP 403). The text says to use the token from the latest Agent Vox message, that subagents report to the main agent, and to update and restart when every reply is refused. |
 
 A held reply is never reported as spoken unless it was handed to the voice model. Its single
 notice in the calling session comes at its final fate:
@@ -70,23 +72,35 @@ notice in the calling session comes at its final fate:
   never carry consent, because the bridge enforces it (the phrases are refused in `say`, and a
   verdict needs the user's speech after the question). Do not add skill-specific filtering to
   `say`.
+- **The reply token proves possession, not identity.** It stops a subagent reporting aloud out of
+  habit, and injected text that cannot run commands, because neither holds the token. Until
+  pairing (local caller authentication) lands, it does not stop an injected agent that runs
+  commands, a forked subagent (which starts with the main conversation, token included), or
+  anything that reads the session's transcript file.
+- **The token is visible to the user.** The plugin draws it as `vrt_…` wherever it shows a row.
+  Where the plugin is absent or older, the envelope's token line and a `vox say --reply-token`
+  command show it in full on the user's own screen. It is never spoken, never sent to the voice
+  model or the page, and never written to the event log.
 - **Not a wall against code already running as the user.** Such code can call the bridge
   directly. Local caller authentication is a separate design.
 
-## Open
+## Main-agent-only `say`
 
-**Main-agent-only `say`** is decided: a `say` without the call's reply token is refused.
+A `say` without the call's reply token is refused with `reply-token-refused`, after the session
+filter and the no-live-call check, and before the rules above.
 
 - **Lifecycle:** one token per call. The bridge mints it when the call starts and retires it at
   hang-up, when the call is replaced, and on re-bind. Any number of replies may use it.
-- **Delivery:** Claude receives the token silently at call start, and every request envelope
-  carries it again. The voice model still greets on its own as soon as the call connects.
+- **Delivery:** the plugin appends it silently to the main conversation at call start (and again
+  after a compaction or `/clear`), and every request envelope carries it again. The voice model
+  still greets on its own as soon as the call connects.
 - **Refusal:** a reply with no token, a wrong token or a retired token gets one refusal on both
-  surfaces, telling the user to update or restart the session.
+  surfaces, telling Claude to use the latest token or, when every reply is refused, to have the
+  user update Agent Vox and restart the session. Text that holds a token is refused as invalid
+  input, so the token is never spoken.
 
-The handoff mechanism has its own design document. The token proves possession, not identity: a
-subagent the main agent hands it to, or one that reads the session transcript, can still speak.
-Until the token lands, the voice-etiquette skill tells subagents not to call `say`.
+The voice-etiquette skill still tells every subagent, forks included, not to call `say`, since the
+token cannot tell them apart from the main agent once they hold it.
 
 Evidence that origin cannot be told apart otherwise, from Claude Code 2.1.322:
 

@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# vox: the one command line for Agent Vox. A shell dispatcher with two kinds of subcommand:
+#
+#  - `vox say` is Claude's voice as a shell command, for sessions where the `vox` MCP server
+#    cannot be installed. It does what the MCP tool does: posts the call to the local bridge's
+#    `/api/tools/<name>`, tagged with the calling Claude session, and prints the same one-line
+#    outcome. Built for speed: bash and curl only, no Node startup per spoken reply. Fields travel
+#    form-encoded (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge
+#    validates them against the same schema the MCP tool uses.
+#  - `vox start`, `vox probe`, `vox link`, `vox doctor` and `vox mcp` hand over to the Node programs in this
+#    package's `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
+#    script's real location, following symlinks, because the script is usually symlinked onto
+#    PATH from somewhere else.
+#
+# `say` checks its text against the shared `say` schema (`tools.ts` in @agtvox/contracts) before
+# posting, so a bridge being down never hides text the MCP tool would refuse: not empty, and at
+# most SAY_MAX_CHARS Unicode code points once trimmed. The schema's other rule, that the text fits
+# the voice model's one-append token limit, needs a token estimate that bash does not carry, so
+# the bridge makes that check (the same schema, run on the route) and `say` prints its refusal as
+# its own usage error; with no bridge running that check does not run, and nothing is spoken.
+#
+# Exit status of `say`: 0 when the call was delivered, and also when no bridge is running or the
+# bridge is bound to another session (so Claude simply carries on in the terminal, as the MCP tool
+# does); 1 when the bridge rejected the call or did not answer. Usage errors, including text the
+# schema refuses, exit 2. `say -h`/`--help` prints help and sends nothing; a leading `--` marks the
+# rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
+# package has not been built.
+#
+# Environment: VOX_PORT (a whole number from 1 to 65535, default 7331); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
+# its Bash tool runs, identifies the speaking session.
+set -uo pipefail
+
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: a whole number from
+# 1 to 65535 made only of digits, else the default 7331. VOX_PORT becomes part of
+# the URL this script posts the spoken text to, so anything else (a host, userinfo, a path) must
+# never reach it.
+bridge_port() {
+  case $1 in '' | *[!0-9]*) echo 7331; return ;; esac
+  # Leading zeros do not change the number; drop them so the length check below bounds the value
+  # before the shell does arithmetic on it.
+  local digits=${1#"${1%%[!0]*}"}
+  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+    echo "${digits}"
+  else
+    echo 7331
+  fi
+}
+PORT=$(bridge_port "${VOX_PORT:-}")
+BASE="http://127.0.0.1:${PORT}/api/tools"
+SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+# Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
+NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /vox:voice"
+# The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
+# SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
+SENT="Sent to the voice agent."
+NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
+NOT_BOUND="Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal."
+TIMEOUT_SECONDS=5
+# The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
+# sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
+SAY_MAX_CHARS=900
+SAY_EMPTY="say needs the text to speak"
+# How the bridge's 400 answer begins when the text would exceed the voice model's append limit:
+# the start of sayTooManyTokensMessage in @agtvox/contracts `say-tokens.ts` (the UAT pins it).
+TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to take in one reply'
+
+# Help is literal local output, independent of stdin, temporary files and external programs.
+# Use builtin printf: Bash may preload a heredoc into a pipe before its reader exists, which can
+# deadlock when macOS shrinks pipe capacity below Bash's build-time estimate.
+# See https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-016.
+usage() {
+  printf '%s\n' 'Usage:
+  vox say <text...>          speak up to six sentences (text from stdin when omitted)
+  vox start [options]        start the bridge and open the companion page (vox start --help)
+  vox probe [options] <text> post <text> into the session inbox and print the reply
+  vox link [options]         mint a link for one phone call and print it
+  vox doctor                 report what the running bridge is doing (read-only)
+  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+  vox --version              print the version
+
+Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
+`vox doctor --help` or `vox mcp --help` for a subcommand'\''s details.
+
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+}
+
+# The say-only contract explains stdin, validation and delivery outcomes without contacting the bridge.
+say_usage() {
+  printf '%s\n' 'Usage:
+  vox say <text...>          speak up to six sentences through the voice call
+  vox say -- <text...>       the same, for text that starts with "--"
+  ... | vox say              read the text from stdin
+
+With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
+must close before anything is sent; from a terminal it reads nothing and reports the missing text.
+
+Keep it as short as you can while giving the user what they need to understand and decide, at most six sentences.
+Most replies are one or two.
+The text is at most 900 characters once trimmed, counted in Unicode code points (an emoji or an
+accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
+without an approval prompt each time, allow the permission rule Bash(vox say:*).
+
+The voice model also takes only about 500 tokens of text at once, and digits, punctuation and
+non-Latin scripts or emoji count for more than ordinary words; the bridge refuses text that would
+not fit, so shorten it, or keep the detail in the terminal.
+
+Exit status: 0 when the bridge took the text, and also when no bridge is running (Claude carries
+on in the terminal); 1 when the bridge rejected the text for another reason or did not answer; 2
+for a usage error, including empty or over-long text, which is checked before anything is sent,
+and text too long for the voice model, which the bridge refuses.
+
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+}
+
+# Registration help is available without starting Node or the stdio MCP server.
+mcp_usage() {
+  printf '%s\n' 'Usage:
+  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+
+Claude Code starts this server itself; you register it once:
+  claude mcp add -s user vox -- vox mcp
+For a bridge on another port, pass the port to the server:
+  claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp
+
+The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
+for approval. The tool takes the same text, with the same 900-character limit, as `vox say`.
+
+Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+}
+
+usage_error() {
+  echo "vox: $1" >&2
+  usage >&2
+  exit 2
+}
+
+# say_usage_error <message>: a usage error of `vox say`, shown with the say usage only.
+say_usage_error() {
+  echo "vox: $1" >&2
+  say_usage >&2
+  exit 2
+}
+
+# Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
+# JSON Schema's maxLength count. In UTF-8 every byte outside 80-BF starts a code point, so the
+# count is the bytes left once continuation bytes are deleted. Counts with tr and wc in the C
+# locale, so the user's locale cannot change it and a large stdin stays fast.
+code_point_length() {
+  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
+}
+
+# Sets TEXT_BYTES to the length of $1 in bytes (the C locale makes ${#} count bytes).
+byte_length() {
+  local LC_ALL=C
+  TEXT_BYTES=${#1}
+}
+
+# Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
+# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
+# [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
+# Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
+# bytes cannot be too long (every code point takes at least one byte), so the common case runs no
+# subprocess; only longer text is counted exactly.
+SAY_PROBLEM=""
+check_say_text() {
+  local text=$1
+  text=${text#"${text%%[![:space:]]*}"}
+  text=${text%"${text##*[![:space:]]}"}
+  if [ -z "${text}" ]; then
+    SAY_PROBLEM=${SAY_EMPTY}
+    return 1
+  fi
+  byte_length "${text}"
+  [ "${TEXT_BYTES}" -le "${SAY_MAX_CHARS}" ] && return 0
+  code_point_length "${text}"
+  if [ "${TEXT_POINTS}" -gt "${SAY_MAX_CHARS}" ]; then
+    SAY_PROBLEM="say text is ${TEXT_POINTS} characters; the limit is ${SAY_MAX_CHARS}"
+    return 1
+  fi
+}
+
+# post <tool> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
+# otherwise reports the failure and exits.
+RESPONSE_BODY=""
+post() {
+  local tool=$1
+  shift
+  local session_args=()
+  [ -n "${SESSION_ID}" ] && session_args=(--data-urlencode "sessionId=${SESSION_ID}")
+  local out rc
+  out=$(curl -s --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
+    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}/${tool}")
+  rc=$?
+  case ${rc} in
+    0) ;;
+    7) echo "${NOT_RUNNING}"; exit 0 ;;
+    28) echo "Agent Vox did not respond in time" >&2; exit 1 ;;
+    *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit 1 ;;
+  esac
+  local status=${out##*$'\n'} body=${out%$'\n'*}
+  if [ "${status}" != "200" ]; then
+    # The voice model's append limit: pass the bridge's reason on as a usage error, as for length.
+    case ${body} in
+      "${TOKEN_REFUSAL_HEAD}"*'"}')
+        local reason=${body#'{"error":"text: '}
+        echo "vox: ${reason%'"}'}" >&2
+        exit 2
+        ;;
+    esac
+    echo "Agent Vox rejected the call (${status}): ${body}" >&2
+    exit 1
+  fi
+  RESPONSE_BODY=${body}
+}
+
+cmd_say() {
+  case ${1:-} in
+    -h | --help) say_usage; exit 0 ;;
+    --) shift ;;
+    --?*) say_usage_error "say: unknown option $1 (put -- before text that starts with a dash)" ;;
+  esac
+  local text="$*"
+  # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
+  if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
+  if ! check_say_text "${text}"; then
+    # Missing text is a usage mistake, so it shows the usage; too-long text needs only the reason.
+    [ "${SAY_PROBLEM}" = "${SAY_EMPTY}" ] && say_usage_error "${SAY_PROBLEM}"
+    echo "vox: ${SAY_PROBLEM}" >&2
+    exit 2
+  fi
+  post say --data-urlencode "text=${text}"
+  # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
+  # any other body keeps the legacy sent result, including an older bridge with no outcome.
+  case ${RESPONSE_BODY} in
+    *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
+    *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
+    *) echo "${SENT}" ;;
+  esac
+}
+
+# Prints the package root: the parent of the directory this script really lives in. Follows a
+# chain of symlinks by hand (macOS has no `readlink -f` before 12.3), resolving relative targets
+# against the directory of the link that names them.
+package_root() {
+  local src=${BASH_SOURCE[0]} dir
+  while [ -L "${src}" ]; do
+    dir=$(cd -P "$(dirname "${src}")" && pwd) || return 1
+    src=$(readlink "${src}")
+    case ${src} in /*) ;; *) src="${dir}/${src}" ;; esac
+  done
+  dir=$(cd -P "$(dirname "${src}")" && pwd) || return 1
+  dirname "${dir}"
+}
+
+# run_node <path under the package root> <args...>: replaces this shell with node on that entry.
+run_node() {
+  local root entry
+  root=$(package_root) || { echo "vox: cannot locate the package that holds this script" >&2; exit 1; }
+  entry="${root}/$1"
+  shift
+  if [ ! -f "${entry}" ]; then
+    echo "vox: ${entry} is missing; build the package first (pnpm build)" >&2
+    exit 1
+  fi
+  exec node "${entry}" "$@"
+}
+
+case ${1:-} in
+  say) shift; cmd_say "$@" ;;
+  start) shift; run_node dist/cli.js start "$@" ;;
+  probe) shift; run_node dist/cli.js probe "$@" ;;
+  link) shift; run_node dist/cli.js link "$@" ;;
+  doctor) shift; run_node dist/cli.js doctor "$@" ;;
+  mcp)
+    shift
+    case ${1:-} in -h | --help) mcp_usage; exit 0 ;; esac
+    run_node dist/mcp/voice-tools.js "$@"
+    ;;
+  -v | --version) run_node dist/cli.js --version ;;
+  -h | --help | help) usage ;;
+  "") usage_error "missing command" ;;
+  *) usage_error "unknown command: $1" ;;
+esac

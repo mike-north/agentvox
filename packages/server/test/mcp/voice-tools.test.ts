@@ -60,10 +60,9 @@ interface FakeBridge {
  * Starts a fake bridge that records requests and answers with `status`; a 200 answer carries
  * `body` (by default the `sent` outcome).
  */
-async function startFakeBridge(
-  status = 200,
-  body: unknown = { ok: true, outcome: "sent" },
-): Promise<FakeBridge> {
+async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge> {
+  // A refusal answers with the body a test gives it, or a generic error.
+  const answer = body ?? (status === 200 ? { ok: true, outcome: "sent" } : { error: "nope" });
   const requests: RecordedRequest[] = [];
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -77,7 +76,7 @@ async function startFakeBridge(
         body: text === "" ? null : (JSON.parse(text) as unknown),
       });
       res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(status === 200 ? body : { error: "nope" }));
+      res.end(JSON.stringify(answer));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -172,6 +171,61 @@ describe("vox MCP server", () => {
         body: { text: "Tests pass.", sessionId: "sess-42" },
       },
     ]);
+  });
+
+  it("passes the reply token with the text, and advertises the field", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const token = `vrt_${"T".repeat(32)}`;
+    const { tools } = await client.listTools();
+    const say = tools.find((t) => t.name === "say");
+    expect(JSON.stringify(say?.inputSchema)).toContain('"replyToken"');
+    expect(say?.description).toContain("Pass replyToken: the reply token from the latest Agent Vox message in this conversation.");
+
+    await client.callTool({ name: "say", arguments: { text: "Tests pass.", replyToken: token } });
+
+    expect(bridge.requests).toEqual([
+      { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", replyToken: token, sessionId: "sess-42" } },
+    ]);
+  });
+
+  it("reads the bridge's 403 token refusal as the shared outcome text, not as an error", async () => {
+    const bridge = await withBridge(403, {
+      ok: false,
+      outcome: "reply-token-refused",
+      error: SAY_RESULT_TEXT["reply-token-refused"],
+    });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(SAY_RESULT_TEXT["reply-token-refused"]);
+  });
+
+  it("still reports any other 403 as a rejection", async () => {
+    const bridge = await withBridge(403, { error: "cross-origin requests are not allowed" });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("Agent Vox rejected the call (403)");
+  });
+
+  it("gives the hold and refusal outcomes their shared texts, as non-errors", async () => {
+    for (const outcome of ["held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
+      const bridge = await withBridge(200, { ok: true, outcome });
+      const client = await connectHost({ VOX_PORT: String(bridge.port) });
+      const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
+      expect(result.isError, outcome).toBe(false);
+      expect(textOf(result), outcome).toBe(SAY_RESULT_TEXT[outcome]);
+    }
+  });
+
+  it("refuses say text that holds a reply token before calling the bridge", async () => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: { text: `Token vrt_${"T".repeat(32)} here.` } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("say text must not contain the reply token");
+    expect(bridge.requests).toEqual([]);
   });
 
   it("say-no-call: tells Claude nothing was spoken without treating it as an error", async () => {

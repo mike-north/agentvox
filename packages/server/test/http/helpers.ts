@@ -30,6 +30,12 @@ export async function listen(router: Router): Promise<RunningServer> {
 }
 
 /** POSTs JSON and returns status plus parsed body. */
+/**
+ * The reply token an assembled bridge under test mints for every call (`mintReplyToken`): the
+ * real shape, vrt_ and 32 base64url characters, and obviously fake.
+ */
+export const TEST_REPLY_TOKEN = `vrt_${"T".repeat(32)}`;
+
 export async function postJson(
   url: string,
   body: unknown,

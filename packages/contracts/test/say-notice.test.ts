@@ -2,14 +2,15 @@
  * Canonical shape of the transient say hand-off carried on a poll answer: no cursor, sequence or
  * arbitrary capability output can be smuggled into this dedicated record.
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
+ * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The spoken-reply notice line")
  */
 import { expect, it } from "vitest";
 import { SAY_NOTICE_OUTCOMES, sayNoticeSchema, sayNoticesSchema } from "../src/index.js";
 
 const RECORD = { sessionId: "s", text: "Done.", outcome: "sent" } as const;
 
-it("reports only a handoff or a missing call, never playout or a refusal", () => {
-  expect([...SAY_NOTICE_OUTCOMES]).toEqual(["sent", "no-live-call"]);
+it("reports a handoff, a missing call or a reply-token refusal, never playout or another refusal", () => {
+  expect([...SAY_NOTICE_OUTCOMES]).toEqual(["sent", "no-live-call", "reply-token-refused"]);
   expect(sayNoticeSchema.safeParse(RECORD).success).toBe(true);
   for (const outcome of ["played", "invalid-input", "not-bound-session"]) {
     expect(sayNoticeSchema.safeParse({ ...RECORD, outcome }).success).toBe(false);

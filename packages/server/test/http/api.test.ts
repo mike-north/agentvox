@@ -45,6 +45,7 @@ beforeEach(async () => {
   const overrides: Harness["overrides"] = {};
   const router = new Router();
   registerApiRoutes(router, {
+    replyToken: () => ({ token: null, handoff: null }),
     say: (e) => {
       events.push(e);
       return overrides.sayOutcome ?? "sent";
@@ -255,7 +256,7 @@ describe("registerApiRoutes mounted on its own, without the router's request-wid
         return standIn;
       },
     } as unknown as Router;
-    registerApiRoutes(standIn, { say: () => "sent" });
+    registerApiRoutes(standIn, { replyToken: () => ({ token: null, handoff: null }), say: () => "sent" });
     return handlers;
   }
 

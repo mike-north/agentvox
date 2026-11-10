@@ -18,7 +18,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall } from "./http/helpers.js";
+import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 
 /**
  * A sideband the test drives: it records what the bridge sends, lets the test emit events, and
@@ -74,6 +74,7 @@ beforeEach(async () => {
   events = [];
   sideband = new ScriptedSideband();
   server = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: (event) => {
@@ -216,12 +217,14 @@ describe("the bridge logs the hops that were silent", () => {
   it("say-no-call: records the real tool outcome and no request.said after the call drops", async () => {
     await startCall(baseUrl, { clientId: "tab-1" });
     sideband.close();
-    expect(await postJson(`${baseUrl}/api/tools/say`, { text: "Test reply.", sessionId: BOUND_SESSION })).toEqual({
+    expect(await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Test reply.", sessionId: BOUND_SESSION })).toEqual({
       status: 200, body: { ok: true, outcome: "no-live-call" },
     });
     expect(ofKind("tool.say.received")).toMatchObject([{ data: { chars: 11, outcome: "no-live-call" } }]);
     expect(ofKind("request.said")).toEqual([]);
-    expect(ofKind("voice.command.dropped")).toHaveLength(1);
+    // With no live call the bridge answers before any handoff, so nothing is offered to a
+    // transport that is gone (reply token spec, order of the checks: no-live-call comes second).
+    expect(ofKind("voice.command.dropped")).toEqual([]);
   });
 
   it("records a request the bridge refused for its cross-site Origin, and a say from another session", async () => {
@@ -239,7 +242,7 @@ describe("the bridge logs the hops that were silent", () => {
       }),
     ]);
 
-    await postJson(`${baseUrl}/api/tools/say`, { text: "not mine", sessionId: "sess-other" });
+    await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "not mine", sessionId: "sess-other" });
     expect(ofKind("tool.say.received")).toEqual([
       expect.objectContaining({
         level: "info",

@@ -1,0 +1,26 @@
+---
+"agentvox": minor
+---
+
+Only the bound session's main agent can speak on a call. Each call now has a reply token, minted
+when the call starts and retired when it ends, is replaced or the bridge is re-bound. Every spoken
+request ends with it, and `POST /api/reply-token` gives it to the bound session's plugin. A `say`
+must carry it (`replyToken` on the MCP tool, `--reply-token` on `vox say`); a reply without it, or
+with an old one, is refused with the new `reply-token-refused` outcome (HTTP 403) and is not
+spoken. `say` text that holds a token is refused, so the token is never spoken, and it never
+reaches the voice model, the page or the event log.
+
+`say` can no longer carry a phrase the voice agent acts on: text holding "Stopping Claude now",
+"Hanging up" or the pending permission's codeword is refused (`contains-trigger-phrase`). A reply
+that arrives while a permission waits for the user's spoken answer is held (`held-for-permission`),
+up to four, and plays once the question is settled; a fifth is refused (`hold-full`). Held replies
+are dropped, unspoken, when the call ends or the bridge is re-bound.
+
+The voice agent now acts on a spoken request as heard, and asks one short question first only
+when the words seem garbled or cut off, do not fit the conversation, or make no sense for the
+project.
+
+**Breaking:** an MCP server or `vox` older than this bridge sends no token, so every reply is
+refused while a call is live. An older `vox say` prints the bridge's answer, with the text telling
+the user to update Agent Vox and restart the Claude Code session, and exits 1. Update `vox`, the
+plugin and any registered `vox mcp` together, then restart the session.

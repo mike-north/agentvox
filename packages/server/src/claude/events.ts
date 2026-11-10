@@ -69,6 +69,11 @@ export type ClaudeEvent =
       readonly sessionId: string | null;
       /** Text Claude wants spoken: guided to six sentences at most, bounded only by `SAY_MAX_CHARS`. */
       readonly text: string;
+      /**
+       * The reply token the call carried, absent when it carried none. Checked by the bridge,
+       * never logged or forwarded.
+       */
+      readonly replyToken?: string;
     }
   /**
    * A prompt entered the session (its UserPromptSubmit hook): a turn starts, or a message joins

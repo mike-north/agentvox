@@ -96,6 +96,8 @@ export interface ClaudeCodeAdapterDeps {
   readonly emit?: EventSink;
   /** The name the current call gives its user (null: none), for the request envelope. */
   readonly userName: () => string | null;
+  /** The live call's reply token (null: no call is live), for the envelope's last line. Never logged. */
+  readonly replyToken?: () => string | null;
   /**
    * The spoken request the session's activity belongs to right now (the current turn's most
    * recently taken-up request), if any, so a log entry the adapter records about that activity (a
@@ -200,7 +202,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
     const envelope: SpokenRequest = {
       id: request.id,
-      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName()),
+      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
     };
     const sessionId = this.#session.sessionId;
     if (sessionId !== null && this.#handoff.isAttached(sessionId)) {

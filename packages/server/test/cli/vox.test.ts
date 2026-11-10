@@ -43,6 +43,7 @@ import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
   SAY_EMPTY_MESSAGE,
+  SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
   SAY_TOKEN_BUDGET,
@@ -57,6 +58,7 @@ import {
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { readPackageVersion } from "../../src/package-version.js";
+import { callBridge as oldCallBridge } from "../fixtures/old-clients/call-bridge.js";
 import {
   DIGITS_AT_CAP,
   englishOfLength,
@@ -69,6 +71,8 @@ import { listen, type RunningServer } from "../http/helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
+/** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
+const OLD_VOX = fileURLToPath(new URL("../fixtures/old-clients/vox", import.meta.url));
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /**
  * tsx by address, and a scratch working directory: the processes run away from the repository, so
@@ -189,6 +193,7 @@ beforeEach(async () => {
     else sendJson(res, snapshotAnswer.status, snapshotAnswer.body);
   });
   registerApiRoutes(router, {
+    replyToken: () => ({ token: null, handoff: null }),
     say: (e) => {
       events.push(e);
       return sayOutcome;
@@ -289,6 +294,51 @@ describe("vox say", () => {
       stdout: "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.\n",
       stderr: "",
     });
+  });
+
+  it("prints each hold and refusal outcome's shared text, with exit status 0 (MCP/CLI parity)", async () => {
+    for (const outcome of ["held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
+      sayOutcome = outcome;
+      expect(await run(["say", "Reply."]), outcome).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT[outcome]}\n`, stderr: "" });
+    }
+  });
+
+  it("reads the bridge's 403 token refusal as the shared outcome text, with exit status 0", async () => {
+    sayOutcome = "reply-token-refused";
+    expect(await run(["say", "Reply."])).toEqual({
+      code: 0,
+      stdout: `${SAY_RESULT_TEXT["reply-token-refused"]}\n`,
+      stderr: "",
+    });
+  });
+
+  it("passes the reply token with --reply-token, in either spelling, and the text after it", async () => {
+    const token = `vrt_${"T".repeat(32)}`;
+    expect((await run(["say", "--reply-token", token, "Tests", "pass."])).code).toBe(0);
+    expect((await run(["say", `--reply-token=${token}`, "--", "--verbose is on."])).code).toBe(0);
+    expect(events).toEqual([
+      { kind: "say", sessionId: "s-42", text: "Tests pass.", replyToken: token },
+      { kind: "say", sessionId: "s-42", text: "--verbose is on.", replyToken: token },
+    ]);
+  });
+
+  it("refuses --reply-token with no token as a usage error", async () => {
+    const res = await run(["say", "--reply-token"]);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("vox: say: --reply-token needs the token");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses text holding a reply token before sending anything, with the schema's wording", async () => {
+    expect(SAY_HOLDS_REPLY_TOKEN_MESSAGE).toBe("say text must not contain the reply token");
+    const res = await run(["say", `My token is vrt_${"a-_9".repeat(8)}.`]);
+    expect(res).toEqual({ code: 2, stdout: "", stderr: `vox: ${SAY_HOLDS_REPLY_TOKEN_MESSAGE}\n` });
+    expect(events).toEqual([]);
+  });
+
+  it("lets text through that only looks like the start of a token", async () => {
+    expect((await run(["say", "The vrt_ prefix marks tokens."])).code).toBe(0);
+    expect(events).toHaveLength(1);
   });
 
   it("delivers characters the shell and form encoding treat specially, unchanged", async () => {
@@ -705,6 +755,47 @@ trap 'case $BASH_COMMAND in *"<<"*) printf "%s\\n" "help attempted heredoc trans
  * from 1 to 65535 may reach it; anything else means the default port. A stand-in `curl` records
  * the URL instead of connecting, so no value here can reach a real bridge on the default port.
  */
+/**
+ * Version skew: a `vox` or MCP server from the release before the reply token, still running after
+ * the bridge is upgraded. The bridge answers its token-less say with a 403 so these clients report
+ * a failure rather than misreading an unknown 200 outcome as spoken. This pins what reaches Claude:
+ * the update-or-restart text arrives, but embedded in the raw JSON body of the 403.
+ * @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("Version skew")
+ */
+describe("clients released before the reply token, against a bridge that refuses their say", () => {
+  const REFUSAL_TEXT = SAY_RESULT_TEXT["reply-token-refused"];
+  /** The text as it appears inside the JSON body the old clients print verbatim. */
+  const REFUSAL_IN_JSON = JSON.stringify(REFUSAL_TEXT).slice(1, -1);
+
+  beforeEach(() => {
+    sayOutcome = "reply-token-refused";
+  });
+
+  it("old vox say fails with exit status 1 and prints the update-or-restart text inside the raw 403 body", async () => {
+    const res = await run(["say", "Reply."], { command: OLD_VOX });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr.startsWith("Agent Vox rejected the call (403): {")).toBe(true);
+    expect(res.stderr).toContain(REFUSAL_IN_JSON);
+    expect(res.stderr).toContain("update Agent Vox, then restart the Claude Code session");
+  });
+
+  it("the old MCP say returns an error result whose text holds the update-or-restart text inside the raw 403 body", async () => {
+    const result = await oldCallBridge("say", { text: "Reply." }, { port, sessionId: "s-42" });
+    expect(result.isError).toBe(true);
+    const text = result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+    expect(text.startsWith("Agent Vox rejected the call (403): {")).toBe(true);
+    expect(text).toContain(REFUSAL_IN_JSON);
+  });
+
+  it("never reports the refused say as sent", async () => {
+    const cli = await run(["say", "Reply."], { command: OLD_VOX });
+    const mcp = await oldCallBridge("say", { text: "Reply." }, { port, sessionId: "s-42" });
+    expect(cli.stdout).not.toContain(SAY_RESULT_TEXT.sent);
+    expect(JSON.stringify(mcp.content)).not.toContain(SAY_RESULT_TEXT.sent);
+  });
+});
+
 describe("vox say, reading VOX_PORT", () => {
   let fakeBin: string;
   let urlFile: string;

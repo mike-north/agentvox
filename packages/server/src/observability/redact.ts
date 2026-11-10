@@ -6,7 +6,7 @@
  *
  * What it removes: the OpenAI key shape (`sk-…`, and the masked form OpenAI echoes), AWS access
  * key ids, the signing parameters of a presigned URL, a mailbox link's `#m=` fragment (it carries
- * the link's key), the messaging token, and anything under a secret-bearing field name (`token`,
+ * the link's key), the messaging token, a call's reply token (`vrt_…`), and anything under a secret-bearing field name (`token`,
  * `link`, `key`, `secret`, …); an SDP body becomes its byte length. What it keeps: everything
  * else, including the user's name, which is not a secret.
  *
@@ -15,7 +15,9 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, "Redaction")
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-query-string-auth.html
  * @see https://www.rfc-editor.org/rfc/rfc8866 (SDP)
+ * @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md (the token's shape)
  */
+import { REPLY_TOKEN_IN_TEXT } from "@agtvox/contracts";
 
 /** A string-level rewrite: every match of `pattern` is replaced by `replacement`. */
 interface StringRule {
@@ -38,6 +40,8 @@ const STRING_RULES: readonly StringRule[] = [
   { pattern: /\bsk-[A-Za-z0-9_-]*(?:\*+|\.{2,}|…)[A-Za-z0-9_*.…-]*/g, replacement: "[redacted:openai-key]" },
   // OpenAI API keys (`sk-…`, `sk-proj-…`).
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}/g, replacement: "[redacted:openai-key]" },
+  // A call's reply token: whoever reads it can speak into that call.
+  { pattern: REPLY_TOKEN_IN_TEXT, replacement: "[redacted:reply-token]" },
   // AWS access key ids (long-term `AKIA…`, temporary `ASIA…`).
   { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replacement: "[redacted:aws-key]" },
   // Environment assignments of the secrets the bridge knows by name.

@@ -1,0 +1,246 @@
+/**
+ * The reply token on the assembled bridge, through its real routes: one token per call, minted
+ * when the call becomes live and retired at hang-up, replacement and re-bind; every `say` checked
+ * in the spec's order (session filter, no live call, token, then the voice handoff); a refusal
+ * answered with HTTP 403 and the shared text; `POST /api/reply-token` answering only the bound
+ * session while a call is live; and the token kept out of surface state, the event log and the
+ * voice model.
+ * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md
+ */
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Server as NetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { SAY_RESULT_TEXT } from "@agtvox/contracts";
+import { DEFAULT_CONFIG } from "../src/config.js";
+import { renderCallStartRow } from "../src/claude/envelope.js";
+import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../src/observability/events.js";
+import { AgentVoxServer } from "../src/server.js";
+import { postJson, startCall } from "./http/helpers.js";
+
+/** A sideband the test drives: it records what the bridge sends and lets the test close it. */
+class ScriptedSideband implements SidebandLike {
+  isOpen = true;
+  readonly sent: ConnectClientEvent[] = [];
+  readonly #listeners = new Map<keyof SidebandEvents, ((...args: never[]) => void)[]>();
+
+  on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
+    const list = this.#listeners.get(event) ?? [];
+    list.push(listener as (...args: never[]) => void);
+    this.#listeners.set(event, list);
+  }
+
+  send(event: ConnectClientEvent): void {
+    this.sent.push(event);
+    if (event.type === "session.close") this.close();
+  }
+
+  close(): void {
+    this.isOpen = false;
+    for (const l of this.#listeners.get("close") ?? []) l();
+  }
+
+  emit(event: ConnectServerEvent): void {
+    for (const l of this.#listeners.get("event") ?? []) (l as (e: ConnectServerEvent) => void)(event);
+  }
+}
+
+const BOUND = "sess-bound-1";
+/** Obviously fake tokens of the real shape, one per call in mint order. */
+const tokenNo = (n: number): string => `vrt_${String(n).padStart(32, "T")}`;
+
+let dir: string;
+let inbox: NetServer;
+let socketPath: string;
+let server: AgentVoxServer;
+let baseUrl: string;
+let sidebands: ScriptedSideband[];
+let events: EmitInput<EventKind>[];
+let minted: number;
+/** When set, OpenAI's session creation fails, as a refused key or a network error would. */
+let failCreate: boolean;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "agentvox-token-"));
+  socketPath = join(dir, "4242.sock");
+  inbox = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.on("data", () => {
+      socket.end();
+    });
+  });
+  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
+  sidebands = [];
+  events = [];
+  minted = 0;
+  failCreate = false;
+  server = new AgentVoxServer({
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
+    publicDir: dir,
+    emit: (event) => {
+      events.push(event);
+    },
+    mintReplyToken: () => tokenNo(++minted),
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    liveSessionDeps: {
+      createSession: () =>
+        failCreate
+          ? Promise.reject(new Error("creation refused"))
+          : Promise.resolve({ session: { id: `live_${String(sidebands.length + 1)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+      connect: () => {
+        const sideband = new ScriptedSideband();
+        sidebands.push(sideband);
+        return sideband;
+      },
+    },
+  });
+  bind(BOUND);
+  baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+});
+
+afterEach(async () => {
+  await server.close();
+  await new Promise<void>((done) => inbox.close(() => { done(); }));
+  await rm(dir, { recursive: true, force: true });
+});
+
+function bind(sessionId: string): void {
+  server.bindSession({ sessionId, socketPath, token: null, label: "proj", cwd: "/x/proj", interrupt: { kind: "none" } });
+}
+
+/** Starts a call and reports its sideband ready, as the page and GPT-Live would. */
+async function call(): Promise<ScriptedSideband> {
+  await startCall(baseUrl, { clientId: "tab-1" });
+  const sideband = sidebands.at(-1);
+  if (sideband === undefined) throw new Error("no sideband attached");
+  sideband.emit({ type: "session.started", event_id: "e0", session: { id: "live" } } as ConnectServerEvent);
+  return sideband;
+}
+
+function say(body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  return postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, ...body });
+}
+
+/** What the bridge handed `sideband` to speak (commentary appends). */
+function spoken(sideband: ScriptedSideband): string[] {
+  return sideband.sent.flatMap((e) => (e.type === "session.commentary.append" ? [String((e as { content: unknown }).content)] : []));
+}
+
+const REFUSED = { status: 403, body: { ok: false, outcome: "reply-token-refused", error: SAY_RESULT_TEXT["reply-token-refused"] } };
+
+describe("a say needs the live call's reply token", () => {
+  it("speaks a say carrying the call's token, any number of times", async () => {
+    const sideband = await call();
+    expect(await say({ text: "Tests pass.", replyToken: tokenNo(1) })).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(await say({ text: "Lint is clean.", replyToken: tokenNo(1) })).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(spoken(sideband)).toEqual(["Tests pass.", "Lint is clean."]);
+  });
+
+  it("refuses a say with no token, or a wrong one, with a 403 and the shared text, and speaks nothing", async () => {
+    const sideband = await call();
+    expect(await say({ text: "No token." })).toEqual(REFUSED);
+    expect(await say({ text: "Wrong token.", replyToken: tokenNo(99) })).toEqual(REFUSED);
+    expect(await say({ text: "Not a token.", replyToken: "hello" })).toEqual(REFUSED);
+    expect(spoken(sideband)).toEqual([]);
+  });
+
+  it("filters by session first: another session's say is not-bound-session, token or not", async () => {
+    await call();
+    expect(await say({ sessionId: "sess-other", text: "Mine?" })).toEqual({
+      status: 200,
+      body: { ok: true, outcome: "not-bound-session" },
+    });
+  });
+
+  it("answers no-live-call before checking the token when no call is up", async () => {
+    expect(await say({ text: "Anyone there?" })).toEqual({ status: 200, body: { ok: true, outcome: "no-live-call" } });
+  });
+
+  it("retires the token at hang-up: the old one reads no-live-call, then is refused in the next call", async () => {
+    const first = await call();
+    first.close();
+    expect(await say({ text: "After hang-up.", replyToken: tokenNo(1) })).toEqual({
+      status: 200,
+      body: { ok: true, outcome: "no-live-call" },
+    });
+    const second = await call();
+    expect(await say({ text: "Old token.", replyToken: tokenNo(1) })).toEqual(REFUSED);
+    expect(await say({ text: "New token.", replyToken: tokenNo(2) })).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(spoken(second)).toEqual(["New token."]);
+  });
+
+  it("gives a replacing call a new token and refuses the replaced call's", async () => {
+    await call();
+    const replacing = await call();
+    expect(await say({ text: "Old.", replyToken: tokenNo(1) })).toEqual(REFUSED);
+    expect(await say({ text: "New.", replyToken: tokenNo(2) })).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
+    expect(spoken(replacing)).toEqual(["New."]);
+  });
+
+  it("retires the token on a re-bind and gives the still-live call a fresh one for the new session", async () => {
+    await call();
+    bind("sess-bound-2");
+    expect(await say({ sessionId: "sess-bound-2", text: "Old.", replyToken: tokenNo(1) })).toEqual(REFUSED);
+    expect(await say({ sessionId: "sess-bound-2", text: "New.", replyToken: tokenNo(2) })).toEqual({
+      status: 200,
+      body: { ok: true, outcome: "sent" },
+    });
+  });
+});
+
+describe("POST /api/reply-token", () => {
+  it("answers the bound session with the live call's token and its call-start row", async () => {
+    await call();
+    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+      status: 200,
+      body: { token: tokenNo(1), handoff: renderCallStartRow(tokenNo(1)) },
+    });
+  });
+
+  it("answers nulls to another session, and to the bound one while no call is live", async () => {
+    const nulls = { status: 200, body: { token: null, handoff: null } };
+    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual(nulls);
+    await call();
+    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: "sess-other" })).toEqual(nulls);
+  });
+
+  it("answers nulls once the call has hung up", async () => {
+    // A retired token must not stay readable after its call: the next call only overwrites it.
+    const sideband = await call();
+    sideband.close();
+    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+      status: 200,
+      body: { token: null, handoff: null },
+    });
+  });
+
+  it("answers nulls when a replacing call fails to start after the old one closed", async () => {
+    await call();
+    failCreate = true;
+    await startCall(baseUrl, { clientId: "tab-1" });
+    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+      status: 200,
+      body: { token: null, handoff: null },
+    });
+  });
+
+  it("refuses a request without a session id", async () => {
+    expect((await postJson(`${baseUrl}/api/reply-token`, {})).status).toBe(400);
+  });
+});
+
+describe("the token stays where it belongs", () => {
+  it("never reaches the voice model, the event log or surface state", async () => {
+    const sideband = await call();
+    await say({ text: "Done.", replyToken: tokenNo(1) });
+    await say({ text: "Refused." });
+    await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND });
+    const snapshot = await fetch(`${baseUrl}/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic`).then((r) => r.text());
+    expect(JSON.stringify(sideband.sent)).not.toContain("vrt_");
+    expect(JSON.stringify(events)).not.toContain("vrt_");
+    expect(snapshot).not.toContain("vrt_");
+  });
+});

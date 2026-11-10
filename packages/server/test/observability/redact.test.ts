@@ -12,6 +12,16 @@ import { describe, expect, it } from "vitest";
 import { redact } from "../../src/observability/redact.js";
 
 describe("redact", () => {
+  it("replaces a call's reply token wherever it appears in text, and under a token field", () => {
+    const token = `vrt_${"T".repeat(32)}`;
+    expect(redact(`say carried ${token}.`)).toBe("say carried [redacted:reply-token].");
+    expect(redact({ replyToken: token, msg: `a ${token} b ${token}` })).toEqual({
+      replyToken: "[redacted]",
+      msg: "a [redacted:reply-token] b [redacted:reply-token]",
+    });
+    expect(redact("vrt_short stays")).toBe("vrt_short stays");
+  });
+
   it("replaces an OpenAI key in a string", () => {
     expect(redact("key sk-test-not-real-0123456789abcdef")).toBe("key [redacted:openai-key]");
     expect(redact("sk-proj-test_not_real_0123456789abcdef in the middle")).toBe("[redacted:openai-key] in the middle");
