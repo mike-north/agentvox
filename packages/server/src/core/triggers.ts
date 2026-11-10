@@ -84,17 +84,79 @@ export function detectTrigger(
 }
 
 /**
- * True when `text` contains, anywhere and in any case or punctuation, a phrase the bridge acts on
- * when the voice model speaks it: the stop or hang-up phrase, or `codeword` (the pending
- * permission's, null when none is pending), which is all an approval or denial adds to its verb.
- * Text Claude asks the voice model to speak is refused when this holds, so reading a reply aloud
- * can never be what stops Claude, ends the call or settles a permission. Matching is on whole
- * words, so "stopped" or "hung" never match; a phrase inside a longer sentence does.
+ * Letters from other scripts that read as a Latin letter, keyed by the letter they imitate:
+ * Cyrillic and Greek capitals and small letters, and Latin forms Unicode does not fold (dotless i,
+ * script g). Capitals and small letters are mapped apart, since a capital and its small letter can
+ * imitate different Latin letters (Greek `Η` reads as H, `η` as n).
+ */
+const LOOKALIKES: Readonly<Record<string, string>> = {
+  // Cyrillic capitals
+  А: "A", В: "B", Е: "E", І: "I", Ј: "J", К: "K", М: "M", Н: "H", О: "O", Р: "P", С: "C", Т: "T",
+  У: "Y", Х: "X", Ѕ: "S", Һ: "H", Ӏ: "I", Ԛ: "Q", Ԝ: "W", Ү: "Y",
+  // Cyrillic small letters
+  а: "a", в: "b", г: "r", е: "e", і: "i", ј: "j", к: "k", м: "m", н: "h", о: "o", п: "n", р: "p",
+  с: "c", т: "t", у: "y", х: "x", ь: "b", ѕ: "s", һ: "h", ԁ: "d", ԛ: "q", ԝ: "w", ӏ: "l", ү: "y",
+  // Greek capitals
+  Α: "A", Β: "B", Ε: "E", Ζ: "Z", Η: "H", Ι: "I", Κ: "K", Μ: "M", Ν: "N", Ο: "O", Ρ: "P", Τ: "T",
+  Υ: "Y", Χ: "X", Ϲ: "C",
+  // Greek small letters
+  α: "a", γ: "y", ε: "e", η: "n", ι: "i", κ: "k", ν: "v", ο: "o", ρ: "p", τ: "t", υ: "u", χ: "x",
+  ω: "w", ϲ: "c",
+  // Latin letters Unicode does not fold to a-z
+  ı: "i", ɡ: "g", ɑ: "a", ɩ: "i",
+};
+const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
+
+/**
+ * Text as a listener would hear it read aloud, for matching: compatibility forms folded (fullwidth
+ * letters, ligatures), accents and other combining marks dropped, lookalike letters from other
+ * scripts read as the Latin letter they imitate, and every run of anything that is not a letter or
+ * digit (spaces, punctuation, hyphens, and invisible format characters such as zero-width spaces,
+ * soft hyphens and joiners) taken as a word break. Lower-cased words, in order.
+ *
+ * A format character inside a word is invisible on the page but may or may not split the word for
+ * a transcriber, so it is a break here, and the matcher below also tries the words around a break
+ * joined. That is why this does not reuse the user name's filter for models, which keeps the
+ * joiners a name is spelled with.
+ */
+function heardWords(text: string): string[] {
+  const folded = text
+    .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{Mn}/gu, "")
+    .replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter)
+    .toLowerCase();
+  return folded.split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "");
+}
+
+/**
+ * True when `text` contains a phrase the bridge acts on when the voice model speaks it: the stop or
+ * hang-up phrase, or `codeword` (the pending permission's, null when none is pending), which is
+ * all an approval or denial adds to its verb. Text Claude asks the voice model to speak is refused
+ * when this holds, so reading a reply aloud can never be what stops Claude, ends the call or
+ * settles a permission.
+ *
+ * It matches what would be heard, not what is typed: in any case, punctuation or spacing, through
+ * fullwidth letters, accents, and Cyrillic or Greek lookalike letters, and with word breaks moved,
+ * hidden or missing ("Hang-ing up", "Hang\u200Bing up", "Hanging\u200Bup", "hangingup"), since
+ * a voice reads each of those as the phrase. The phrase's ends must still fall on word ends, so
+ * "stopped" or "hung" never match; a phrase inside a longer sentence does. A phrase split across
+ * two separate says is not caught here.
  */
 export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
-  const words = ` ${normalize(text)} `;
+  const words = heardWords(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
-  return phrases.some((phrase) => words.includes(` ${normalize(phrase)} `));
+  return phrases.some((phrase) => {
+    const target = heardWords(phrase).join("");
+    for (let start = 0; start < words.length; start++) {
+      let joined = "";
+      for (let end = start; end < words.length && joined.length < target.length; end++) {
+        joined += words[end] ?? "";
+        if (joined === target) return true;
+      }
+    }
+    return false;
+  });
 }
 
 /**

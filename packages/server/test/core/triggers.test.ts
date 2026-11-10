@@ -202,12 +202,43 @@ describe("containsTriggerPhrase", () => {
     expect(containsTriggerPhrase("Say copper falcon.", "copper falcon")).toBe(true);
     expect(containsTriggerPhrase("Say Copper-Falcon.", "copper falcon")).toBe(true);
     expect(containsTriggerPhrase("The copper wire and a falcon.", "copper falcon")).toBe(false);
-    expect(containsTriggerPhrase("copperfalcon", "copper falcon")).toBe(false);
+    expect(containsTriggerPhrase("A coppery falcon.", "copper falcon")).toBe(false);
   });
 
   it("passes words that only resemble a phrase", () => {
     expect(containsTriggerPhrase("I stopped the watcher and hung the banner.", null)).toBe(false);
     expect(containsTriggerPhrase("Stopping the server now.", null)).toBe(false);
     expect(containsTriggerPhrase("Approving copper falcon.", null)).toBe(false);
+    expect(containsTriggerPhrase("The hanging updates are queued.", null)).toBe(false);
+    expect(containsTriggerPhrase("Nonstopping Claude now.", null)).toBe(false);
+  });
+
+  // Regression: text that reads aloud as a trigger phrase but did not match it as typed. Each row is
+  // the review's: a voice reads it as the phrase, so the voice model's own transcript then fires it.
+  describe("matches what is heard, not what is typed", () => {
+    const refused: readonly (readonly [string, string, string | null])[] = [
+      ["plain", "Hanging up.", null],
+      ["capitals, a dash and an in-phrase hyphen", "OK — HANGING-UP!", null],
+      ["a zero-width space between the words", "Hanging​up.", null],
+      ["a zero-width space inside a word", "Hang​ing up.", null],
+      ["a soft hyphen inside a word", "Hang­ing up.", null],
+      ["a zero-width joiner inside a word", "Stop‍ping Claude now.", null],
+      ["a Cyrillic small a", "Hаnging up.", null],
+      ["fullwidth letters", "Ｈａｎｇｉｎｇ up.", null],
+      ["a combining accent", "Hangíng up.", null],
+      ["a hyphen inside a word", "Hang-ing up.", null],
+      ["a Cyrillic small a in the codeword", "Approving mаrble", "marble"],
+      ["a zero-width space inside the codeword", "Approving mar​ble", "marble"],
+      ["the words run together", "hangingup", null],
+      ["a two-word codeword run together", "copperfalcon", "copper falcon"],
+      ["Greek capitals", "ΗANGING UP", null],
+      ["a word spelled wholly in Cyrillic lookalikes", "Stopping Сlаudе nоw.", null],
+      ["a precomposed accent", "Hangíng up.", null],
+    ];
+    for (const [what, text, codeword] of refused) {
+      it(`refuses ${what}`, () => {
+        expect(containsTriggerPhrase(text, codeword)).toBe(true);
+      });
+    }
   });
 });

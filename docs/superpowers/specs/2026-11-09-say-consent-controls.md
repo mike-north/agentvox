@@ -17,11 +17,24 @@ user has spoken since the question (or the call's start). Two holes stay open:
 
 ## The rules
 
-1. **No trigger phrase in `say`.** The bridge refuses `say` text that contains "Stopping Claude now",
-   "Hanging up", or the pending permission's codeword, anywhere, in any case or punctuation, as
-   whole words (`containsTriggerPhrase` in `core/triggers.ts`). The reply is not spoken and not
-   held. "Stopped", "hung" or "stopping the server" pass. A sentence such as "I'm hanging up the old
-   config" is refused, and Claude is told to rephrase it.
+1. **No trigger phrase in `say`.** The bridge refuses `say` text that would be heard as "Stopping
+   Claude now", "Hanging up", or the pending permission's codeword, anywhere in it
+   (`containsTriggerPhrase` in `core/triggers.ts`). The reply is not spoken and not held. "Heard as"
+   means the match ignores:
+   - case, punctuation and spacing;
+   - compatibility forms (fullwidth letters), accents and other combining marks;
+   - Cyrillic and Greek letters that imitate Latin ones, read as the Latin letter. Mapping was
+     chosen over refusing mixed-script words, since a word spelled wholly in lookalikes mixes no
+     scripts;
+   - word breaks moved, hidden or missing: a hyphen, soft hyphen, zero-width space or joiner inside
+     a word or between the words, or the words run together ("hangingup").
+
+   The phrase's ends must still fall on word ends, so "stopped", "hung" or "stopping the server"
+   pass. A sentence such as "I'm hanging up the old config" is refused, and Claude is told to
+   rephrase it. **Not caught:** a phrase split across two says sent back to back ("Hanging", then
+   "up."), which the voice model may speak as one sentence if both arrive within the 700 ms quiet
+   flush that ends a sentence. Each say is checked on its own.
+
 2. **Replies wait while a permission waits.** While a permission is held for the user's spoken
    answer, an accepted reply is held, not spoken, at most four of them. They play in order, keyed
    to the request they were attributed to when they play, once the permission is settled:
