@@ -9,14 +9,17 @@
  *
  * It owns only the bound. What a timed-out call means (log it, retry on the next poll or
  * heartbeat) stays with the caller, which already treats every store failure that way. The bound
- * itself is chosen by the caller (see `STORE_CALL_TIMEOUT_MS` in `mailbox.ts`).
+ * itself is chosen by the caller (`STORE_CALL_TIMEOUT_MS` and `PAGE_UPLOAD_TIMEOUT_MS` in `mailbox.ts`).
  */
 import type { MailboxStore } from "./s3-store.js";
 
-/** A store call that did not settle within its bound; the request was abandoned, not answered. */
+/**
+ * A store call that did not settle within its bound; the request was abandoned, not answered.
+ * `unfinished` says what did not happen ("the bucket did not answer a write").
+ */
 export class StoreTimeoutError extends Error {
-  constructor(operation: string, timeoutMs: number) {
-    super(`the bucket did not answer ${operation} within ${String(timeoutMs / 1000)} s`);
+  constructor(unfinished: string, timeoutMs: number) {
+    super(`${unfinished} within ${String(timeoutMs / 1000)} s`);
     this.name = "StoreTimeoutError";
   }
 }
@@ -27,11 +30,11 @@ export class StoreTimeoutError extends Error {
  * result or failure that arrives in time passes through unchanged.
  */
 export function boundedStore(store: MailboxStore, timeoutMs: number): MailboxStore {
-  function bounded<T>(operation: string, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  function bounded<T>(unfinished: string, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController();
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        const error = new StoreTimeoutError(operation, timeoutMs);
+        const error = new StoreTimeoutError(unfinished, timeoutMs);
         controller.abort(error);
         reject(error);
       }, timeoutMs);
@@ -55,9 +58,11 @@ export function boundedStore(store: MailboxStore, timeoutMs: number): MailboxSto
     });
   }
   return {
-    putObject: (key, body, contentType) => bounded("a write", (signal) => store.putObject(key, body, contentType, signal)),
-    getObject: (key, maxBytes) => bounded("a read", (signal) => store.getObject(key, maxBytes, signal)),
-    presign: (method, key, ttlMs, contentType) => bounded("a signing request", () => store.presign(method, key, ttlMs, contentType)),
-    credentialExpiry: () => bounded("a credential check", () => store.credentialExpiry()),
+    putObject: (key, body, contentType) =>
+      bounded("the bucket did not answer a write", (signal) => store.putObject(key, body, contentType, signal)),
+    getObject: (key, maxBytes) => bounded("the bucket did not answer a read", (signal) => store.getObject(key, maxBytes, signal)),
+    presign: (method, key, ttlMs, contentType) =>
+      bounded("signing a bucket URL did not finish", () => store.presign(method, key, ttlMs, contentType)),
+    credentialExpiry: () => bounded("checking the AWS credential did not finish", () => store.credentialExpiry()),
   };
 }

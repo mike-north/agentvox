@@ -41,9 +41,9 @@
  *
  * Storage is reached only through {@link MailboxStore}, and every body it carries is sealed (with
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
- * never sees plaintext. Every store call is bounded by {@link STORE_CALL_TIMEOUT_MS}
- * (`bounded-store.ts`): a request the bucket never answers fails like any other store error, so
- * no poll, write or erasure waits on it for longer.
+ * never sees plaintext. Every store call is bounded by {@link STORE_CALL_TIMEOUT_MS}, and the page
+ * upload by {@link PAGE_UPLOAD_TIMEOUT_MS} (`bounded-store.ts`): a request the bucket never answers
+ * fails like any other store error, so no poll, write, erasure or mint waits on it for longer.
  */
 import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
@@ -121,8 +121,18 @@ export const STATUS_HEARTBEAT_MS = 5000;
  * spare, so the phone's link does not read lost. It is also well inside {@link ENDED_STATUS_KEPT_MS},
  * so an erasure queued behind a hung write still lands about when it was due, and inside the
  * phone's 60 s wait for an answer, so a hung offer read gives way while the phone still waits.
+ * The page upload alone has its own, longer bound ({@link PAGE_UPLOAD_TIMEOUT_MS}).
  */
 export const STORE_CALL_TIMEOUT_MS = 5000;
+
+/**
+ * Longest a mint's page upload may take. The page copy is about half a megabyte, so a slow uplink
+ * needs far longer than {@link STORE_CALL_TIMEOUT_MS} to send it; an upload that stops moving is
+ * dropped much sooner by the store (`UPLOAD_IDLE_TIMEOUT_MS` in `s3-store.ts`). This is the backstop
+ * for one that never ends: the page's Link button gives up after it, which matters only below
+ * about 75 kbit/s up. `vox link` stops waiting at 20 s on its own.
+ */
+export const PAGE_UPLOAD_TIMEOUT_MS = 60_000;
 
 /** How often the laptop reads the phone's sealed desired state while a phone holds the call. */
 export const CONTROL_POLL_MS = 2000;
@@ -375,6 +385,8 @@ export class MailboxService {
   readonly #timings: MailboxTimings;
   /** {@link MailboxServiceOptions.store}, with every call bounded by {@link STORE_CALL_TIMEOUT_MS}. */
   readonly #store: MailboxStore;
+  /** The same store, bounded by {@link PAGE_UPLOAD_TIMEOUT_MS}; used only for the page upload. */
+  readonly #pageStore: MailboxStore;
   #pending: PendingMailbox | null = null;
   #remoteLive = false;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
@@ -393,6 +405,7 @@ export class MailboxService {
     this.#now = opts.now ?? Date.now;
     this.#timings = { ...DEFAULT_TIMINGS, ...opts.timings };
     this.#store = boundedStore(opts.store, STORE_CALL_TIMEOUT_MS);
+    this.#pageStore = boundedStore(opts.store, PAGE_UPLOAD_TIMEOUT_MS);
   }
 
   /**
@@ -422,7 +435,7 @@ export class MailboxService {
     const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
     const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
     const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
-    await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
+    await this.#pageStore.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
     if (generation !== this.#generation) {
       throw new Error("Mailbox mint was superseded by a newer mint");
     }

@@ -78,11 +78,11 @@ describe("boundedStore", () => {
   });
 
   it.each([
-    ["a write", (s: MailboxStore) => s.putObject("k", Uint8Array.of(1), "t")],
-    ["a read", (s: MailboxStore) => s.getObject("k", 1)],
-    ["a signing request", (s: MailboxStore) => s.presign("PUT", "k", 1000, "t")],
-    ["a credential check", (s: MailboxStore) => s.credentialExpiry()],
-  ] as const)("rejects %s the bucket never answers once the bound passes, and not before", async (operation, call) => {
+    ["the bucket did not answer a write", (s: MailboxStore) => s.putObject("k", Uint8Array.of(1), "t")],
+    ["the bucket did not answer a read", (s: MailboxStore) => s.getObject("k", 1)],
+    ["signing a bucket URL did not finish", (s: MailboxStore) => s.presign("PUT", "k", 1000, "t")],
+    ["checking the AWS credential did not finish", (s: MailboxStore) => s.credentialExpiry()],
+  ] as const)("rejects once the bound passes, and not before, saying %s", async (unfinished, call) => {
     const bounded = boundedStore(stalledStore().store, BOUND_MS);
     let outcome: unknown = "pending";
     const settled = (call(bounded) as Promise<unknown>).catch((err: unknown) => {
@@ -93,7 +93,7 @@ describe("boundedStore", () => {
     await vi.advanceTimersByTimeAsync(1);
     await settled;
     expect(outcome).toBeInstanceOf(StoreTimeoutError);
-    expect((outcome as Error).message).toBe(`the bucket did not answer ${operation} within 5 s`);
+    expect((outcome as Error).message).toBe(`${unfinished} within 5 s`);
   });
 
   it("aborts the signal of a read or write it gives up on, with the timeout as the reason", async () => {

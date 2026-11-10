@@ -1,12 +1,13 @@
 /**
- * What the person at the terminal sees when the bucket accepts a request and never answers it:
- * `vox link`, against a real bridge whose mailbox store never finishes the page upload, reports
- * the bucket by name within the store call bound, rather than waiting out its own request timeout
- * with no reason.
+ * What the person at the terminal sees when a mint's store call never finishes: `vox link`,
+ * against a real bridge whose AWS credential check never answers (a credential provider that
+ * hangs), reports what did not finish within the store call bound, rather than waiting out its own
+ * request timeout with no reason. The page upload has a longer bound of its own, past `vox link`'s
+ * wait, so a hung upload is not what this exercises.
  *
  * Runs the real bridge, the real `remoteLink.mint` command route and the client `vox link` uses,
- * over the in-memory store with its writes held forever, on an ephemeral loopback port. It takes
- * the bound's real five seconds.
+ * over the in-memory store with its credential check held forever, on an ephemeral loopback port.
+ * It takes the bound's real five seconds.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md ("Bridge configuration")
  */
@@ -25,12 +26,12 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await server.close();
 });
 
-describe("vox link when the bucket never answers (unbounded store call bug)", () => {
+describe("vox link when a mint's store call never finishes (unbounded store call bug)", () => {
   it(
-    "fails within the store call bound, naming the bucket as the reason",
+    "fails within the store call bound, saying what did not finish",
     async () => {
       const fake = fakeStore();
-      const store: MailboxStore = { ...fake.store, putObject: () => new Promise<void>(() => undefined) };
+      const store: MailboxStore = { ...fake.store, credentialExpiry: () => new Promise<Date | null>(() => undefined) };
       const { server, port } = await startBridge(0, { mailbox: { store, timings: FAST_MAILBOX_TIMINGS } });
       servers.push(server);
 
@@ -41,7 +42,7 @@ describe("vox link when the bucket never answers (unbounded store call bug)", ()
       expect(outcome).toEqual({
         code: 1,
         stdout: "",
-        stderr: "vox: minting the link failed: the bucket did not answer a write within 5 s\n",
+        stderr: "vox: minting the link failed: checking the AWS credential did not finish within 5 s\n",
       });
       expect(elapsed).toBeGreaterThanOrEqual(STORE_CALL_TIMEOUT_MS - 50);
       expect(elapsed).toBeLessThan(STORE_CALL_TIMEOUT_MS + 2000);

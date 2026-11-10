@@ -46,6 +46,7 @@ import {
   STOP_ERASE_WAIT_MS,
   STATUS_URL_TTL_MS,
   STORE_CALL_TIMEOUT_MS,
+  PAGE_UPLOAD_TIMEOUT_MS,
   type LiveCall,
   type MailboxServiceOptions,
   type PhoneCallRequest,
@@ -1416,6 +1417,37 @@ describe("MailboxService with a bucket call that never settles (unbounded store 
     expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed").map((l) => l.data)).toEqual([
       { error: "the bucket did not answer a write within 5 s" },
     ]);
+  });
+
+  it("gives a mint's page upload its own, longer bound, so a slow uplink can still send the page", async () => {
+    const fake = fakeStore();
+    let uploads = 0;
+    const put = (key: string): boolean => {
+      const page = key.endsWith("/index.html");
+      if (page) uploads++;
+      return page;
+    };
+    const h = harness({ fake, store: hangingStore(fake, { put }) });
+    let outcome: unknown = "pending";
+    const minting = h.service.mint().catch((err: unknown) => {
+      outcome = err;
+    });
+    // The page is sealed outside the fake clock; the bound starts when the upload does. (Each
+    // check of vi.waitFor also moves the fake clock a little, so the steps below leave room.)
+    await vi.waitFor(() => {
+      expect(uploads).toBe(1);
+    });
+    await vi.advanceTimersByTimeAsync(STORE_CALL_TIMEOUT_MS * 4);
+    expect(outcome).toBe("pending");
+    await vi.advanceTimersByTimeAsync(PAGE_UPLOAD_TIMEOUT_MS);
+    await minting;
+    expect((outcome as Error).message).toBe("the bucket did not answer a write within 60 s");
+  });
+
+  it("bounds the page upload where only an upload that never ends meets it", () => {
+    // The page copy is about half a megabyte; at about 75 kbit/s up it takes the whole bound.
+    expect(PAGE_UPLOAD_TIMEOUT_MS).toBe(60_000);
+    expect(PAGE_UPLOAD_TIMEOUT_MS).toBeGreaterThan(STORE_CALL_TIMEOUT_MS);
   });
 
   it("reports an erasure the bucket never answers by its reason", async () => {
