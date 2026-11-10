@@ -5,10 +5,13 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
+    // Gives the claude guard one shared parent directory and removes it when the run ends.
+    globalSetup: ["test/support/claude-guard-global.ts"],
     // Fails any test that reaches the bridge's default port 7331; see scripts/bridge-guard.
     setupFiles: [
       fileURLToPath(new URL("../../scripts/bridge-guard/vitest-setup.ts", import.meta.url)),
       "test/support/isolate-home.ts",
+      "test/support/no-real-claude.ts",
     ],
   },
 });

@@ -67,6 +67,7 @@ import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from ".
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
+import { createCommandRunner, type RunCommand } from "./claude/run-command.js";
 import { userNameSetting } from "./core/user-name.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -200,7 +201,11 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
   };
 }
 
-async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
+/**
+ * Resolves the session the CLI binds. The lookup runs through `runCommand` so that a runner the
+ * caller later closes stops it too.
+ */
+async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand): Promise<BoundSession> {
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (cli.socket !== undefined) {
     return boundSessionFromEnv(
@@ -214,7 +219,7 @@ async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
       },
     );
   }
-  return resolveSession(cli.session, { cwd: cli.cwd });
+  return resolveSession(cli.session, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }) });
 }
 
 /**
@@ -300,7 +305,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const mailbox = storeFromEnv(settings);
   const run = newRunId();
   const events = openEventLog(run, settings);
+  const commands = createCommandRunner();
   const server = new AgentVoxServer({
+    commands,
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
@@ -321,10 +328,10 @@ async function runServer(cli: ParsedCli): Promise<void> {
   });
   // Installed before anything is awaited, so a stop that arrives during start-up still records
   // the bridge stopping and flushes the log.
-  let stopping = false;
+  const lifecycle = { stopping: false };
   const shutdown = () => {
-    if (stopping) return;
-    stopping = true;
+    if (lifecycle.stopping) return;
+    lifecycle.stopping = true;
     events.emit({ level: "info", src: "cli", kind: "bridge.stopped", msg: "shutting down", data: {} });
     void server
       .close()
@@ -335,7 +342,14 @@ async function runServer(cli: ParsedCli): Promise<void> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  const session = await resolveBoundSession(cli);
+  let session: BoundSession;
+  try {
+    session = await resolveBoundSession(cli, commands.run);
+  } catch (err) {
+    // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
+    if (lifecycle.stopping) return;
+    throw err;
+  }
   let port: number;
   try {
     port = await server.listen();

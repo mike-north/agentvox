@@ -5,8 +5,12 @@
  * Routing every call through a {@link RunCommand} lets tests inject recorded command output
  * instead of touching the real machine (or sending real keystrokes). Real commands run with a
  * scrubbed environment ({@link scrubbedEnv}).
+ *
+ * A long-lived owner (the bridge) runs its commands through a {@link CommandRunner}, so that when
+ * it stops, no command it started outlives it: a child left running after the bridge exits could
+ * still act on the user's machine, for example `claude` writing its state into `HOME`.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 
 /**
  * Runs `file` with `args` (no shell) and resolves with its stdout.
@@ -83,3 +87,116 @@ export const execRunCommand: RunCommand = (file, args) =>
       },
     );
   });
+
+/** The most stdout a command may print before it is stopped, as with {@link execRunCommand}. */
+const MAX_COMMAND_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+/** How long {@link CommandRunner.close} lets a command exit on `SIGTERM` before it sends `SIGKILL`. */
+export const COMMAND_STOP_GRACE_MS = 1_000;
+
+/**
+ * Runs commands the way {@link execRunCommand} does, and owns every command it starts until that
+ * command exits.
+ */
+export interface CommandRunner {
+  /** Runs one command; rejects at once, starting nothing, once {@link close} has been called. */
+  readonly run: RunCommand;
+  /**
+   * Stops every command still running (`SIGTERM`, then `SIGKILL` after
+   * {@link COMMAND_STOP_GRACE_MS}), and resolves once each has exited. Their runs reject.
+   * Idempotent.
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * A {@link CommandRunner} backed by `spawn`, with the same environment, timeout and output
+ * limit as {@link execRunCommand}. A command stays in the bridge's own process group, so a signal
+ * sent to that group (a terminal's Ctrl-C, or the hang-up of a closed tab) reaches it with the
+ * bridge. The runner signals only a command it spawned, by its pid, and only once it has one: a
+ * command that never spawned has no pid, and signalling pid 0 would reach the bridge's own group.
+ */
+export function createCommandRunner(): CommandRunner {
+  let closed = false;
+  /** Each command still running, with the promise that settles once it has exited. */
+  const running = new Map<ChildProcess, Promise<void>>();
+
+  const run: RunCommand = (file, args) => {
+    if (closed) return Promise.reject(new Error(`${file} not run: the command runner is closed`));
+    return new Promise((resolve, reject) => {
+      const child = spawn(file, [...args], {
+        env: scrubbedEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let failure: Error | null = null;
+      const fail = (message: string, cause?: unknown): void => {
+        failure ??= new Error(`${file} failed: ${message}`, { cause });
+      };
+      child.stdout.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > MAX_COMMAND_OUTPUT_BYTES) {
+          fail("stdout exceeded the output limit");
+          child.kill("SIGKILL");
+          return;
+        }
+        chunks.push(chunk);
+      });
+      const drained = new Promise<void>((done) => {
+        child.stdout.once("close", () => { done(); });
+        // A child that never spawned has a pipe that never closes; its `error` settles the run.
+        child.once("error", () => { done(); });
+      });
+      const timer = setTimeout(() => {
+        fail(`timed out after ${String(COMMAND_TIMEOUT_MS)} ms`);
+        child.kill("SIGKILL");
+      }, COMMAND_TIMEOUT_MS);
+      // `exit` rather than `close`: a grandchild holding the pipe open must not keep close() waiting.
+      running.set(
+        child,
+        new Promise((done) => {
+          const finish = (): void => {
+            clearTimeout(timer);
+            running.delete(child);
+            done();
+          };
+          child.once("exit", (code, signal) => {
+            if (failure === null && (code !== 0 || signal !== null)) {
+              fail(signal !== null ? `killed by ${signal}` : `exited with code ${String(code)}`);
+            }
+            finish();
+            // A failed command's output is not wanted, and a process it left behind may hold the pipe open.
+            if (failure !== null) reject(failure);
+            // Output is complete once the pipe has drained, which can follow `exit`.
+            else void drained.then(() => { resolve(Buffer.concat(chunks).toString("utf8")); });
+          });
+          // A child that never spawned (a missing binary) emits `error` and no `exit`.
+          child.once("error", (error) => {
+            if (child.pid === undefined) {
+              finish();
+              reject(new Error(`${file} failed: ${error.message}`, { cause: error }));
+            }
+          });
+        }),
+      );
+    });
+  };
+
+  const close = async (): Promise<void> => {
+    closed = true;
+    const exits = [...running.values()];
+    // A child without a pid has not spawned (or failed to): there is nothing to signal.
+    for (const child of running.keys()) if (child.pid !== undefined) child.kill("SIGTERM");
+    const escalate = setTimeout(() => {
+      for (const child of running.keys()) if (child.pid !== undefined) child.kill("SIGKILL");
+    }, COMMAND_STOP_GRACE_MS);
+    try {
+      await Promise.all(exits);
+    } finally {
+      clearTimeout(escalate);
+    }
+  };
+
+  return { run, close };
+}

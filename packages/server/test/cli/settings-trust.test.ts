@@ -8,13 +8,16 @@
  * the state directory are owner-only, narrowed at start-up when they are not.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
- * places a call, and is stopped.
+ * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
+ * with `claude agents --json`; a fake `claude` first on its PATH answers, so the real one never
+ * runs and never writes into the throwaway HOME.
  *
  * @see https://nodejs.org/api/os.html#oshomedir
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmodSync,
+  readFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -37,6 +40,18 @@ let home: string;
 let project: string;
 let bridge: ChildProcess | null;
 let output: string;
+/** The port the last bridge was started on. */
+let bridgePort = 0;
+/** Where the fake `claude` lives; first on the bridge's PATH. */
+let fakeBin: string;
+
+/** A fake `claude` that answers `claude agents --json` with no sessions. */
+const NO_SESSIONS_CLAUDE = `#!/bin/sh\necho '[]'\n`;
+
+/** Writes `script` as the `claude` the bridge will find first on its PATH. */
+function fakeClaude(script: string): void {
+  writeFileSync(join(fakeBin, "claude"), script, { mode: 0o755 });
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "vox-settings-"));
@@ -44,12 +59,15 @@ beforeEach(() => {
   project = join(root, "project");
   mkdirSync(home);
   mkdirSync(project);
+  fakeBin = join(root, "bin");
+  mkdirSync(fakeBin);
+  fakeClaude(NO_SESSIONS_CLAUDE);
   bridge = null;
   output = "";
 });
 
 afterEach(async () => {
-  if (bridge !== null && bridge.exitCode === null) {
+  if (bridge !== null && bridge.exitCode === null && bridge.signalCode === null) {
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
     bridge.kill("SIGTERM");
     await exited;
@@ -70,9 +88,14 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** Starts the real CLI and resolves once it has logged where its settings came from and started. */
-async function startBridge(shell: Record<string, string> = {}): Promise<void> {
+/**
+ * Spawns the real CLI on a free port. By default it binds through an absent inbox socket; with
+ * `lookup` it names a session instead (`--session`, as Call and `/vox:voice` do), so start-up looks
+ * the session up with `claude agents --json`.
+ */
+async function spawnBridge(shell: Record<string, string> = {}, lookup = false, ownGroup = false): Promise<void> {
   const port = await freePort();
+  bridgePort = port;
   bridge = spawn(
     process.execPath,
     [
@@ -83,21 +106,25 @@ async function startBridge(shell: Record<string, string> = {}): Promise<void> {
       "--port",
       String(port),
       "--no-open",
-      "--socket",
-      join(root, "none.sock"),
-      "--session-id",
-      "uat-session",
+      ...(lookup ? ["--session", "uat-session"] : ["--socket", join(root, "none.sock"), "--session-id", "uat-session"]),
       "--cwd",
       project,
     ],
     {
       cwd: SERVER_ROOT,
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, ...shell },
+      env: { PATH: `${fakeBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, HOME: home, ...shell },
       stdio: ["ignore", "pipe", "pipe"],
+      // Leading its own process group, as a terminal job does: its pid is then the group id.
+      detached: ownGroup,
     },
   );
   bridge.stdout?.on("data", (d: Buffer) => (output += d.toString("utf8")));
   bridge.stderr?.on("data", (d: Buffer) => (output += d.toString("utf8")));
+}
+
+/** Starts the real CLI and resolves once it has logged where its settings came from and started. */
+async function startBridge(shell: Record<string, string> = {}): Promise<void> {
+  await spawnBridge(shell);
   for (let i = 0; i < 100 && !output.includes("remote links"); i += 1)
     await new Promise((r) => setTimeout(r, 100));
   expect(output).toContain("remote links");
@@ -225,5 +252,92 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(state, 0o755);
     await startBridge({ VOX_EVENTS_DIR: join(root, "elsewhere", "events") });
     expect(mode(state)).toBe(0o700);
+  });
+});
+
+/**
+ * Regression for the teardown flake where `rmSync(root)` failed with ENOTEMPTY: the bridge exited
+ * on SIGTERM while its `claude agents --json` lookup was still running, and that orphaned child
+ * then wrote `~/.claude.json` into the HOME being deleted. A bridge that stops must stop the
+ * commands it started first, whether the lookup is the relocation of a lost session or the
+ * start-up lookup of `--session` (the path of Call and `/vox:voice`).
+ */
+describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
+  /** Starts a bridge whose slow `claude` lookup is running, stops it, and checks nothing is left. */
+  async function stopMidLookup(lookup: boolean): Promise<void> {
+    const pidFile = join(root, "claude.pid");
+    // A slow `claude` that, like the real one, writes its state into HOME after a while.
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    if (lookup) await spawnBridge({}, true);
+    else await startBridge();
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+
+    const exited = new Promise((resolve) => bridge?.once("exit", resolve));
+    bridge?.kill("SIGTERM");
+    await exited;
+
+    // The bridge waited for its lookup to exit before it did.
+    expect(() => process.kill(lookupPid, 0)).toThrow();
+    // And nothing it started writes into HOME afterwards.
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(existsSync(join(home, ".claude.json"))).toBe(false);
+  }
+
+  it("leaves no claude agents child running, so nothing writes into HOME after it exits (the ENOTEMPTY teardown flake)", async () => {
+    await stopMidLookup(false);
+  });
+
+  it("leaves no start-up claude agents child running on the --session path either", async () => {
+    await stopMidLookup(true);
+  });
+
+  // Regression: the bridge dies by default on SIGHUP, which a terminal sends its jobs when its tab
+  // or pane closes, without running close(). A lookup in the bridge's own process group gets the
+  // SIGHUP too; a lookup moved into a group or session of its own is orphaned and writes HOME.
+  it("loses no lookup to a SIGHUP sent to the bridge's whole process group", async () => {
+    const pidFile = join(root, "claude.pid");
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    await spawnBridge({}, true, true);
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const groupId = bridge?.pid;
+    if (groupId === undefined) throw new Error("no bridge pid");
+
+    const exited = new Promise((resolve) => bridge?.once("exit", resolve));
+    // The group this test started and nothing else: the bridge led it from its first instant.
+    process.kill(-groupId, "SIGHUP");
+    await exited;
+    await new Promise((r) => setTimeout(r, 300));
+
+    expect(() => process.kill(lookupPid, 0)).toThrow();
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(existsSync(join(home, ".claude.json"))).toBe(false);
+  });
+
+  // `vox stop` reports "stopped" when the port refuses, so the bridge must have stopped its
+  // commands by then: the lookup here ignores SIGTERM and is only gone after the runner's SIGKILL.
+  it("has stopped a lookup that ignores SIGTERM by the time vox stop returns", async () => {
+    const pidFile = join(root, "claude.pid");
+    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`);
+    await startBridge();
+    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(pidFile)).toBe(true);
+    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+
+    const stop = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, "stop"], {
+      cwd: SERVER_ROOT,
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(bridgePort) },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stopped = "";
+    stop.stdout.on("data", (d: Buffer) => (stopped += d.toString("utf8")));
+    const code = await new Promise((resolve) => stop.once("exit", resolve));
+
+    expect(code).toBe(0);
+    expect(stopped).toContain("Agent Vox stopped");
+    expect(() => process.kill(lookupPid, 0)).toThrow();
   });
 });

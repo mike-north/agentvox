@@ -82,6 +82,7 @@ import {
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
 import { listen, listenPrivately, type RunningServer, type RunningSocket } from "../http/helpers.js";
+import { guardedPath } from "../support/no-real-claude.js";
 import { privateHome } from "../support/private-home.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
@@ -97,7 +98,7 @@ const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).hre
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
-const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
+const NODE_PATH = guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`);
 /** Lets `node dist/…` run the linked TypeScript sources; resolved from SERVER_ROOT, the cwd. */
 /**
  * Where every bridge and probe these tests start writes its event log: a throwaway directory, so
@@ -1897,6 +1898,11 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
       ].join("\n"),
     );
     chmodSync(voxBin, 0o755);
+    // The bridge looks its session up with `claude agents --json` once its socket is absent; a fake
+    // that lists no sessions answers, so the real claude is never run.
+    const fakeBin = join(work, "bin");
+    mkdirSync(fakeBin);
+    writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
     const script = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
     try {
       const res = await run([script, "session-1", work], {
@@ -1904,6 +1910,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
         env: {
           ...NODE_ENV_FOR_SOURCES,
           HOME: home,
+          PATH: `${fakeBin}:${NODE_PATH}`,
           VOX_PORT: String(bridgePort),
           VOX_BIN: voxBin,
           VOX_USER_NAME: 'Robert "Bob" Smith',
@@ -1938,6 +1945,10 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
  *
  * @see ../../../../docs/superpowers/specs/2026-11-09-local-trust.md ("Failure modes")
  */
+/** A directory whose `claude` lists no sessions, so a start-up session lookup never reaches the real CLI. */
+const NO_SESSIONS_BIN = mkdtempSync(join(tmpdir(), "agentvox-no-sessions-"));
+writeFileSync(join(NO_SESSIONS_BIN, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
+
 describe("vox start refusing an unsafe private socket", () => {
   /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
   function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
@@ -1955,7 +1966,7 @@ describe("vox start refusing an unsafe private socket", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, HOME: home, VOX_USER_NAME: "" } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
     );
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const stop = async (): Promise<void> => {
