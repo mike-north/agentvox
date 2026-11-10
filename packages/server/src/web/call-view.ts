@@ -97,9 +97,10 @@ export interface CallFacts {
   readonly linkSpent: boolean;
   /**
    * Why the bridge would not give this phone the call, if it would not: `busy`, another phone
-   * already holds the bridge's call; `taken`, another phone opened this same link first.
+   * already holds the bridge's call; `taken`, another phone opened this same link first;
+   * `stopping`, the laptop's Agent Vox has agreed to stop and takes no new call.
    */
-  readonly linkRefused: "busy" | "taken" | null;
+  readonly linkRefused: "busy" | "taken" | "stopping" | null;
   /**
    * A mute press on this page has not yet been recorded by the bridge. The press already acted on
    * the microphone; this only drives a cue, never what the button says.
@@ -269,6 +270,13 @@ function screenFor(f: CallFacts): Screen {
   }
   if (f.linkRefused === "taken" && f.voice === "idle") {
     return { kind: "ended", title: "This link is already in use on another phone", detail: "Ask for a new link on the laptop." };
+  }
+  if (f.linkRefused === "stopping" && f.voice === "idle") {
+    return {
+      kind: "ended",
+      title: "Agent Vox on the laptop is stopping",
+      detail: "Ask for a fresh link once it is running again.",
+    };
   }
   if (f.linkRefused === "busy" && f.voice === "idle") {
     return {

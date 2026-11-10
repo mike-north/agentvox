@@ -124,6 +124,15 @@ describe("deriveCallView screens", () => {
     });
   });
 
+  it("tells the phone the laptop's Agent Vox is stopping when the bridge refused its offer for that", () => {
+    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "stopping" };
+    expect(deriveCallView(refused).screen).toEqual({
+      kind: "ended",
+      title: "Agent Vox on the laptop is stopping",
+      detail: "Ask for a fresh link once it is running again.",
+    });
+  });
+
   it("tells the phone the link is in use on another phone when the answer was addressed to another phone", () => {
     const taken: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "taken" };
     expect(deriveCallView(taken).screen).toEqual({

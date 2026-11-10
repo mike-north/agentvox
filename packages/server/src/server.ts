@@ -359,6 +359,7 @@ export class AgentVoxServer {
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             handOver: () => this.#moveCallToPhone(),
+            stopping: () => this.#stopping,
             abortCall: () => this.endVoice(null).then(() => undefined),
             onChanged: () => {
               this.#publishStatus();

@@ -28,6 +28,7 @@ import {
   ANSWER_WAIT_MS,
   AnswerUnreadableError,
   LaptopBusyError,
+  LaptopStoppingError,
   LinkExpiredError,
   LinkSpentError,
   LinkTakenError,
@@ -261,6 +262,25 @@ describe("mailboxExchange", () => {
   it("reports a busy laptop when the sealed answer is the busy refusal", async () => {
     const { fetchFn } = scriptedFetch(200, [busy()]);
     await expect(mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LaptopBusyError);
+  });
+
+  it("reports a stopping laptop when the sealed answer is the stopping refusal", async () => {
+    const { fetchFn } = scriptedFetch(200, [
+      () => sealedAnswer({ attempt: 1, to: "phone-1", outcome: { refused: "stopping" } }),
+    ]);
+    const error = await mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LaptopStoppingError);
+    expect((error as Error).message).toBe("Agent Vox on the laptop is stopping.");
+  });
+
+  // A phone page copy from a release that only knows `busy` cannot parse a refusal it has never
+  // seen. It must fail with the generic unreadable-answer error at once, not poll until it times out.
+  it("rejects a refusal value this page does not know as an unreadable answer, without waiting", async () => {
+    const f = scriptedFetch(200, [() => sealedAnswer({ attempt: 1, to: "phone-1", outcome: { refused: "from-a-later-release" } })]);
+    const error = await mailboxExchange(LINK, null, f.fetchFn)("offer-sdp", "phone-1", live()).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AnswerUnreadableError);
+    expect((error as Error).message).toBe("The laptop's answer could not be read; ask for a fresh link.");
+    expect(f.calls.filter((c) => c.init?.method !== "PUT")).toHaveLength(1);
   });
 
   it("makes a fresh 32-byte reply key for each link's attempt", async () => {

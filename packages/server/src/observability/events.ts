@@ -336,6 +336,8 @@ export interface EventCatalogue {
   "mailbox.handing-over": NoData;
   /** A phone already holds the call, so the offer was answered busy. */
   "mailbox.answered-busy": NoData;
+  /** The bridge had agreed to stop, so the offer was refused without touching the laptop's call. */
+  "mailbox.answered-stopping": NoData;
   /** The phone's offer was answered (`ids.surface` is the phone's client id). */
   "mailbox.answered": NoData;
   /** Uploading the answer failed, so the call it opened is ended. */

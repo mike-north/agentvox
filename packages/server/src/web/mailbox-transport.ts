@@ -124,6 +124,14 @@ export class LaptopBusyError extends Error {
   }
 }
 
+/** The laptop answered with a refusal because its Agent Vox has agreed to stop and takes no new call. */
+export class LaptopStoppingError extends Error {
+  constructor() {
+    super("Agent Vox on the laptop is stopping.");
+    this.name = "LaptopStoppingError";
+  }
+}
+
 /**
  * Timer functions the poll uses; injectable for tests. Called as methods, so the default
  * (`globalThis`) keeps the receiver browsers require.
@@ -223,7 +231,9 @@ export function mailboxExchange(
           if ("cancelled" in answer) throw new LinkCancelledError();
           if (answer.to !== clientId) throw new LinkTakenError();
           if (answer.attempt === attempt) {
-            if ("refused" in answer.outcome) throw new LaptopBusyError();
+            if ("refused" in answer.outcome) {
+              throw answer.outcome.refused === "stopping" ? new LaptopStoppingError() : new LaptopBusyError();
+            }
             const accepted = await readClaimantAnswer(link, replyKey, attempt, answer.outcome.accepted);
             return { sdp: accepted.sdp, call: callRoutesOf(link.id, accepted) };
           }

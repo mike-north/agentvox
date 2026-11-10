@@ -238,6 +238,11 @@ describe("OFFER_SCHEMA", () => {
     expect(OFFER_SCHEMA.safeParse({ ...OFFER, attempt: 2, claim: KEY_TEXT }).success).toBe(true);
   });
 
+  it("accepts the stopping refusal, which says the bridge takes no new call", () => {
+    const stopping = { attempt: 1, to: "c1", outcome: { refused: "stopping" } };
+    expect(ANSWER_SCHEMA.parse(stopping)).toEqual(stopping);
+  });
+
   it("rejects the version-2 layout, which has no attempt and no reply key", () => {
     expect(OFFER_SCHEMA.safeParse({ sdp: "v=0", clientId: "c1" }).success).toBe(false);
   });

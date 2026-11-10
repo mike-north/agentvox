@@ -304,7 +304,8 @@ export type MailboxOffer = z.infer<typeof OFFER_SCHEMA>;
  * holder of the link can open it, so it says only which phone and attempt it answers (`to` is that
  * offer's `clientId`) and how: `accepted` holds the claimant-answer layer ({@link
  * CLAIMANT_ANSWER_SCHEMA}) sealed under the offer's reply key, as base64url; `refused: "busy"`
- * means another phone already holds the bridge's call. A phone that finds an answer addressed to
+ * means another phone already holds the bridge's call; `refused: "stopping"` means the bridge has
+ * agreed to stop and takes no new call. A phone that finds an answer addressed to
  * another `clientId` knows another phone took the link. `{ cancelled: true }` instead retires
  * the whole mailbox, independent of recipient and attempt; it never contains SDP.
  */
@@ -314,7 +315,7 @@ export const ANSWER_SCHEMA = z.union([
   z.strictObject({
     attempt: z.number().int().positive(),
     to: clientIdSchema,
-    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.literal("busy") })]),
+    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.enum(["busy", "stopping"]) })]),
   }),
 ]);
 

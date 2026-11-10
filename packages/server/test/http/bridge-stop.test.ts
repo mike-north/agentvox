@@ -26,6 +26,10 @@ import { getWithHost, postJson, startCall } from "./helpers.js";
 /** When true, a new voice transport ignores `session.close` until {@link Voice.releaseClose}, holding a hang-up in "ending". */
 let holdClose = false;
 let heldVoices: Voice[] = [];
+/** When true, a voice transport's `session.close` send throws, as a sideband that has gone away does. */
+let throwOnClose = false;
+/** Every voice transport the bridge connected, so a test can close one the bridge could not. */
+let allVoices: Voice[] = [];
 
 /** A voice transport that needs no model, audio or network. */
 class Voice implements SidebandLike {
@@ -41,6 +45,7 @@ class Voice implements SidebandLike {
     if (event === "close") this.#close.push(fn as () => void);
   }
   send(event: { readonly type: string }): void {
+    if (throwOnClose && event.type === "session.close") throw new Error("sideband gone");
     if (event.type === "session.close") this.requestClose();
   }
   close(): void {
@@ -75,6 +80,8 @@ beforeEach(async () => {
   });
   holdClose = false;
   heldVoices = [];
+  throwOnClose = false;
+  allVoices = [];
   creationGate = null;
   onExit = () => undefined;
   server = new AgentVoxServer({
@@ -87,7 +94,11 @@ beforeEach(async () => {
         if (creationGate !== null) await creationGate;
         return { session: { id: "stop-live" }, transport: { type: "webrtc", sdp: "v=0 fake answer" } };
       },
-      connect: () => new Voice(),
+      connect: () => {
+        const voice = new Voice();
+        allVoices.push(voice);
+        return voice;
+      },
     },
     resolveBoundSession: (sessionId) =>
       Promise.resolve({ sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } }),
@@ -263,6 +274,56 @@ describe("POST /api/bridge/stop", () => {
       reason: "not-allowed-now",
       message: "The bridge is stopping.",
     });
+  });
+
+  // Regression (S4, hang-up path): the flag must be set before the hang-up, so a start that
+  // arrives once a `--hang-up` stop was agreed cannot bring up a call the exit then cuts.
+  it("refuses a call.start once a hang-up stop was agreed, before the process exits", async () => {
+    await startCall(base, { clientId: "stop-page" });
+    expect(await postJson(STOP(), { hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect((await startCallUnawaited()).body).toMatchObject({
+      type: "rejected",
+      reason: "not-allowed-now",
+      message: "The bridge is stopping.",
+    });
+    expect(await phase()).toBe("idle");
+  });
+
+  // Regression (S4, hang-up path): a second page pressing Call while the hang-up is still ending
+  // the call must be refused too, not only after the hang-up finished.
+  it("refuses a call.start from a second page while a hang-up stop is still ending the call", async () => {
+    await startCall(base, { clientId: "stop-page" });
+    holdClose = true;
+    const stopping = postJson(STOP(), { hangUp: true });
+    await until(async () => (await phase()) === "ending", "ending");
+    expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({
+      type: "rejected",
+      reason: "not-allowed-now",
+    });
+    holdClose = false;
+    for (const voice of heldVoices) voice.close();
+    expect((await stopping).status).toBe(200);
+    expect(await phase()).toBe("idle");
+  });
+
+  // Regression (S4): when the hang-up fails, nothing stops, and the bridge must not keep refusing
+  // every call as "stopping" until restarted.
+  it("answers 500 without exiting when the hang-up throws, and takes calls again afterwards", async () => {
+    await startCall(base, { clientId: "stop-page" });
+    throwOnClose = true;
+    const answer = await postJson(STOP(), { hangUp: true });
+    expect(answer.status).toBe(500);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(exits).toBe(0);
+    throwOnClose = false;
+    for (const voice of allVoices) voice.close();
+    await until(async () => (await phase()) === "idle", "idle");
+    expect((await startCallUnawaited()).body).toMatchObject({ type: "ack" });
+    expect(await phase()).toBe("live");
+    await command(PAGE, "call.hangUp");
+    await until(async () => (await phase()) === "idle", "idle after hang-up");
+    expect((await command(BAND, "call.place", { sessionId: "placed-session" })).body).toMatchObject({ type: "ack" });
+    expect(exits).toBe(0);
   });
 
   it("never agrees to a stop and also brings a concurrent call.start up", async () => {

@@ -19,6 +19,8 @@ import { AgentVoxServer } from "../../src/server.js";
 export interface BridgeExtras {
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
   readonly emit?: EventSink;
+  /** Gives the bridge a stop route; the hook is what the process would do to exit. */
+  readonly exit?: () => void;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -70,7 +72,7 @@ export const FAKE_SDP_ANSWER = "v=0 answer";
 
 export async function startBridge(port: number, extras: BridgeExtras = {}): Promise<{ server: AgentVoxServer; port: number; dropCall: (reason: string) => void }> {
   const publicDir = mkdtempSync(join(tmpdir(), "agentvox-public-"));
-  const { mailbox, emit } = extras;
+  const { mailbox, emit, exit } = extras;
   if (mailbox !== undefined) writeFileSync(join(publicDir, "remote.html"), "<!doctype html><html><head></head><body></body></html>");
   const sidebands: FakeSideband[] = [];
   const server = new AgentVoxServer({
@@ -88,6 +90,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
+    ...(exit === undefined ? {} : { exit }),
   });
   return { server, port: await server.listen(), dropCall: (reason) => sidebands.at(-1)?.drop(reason) };
 }
