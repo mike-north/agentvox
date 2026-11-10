@@ -49,7 +49,10 @@ user has spoken since the question (or the call's start). Two holes stay open:
      model may speak as one sentence if both arrive within the 700 ms quiet flush that ends a
      sentence. Each say is checked on its own;
    - a word written wholly in lookalikes from a script other than Cyrillic or Greek (Lisu capitals,
-     for example).
+     for example);
+   - a kana, kanji or hangul letter that resembles a Latin one standing in for it inside a Latin
+     word (hangul `ㅇ` for `o`), since those letters never stand for another; a voice reads such a
+     letter in its own script.
 
    The same check covers the excerpt the voice model is given when a turn ends without a `say`
    (the opening of Claude's final text, which the model may repeat). An excerpt that holds a phrase
