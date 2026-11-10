@@ -30,8 +30,9 @@
  *  - Text from outside the bridge (a tool name, a command, Claude's final text) enters an append
  *    to the voice model only bounded and flattened to one line, and never in the append that
  *    carries the codeword.
- *  - No append to the voice model holds a reply token: every one is masked to `vrt_…` on its
- *    way out, whatever text it carries.
+ *  - No append to the voice model holds a reply token or part of one: text from outside the
+ *    bridge is masked to `vrt_…` before it is cut to length (a cut inside a token would leave its
+ *    start where no later mask finds it), and every append is masked again on its way out.
  *  - Spoken requests queue; none replaces another. Each is handed over the moment it is spoken and
  *    tracked by id in the delivery ledger (`bridge/request-ledger.ts`) until it ends `answered` or
  *    `undelivered`. Nothing is superseded or forgotten, not even when the call ends.
@@ -1733,8 +1734,9 @@ export class DelegationRouter {
    * its one-time codeword.
    */
   #voice(raw: VoiceCommand): boolean {
-    // The one exit to the voice model: Claude's text reaches it in several appends (a permission's
-    // description, a progress step, a turn's excerpt), and masking here covers every one.
+    // The one exit to the voice model, and the backstop for its mask: Claude's text reaches it in
+    // several appends (a permission's description, a progress step, a turn's excerpt), each masked
+    // where it is cut, since a mask after a cut no longer finds a token the cut ran through.
     const command: VoiceCommand = { ...raw, content: maskReplyTokens(raw.content) };
     const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const ids = this.#requestIds(command.delegationId);
@@ -1794,10 +1796,11 @@ export class DelegationRouter {
 
   /**
    * Spoken text as an event message may show it: ` "<text>"` (cut to `max`, after `lead` when
-   * given) while the transcript is logged, and nothing when it is off.
+   * given) while the transcript is logged, and nothing when it is off. Any reply token is masked
+   * before the cut, which the event log's redaction, matching whole tokens only, comes too late for.
    */
   #quote(text: string, max: number, lead = ""): string {
-    return this.#logTranscript() ? `${lead} "${truncate(text, max)}"` : "";
+    return this.#logTranscript() ? `${lead} "${truncate(maskReplyTokens(text), max)}"` : "";
   }
 
   #now(): number {

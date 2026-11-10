@@ -130,6 +130,66 @@ function spoken(sideband: ScriptedSideband): string[] {
   return sideband.sent.flatMap((e) => (e.type === "session.commentary.append" ? [String((e as { content: unknown }).content)] : []));
 }
 
+/**
+ * A trace of a token long enough to matter: `vrt_` (or `vrt%5F`) and 8 or more token characters.
+ * Cutting a token anywhere past its eighth character still gives most of it away.
+ */
+const TOKEN_TRACE = /vrt(?:_|%5[Ff])[A-Za-z0-9_-]{8,}/u;
+
+/** Ordinary shapes of a Bash command that carries the token, each as Claude might write it. */
+const COMMAND_SHAPES: readonly (readonly [string, string])[] = [
+  ["plain `vox say`", `vox say --reply-token ${tokenNo(1)} "Tests pass."`],
+  ["`vox say` continued onto a second line", `vox say \\\n  --reply-token ${tokenNo(1)} "Tests pass."`],
+  ["`vox say` after `cd … &&`", `cd /x/proj && vox say --reply-token ${tokenNo(1)} "Tests pass."`],
+  ["`vox say` under `env`", `env vox say --reply-token ${tokenNo(1)} "Tests pass."`],
+  ["`vox say` with `VOX_PORT` set", `VOX_PORT=7471 vox say --reply-token ${tokenNo(1)} "Tests pass."`],
+  [
+    "`curl -d` JSON body",
+    `curl -d '{"replyToken":"${tokenNo(1)}","sessionId":"${BOUND}","text":"Tests pass."}' "$VOX_URL/api/tools/say"`,
+  ],
+  ["query string with the underscore URL-encoded", `curl -s "$VOX_URL/api/tools/say?replyToken=${tokenNo(1).replace("_", "%5F")}"`],
+];
+
+/** Commentary and instructions appends the bridge sent `sideband`, oldest first. */
+function appended(sideband: ScriptedSideband): string[] {
+  return sideband.sent.flatMap((e) =>
+    e.type === "session.commentary.append" || e.type === "session.instructions.append" || e.type === "session.thinking.append"
+      ? [String((e as { content: unknown }).content)]
+      : [],
+  );
+}
+
+/** Waits up to two seconds for `done`. */
+async function until(done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 2000;
+  while (!done() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+}
+
+/**
+ * Speaks request `id` in the call on `sideband` and has the bound session's plugin claim it and
+ * take it up, as GPT-Live, the plugin and the UserPromptSubmit hook would: tool steps after this
+ * are reported to the voice model as progress on it.
+ */
+async function takeUpSpokenRequest(sideband: ScriptedSideband, id: string): Promise<void> {
+  const claim = async (): Promise<{ text: string } | null> =>
+    ((await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND })).body as { request: { text: string } | null }).request;
+  expect(await claim()).toBeNull();
+  sideband.emit({ type: "session.input_transcript.delta", event_id: `in_${id}`, delta: "run the tests", start_ms: 100, end_ms: 600 });
+  sideband.emit({
+    type: "session.delegation.created",
+    event_id: `ev_${id}`,
+    offset_ms: 700,
+    delegation: { id, target: "client", type: "delegation" },
+  });
+  let request: { text: string } | null = null;
+  for (let i = 0; i < 200 && request === null; i++) {
+    request = await claim();
+    if (request === null) await new Promise((r) => setTimeout(r, 10));
+  }
+  if (request === null) throw new Error(`request ${id} was never offered`);
+  await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: request.text });
+}
+
 const REFUSED = { status: 403, body: { ok: false, outcome: "reply-token-refused", error: SAY_RESULT_TEXT["reply-token-refused"] } };
 
 describe("a say needs the live call's reply token", () => {
@@ -316,28 +376,32 @@ describe("the token stays where it belongs", () => {
 
   // Regression: a user on CLI orchestration who has not allowed `vox say` is asked about each
   // say's Bash call, and the bridge put the command, token and all, in the question and the
-  // instructions it sent the voice model.
-  it("is masked in what the voice model is told about a permission for a `vox say` Bash call", async () => {
-    const sideband = await call();
-    const held = postJson(`${baseUrl}/hooks/permission-request`, {
-      session_id: BOUND,
-      hook_event_name: "PermissionRequest",
-      tool_name: "Bash",
-      tool_input: { command: `vox say --reply-token ${tokenNo(1)} "Tests pass."` },
+  // instructions it sent the voice model. Then, the bridge masked only after cutting the command to
+  // one short line, so any command whose token ran past the cut left most of it behind. Every shape
+  // here is one Claude writes; each runs the token past the cut but the first.
+  describe.each(COMMAND_SHAPES)("in a %s", (_shape, command) => {
+    it("is masked in what the voice model is told about a permission for it", async () => {
+      const sideband = await call();
+      const held = postJson(`${baseUrl}/hooks/permission-request`, {
+        session_id: BOUND,
+        hook_event_name: "PermissionRequest",
+        tool_name: "Bash",
+        tool_input: { command },
+      });
+      await until(() => appended(sideband).some((text) => text.includes("Claude wants to")));
+      expect(appended(sideband).filter((text) => text.includes("Claude wants to run")).length).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(sideband.sent)).not.toMatch(TOKEN_TRACE);
+      sideband.close();
+      await held;
     });
-    const asked = (): string[] =>
-      sideband.sent.flatMap((e) =>
-        e.type === "session.commentary.append" || e.type === "session.instructions.append"
-          ? [String((e as { content: unknown }).content)]
-          : [],
-      );
-    const deadline = Date.now() + 2000;
-    while (!asked().some((text) => text.includes("Claude wants to")) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    expect(asked().filter((text) => text.includes("vox say --reply-token vrt_…")).length).toBeGreaterThanOrEqual(2);
-    expect(JSON.stringify(sideband.sent)).not.toMatch(/vrt_[A-Za-z0-9_-]{32}/u);
-    sideband.close();
-    await held;
+
+    it("is masked in the progress step the voice model is given after it runs", async () => {
+      const sideband = await call();
+      await takeUpSpokenRequest(sideband, "d_step");
+      sideband.sent.length = 0;
+      await postJson(`${baseUrl}/hooks/post-tool-use`, { session_id: BOUND, tool_name: "Bash", tool_input: { command } });
+      expect(appended(sideband).some((text) => text.includes("Claude ran"))).toBe(true);
+      expect(JSON.stringify(sideband.sent)).not.toMatch(TOKEN_TRACE);
+    });
   });
 });

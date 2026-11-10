@@ -350,6 +350,15 @@ describe("permission instructions", () => {
 });
 
 describe("untrustedText", () => {
+  // Regression: a token that ran over the cut lost its tail to the ellipsis, and the mask applied
+  // later no longer found the rest. Masked first, the token is short and the text after it stays.
+  it("masks a reply token before cutting, so none of it is left and the text after it stays", () => {
+    const token = `vrt_${"A".repeat(31)}1`;
+    const cut = untrustedText(`${"x".repeat(180)} ${token} then the tests passed`, 200);
+    expect(cut).toBe(`${"x".repeat(180)} vrt_… then the tes…`); // 180 + 1 + 5 + 13 code points kept, then the ellipsis
+    expect(cut).not.toMatch(/vrt_[A-Za-z0-9_-]{1,}/u);
+  });
+
   it("flattens text to one line without control, format or separator characters", () => {
     expect(untrustedText("a\nb\r\nc\u0007d\u202ee\u2028f\tg", 100)).toBe("a b c d e f g");
   });

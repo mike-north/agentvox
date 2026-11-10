@@ -269,8 +269,11 @@ function progressNoteFor(summary: string, who = "the user"): string {
 /** An obviously fake reply token of the real shape: vrt_ and 32 base64url characters. */
 const FAKE_TOKEN = `vrt_${"T".repeat(31)}1`;
 
-/** Any reply token inside text (`vrt_` and 32 base64url characters). */
-const TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{32}/u;
+/**
+ * A trace of a token long enough to matter: `vrt_` and 8 or more token characters, so a token cut
+ * short anywhere past its eighth character is caught as well as a whole one.
+ */
+const TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{8,}/u;
 
 function toolUsed(summary: string): AgentEvent {
   return { kind: "tool.used", toolName: "Edit", summary };
@@ -792,6 +795,29 @@ describe("DelegationRouter", () => {
       expect(note).not.toMatch(/It begins/);
       expect(note).not.toMatch(/hanging|stopping/i);
       expect(note).toMatch(/the answer is in the terminal; do not describe its outcome/);
+    });
+
+    // Regression: the excerpt was cut to 300 characters before the token was masked, so a token
+    // running over the cut left its first characters in the note.
+    it("masks a reply token that runs over the excerpt's cut", async () => {
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: `${"x".repeat(280)} ${FAKE_TOKEN} was refused.` });
+      const note = h.voice[0]?.content ?? "";
+      // Unmasked, the text is 330 characters and the cut lands 14 characters into the token; masked
+      // first, it is 299 and nothing is cut.
+      expect(note).toContain(`It begins: "${"x".repeat(280)} vrt_… was refused."`);
+      expect(note).not.toMatch(TOKEN_IN_TEXT);
+    });
+
+    it("leaves out a silent turn's excerpt that holds the pending permission's codeword", async () => {
+      const h = await working();
+      h.router.onAgentEvent(permissionEvent("p-cw", []));
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "turn.finished", finalText: "Approving maple would finish it." });
+      const notes = h.voice.map((v) => v.content).filter((c) => c.includes("finished its turn"));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).not.toMatch(/It begins|maple/);
     });
 
     it("keeps a silent turn's excerpt whose words only resemble a trigger phrase", async () => {

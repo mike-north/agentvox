@@ -49,6 +49,19 @@ describe("reply token shape", () => {
     expect(maskReplyTokens("vrt_short and vrt_")).toBe("vrt_short and vrt_");
     expect(maskReplyTokens(`${TOKEN}${TOKEN}`)).toBe("vrt_…vrt_…");
   });
+
+  it("masks a token whose underscore is URL-encoded", () => {
+    expect(maskReplyTokens(`?replyToken=${TOKEN.replace("_", "%5F")}&x=1`)).toBe("?replyToken=vrt_…&x=1");
+    expect(maskReplyTokens(`?replyToken=${TOKEN.replace("_", "%5f")}`)).toBe("?replyToken=vrt_…");
+  });
+
+  it("masks the start of a token that text cut short with an ellipsis", () => {
+    expect(maskReplyTokens(`run vox say --reply-token ${TOKEN.slice(0, 5)}…`)).toBe("run vox say --reply-token vrt_…");
+    expect(maskReplyTokens(`run vox say --reply-token ${TOKEN.slice(0, 35)}…`)).toBe("run vox say --reply-token vrt_…");
+    expect(maskReplyTokens("the prefix vrt_ alone, and vrt_ab without an ellipsis")).toBe(
+      "the prefix vrt_ alone, and vrt_ab without an ellipsis",
+    );
+  });
 });
 
 describe("say input and the reply token", () => {

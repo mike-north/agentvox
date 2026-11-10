@@ -38,6 +38,7 @@
  */
 
 import { voiceAddressee } from "../core/user-name.js";
+import { maskReplyTokens } from "@agtvox/contracts";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -101,12 +102,13 @@ const TOKEN_CHARS: Readonly<Record<string, string>> = { "<": "＜", ">": "＞", 
  * Text from outside the bridge (a tool name, a command, a path) made fit to stand inside an
  * append to the voice model: one line, without control or format characters, without any
  * quotation mark or backtick (so it cannot close a quotation the bridge opened, or open one of
- * its own), without the characters control tokens are spelled with, and at most `max` code
- * points, cut with an ellipsis. It stays a description: nothing in
- * it is given the weight of the bridge's own words.
+ * its own), without the characters control tokens are spelled with, with any reply token masked
+ * to `vrt_…` before anything is cut (so a cut never leaves a token's start behind), and at most
+ * `max` code points, cut with an ellipsis. It stays a description: nothing in it is given the
+ * weight of the bridge's own words.
  */
 export function untrustedText(raw: string, max: number): string {
-  const flat = raw
+  const flat = maskReplyTokens(raw)
     .replace(UNSAFE_CHARS, " ")
     .replace(QUOTE_CHARS, "'")
     .replace(/[<>|]/gu, (c) => TOKEN_CHARS[c] ?? " ")

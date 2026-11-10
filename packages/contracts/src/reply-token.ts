@@ -33,13 +33,21 @@ export const REPLY_TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{32}/gu;
 
 /**
  * What a token reads as wherever it is shown or passed on but must not travel whole: the plugin's
- * drawn rows, and every append the bridge sends the voice model.
+ * drawn rows, and every text the bridge sends the voice model.
  */
 export const MASKED_REPLY_TOKEN = "vrt_…";
 
-/** `text` with every token-shaped run replaced by {@link MASKED_REPLY_TOKEN}. */
+/**
+ * Every trace of a token in text: a whole token, one whose `_` is URL-encoded (`vrt%5F…`), and the
+ * start of a token that text cut short with an ellipsis (`vrt_` and 1 to 31 token characters, then
+ * `…`). The bridge masks before it cuts, so the cut form is a backstop for text cut elsewhere.
+ * Global, so only for `replace`.
+ */
+const REPLY_TOKEN_TRACES = /vrt(?:_|%5[Ff])(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{1,31}…)/gu;
+
+/** `text` with every trace of a token (see {@link REPLY_TOKEN_TRACES}) replaced by {@link MASKED_REPLY_TOKEN}. */
 export function maskReplyTokens(text: string): string {
-  return text.replace(REPLY_TOKEN_IN_TEXT, MASKED_REPLY_TOKEN);
+  return text.replace(REPLY_TOKEN_TRACES, MASKED_REPLY_TOKEN);
 }
 
 /** Whether `text` holds anything shaped like a reply token. */

@@ -38,7 +38,7 @@ import { sendJson, type Handler, type RouteOptions, type Router } from "../http/
 import { delegationIdOfPrompt } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
 import type { EventSink } from "../observability/events.js";
-import type { PermissionDecision } from "@agtvox/contracts";
+import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
 export const DEFAULT_PERMISSION_HOLD_MS = 60_000;
@@ -102,7 +102,8 @@ export function generateRequestId(): string {
 }
 
 /** Last directory plus file name, e.g. `/a/b/src/foo.ts` -> `src/foo.ts`. */
-function shortPath(path: string): string {
+function shortPath(raw: string): string {
+  const path = maskReplyTokens(raw);
   const parent = basename(dirname(path));
   const name = basename(path);
   return parent === "" || parent === "." || parent === "/" || parent === name ? name : `${parent}/${name}`;
@@ -117,9 +118,13 @@ const TOOL_NAME_MAX_CHARS = 64;
 /** Control, format and line or paragraph separator characters, which never belong in one line. */
 const NON_TEXT_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
-/** `text` as one line of at most `max` characters, without control or format characters. */
+/**
+ * `text` as one line of at most `max` characters, without control or format characters, and with
+ * any reply token masked to `vrt_…`. The mask comes first: a cut that lands inside a token would
+ * leave its start in the line, where a mask applied later no longer finds it.
+ */
 function oneLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  const collapsed = text.replace(NON_TEXT_CHARS, " ").replace(/\s+/g, " ").trim();
+  const collapsed = maskReplyTokens(text).replace(NON_TEXT_CHARS, " ").replace(/\s+/g, " ").trim();
   return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed;
 }
 

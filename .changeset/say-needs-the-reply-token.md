@@ -13,11 +13,12 @@ with an old one, is refused with the new `reply-token-refused` outcome (HTTP 403
 spoken. `say` text that holds a token is refused, so the token is never spoken. It never reaches
 the page or the event log, and every text the bridge sends the voice model (a permission question
 about a `vox say` command, a progress step, the opening of a reply that ended without a `say`)
-shows it as `vrt_…`.
+shows it as `vrt_…`, masked before the text is cut to length, so no part of it gets through.
 
 `say` can no longer carry a phrase the voice agent acts on: text holding "Stopping Claude now",
 "Hanging up" or the pending permission's codeword is refused (`contains-trigger-phrase`), also
-when written with lookalike letters. When Claude's turn ends without a `say` and the opening of
+when written with lookalike letters. A reply written in another script, such as Russian, is
+matched letter for letter, so ordinary text in it is not refused. When Claude's turn ends without a `say` and the opening of
 its answer holds such a phrase, the voice agent is told only that the answer is in the terminal. A reply
 that arrives while a permission waits for the user's spoken answer is held (`held-for-permission`),
 up to four, and plays once the question is settled; a fifth is refused (`hold-full`). Held replies

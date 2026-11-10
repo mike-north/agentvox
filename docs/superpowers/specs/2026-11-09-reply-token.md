@@ -373,9 +373,12 @@ the mod's line passes through the same masking.
   in the [order above](#order-of-the-checks-on-a-say).
 - `claude/adapter.ts` and `claude/envelope.ts`: the token line, and the call-start row text.
 - `http/api.ts`: the field and the 403 answer, plus the new route under `/api/`.
-- `core/delegation-router.ts`: every append to the voice model masks the token to `vrt_…` on its
-  way out, since Claude's text reaches the model in a permission's description (a `vox say` Bash
-  command), a progress step and a turn's excerpt.
+- `claude/hooks-receiver.ts` and `untrustedText` in `openai/prompt.ts`: mask the token to `vrt_…`
+  before cutting text to length, since Claude's text reaches the voice model in a permission's
+  description (a `vox say` Bash command), a progress step and a turn's excerpt, and a cut inside a
+  token leaves its start behind. `core/delegation-router.ts`: every append to the voice model is
+  masked again on its way out, also taking a URL-encoded `vrt%5F…` and a token cut short by an
+  ellipsis.
 - `observability/redact.ts`: the `vrt_` pattern. `observability/events.ts`: the outcome in
   `tool.say.received`.
 - `mcp/voice-tools.ts`: pass the field, and read the 403 outcome.
