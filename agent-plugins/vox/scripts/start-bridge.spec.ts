@@ -161,12 +161,16 @@ describe("start-bridge.sh, a log it cannot make private", () => {
   const REFUSAL = (dir: string) =>
     `vox: cannot make ${dir} private to you; fix its owner or mode and try again`;
 
-  /** A `chmod` ahead of the real one that records the mode of each path as it is called. */
+  /**
+   * A `chmod` ahead of the real one that records the mode of each path as it is called. GNU
+   * `stat -c %a` is tried first because BSD/macOS rejects `-c`, whereas GNU accepts `-f` (as
+   * filesystem status) and would print the wrong thing.
+   */
   function recordModesAtChmod(): string {
     const record = join(work, "modes-at-chmod");
     fakeExecutable(
       "chmod",
-      `for p; do case $p in /*) printf '%s %s\\n' "$p" "$(stat -f %Lp "$p" 2>/dev/null || stat -c %a "$p")" >> "${record}";; esac; done\nexec /bin/chmod "$@"`,
+      `for p; do case $p in /*) printf '%s %s\\n' "$p" "$(stat -c %a "$p" 2>/dev/null || stat -f %Lp "$p")" >> "${record}";; esac; done\nexec /bin/chmod "$@"`,
     );
     return record;
   }
