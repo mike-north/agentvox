@@ -1,8 +1,7 @@
 # Calls without a screen
 
-Status: approved design direction, with Mike's consequence-graded playback addition recorded below.
-Mike accepted the eight settled choices on 2026-11-07 and approved the design with the addition on
-2026-11-09 (D14, narrowed by D15). Design revisions require independent adversarial review;
+Status: approved design direction. Mike accepted the eight settled choices on 2026-11-07 and
+approved the design on 2026-11-09. Design revisions require independent adversarial review;
 merge authority remains with the maintainer. Design approval authorizes no implementation. The
 Daily driver milestone comes first. No code changes accompany this document.
 
@@ -21,7 +20,7 @@ not about security, and the product works well in both modes.
 Today the product assumes a screen almost everywhere it has to choose. This document describes what
 a good call without one is like, how the system would know which situation it is in, what changes
 for Claude and for the voice model, how decisions by ear stay safe, what can ship first, and the
-eight choices Mike has settled, plus consequence-graded playback in both modes.
+eight choices Mike has settled.
 
 ## How to read this
 
@@ -34,9 +33,6 @@ Proposals and accepted direction are distinguished by where they come from:
 - **[Decided N]**: Mike's accepted choice on 2026-11-07, recorded in decision N at the end. These
   choices retain their recorded scope; design approval does not settle mechanisms still marked
   proposed, empirical unknowns or implementation authority.
-- **[Playback]**: Mike's accepted addition on 2026-11-09 (D14, narrowed by D15), recorded in
-  section 4 and after the eight choices. D15 supersedes universal decision echo and playback
-  during the act: consequential decisions are played back before acting so the user can stop them.
 - **[Unverified]**: reasoning about how a real call behaves. This was written without a bridge,
   microphone or API key, so nothing about live audio, the voice model's compliance or a phone on a
   real network was tried.
@@ -148,16 +144,11 @@ in Claude's terminal", which is a dead end on a walk.
 >
 > **User:** Yeah, go.
 >
-> **Voice:** I'll approve replacing the remote branch with this draft.
->
-> _(Before the verdict, the user can still correct what was understood.)_
->
 > **Voice:** Approving harbor.
 
 The ask says what, where and whether it can be undone. The user can ask about it, and the voice
 model can answer from a fuller description the bridge gives it (see section 4). After the user
-answers, the plain playback precedes the unchanged codeword verdict **[Playback]**. It does not
-ask for a second answer or grant permission itself. If nobody answers,
+answers, the unchanged codeword verdict follows; no read-back sits between them. If nobody answers,
 the permission goes to the terminal dialog in either mode **[Decided 3]**. The work may wait until
 the user can answer there; describing aloud does not change the permission policy.
 
@@ -213,8 +204,9 @@ user corrects the guess by saying so; release 4 adds that switch and visible con
 
 **Accepted direction [Decided 1, 2]: E, extended with a current-mode toggle on both the band
 (desktop app and terminal) and the call's web page.** Spoken changes are confirmed aloud; this
-remains required even when a mode change is easy to undo. Consequence-graded playback does not
-remove that settled confirmation. The spoken switch and both visible controls ship together in release 4. There is no automatic
+remains required even when a mode change is easy to undo. It stands on its own: the fixed
+sentence is itself the trigger, so it announces the new state as it changes. It is not a read-back
+before acting. The spoken switch and both visible controls ship together in release 4. There is no automatic
 switching. C remains a rejected option: page visibility is wrong when the terminal is watched
 behind a hidden page, and a switch the user did not request may go unnoticed. The original
 recommendation to start with spoken-only switching is superseded by Mike's request for both
@@ -247,12 +239,6 @@ not change it. This is an expected-behaviour example, not evidence of voice-mode
 
 ### Per mode
 
-**Both modes [Playback]:** the voice instructions, request envelope and `voice-etiquette` guidance
-carry section 4's consequence-graded playback rule for the voice model and Claude answering voiced
-requests. The screen-mode entries below retain today's detail policy with that explicit exception;
-permission verdicts also gain pre-act playback. These are design release 1 changes, not shipped
-behaviour. Fuller no-screen permission descriptions remain in release 3.
-
 |                    | Screen mode                                          | No-screen mode **[P1][M2], wording [Call]**                                                                                                                                                                                                                                                                           |
 | ------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Request envelope   | As today, plus a line: the user can see the session. | A line saying the user cannot see a screen: describe aloud whatever they need to understand and decide; never answer with only a pointer to the terminal; still write the full detail in the terminal for later.                                                                                                      |
@@ -263,8 +249,7 @@ behaviour. Fuller no-screen permission descriptions remain in release 3.
 
 The envelope's closing line is, by its own module comment, free to change without a plugin release:
 the band never matches it. The skill does ship in the plugin, so its guidance needs a plugin
-release. Release 1 includes both-mode playback in the envelope and voice instructions and the
-corresponding skill guidance; an envelope-only change must not be described as the whole delivery.
+release. An envelope-only change must not be described as the whole delivery of a no-screen release.
 
 ### Keeping replies short and still enough to decide [P3]
 
@@ -292,48 +277,42 @@ hang up; only the voice model's exact trigger phrases are, and an approval or de
 pending request's codeword. Those phrases are a mechanism that may evolve, but they stay the safe
 behaviour until a design replaces them. Nothing below replaces them.
 
-### Play consequential decisions back before acting [Playback][P2][P4]
+### Confirm only when the transcript looks wrong [P2][P4]
 
-When the voice model, or Claude answering a voiced request, takes the user's speech as a decision
-that is irreversible, public or hard to undo, it must briefly say in plain words what it understood
-will happen **before the act**, while the user can still stop or correct it. This applies in screen
-and no-screen modes. Consequence determines the need for playback; examples include releasing a
-version, merging a PR, permitting a tool use, bypassing a review, hanging up or replacing a call,
-and stopping work. These examples are not a fixed allowlist.
+The voice model, and Claude answering a voiced request, do not read a decision back before acting
+on it, whatever its consequence. Reading back every release, merge or permission would cost speech
+and time [P3][P9] on every call, and a user who said what they meant would hear it each time.
 
-Brainstorming, exploring options and ordinary product discussion are not echoed. The rule is not
-universal confirmation of every utterance or choice. Choice 2's spoken mode-change confirmation
-remains required independently; it is not removed by this consequence boundary.
+They confirm what they heard only when they suspect a mistranscription:
 
-Playback exposes the interpretation [P2] and the intended action [P4], not a claim that it already
-succeeded. It adds speech and time [P3][P9], especially noticeable at the desk. Keep it short and
-specific to the consequence. The agent taking the decision states what it will do: for a tool
-permission, the voice model plays back the permission it understood; Claude plays back a merge
-decision it takes from a voiced request. This does not require both to echo the same decision.
+- a garbled or cut-off transcript;
+- words that do not fit the conversation;
+- a request that makes no sense for the project.
 
-Playback follows the user's decision and precedes the consequential action or the trigger that
-causes it. It adds no confirmation turn, new consent gate, protocol or agent capability. Today's
-clear user answer and exact voice-model trigger phrases, including the pending permission's
-codeword, remain required **[Decided 4]**. Plain playback neither grants permission nor replaces
-those phrases. A permission ask before the user's answer is not playback of that answer, and a
-completion announcement after acting is too late. This design specifies the opportunity to correct;
-it does not claim that real-call timing or model compliance has been verified.
+In that case the agent asks one short question rather than acting on a guess. The question names
+what it thinks it heard and does not act until the user answers. When none of those signs is
+present, the agent acts on the request as heard.
+
+The accepted cost is that a misheard request which looked sensible is acted on. The codeword
+mechanism is unchanged: today's clear user answer and exact voice-model trigger phrases, including
+the pending permission's codeword, remain required **[Decided 4]**. But approvals, call endings and
+other acts can now rest on a misheard answer with no read-back to catch it, unless the transcript
+looked garbled. What remains is that the ask itself names what is being approved, and the terminal
+dialog. This design specifies the rule; it does not claim that a voice
+model's judgement of "looks mistranscribed" has been verified on real calls.
 
 Expected-behaviour examples for later implementation review (illustrative words, not new triggers):
 
-| Situation                                                          | Expected speech and ordering                                                                                                                      | Boundary checked                                                                                       |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| In either mode, the user tells Claude by voice to merge a PR       | Claude says through `say`, "I'll merge that PR into main," before attempting the merge, leaving the user able to stop it.                         | Claude, both modes, public consequence; playback is not a success report or merge authority by itself. |
-| In either mode, the user clearly permits replacing a remote branch | The voice model says, "I'll approve replacing the remote branch with this draft," before today's exact codeword verdict and before the tool runs. | Voice model, both modes, prior user answer; the original consent mechanism still decides.              |
-| In either mode, the user decides to hang up or replace the call    | The voice model briefly states which call will end before the existing action trigger, while correction is still possible.                        | Call-ending playback cannot be deferred until the user can no longer hear it.                          |
-| In either mode, the user decides to stop work or bypass a review   | The agent taking that decision states what work will stop or which review will be bypassed before acting, subject to existing authority.          | Consequence includes lost work or assurance; the examples do not grant authority to bypass review.     |
-| The user asks whether a release or merge might be a good idea      | Discuss the options without a decision playback or action.                                                                                        | Mentioning a consequential action while brainstorming is not a decision to perform it.                 |
-| The user asks for ordinary product exploration                     | Explore without echoing each suggestion or option.                                                                                                | Discussion stays quiet; no universal echo policy.                                                      |
+| Situation                                                     | Expected speech and ordering                                                                     | Boundary checked                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| The user clearly tells Claude by voice to merge a PR          | Claude merges, subject to existing authority, with no read-back first.                           | A clear, sensible request is acted on as heard.                           |
+| The user clearly permits replacing a remote branch            | The voice model speaks today's codeword verdict directly after the answer.                       | No read-back sits between the answer and the verdict.                     |
+| The transcript is cut off mid-sentence: "merge the pull re"   | The agent asks one short question ("Did you want me to merge a pull request?") and waits.        | A garbled transcript is confirmed, not guessed at.                        |
+| The request names something the project does not have         | The agent asks one short question about what was meant, rather than acting on the nearest match. | A request that makes no sense for the project is treated as a mishearing. |
+| The user asks whether a release or merge might be a good idea | Discuss the options without acting.                                                              | Mentioning an action while brainstorming is not a decision to perform it. |
 
-Review must check the same consequence rule for both agents in both modes, including a
-consequential decision outside these examples. These semantic examples guide future tests; they
-are not executable tests or evidence of live audio behaviour. Release 1 carries playback in the
-existing instruction work; release 4 still carries mode switching and its confirmation.
+Review must check that both agents follow the same rule in both modes. These semantic examples
+guide future tests; they are not executable tests or evidence of live audio behaviour.
 
 ### Knowing what you are approving [P2][M2]
 
@@ -369,8 +348,7 @@ not the empirical question. The options retained for that later review are:
   approval.
 - **A second confirmation turn for actions that cannot be undone:** "To confirm: push and replace
   the branch?" with another user answer before the verdict. This stronger-consent option remains
-  deferred. The accepted [Playback] rule instead states the understood decision before the act
-  without requiring another answer; it does not select this option.
+  deferred.
 
 A replacement for the trigger phrases (for example a structured verdict from the voice model rather
 than a sentence in its speech) is possible in principle; I do not propose it here. It would need its
@@ -472,24 +450,16 @@ audio locally while WebRTC is reconnecting needs trying on a phone.
 
 ## 6. What can ship first [P13]
 
-Each numbered design release is usable on its own. Release 1 also adds consequential playback
-in screen mode, accepting extra speech so a mistaken decision can be corrected before action.
-These are future design increments, not npm version numbers or shipped features; release 1 does
+Each numbered design release is usable on its own. These are future design increments, not npm version numbers or shipped features; release 1 does
 not mean npm 0.4.0. The order is my recommendation; the maintainer sets priority.
 
-| Release                                                                        | What it is                                                                                                                                                                                                                                                                                                                                                             | What a user gets                                                                                                                                                                                         | Costs and risks                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. Phone calls describe aloud; consequential decisions play back in both modes | The bridge sets no-screen mode for phone-link calls (option A). The envelope gets the mode line, the voice instructions and the turn-end message stop pointing at the screen for those calls, and the skill gets its no-screen section. The voice instructions, envelope and skill also carry pre-act consequential playback for both agents in both modes [Playback]. | On the phone, results are described in words instead of "it's in the terminal"; diffs can be heard in layers. In either mode the user hears the consequential decision understood before it is acted on. | Phone-at-the-desk calls get longer replies. Laptop calls gain playback and its speech/time cost; their screen-detail policy otherwise stays, so the kitchen-with-headset case is still wrong until release 4. No extra consent turn is added. Prompt compliance and correction timing need trying on real calls. |
-| 2. Honest about a drop                                                         | The proposed record of what happened with no call up; a factual briefing with automatic catch-up on no-screen rejoin and on-demand catch-up in either mode. Excludes the already-shipped `say` outcome; the gap 11 honesty fix belongs with Daily driver [Decided 5, 8].                                                                                               | After a drop and a new call, the user can hear what is known to have finished and what is waiting; at the desk, they ask for it.                                                                         | The record remains proposed and needs design before implementation. Automatic catch-up adds seconds to no-screen rejoin; no replay guarantee comes from `no-live-call`.                                                                                                                                          |
-| 3. Permissions by ear                                                          | The spoken description built from tool input and "can it be undone" when known. Today's spoken consent stays, with review in issue #27; unanswered permissions still go to the terminal dialog in both modes [Decided 3, 4].                                                                                                                                           | Approvals the user can understand by ear.                                                                                                                                                                | Longer permission asks. Work can still wait at the terminal until the user returns; no denial or second-permission queue is added.                                                                                                                                                                               |
-| 4. Say where you are                                                           | Spoken switching both ways, confirmed aloud, plus a toggle showing the current mode on both the band (desktop app and terminal) and the call's web page, shipping together; no automatic switching [Decided 2]. `vox doctor` reports the mode.                                                                                                                         | Laptop-page calls away from the desk work too; phone-at-the-desk calls can be shortened by speech or a visible control.                                                                                  | Two exact phrases for the voice model and controls on each surface. A mode the user forgot they set.                                                                                                                                                                                                             |
-| 5. Rejoin from the phone                                                       | A single-use rejoin link valid for minutes after the drop and a Rejoin button, gated on a separate security review [Decided 6]. Device pairing is a later design.                                                                                                                                                                                                      | A dropped phone call can be rejoined away from the laptop within the short window.                                                                                                                       | A chain of links increases the value of leaked page state; the mailbox design and `docs/phone-link.md` need review and revision before this ships.                                                                                                                                                               |
-
-**[Playback]:** release 1 is the earliest planned instruction change for the voice model and
-Claude's voiced requests, so it carries both-mode playback without waiting for release 3's
-fuller permission descriptions or release 4's mode controls. This is scheduling of accepted design, not authority to change prompts now. If implementation analysis shows prompt or protocol
-work is required earlier than this plan, stop that dependent choice and escalate the options to
-Mike; do not infer a new protocol, capability or consent turn.
+| Release                       | What it is                                                                                                                                                                                                                                                               | What a user gets                                                                                                                 | Costs and risks                                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Phone calls describe aloud | The bridge sets no-screen mode for phone-link calls (option A). The envelope gets the mode line, the voice instructions and the turn-end message stop pointing at the screen for those calls, and the skill gets its no-screen section.                                  | On the phone, results are described in words instead of "it's in the terminal"; diffs can be heard in layers.                    | Phone-at-the-desk calls get longer replies. Laptop calls keep their screen-detail policy, so the kitchen-with-headset case is still wrong until release 4. Prompt compliance needs trying on real calls. |
+| 2. Honest about a drop        | The proposed record of what happened with no call up; a factual briefing with automatic catch-up on no-screen rejoin and on-demand catch-up in either mode. Excludes the already-shipped `say` outcome; the gap 11 honesty fix belongs with Daily driver [Decided 5, 8]. | After a drop and a new call, the user can hear what is known to have finished and what is waiting; at the desk, they ask for it. | The record remains proposed and needs design before implementation. Automatic catch-up adds seconds to no-screen rejoin; no replay guarantee comes from `no-live-call`.                                  |
+| 3. Permissions by ear         | The spoken description built from tool input and "can it be undone" when known. Today's spoken consent stays, with review in issue #27; unanswered permissions still go to the terminal dialog in both modes [Decided 3, 4].                                             | Approvals the user can understand by ear.                                                                                        | Longer permission asks. Work can still wait at the terminal until the user returns; no denial or second-permission queue is added.                                                                       |
+| 4. Say where you are          | Spoken switching both ways, confirmed aloud, plus a toggle showing the current mode on both the band (desktop app and terminal) and the call's web page, shipping together; no automatic switching [Decided 2]. `vox doctor` reports the mode.                           | Laptop-page calls away from the desk work too; phone-at-the-desk calls can be shortened by speech or a visible control.          | Two exact phrases for the voice model and controls on each surface. A mode the user forgot they set.                                                                                                     |
+| 5. Rejoin from the phone      | A single-use rejoin link valid for minutes after the drop and a Rejoin button, gated on a separate security review [Decided 6]. Device pairing is a later design.                                                                                                        | A dropped phone call can be rejoined away from the laptop within the short window.                                               | A chain of links increases the value of leaked page state; the mailbox design and `docs/phone-link.md` need review and revision before this ships.                                                       |
 
 **[Decided 8]:** the small honesty fixes ride with Daily driver, ahead of this milestone. The
 truthful `say` outcome is already shipped. Gap 11's rejoin briefing is still next, with screen
@@ -521,8 +491,8 @@ by ear. The presenting surface and any third mode remain outside this design's d
 Several choices here are ones people may reasonably want differently [P5]: the starting mode for
 each path, how much detail a no-screen reply carries, whether approvals need the codeword spoken,
 a stronger second consent confirmation, what happens to an unanswered permission, the rejoin
-window. Accepted consequence-graded playback is fixed behaviour under [Playback], not a preference
-awaiting that separate design. This document does not design any of them as preferences. Nothing
+window. The mistranscription rule in section 4 is fixed behaviour, not a preference awaiting that
+separate design. This document does not design any of them as preferences. Nothing
 user-customizable is built until the separate preferences design is written and approved. Until then, each release
 ships one fixed behaviour, chosen to lean conservative, and the maintainer's decisions below are
 about that fixed behaviour. The bridge-owned mode value is the one structural choice that would make
@@ -532,9 +502,8 @@ later preferences easy; it adds nothing a user can configure.
 
 - **Consent comes only from the voice model's trigger phrases.** Kept. Two new phrases (mode
   switch) are added to the set the bridge recognises; they grant nothing. The "user says the
-  codeword" option keeps the bridge acting only on the model's phrase. Consequential playback
-  comes before the existing action trigger; plain playback grants nothing and adds no new trigger
-  or consent turn [Playback].
+  codeword" option keeps the bridge acting only on the model's phrase. The
+  mistranscription rule grants nothing and adds no trigger or consent turn.
 - **Only `say` text is spoken.** Kept: the catch-up quotes only `say` texts and the bridge's own
   facts. The unspoken-briefing option (section 3) would touch it and is not proposed.
 - **MCP and CLI have parity.** The shipped `no-live-call` outcome already has the same result on
@@ -566,12 +535,12 @@ All **[Unverified]**; each needs a real call to settle.
 6. Is "can it be undone" derivable from the tool input reliably enough to say aloud, or should the
    ask leave it out more often than this document assumes?
 
-## Eight settled choices and the approved playback addition
+## Eight settled choices and the later change to read-backs
 
 Mike settled these choices on 2026-11-07. Their accepted scope and superseded recommendations are
 recorded here so review does not depend on a private decision log. Options remain as rationale and
-history, not a new request to choose. On 2026-11-09 Mike approved the design with the addition
-recorded after these eight choices (D14, narrowed by D15). Independent adversarial review is
+history, not a new request to choose. On 2026-11-09 Mike approved the design, and later that day
+changed how the agents treat read-backs, recorded after these eight choices. Independent adversarial review is
 required for design revisions; the maintainer retains merge authority. Approval starts no
 implementation and does not settle the empirical questions or ratify mechanisms still proposed
 above.
@@ -665,23 +634,14 @@ above.
    desk unless asked, and include known completion facts. The proposed no-call record is not
    designed or authorized for implementation by this decision.
 
-### Accepted addition: consequence-graded decision playback (2026-11-09)
+### Accepted change: no decision read-back, except on a suspected mistranscription (2026-11-09)
 
-**D14, amended by D15 [Playback]:** Mike approved the eight choices and required short, plain
-playback of consequential decisions before acting, while the user can still stop or correct the
-interpretation. D15 narrows D14's every-decision wording: consequence is graded, with irreversible,
-public or hard-to-undo decisions played back; brainstorming, option exploration and ordinary
-product discussion are not echoed. Releases, merges, tool permissions, bypassing review, ending or
-replacing calls and stopping work are examples, not a closed list.
+Mike first asked for short, plain read-backs of consequential decisions before acting, then
+removed them: "I think I want it removed unless there is suspicion of a mistranscription." The voice
+model and Claude no longer read a decision back before acting on it, whatever its consequence. They
+confirm what they heard only when the speech looks wrongly transcribed, as section 4 states.
 
-The requirement covers the voice model and Claude answering voiced requests in both modes.
-Section 4 states the rule and semantic examples; numbered design release 1 carries it through the
-instruction work already planned there, with additional speech on laptop calls as well as phone
-calls. Choice 2's mode-change confirmation remains in release 4. Choice 4 remains unchanged:
-playback supplements today's consent phrases and never replaces them or requires a second answer.
-
-This makes the interpretation audible before consequences [P2] and distinguishes intent from
-completion [P4]. Added speech and time [P3][P9] are accepted for consequential decisions; echoing
-ordinary discussion would be noise. The design approval authorizes no implementation. Design
-revisions require independent adversarial review and a maintainer merge decision; preferences,
-other held work and issue #14 remain held.
+Choice 2's spoken confirmation of a mode change stays. It does not depend on a read-back rule: the
+fixed sentence is itself the trigger, so it announces the new state as it changes. Choice 4 is unchanged. The
+change authorizes no implementation. Design revisions require independent adversarial review and a
+maintainer merge decision; preferences, other held work and issue #14 remain held.
