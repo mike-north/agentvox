@@ -59,8 +59,7 @@ URL globs, a joined `-x…`, proxy variables or `--expand-url`. A test that asse
 built hands a script-stub `curl` that URL by setting `VOX_TEST_STUB_SEES_GUARDED_URL=1`; the stub
 then runs under the kernel rule. The plugin's engine suite (`claude plugin test .`) is not under
 either guard: it never opens a socket, because `fake-bridge.ts` answers the hooks' `http.fetch` and
-`process.run`. The spawn guard also refuses `open`, `xdg-open` and an `osascript` that talks to an
-application when their arguments hold a guarded loopback URL.
+`process.run`. The spawn guard also refuses `open`, `xdg-open` and an `osascript` when their command line (or a `sh -c` script) holds a guarded loopback URL.
 
 A recognised bridge client (`vox`, `start-bridge.sh`, `bridge-hook.sh`, a Node `cli` entry, `claude`
 with `-p` or `--plugin-dir`) must also come with proof that the test chose its port: `VOX_PORT` or
@@ -73,8 +72,9 @@ preload and the shim; or, for hooks, a script that no longer names 7331. A `clau
 child started under `env -i`, `PATH` rewritten inside a child (`export PATH=/usr/bin:$PATH`), `curl`
 by absolute path, a grandchild whose environment a non-Node program rebuilds, clients that are
 neither Node nor `curl`, worker threads (Node runs no `--import` in one). **Not covered by the
-kernel rule:** an application started through LaunchServices (`open`, `osascript … tell
-application`) is not a descendant of the test; the spawn guard refuses those with a guarded
+kernel rule:** a hand-built outer sandbox that denies only the canary port 9, together with
+`VOX_TEST_SANDBOXED=1`, makes the wrapper run with no rule (the canary is fixed, so it can be
+forged on purpose; an agent's real sandbox treats 9 and 7331 alike); an application started through LaunchServices (`open`, `osascript`) is not a descendant of the test; the spawn guard refuses those with a guarded
 URL, but nothing else stops one.
 
 1. **Run `pnpm test` (or vitest) only on a branch whose harness has the guard**, or with `VOX_PORT`

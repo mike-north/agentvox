@@ -725,39 +725,52 @@ describe("the test sandbox wrapper", () => {
     return undefined;
   })();
 
+  // The default reporter prints only a count of skipped tests, so say why here.
+  if (skipReason !== undefined) console.warn(`bridge-guard: sandbox tests skipped: ${skipReason}`);
+
   describe.skipIf(skipReason !== undefined)(
     `on macOS, with the profile applied to the scratch port${skipReason === undefined ? "" : ` (skipped: ${skipReason})`}`,
     () => {
-      /** Runs the wrapper inside an outer sandbox that only denies a harmless port, as an agent's own sandbox would. */
+      /**
+       * The outer sandboxes an agent's own sandbox can resemble: one that denies something, and an
+       * all-allow one, which macOS accepts a trivial nested profile inside but not the real one.
+       */
+      const OUTER_PROFILES = [
+        [
+          "one that denies a harmless port",
+          '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))',
+        ],
+        ["an all-allow one", "(version 1)(allow default)"],
+      ] as const;
+
+      /** Runs the wrapper inside an outer sandbox. */
       const insideOuterSandbox = (
+        outer: string,
         env: Record<string, string>,
         ...command: string[]
       ): { status: number | null; stdout: string; stderr: string } =>
-        spawnSync(
-          "sandbox-exec",
-          [
-            "-p",
-            '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))',
-            "bash",
-            wrapper,
-            ...command,
-          ],
-          { env: cleanEnv(env), encoding: "utf8", timeout: 20_000 },
-        );
+        spawnSync("sandbox-exec", ["-p", outer, "bash", wrapper, ...command], {
+          env: cleanEnv(env),
+          encoding: "utf8",
+          timeout: 20_000,
+        });
 
-      it("refuses with exit 78 and its message when run inside another sandbox", () => {
-        const out = insideOuterSandbox({}, "echo", "ran");
+      it.each(OUTER_PROFILES)("refuses with exit 78 and its message inside %s", (_label, outer) => {
+        const out = insideOuterSandbox(outer, {}, "echo", "ran");
         expect(out.status).toBe(78);
         expect(out.stderr).toMatch(/REFUSING to run: the sandbox rule cannot be applied here/);
         expect(out.stdout).toBe("");
       });
 
-      it("with VOX_TEST_NO_SANDBOX=1 warns, then runs the command", () => {
-        const out = insideOuterSandbox({ VOX_TEST_NO_SANDBOX: "1" }, "echo", "ran");
-        expect(out.status).toBe(0);
-        expect(out.stderr).toMatch(/WARNING/);
-        expect(out.stdout).toBe("ran\n");
-      });
+      it.each(OUTER_PROFILES)(
+        "with VOX_TEST_NO_SANDBOX=1 warns, then runs the command inside %s",
+        (_label, outer) => {
+          const out = insideOuterSandbox(outer, { VOX_TEST_NO_SANDBOX: "1" }, "echo", "ran");
+          expect(out.status).toBe(0);
+          expect(out.stderr).toMatch(/WARNING/);
+          expect(out.stdout).toBe("ran\n");
+        },
+      );
 
       it("does not trust VOX_TEST_SANDBOXED=1: it refuses when the canary port is not denied", () => {
         const out = spawnSync("bash", [wrapper, "echo", "ran"], {
@@ -928,16 +941,21 @@ describe("a program that hands an address to another application", () => {
     ["xdg-open", ["{url}"]],
     ["/usr/bin/open", ["-a", "Safari", "{url}"]],
     ["osascript", ["-e", 'tell application "Safari" to open location "{url}"']],
+    ["/bin/sh", ["-c", "open {url}"]],
+    ["bash", ["-c", 'open -g "{url}"']],
+    ["osascript", ["-e", 'open location "{url}"']],
+    ["osascript", ["-l", "JavaScript", "-e", 'Application("Safari").openLocation("{url}")']],
   ])("%s with a guarded loopback URL is refused", (file, args) => {
     const resolved = args.map((a) => a.replace("{url}", url()));
     expect(refusalFor(file, resolved, { PATH: SAFE_PATH })).toMatch(GUARD_MESSAGE);
   });
 
-  it("is admitted for another port, or for osascript that talks to no application", () => {
+  it("is admitted for another port, or when no guarded URL is on the command line", () => {
     expect(refusalFor("open", ["http://127.0.0.1:47999/"], { PATH: SAFE_PATH })).toBeUndefined();
     expect(refusalFor("open", ["README.md"], { PATH: SAFE_PATH })).toBeUndefined();
     expect(
-      refusalFor("osascript", ["-e", `do shell script "echo ${url()}"`], { PATH: SAFE_PATH }),
+      refusalFor("osascript", ["-e", 'tell application "Finder" to activate'], { PATH: SAFE_PATH }),
     ).toBeUndefined();
+    expect(refusalFor("/bin/sh", ["-c", "open README.md"], { PATH: SAFE_PATH })).toBeUndefined();
   });
 });

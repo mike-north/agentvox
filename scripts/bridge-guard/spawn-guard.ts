@@ -61,6 +61,11 @@ function isVoxCommand(word: string, file: string): boolean {
   );
 }
 
+/** The words of a command line, including those inside a `bash -c` script: `printf x | bash "$BIN" say` is a call to `vox`. */
+function commandWords(file: string, args: readonly string[]): string[] {
+  return [file, ...args].flatMap((t) => [t, ...t.split(/[\s"'`|;&()]+/)]).filter((t) => t !== "");
+}
+
 /** What kind of bridge client a command line is, or undefined when it is not recognised as one. */
 export function classify(
   file: string,
@@ -138,19 +143,18 @@ function namesGuardedUrl(word: string): boolean {
 }
 
 /**
- * Why a program that hands a URL to another process may not run: `open`, `xdg-open` and an
- * `osascript` that talks to an application start their target through LaunchServices (or the
- * desktop), outside this process tree, where the kernel rule in `scripts/test-sandboxed.sh` does not
- * reach. A guarded loopback URL in their arguments is refused.
+ * Why a command that hands a URL to another application may not run: `open`, `xdg-open` and
+ * `osascript` start their target through LaunchServices (or the desktop), outside this process
+ * tree, where the kernel rule in `scripts/test-sandboxed.sh` does not reach. A guarded loopback URL
+ * in the command line is refused, whatever the verb or script language (`tell application`, `open
+ * location`, JXA `openLocation`), and also when the program is named inside a `sh -c` or `bash -c`
+ * script (the same word split `classify` uses).
  */
 function launcherRefusal(file: string, args: readonly string[]): string | undefined {
-  const name = basename(file);
-  const hands =
-    name === "open" ||
-    name === "xdg-open" ||
-    (name === "osascript" && args.join(" ").includes("tell application"));
-  if (!hands || !args.some(namesGuardedUrl)) return undefined;
-  return `${defaultPortMessage(`Spawning ${name} ${args.join(" ")}`.trim())} It would hand the address to another application, outside the reach of the test sandbox.`;
+  const words = commandWords(file, args);
+  const launches = words.some((w) => ["open", "xdg-open", "osascript"].includes(basename(w)));
+  if (!launches || !args.some(namesGuardedUrl)) return undefined;
+  return `${defaultPortMessage(`Spawning ${basename(file)} ${args.join(" ")}`.trim())} It would hand the address to another application, outside the reach of the test sandbox.`;
 }
 
 /** Why the spawn may not run, or undefined when it is not a recognised client or has its proof. */
