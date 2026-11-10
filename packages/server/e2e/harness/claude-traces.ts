@@ -100,7 +100,8 @@ export function changedProjects(before: ReadonlyMap<string, string>, after: Read
  * a session's `last*` fields together with that session's own `lastSessionId` when it ends, so a
  * changed or added entry that names neither the run's session id nor its directory was written by
  * another session (one of the user's, ending while the run went on). A removed entry counts
- * against the run: only the run's purge removes entries.
+ * against the run, since only a loop's purge removes entries, unless it is another loop run's own
+ * session folder: loop runs in parallel each purge their own.
  */
 export function attributeChanges(
   changes: readonly ChangedProject[],
@@ -112,9 +113,15 @@ export function attributeChanges(
   for (const change of changes) {
     const now = after.get(change.project) ?? "";
     const namesRun = now.includes(run.sessionId) || run.dirs.some((dir) => now.includes(JSON.stringify(dir).slice(1, -1)));
-    (change.change === "removed" || namesRun ? byRun : byOthers).push(change);
+    const removedByRun = change.change === "removed" && !isLoopSessionFolder(change.project);
+    (removedByRun || namesRun ? byRun : byOthers).push(change);
   }
   return { byRun, byOthers };
+}
+
+/** Whether `path` is a loop run's own session folder, `<temp>/agentvox-e2e-<scenario>-<random>/session`. */
+export function isLoopSessionFolder(path: string): boolean {
+  return /\/agentvox-e2e-[^/]+\/session$/.test(path);
 }
 
 /** Claude Code's folder name for a project path under `~/.claude/projects/`. */

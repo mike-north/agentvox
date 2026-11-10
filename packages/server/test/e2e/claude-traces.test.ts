@@ -93,6 +93,14 @@ describe("who changed an entry", () => {
     });
   });
 
+  // Bug: another loop run purging its own folder while this run went on was blamed on this run.
+  it("does not blame the run for another loop run purging its own folder", () => {
+    const other = "/private/var/folders/xy/T/agentvox-e2e-stale-reply-v4lDzP/session";
+    const before = projectEntries(JSON.stringify({ projects: { [other]: { hasTrustDialogAccepted: true } } }));
+    const after = projectEntries(JSON.stringify({ projects: {} }));
+    expect(attributeChanges(changedProjects(before, after), after, run)).toEqual({ byRun: [], byOthers: [{ project: other, change: "removed", fields: [] }] });
+  });
+
   it("blames the run for a removed entry, since only its purge removes entries", () => {
     const before = projectEntries(JSON.stringify({ projects: { [ROOT]: {} } }));
     const after = projectEntries(JSON.stringify({ projects: {} }));
