@@ -382,9 +382,12 @@ the mod's line passes through the same masking.
 **Plugin** (the plugin directory):
 
 - `hooks/register.tsx`: fetch the token for a new call bound here, and append the row. Re-append
-  after a main compaction or a session-id change. Mask `vrt_…` in `UserMessage` rows, in
-  `ToolUse` rows (collapsed and expanded) and in `ToolResult` blocks, since a failed `vox say`'s
-  result can echo its command.
+  after a main compaction or a session-id change. Mask `vrt_…` in `UserMessage` and
+  `AssistantMessage` rows, in `ToolUse` rows (collapsed and expanded, input and output) and in
+  `ToolResult` blocks, since a failed `vox say`'s result can echo its command. A `ToolGroup` that
+  holds a token is masked and unfolded, since only unfolding changes what its folded line draws.
+  The permission dialog cannot be redrawn, so a `vox say --reply-token` command waiting for
+  approval shows in full.
 - `skills/voice-etiquette/SKILL.md`: pass the token with every say. Subagents never call `say` and
   report to the main agent. On `reply-token-refused`, follow the result text.
 

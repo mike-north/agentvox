@@ -1279,6 +1279,28 @@ export const register: Register = (on) => {
     return next({ ...e, props: { ...e.props, input, ...(output === undefined ? {} : { output }) } });
   });
 
+  // Claude's own reply text can narrate the token ("I'll pass vrt_… with the say") although the
+  // etiquette forbids it; it is drawn masked, and the model's stored reply keeps what it wrote.
+  on("ui.render", { component: "AssistantMessage" }, (_$, e, next) => {
+    const text = maskReplyTokens(e.props.text);
+    if (text === e.props.text) return next(e);
+    return next({ ...e, props: { ...e.props, text } });
+  });
+
+  // A folded run of calls draws one line, which can show the calls' own input and output, and a
+  // rewrite of the calls does not change that line. So a group holding a token is masked and also
+  // unfolded: each call then draws as its own tool row, which the hook above masks.
+  on("ui.render", { component: "ToolGroup" }, (_$, e, next) => {
+    const calls = e.props.calls.map((call) => {
+      const input = maskReplyTokensIn(call.input);
+      const output = maskReplyTokensIn(call.output);
+      if (input === call.input && output === call.output) return call;
+      return { ...call, input, ...(output === undefined ? {} : { output }) };
+    });
+    if (calls.every((call, i) => call === e.props.calls[i])) return next(e);
+    return next({ ...e, props: { ...e.props, calls, isExpanded: true } });
+  });
+
   // A standalone tool row's result is its own block, and it is the text the model read: a failed
   // `vox say` whose error echoes its command carries the token there. It is drawn masked too,
   // keeping the result's shape so the tool's own renderer still reads it; the stored result keeps it.

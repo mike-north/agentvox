@@ -299,6 +299,22 @@ function engineDrawsToolRows(on: On): void {
   });
 }
 
+/** Stands for the engine beneath the plugin: draws Claude's reply text as given. */
+function engineDrawsReplies(on: On): void {
+  on("ui.render", { component: "AssistantMessage" }, ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine:${e.props.text}`}</Text>;
+  });
+}
+
+/** Stands for the engine beneath the plugin: draws a folded group's calls and whether it unfolds. */
+function engineDrawsToolGroups(on: On): void {
+  on("ui.render", { component: "ToolGroup" }, ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    return <Text>{`engine:${JSON.stringify({ isExpanded: e.props.isExpanded, calls: e.props.calls })}`}</Text>;
+  });
+}
+
 /** Stands for the engine beneath the plugin: draws a tool's result block from its output as given. */
 function engineDrawsToolResults(on: On): void {
   on("ui.render", { component: "ToolResult" }, ($, e) => {
@@ -426,6 +442,87 @@ for (const surface of SURFACES) {
       props: { tool_use_id: "tool-5", tool: "Bash", output, isErrored: false },
     });
     expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(`engine:${JSON.stringify(output)}`);
+    await ui.unmount();
+  });
+
+  test(`draws Claude's reply text masked where it narrates the token (${surface})`, async ($, on) => {
+    engineDrawsReplies(on);
+    const text = `I'll pass reply token ${TOKEN} with the say.`;
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "AssistantMessage",
+      requestId: "reply-1",
+      surface,
+      props: { text, isFirstOfReply: true },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe("engine:I'll pass reply token vrt_… with the say.");
+    await ui.unmount();
+  });
+
+  test(`leaves Claude's reply text without a token as the engine has it (${surface})`, async ($, on) => {
+    engineDrawsReplies(on);
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "AssistantMessage",
+      requestId: "reply-2",
+      surface,
+      props: { text: "The tests pass.", isFirstOfReply: true },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe("engine:The tests pass.");
+    await ui.unmount();
+  });
+
+  // The folded line can show the calls' own input and output, and only unfolding changes what it
+  // draws, so a group holding a token is unfolded into tool rows, which are masked.
+  test(`unfolds and masks a folded group of calls that holds a token (${surface})`, async ($, on) => {
+    engineDrawsToolGroups(on);
+    const command = `vox say --reply-token ${TOKEN} "Tests pass."`;
+    const calls = [
+      { tool: "Bash", input: { command: "pnpm test" }, output: { stdout: "ok", stderr: "" }, isRunning: false, isErrored: false, isInterrupted: false },
+      { tool: "Bash", input: { command }, output: `Command failed: ${command}`, isRunning: false, isErrored: true, isInterrupted: false },
+    ];
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolGroup",
+      requestId: "group-1",
+      surface,
+      props: { calls, isActive: false, isExpanded: false },
+    });
+    const drawn = (await ui.find({ type: "Text", text: /engine:/ }))?.text ?? "";
+    expect(drawn).not.toContain(TOKEN);
+    expect(drawn).toBe(`engine:${JSON.stringify({ isExpanded: true, calls }).replaceAll(TOKEN, "vrt_…")}`);
+    await ui.unmount();
+  });
+
+  test(`leaves a folded group without a token folded, as the engine has it (${surface})`, async ($, on) => {
+    engineDrawsToolGroups(on);
+    const calls = [{ tool: "Read", input: { file_path: "/repo/README.md" }, isRunning: true, isErrored: false, isInterrupted: false }];
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolGroup",
+      requestId: "group-2",
+      surface,
+      props: { calls, isActive: true, isExpanded: false },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(`engine:${JSON.stringify({ isExpanded: false, calls })}`);
+    await ui.unmount();
+  });
+
+  // An errored call's output is the text the model read, which can echo the command and its token.
+  test(`draws a tool row's errored output masked where it echoes the token (${surface})`, async ($, on) => {
+    engineDrawsToolRows(on);
+    const input = { command: "vox say --reply-token \"$T\" hi" };
+    const output = `Command failed: vox say --reply-token ${TOKEN} hi`;
+    const ui = await $.ui.mount({
+      plugin: "vox",
+      component: "ToolUse",
+      requestId: "tool-6",
+      surface,
+      props: { tool_use_id: "tool-6", tool: "Bash", input, output, isRunning: false, isErrored: true, isInterrupted: false },
+    });
+    expect((await ui.find({ type: "Text", text: /engine:/ }))?.text).toBe(
+      `engine:${JSON.stringify({ input, output: output.replace(TOKEN, "vrt_…") })}`,
+    );
     await ui.unmount();
   });
 

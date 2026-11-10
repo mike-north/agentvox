@@ -90,9 +90,13 @@ notice in the calling session comes at its final fate:
   pairing (local caller authentication) lands, it does not stop an injected agent that runs
   commands, a forked subagent (which starts with the main conversation, token included), or
   anything that reads the session's transcript file.
-- **The token is visible to the user.** The plugin draws it as `vrt_…` wherever it shows a row.
-  Where the plugin is absent or older, the envelope's token line and a `vox say --reply-token`
-  command show it in full on the user's own screen. It is never spoken, never sent to the voice
+- **The token is visible to the user.** The plugin draws it as `vrt_…` wherever it shows a row:
+  the user's and Claude's messages, tool calls and their results, and folded runs of calls (which
+  it unfolds into rows when one holds a token). Where the plugin is absent or older, the
+  envelope's token line and a `vox say --reply-token` command show it in full on the user's own
+  screen. The permission dialog for a `vox say --reply-token …` shell command shows the command in
+  full even with the plugin, since a plugin cannot redraw that dialog; it appears only for CLI
+  users who have not allowed `Bash(vox say:*)`. It is never spoken, never sent to the voice
   model or the page, and never written to the event log.
 - **Not a wall against code already running as the user.** Such code can call the bridge
   directly. Local caller authentication is a separate design.
