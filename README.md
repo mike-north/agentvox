@@ -85,16 +85,20 @@ claude plugin install vox@agentvox -s user
 
 Alternatively, `npx plugins add mike-north/agentvox` installs the plugin in one step.
 
-Give Agent Vox your OpenAI credentials. Put them in a `.env` file in your project (any parent
-directory works too), or export them in the shell you start Claude Code from:
+Give Agent Vox your OpenAI credentials. Put them in `~/.agentvox/.env`, or export them in the
+shell you start Claude Code from. This is the same whether Claude speaks through the MCP tool or
+the `vox` command. Agent Vox never reads a `.env` in your project, and keeps its own file readable
+by you alone:
 
 ```bash
+# ~/.agentvox/.env
 OPENAI_API_KEY=sk-proj-...
 OPENAI_PROJECT_ID=proj_...
 ```
 
 Both are required. GPT-Live refuses to create a session without an explicit project, and a
-restricted key must allow the `Live (/v1/live)` endpoint.
+restricted key must allow the `Live (/v1/live)` endpoint. If you kept these in a project `.env`
+before, move them; `vox doctor` names a project `.env` that holds them and is now ignored.
 
 ### Choose how Claude speaks: MCP tool or CLI
 
@@ -251,19 +255,24 @@ Claude's work in the first session carries on.
 
 ## Configuration
 
-Agent Vox reads settings from the environment. The bridge also loads the nearest `.env` file,
-searching the current directory and up to six parent directories, then the installed package. A
-variable already set in your shell wins over the file.
+Agent Vox reads settings from your shell and from `~/.agentvox/.env`; a variable set in your shell
+wins over the file. It never reads a `.env` in a project, and only the settings below are taken
+from the file, so other variables in it (such as `OPENAI_BASE_URL`, `NODE_OPTIONS` or
+`AWS_PROFILE`) change nothing: export those in the shell if you need them. The file is kept
+readable by you alone; if other users could read it, the bridge narrows it and says so. Agent Vox
+always talks to OpenAI's own API, so `OPENAI_BASE_URL` is ignored.
 
-| Setting              | Purpose                                                                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                               |
-| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                           |
-| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                              |
-| `VOX_PORT`           | Port of the bridge (default `7331`), for `vox start`, `vox say`, `vox link` and the `say` tool. See [Another port](#another-port). |
-| `VOX_BIN`            | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                            |
-| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                    |
-| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                               |
+| Setting              | Purpose                                                                                                                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`     | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                  |
+| `OPENAI_PROJECT_ID`  | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                              |
+| `VOX_USER_NAME`      | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                 |
+| `VOX_LOG_TRANSCRIPT` | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                       |
+| `VOX_EVENTS_DIR`     | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                      |
+| `VOX_PORT`           | Port of the bridge (default `7331`; digits only, 1 to 65535), for `vox start`, `vox say`, `vox link` and the `say` tool. Read from the shell only. See [Another port](#another-port). |
+| `VOX_BIN`            | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                                                                               |
+| `VOX_MAILBOX_BUCKET` | S3 bucket that carries phone links. Turns on the [phone link](#phone-link-optional) together with `AWS_REGION`.                                                                       |
+| `AWS_REGION`         | Region of that bucket. AWS credentials come from the SDK's default credential chain.                                                                                                  |
 
 `vox start` also takes flags (see `vox start --help`): `--port`, `--voice` (default `marin`),
 `--user`, `--session <name|id|pid>` to pick a running Claude Code session when you start the

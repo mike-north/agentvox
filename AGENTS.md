@@ -22,7 +22,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | server package, npm `agentvox`         | The bridge, the `vox` command and the companion page.                                                                                                                                                                                                             |
 | `scripts/build-server.mjs`             | Bundles the two Node entry points into `dist/` with esbuild, inlining the private `@agtvox/*` packages.                                                                                                                                                           |
-| `src/cli.ts`                           | `vox start` / `vox probe` / `vox link` / `vox doctor`: argument parsing, `.env` loading, binding a session; `link-command.ts` mints a phone link as a `launcher` surface; `doctor-command.ts` is the one inspector behind `vox doctor` and the MCP `doctor` tool. |
+| `src/cli.ts`                           | `vox start` / `vox probe` / `vox link` / `vox doctor`: argument parsing, loading `~/.agentvox/.env`, binding a session; `link-command.ts` mints a phone link as a `launcher` surface; `doctor-command.ts` is the one inspector behind `vox doctor` and the MCP `doctor` tool. |
 | `src/server.ts`                        | Wires every component onto one loopback HTTP server (port 7331).                                                                                                                                                                                                  |
 | `src/claude/`                          | Claude Code side: `adapter.ts` (the bridge's `AgentAdapter`), inbox posting, the request envelope, the hook receiver, session discovery, interrupt.                                                                                                               |
 | `src/openai/`                          | GPT-Live side: the live session and the voice model's prompt (including its spoken trigger phrases).                                                                                                                                                              |
@@ -64,7 +64,7 @@ the ones that match your task before starting:
 - `typescript.md`: strict types and lint suppressions.
 - `durable-intent-comments.md`: what comments say and never say.
 - `testing.md`: test layer choice and spec-first assertions.
-- `secrets.md`: the `.env` keys are never printed or committed.
+- `secrets.md`: the keys in `~/.agentvox/.env` are never printed or committed.
 - `interface-semantics.md`: routes, tools and contracts are modeled by meaning.
 - `live-bridge.md`: a running bridge may be carrying someone's call.
 - `spoken-replies.md`: answering when the session itself is voiced.
