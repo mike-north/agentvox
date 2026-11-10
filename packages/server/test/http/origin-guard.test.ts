@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerHookRoutes } from "../../src/claude/hooks-receiver.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
-import { Router, isLocalOrigin } from "../../src/http/router.js";
+import { Router, isBridgeOrigin } from "../../src/http/router.js";
 import { listen, type RunningServer } from "./helpers.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 
@@ -118,26 +118,50 @@ describe("cross-site guard at the router entry point", () => {
     expect(events.map((e) => e.kind)).toEqual(["stop"]);
   });
 
-  for (const origin of ["http://localhost:7331", "http://127.0.0.1:7331", "http://[::1]:7331"]) {
-    it(`still acts on a hook posted by a loopback page at ${origin}`, async () => {
-      const res = await simplePost("/hooks/stop", STATE_CHANGING[0]?.body, origin);
+  it("still acts on a hook posted by the bridge's own page (exact scheme, host and port)", async () => {
+    const res = await simplePost("/hooks/stop", STATE_CHANGING[0]?.body, server.baseUrl);
 
-      expect(res.status).toBe(200);
-      expect(events.map((e) => e.kind)).toEqual(["stop"]);
+    expect(res.status).toBe(200);
+    expect(events.map((e) => e.kind)).toEqual(["stop"]);
+  });
+
+  const otherPort = (): string => String(Number(new URL(server.baseUrl).port) + 1);
+  const FOREIGN_LOCAL_PAGES: readonly [string, () => string][] = [
+    ["a dev server on localhost:3000", () => "http://localhost:3000"],
+    ["a page on 127.0.0.1 at another port", () => `http://127.0.0.1:${otherPort()}`],
+    ["a localhost page at the bridge's own port number", () => `http://localhost:${new URL(server.baseUrl).port}`],
+    ["an IPv6 loopback page at the bridge's own port number", () => `http://[::1]:${new URL(server.baseUrl).port}`],
+    ["an https page at the bridge's own port number", () => `https://127.0.0.1:${new URL(server.baseUrl).port}`],
+  ];
+  for (const [label, origin] of FOREIGN_LOCAL_PAGES) {
+    it(`refuses a state-changing POST from ${label}`, async () => {
+      const res = await simplePost("/api/tools/say", { text: "hello" }, origin());
+
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "cross-origin requests are not allowed" });
+      expect(events).toEqual([]);
     });
   }
 });
 
-describe("isLocalOrigin", () => {
-  it("accepts an absent header and loopback pages, and refuses everything else", () => {
-    expect(isLocalOrigin(undefined)).toBe(true);
-    expect(isLocalOrigin("http://localhost:7331")).toBe(true);
-    expect(isLocalOrigin("http://127.0.0.1")).toBe(true);
-    expect(isLocalOrigin("http://[::1]:7331")).toBe(true);
-    expect(isLocalOrigin("https://evil.example")).toBe(false);
-    expect(isLocalOrigin("http://localhost.evil.example")).toBe(false);
-    expect(isLocalOrigin("http://localhost:7331@evil.example")).toBe(false);
-    expect(isLocalOrigin("null")).toBe(false);
-    expect(isLocalOrigin("not a url")).toBe(false);
+describe("isBridgeOrigin", () => {
+  it("accepts an absent header and the bridge's own origin only", () => {
+    expect(isBridgeOrigin(undefined, 7331)).toBe(true);
+    expect(isBridgeOrigin("http://127.0.0.1:7331", 7331)).toBe(true);
+    expect(isBridgeOrigin("http://127.0.0.1:7332", 7331)).toBe(false);
+    expect(isBridgeOrigin("http://127.0.0.1", 7331)).toBe(false);
+    expect(isBridgeOrigin("https://127.0.0.1:7331", 7331)).toBe(false);
+    expect(isBridgeOrigin("http://localhost:7331", 7331)).toBe(false);
+    expect(isBridgeOrigin("http://[::1]:7331", 7331)).toBe(false);
+    expect(isBridgeOrigin("http://127.0.0.1:7331/path", 7331)).toBe(false);
+    expect(isBridgeOrigin("https://evil.example", 7331)).toBe(false);
+    expect(isBridgeOrigin("http://localhost:7331@evil.example", 7331)).toBe(false);
+    expect(isBridgeOrigin("null", 7331)).toBe(false);
+    expect(isBridgeOrigin("not a url", 7331)).toBe(false);
+  });
+
+  it("omits the default port from the expected origin", () => {
+    expect(isBridgeOrigin("http://127.0.0.1", 80)).toBe(true);
+    expect(isBridgeOrigin("http://127.0.0.1:80", 80)).toBe(false);
   });
 });

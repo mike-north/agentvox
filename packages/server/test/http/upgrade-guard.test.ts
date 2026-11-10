@@ -137,11 +137,34 @@ describe("WebSocket upgrades pass the Host and Origin guards before any handler"
     expect(handled).toEqual([]);
   });
 
-  it("passes a loopback Origin to the handler", async () => {
-    const result = await upgrade(server.baseUrl, SOCKET_PATH, { origin: "http://localhost:7331" });
+  it("passes the bridge's own origin to the handler", async () => {
+    const result = await upgrade(server.baseUrl, SOCKET_PATH, { origin: server.baseUrl });
     expect(result).toEqual({ outcome: "switched" });
     expect(handled).toEqual([SOCKET_PATH]);
   });
+
+  const port = (): number => Number(new URL(server.baseUrl).port);
+  const FOREIGN_LOCAL_PAGES: readonly [string, () => string][] = [
+    ["a dev server on localhost:3000", () => "http://localhost:3000"],
+    ["a page on 127.0.0.1 at another port", () => `http://127.0.0.1:${String(port() + 1)}`],
+    ["a localhost page at the bridge's own port number", () => `http://localhost:${String(port())}`],
+    ["an https page at the bridge's own port number", () => `https://127.0.0.1:${String(port())}`],
+  ];
+  for (const [label, origin] of FOREIGN_LOCAL_PAGES) {
+    it(`refuses an upgrade from ${label} with 403 and never calls the handler`, async () => {
+      const result = await upgrade(server.baseUrl, SOCKET_PATH, { origin: origin() });
+      expect(result).toMatchObject({ outcome: "refused", status: 403, connection: "close" });
+      expect(handled).toEqual([]);
+    });
+  }
+
+  for (const host of ["localhost", "[::1]"]) {
+    it(`refuses an upgrade whose Host is ${host}`, async () => {
+      const result = await upgrade(server.baseUrl, SOCKET_PATH, { host: `${host}:${String(port())}` });
+      expect(result).toMatchObject({ outcome: "refused", status: 403 });
+      expect(handled).toEqual([]);
+    });
+  }
 
   it("passes a handshake with no Origin (a non-browser client) to the handler", async () => {
     const result = await upgrade(server.baseUrl, SOCKET_PATH);
@@ -183,14 +206,14 @@ describe("a refused upgrade is reported through the router's refusal log", () =>
         level: "warn",
         src: "bridge",
         kind: "http.refused",
-        msg: 'refused GET /socket: Host "evil.example:7331" is not a loopback name',
+        msg: 'refused GET /socket: Host "evil.example:7331" is not 127.0.0.1',
         data: { method: "GET", path: "/socket", reason: "host" },
       },
     ]);
   });
 
   it("logs nothing for an upgrade it accepts", async () => {
-    await upgrade(server.baseUrl, SOCKET_PATH, { origin: "http://127.0.0.1:7331" });
+    await upgrade(server.baseUrl, SOCKET_PATH, { origin: server.baseUrl });
     expect(events).toEqual([]);
   });
 });

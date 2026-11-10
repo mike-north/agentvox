@@ -244,3 +244,47 @@ describe("POST /api/tools/present (retired with the whiteboard)", () => {
     expect(h.events).toEqual([]);
   });
 });
+
+describe("registerApiRoutes mounted on its own, without the router's request-wide guards", () => {
+  /** Captures the handlers registered on a stand-in router so a route runs without the real guards. */
+  function mountedHandlers(): Map<string, Parameters<Router["on"]>[2]> {
+    const handlers = new Map<string, Parameters<Router["on"]>[2]>();
+    const standIn = {
+      on(method: string, path: string, handler: Parameters<Router["on"]>[2]) {
+        handlers.set(`${method} ${path}`, handler);
+        return standIn;
+      },
+    } as unknown as Router;
+    registerApiRoutes(standIn, { say: () => "sent" });
+    return handlers;
+  }
+
+  async function postSay(origin: string | undefined, localPort: number): Promise<number> {
+    const handler = mountedHandlers().get("POST /api/tools/say");
+    if (handler === undefined) throw new Error("say route not registered");
+    let status = 0;
+    const res = {
+      writeHead: (code: number) => {
+        status = code;
+      },
+      end: () => undefined,
+    };
+    const req = { headers: origin === undefined ? {} : { origin }, socket: { localPort } };
+    const ctx = { contentType: "application/json", text: () => Promise.resolve("{}"), json: () => Promise.resolve({ text: "hi" }) };
+    await handler(req as never, res as never, ctx as never);
+    return status;
+  }
+
+  it("refuses a POST from 127.0.0.1 on another port (a different local page)", async () => {
+    expect(await postSay("http://127.0.0.1:3000", 7331)).toBe(403);
+  });
+
+  it("refuses a POST from localhost at the bridge's own port number", async () => {
+    expect(await postSay("http://localhost:7331", 7331)).toBe(403);
+  });
+
+  it("accepts a POST from the bridge's own origin and one with no Origin", async () => {
+    expect(await postSay("http://127.0.0.1:7331", 7331)).toBe(200);
+    expect(await postSay(undefined, 7331)).toBe(200);
+  });
+});

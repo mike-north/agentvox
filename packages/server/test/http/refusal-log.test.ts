@@ -73,7 +73,7 @@ describe("the router records each refused request once, without its body", () =>
         level: "warn",
         src: "bridge",
         kind: "http.refused",
-        msg: 'refused GET /api/health: Host "attacker.example" is not a loopback name',
+        msg: 'refused GET /api/health: Host "attacker.example" is not 127.0.0.1',
         data: { method: "GET", path: "/api/health", reason: "host" },
       },
     ]);
