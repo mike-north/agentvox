@@ -18,7 +18,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventLog } from "../../src/observability/event-log.js";
-import type { CorrelationIds } from "@agtvox/contracts";
+import { SAY_RESULT_TEXT, type CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 import {
   DEFAULT_BUSY_SILENCE_MS,
@@ -26,6 +26,7 @@ import {
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
+  MAX_HELD_SAYS,
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
@@ -3316,6 +3317,13 @@ describe("spoken consent the bridge enforces itself", () => {
       const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
       expect(said).not.toContain("Reply 5.");
       expect(said.slice(-4)).toEqual(["Reply 1.", "Reply 2.", "Reply 3.", "Reply 4."]);
+    });
+
+    it("names the hold's real size in the refusal Claude and the shell read for a full hold", () => {
+      // The refusal spells the limit as a word, in the shared result text that `vox say` copies;
+      // this ties that word to the limit the router enforces.
+      const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"];
+      expect(SAY_RESULT_TEXT["hold-full"]).toContain(`Not spoken: ${String(words[MAX_HELD_SAYS])} replies are already waiting`);
     });
 
     it("drops held replies when the call ends, never speaking them in a later call", () => {
