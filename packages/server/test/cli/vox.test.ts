@@ -243,6 +243,11 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
       if (timedOut) reject(new Error("vox help/usage stalled before exit"));
       else resolve({ code, stdout, stderr });
     });
+    // A command that exits without reading its input (help, usage errors) closes the pipe before the
+    // write completes; that is expected and must not escape as an unhandled error.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") reject(error);
+    });
     child.stdin.end(opts.input ?? "");
   });
 }
