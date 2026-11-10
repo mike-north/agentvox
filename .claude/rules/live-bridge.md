@@ -33,22 +33,43 @@ and cannot be undone.
 
 ## Running tests
 
-The vitest setups of the server package, the plugin's contract tests (`*.spec.ts`), `packages/contracts`
-and `scripts/` arm a guard (`scripts/bridge-guard/`); a test in `scripts/` fails if a config lacks it.
-It fails any test that reaches port 7331 on this machine, by `fetch`, `http`, `net` or a spawned
-program, however the address is spelled, and records the attempt so a test that swallows the error
-still fails. Every program a test spawns gets a Node preload and a guard-owned `curl` shim first on
-`PATH`, so `vox say`, hook scripts and Node entry points cannot reach 7331 whatever their command
-line says. The plugin's engine suite (`claude plugin test .`) is not under the guard: it never opens
-a socket, because `fake-bridge.ts` answers the hooks' `http.fetch` and `process.run`.
+**On macOS the kernel stops it.** Every package's `test` script, `pnpm test:scripts` and `pnpm vitest`
+run under `scripts/test-sandboxed.sh`, which applies a `sandbox-exec` rule denying outbound
+connections to `localhost:7331` (and any port in `VOX_TEST_GUARD_EXTRA_PORTS`). Every descendant
+inherits the rule and cannot shed it: `env -i`, a rewritten `PATH` and `/usr/bin/curl` all fail with
+a refused connection. `sandbox-exec` cannot nest, so a run already inside a sandbox (an agent's own
+sandbox, or the wrapper itself) is refused loudly (exit 78) rather than run unguarded; set
+`VOX_TEST_NO_SANDBOX=1` only to accept environment-guard-only protection. A bare `pnpm exec vitest`
+from the root is **not** covered by the kernel rule (it still loads every project's environment
+guards through the root `vitest.config.ts`); use `pnpm vitest`. On Linux and CI no live bridge runs,
+so the wrapper says so and only the environment guards apply. `pnpm test:sandbox` proves the rule
+against a scratch port (it cannot run inside the wrapper).
+
+**The environment guards remain as defence in depth.** The vitest setups of the server package, the
+plugin's contract tests (`*.spec.ts`), `packages/contracts` and `scripts/` arm `scripts/bridge-guard/`;
+a test in `scripts/` fails if a config lacks it. It fails any test that reaches port 7331 by `fetch`,
+`http`, `net` or a spawned program, however the address is spelled, and records the attempt so a test
+that swallows the error still fails. Every program a test spawns gets a Node preload (which installs
+the same guard for its own children) and a guard-owned `curl` shim first on `PATH` (made from the
+shim and the usual system directories when the child has no `PATH`). The shim refuses a guarded URL
+whatever the client passes, including `-K`, `--resolve`, `--connect-to` and octal or hex hosts. A
+test that asserts the URL a client built hands a script-stub `curl` that URL by setting
+`VOX_TEST_STUB_SEES_GUARDED_URL=1`. The plugin's engine suite (`claude plugin test .`) is not under
+either guard: it never opens a socket, because `fake-bridge.ts` answers the hooks' `http.fetch` and
+`process.run`.
 
 A recognised bridge client (`vox`, `start-bridge.sh`, `bridge-hook.sh`, a Node `cli` entry, `claude`
 with `-p` or `--plugin-dir`) must also come with proof that the test chose its port: `VOX_PORT` or
 `start --port` set to a test port; or a `curl` stub first on `PATH` (shell clients); or
 `VOX_TEST_DEFAULT_PORT_BLOCKED=1` to assert what an unset, empty or invalid port does, relying on the
 preload and the shim; or, for hooks, a script that no longer names 7331. A `claude` run needs its own
-`CLAUDE_CONFIG_DIR`. Not covered: worker threads, a program that calls `curl` by absolute path, and
-clients that are neither Node nor `curl`.
+`CLAUDE_CONFIG_DIR`.
+
+**Not covered by the environment guards** (the kernel rule covers all of these on macOS): a child
+started under `env -i`, `PATH` rewritten inside
+a child (`export PATH=/usr/bin:$PATH`), `curl` by absolute path, a grandchild whose environment a
+non-Node program rebuilds, worker threads (Node runs no `--import` in one), and clients that are
+neither Node nor `curl`.
 
 1. **Run `pnpm test` (or vitest) only on a branch whose harness has the guard**, or with `VOX_PORT`
    exported to an unused port in that same shell (`export VOX_PORT=47999`). On a branch without the

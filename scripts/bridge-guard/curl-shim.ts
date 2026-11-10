@@ -1,18 +1,24 @@
 /**
- * The guard's `curl` stand-in, the backstop for bridge clients written in shell.
+ * The guard's `curl` stand-in, a backstop for bridge clients written in shell.
  *
  * `bin/vox say`, `bridge-hook.sh` and `start-bridge.sh` reach the bridge with `curl`, which no
  * in-process hook can see. The spawn guard puts this script first on every child's `PATH`. It
- * refuses, and records in the shared violation log, any URL argument whose host is this machine and
- * whose port is guarded (7331, plus `VOX_TEST_GUARD_EXTRA_PORTS`), exiting 7 like a refused
- * connection; for every other URL it runs the next `curl` on `PATH`, so a test's own stub still
- * runs and a real request to a test port still works. A guarded URL still reaches a recording stub
- * (a script that never invokes curl, so it cannot forward the request): the tests that assert which
- * URL a client built, against such a stub, are how "unset means 7331" is verified.
+ * refuses, and records in the shared violation log, any request aimed at this machine on a guarded
+ * port (7331, plus `VOX_TEST_GUARD_EXTRA_PORTS`), exiting 7 like a refused connection: a URL
+ * argument, a URL inside a `-K` config file, or a `--resolve` or `--connect-to` mapping. Any other
+ * request runs the next `curl` on `PATH`, so a test's own stub still runs and a real request to a
+ * test port still works. A host is judged by its spelling: names, the usual numeric forms, and
+ * octal or hex octets all count as this machine.
  *
- * It owns that one decision. It covers a client that picks its port from its own command line or
- * environment however it was started (a `bash -c`, a helper script, a hook copy). It does not
- * cover a program that calls `curl` by absolute path, or a client that is not `curl` or Node.
+ * One declared exception: a test that asserts which URL a client built, against its own recording
+ * stub, sets `VOX_TEST_STUB_SEES_GUARDED_URL=1`. The shim then hands a guarded URL to the next
+ * `curl` if that is a script, and still refuses if it is a binary. A script can forward a request
+ * (nothing here can tell), so on macOS the sandbox wrapper (`scripts/test-sandboxed.sh`) is what
+ * makes the exception safe.
+ *
+ * This is a backstop carried in the environment, and anything that rebuilds the environment
+ * (`env -i`, a `PATH` rewritten inside a child, `/usr/bin/curl` by absolute path) drops it; the
+ * sandbox wrapper does not depend on the environment. Owns the shell-client decision only.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,7 +52,7 @@ is_loopback() {
   local h="$1"
   h="\${h#[}"; h="\${h%]}"; h="\${h%.}"
   case "$h" in
-    ''|localhost|*.localhost|::1|::|0|0.0.0.0|127.*|::ffff:127.*|::ffff:7f*|::ffff:0.0.0.0|2130706433|0x7f*) return 0 ;;
+    ''|localhost|*.localhost|::1|::|0|0.0.0.0|127.*|::ffff:127.*|::ffff:7f*|::ffff:0.0.0.0|2130706433|0x7f*|0[0-7]*.*|0x*.*) return 0 ;;
   esac
   return 1
 }
@@ -78,9 +84,45 @@ refuse() {
 }
 
 hit_host=""; hit_port=""
+
+# A mapping such as host:7331:127.0.0.1 (--resolve) or host:7331:host:80 (--connect-to) aimed at a guarded port.
+check_mapping() {
+  local IFS=: part
+  for part in $1; do
+    if is_guarded_port "$part"; then hit_host="mapping"; hit_port="$part"; fi
+  done
+}
+
+# Every url = "..." line of a -K config file.
+check_config() {
+  local line value
+  [ -r "$1" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      url*=*) value="\${line#*=}"; value="\${value# }"; value="\${value//\"/}"; check_url "$value" ;;
+    esac
+  done < "$1"
+}
+
+expect=""
 for arg in "$@"; do
+  if [ -n "$expect" ]; then
+    case "$expect" in
+      mapping) check_mapping "$arg" ;;
+      config) check_config "$arg" ;;
+      url) check_url "$arg" ;;
+    esac
+    expect=""
+    continue
+  fi
   case "$arg" in
-    -*) case "$arg" in --url=*) check_url "$arg" ;; esac ;;
+    --resolve|--connect-to) expect=mapping ;;
+    -K|--config) expect=config ;;
+    --url) expect=url ;;
+    --resolve=*|--connect-to=*) check_mapping "\${arg#*=}" ;;
+    --config=*) check_config "\${arg#*=}" ;;
+    --url=*) check_url "$arg" ;;
+    -*) ;;
     *) check_url "$arg" ;;
   esac
 done
@@ -95,19 +137,15 @@ done
 unset IFS
 if [ -z "$real" ]; then echo "curl: command not found" >&2; exit 127; fi
 
-# A guarded URL is refused unless the curl that would run is a recording stub: a script that never
-# names curl, so it cannot pass the request on. A binary, or a script that mentions curl, can reach
-# the network and is refused.
+# A guarded request is refused. The one declared exception hands it to a test's own recording stub,
+# when the curl that would run is a script; a binary (the real curl) is still refused.
 if [ -n "$hit_port" ]; then
-  stub=0
-  if [ -r "$real" ]; then
-    content="$(<"$real")"
-    re='(^|[^[:alnum:]_/-])curl([^[:alnum:]_/-]|$)'
-    case "$content" in
-      '#!'*) [[ "$content" =~ $re ]] || stub=1 ;;
-    esac
+  script=0
+  if [ "\${VOX_TEST_STUB_SEES_GUARDED_URL:-}" = 1 ] && [ -r "$real" ]; then
+    IFS= read -r -n 2 magic < "$real" || true
+    [ "$magic" = '#!' ] && script=1
   fi
-  [ "$stub" = 1 ] || refuse "$hit_host" "$hit_port"
+  [ "$script" = 1 ] || refuse "$hit_host" "$hit_port"
 fi
 exec "$real" "$@"
 `;

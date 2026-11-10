@@ -41,6 +41,12 @@ describe("vitest configs in the workspace", () => {
     );
   });
 
+  it("has a root config whose projects cover every suite, so a bare vitest run loads their guards", () => {
+    const root = readFileSync(join(ROOT, "vitest.config.ts"), "utf8");
+    for (const project of ["packages/*", "agent-plugins/vox", "scripts"]) expect(root).toContain(`"${project}"`);
+    expect(root).toContain("projects");
+  });
+
   it.each(configs.map((c) => [c.slice(ROOT.length + 1), c] as const))("%s loads the bridge guard setup", (_name, path) => {
     expect(readFileSync(path, "utf8")).toContain(SETUP);
   });

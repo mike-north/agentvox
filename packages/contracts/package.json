@@ -24,7 +24,7 @@
     "check:typecheck": "tsc -p tsconfig.json --noEmit",
     "check:lint-ts": "eslint .",
     "fix": "eslint . --fix",
-    "test": "vitest run",
+    "test": "bash ../../scripts/test-sandboxed.sh vitest run",
     "clean": "rm -rf dist node_modules"
   },
   "dependencies": {

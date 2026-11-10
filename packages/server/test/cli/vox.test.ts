@@ -724,7 +724,9 @@ describe("vox say, reading VOX_PORT", () => {
 
   async function urlPostedFor(voxPort: string): Promise<string> {
     const res = await run(["say", "Hi."], {
-      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin` },
+      // The recording stub receives the default port's URL and never connects; the bridge guard's
+      // curl shim otherwise refuses a guarded URL.
+      env: { VOX_PORT: voxPort, PATH: `${fakeBin}:/usr/bin:/bin`, VOX_TEST_STUB_SEES_GUARDED_URL: "1" },
     });
     expect(res.code).toBe(0);
     return readFileSync(urlFile, "utf8");

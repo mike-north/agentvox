@@ -7,11 +7,15 @@
  * starts a process, and does two separate things:
  *
  *  1. **Backstops, for every child, whatever it is.** Each child's environment gets the network
- *     guard as a `--import` preload (so any Node program, and any worker thread it starts, blocks
- *     the guarded ports), the shared violation log, and a guard-owned `curl` shim first on `PATH`
- *     (`curl-shim.ts`, so a shell client blocks them too). These are what make the default port
- *     unreachable, however the child was started: a `bash -c`, a helper script, a `VOX_PORT=`
- *     override on the command line, a pass-through `curl` stub.
+ *     guard as a `--import` preload (so a Node program blocks the guarded ports, and the preload
+ *     installs this spawn guard too, so its own children get the same), the shared violation log,
+ *     and a guard-owned `curl` shim first on `PATH` (`curl-shim.ts`; a child with no `PATH` gets one
+ *     made of the shim and the usual system directories). These make the guarded ports unreachable
+ *     through a `bash -c`, a helper script, a `VOX_PORT=` override or a pass-through `curl` stub.
+ *     They travel in the environment, so a process that rebuilds its environment drops them:
+ *     `env -i`, a `PATH` rewritten inside a child, `/usr/bin/curl` by absolute path, and a worker
+ *     thread (Node runs no `--import` in one). On macOS `scripts/test-sandboxed.sh` closes those
+ *     with a kernel-level rule that every descendant inherits; elsewhere no live bridge runs.
  *  2. **A clear early refusal, for recognised bridge clients.** `vox`, `start-bridge.sh`,
  *     `bridge-hook.sh`, a Node `cli`/`voice-tools` entry and a `claude` run that can fire hooks
  *     must come with proof that the test thought about the port: an explicit test port (`VOX_PORT`,
@@ -125,18 +129,20 @@ export function refusalFor(file: string, args: readonly string[], env: Record<st
   return `${what} It was spawned with VOX_PORT=${JSON.stringify(env["VOX_PORT"] ?? null)}. Set VOX_PORT to a test port, put a curl stub first on PATH (shell clients), or set ${DEFAULT_PORT_BLOCKED_ENV}=1 to assert the default-port behaviour with the guard's backstops in place.`;
 }
 
-let shimDir: string | undefined;
+/** Environment variable naming the shim directory, so a child that installs this guard reuses it. */
+const SHIM_DIR_ENV = "VOX_TEST_GUARD_SHIM_DIR";
 
-/** The directory holding the guard's `curl` shim, created on first use. */
+/** The directory holding the guard's `curl` shim, created on first use and shared with descendants. */
 function curlShimDir(): string {
-  shimDir ??= writeCurlShim(mkdtempSync(join(tmpdir(), "vox-guard-curl-")));
-  return shimDir;
+  const existing = process.env[SHIM_DIR_ENV];
+  if (existing !== undefined && existing !== "" && existsSync(join(existing, "curl"))) return existing;
+  const dir = writeCurlShim(mkdtempSync(join(tmpdir(), "vox-guard-curl-")));
+  process.env[SHIM_DIR_ENV] = dir;
+  return dir;
 }
 
-/** True when some `PATH` entry other than `skip` holds a `curl` for the shim to run. */
-function hasRealCurl(path: string, skip: string): boolean {
-  return path.split(delimiter).some((dir) => dir !== "" && dir !== skip && existsSync(join(dir, "curl")));
-}
+/** Where a child with no `PATH` of its own finds programs: bash's usual default, with the shim first. */
+const DEFAULT_SEARCH_PATH = "/usr/local/bin:/usr/bin:/bin";
 
 /** What every child is given on top of the environment its test chose. */
 export function backstopsFor(env: Record<string, string | undefined>): Record<string, string> {
@@ -148,9 +154,10 @@ export function backstopsFor(env: Record<string, string | undefined>): Record<st
   if (log !== undefined && log !== "") add[GUARD_LOG_ENV] = log;
   const extra = process.env[EXTRA_PORTS_ENV];
   if (extra !== undefined && extra !== "") add[EXTRA_PORTS_ENV] = extra;
-  const path = env["PATH"];
   const dir = curlShimDir();
-  if (path !== undefined && path.split(delimiter)[0] !== dir && hasRealCurl(path, dir)) add["PATH"] = `${dir}${delimiter}${path}`;
+  add[SHIM_DIR_ENV] = dir;
+  const path = env["PATH"] ?? DEFAULT_SEARCH_PATH;
+  if (path.split(delimiter)[0] !== dir) add["PATH"] = `${dir}${delimiter}${path}`;
   return add;
 }
 

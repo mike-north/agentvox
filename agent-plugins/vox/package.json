@@ -12,7 +12,7 @@
     "fix": "eslint . --fix",
     "test": "pnpm test:engine && pnpm test:contract",
     "test:engine": "claude plugin test .",
-    "test:contract": "vitest run"
+    "test:contract": "bash ../../scripts/test-sandboxed.sh vitest run"
   },
   "devDependencies": {
     "@agtvox/contracts": "workspace:*"

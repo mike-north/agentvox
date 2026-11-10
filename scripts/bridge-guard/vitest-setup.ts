@@ -32,7 +32,6 @@ installNetGuard();
 installFetchGuard();
 installSpawnGuard();
 
-
 (globalThis as Record<symbol, unknown>)[GUARD_HANDLE] = { drain: drainViolations };
 
 function failOnViolations(): void {

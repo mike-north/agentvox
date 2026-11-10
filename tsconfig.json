@@ -7,5 +7,10 @@
     "noEmit": true,
     "types": []
   },
-  "include": ["aipm.repo.ts", "aipm.workspace.ts", "agent-plugins/*/aipm.config.ts"]
+  "include": [
+    "aipm.repo.ts",
+    "aipm.workspace.ts",
+    "agent-plugins/*/aipm.config.ts",
+    "vitest.config.ts"
+  ]
 }
