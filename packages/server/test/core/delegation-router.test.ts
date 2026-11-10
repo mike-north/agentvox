@@ -2738,7 +2738,7 @@ describe("honest rejoin background", () => {
 
   it("includes gap endings, never Stop, tool, voice or rejected say text", async () => {
     const h = await gapWithRequest();
-    h.router.onSay("OFFLINE RESULT");
+    h.router.acceptSay("OFFLINE RESULT");
     h.router.onOutputTranscript(outputDelta("VOICE RESULT", 500, 600));
     h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "TOOL RESULT" });
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "STOP RESULT" });
@@ -2777,10 +2777,10 @@ describe("honest rejoin background", () => {
   it("quotes accepted say as earlier context, never proof it was heard or a gap result", () => {
     const h = harness();
     h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onSay("Accepted words");
+    h.router.acceptSay("Accepted words");
     h.router.onVoiceEnded();
     h.voiceUp = false;
-    h.router.onSay("Rejected words");
+    h.router.acceptSay("Rejected words");
     const text = resume(h);
     expect(text).toContain('Claude previously supplied to say: "Accepted words"');
     expect(text).not.toMatch(/Rejected words|you said|you heard/);
@@ -2789,7 +2789,7 @@ describe("honest rejoin background", () => {
   it.each(["end", "rebind"])("%s clears facts and quote eligibility without clearing delivery tracking", async (boundary) => {
     const h = await gapWithRequest();
     h.voiceUp = true;
-    h.router.onSay("Old accepted say");
+    h.router.acceptSay("Old accepted say");
     h.voiceUp = false;
     if (boundary === "end") h.router.endConversation();
     else h.router.onSessionBound();
@@ -2860,7 +2860,7 @@ describe("honest rejoin background", () => {
     h.router.onVoiceStarted(h.nowMs, null);
     h.router.onVoiceEnded();
     expect(resume(h)).toBe("");
-    h.router.onSay("Live-call words");
+    h.router.acceptSay("Live-call words");
     h.router.onVoiceReady();
     expect(h.voice.filter((v) => v.kind === "instructions")).toHaveLength(0);
     h.router.onAgentEvent({ kind: "turn.started", requestId: null });
@@ -2886,7 +2886,7 @@ describe("honest rejoin background", () => {
   it("rebind keeps the gap open for fresh work but discards old facts, outstanding eligibility and say", async () => {
     const h = harness();
     h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onSay("OLD BINDING SAY");
+    h.router.acceptSay("OLD BINDING SAY");
     h.router.onInputTranscript(inputDelta("old work", 100, 200));
     await h.router.onDelegation(delegation("old_answered", 300));
     h.router.onAgentEvent({ kind: "turn.started", requestId: "old_answered" });

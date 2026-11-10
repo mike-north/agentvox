@@ -86,7 +86,7 @@ import type {
 } from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
-import type { CorrelationIds } from "@agtvox/contracts";
+import type { CorrelationIds, SayOutcome } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
@@ -168,7 +168,10 @@ export interface HeldPermission {
  * this one is not spoken. `contains-trigger-phrase`: the text holds a phrase the bridge acts on when
  * the voice model speaks it, so it is not spoken.
  */
-export type SayDisposition = "sent" | "no-live-call" | "held-for-permission" | "hold-full" | "contains-trigger-phrase";
+export type SayDisposition = Extract<
+  SayOutcome,
+  "sent" | "no-live-call" | "held-for-permission" | "hold-full" | "contains-trigger-phrase"
+>;
 
 /** How a held reply ended: handed to the voice model, or dropped unspoken and why. */
 export type HeldSayFate =
@@ -1171,11 +1174,6 @@ export class DelegationRouter {
       return "held-for-permission";
     }
     return this.#speak(text) ? "sent" : "no-live-call";
-  }
-
-  /** {@link acceptSay}, answering only whether the reply was handed to the voice model now. */
-  onSay(text: string): boolean {
-    return this.acceptSay(text) === "sent";
   }
 
   /** Records a reply refused unspoken; its words are not logged. */

@@ -932,21 +932,28 @@ export class AgentVoxServer {
   }
 
   /**
-   * A `say` call from Claude's tool: session filtering precedes a synchronous voice handoff, and
-   * the outcome records that handoff rather than assuming session eligibility means speech.
+   * A `say` call from Claude's tool: session filtering precedes the router's handoff, and the
+   * outcome records what that handoff did rather than assuming session eligibility means speech.
    * While nothing is bound, only a call naming no session is eligible: there is no session to
    * tell it apart from. No accepted text is saved for a future call.
+   *
+   * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
+   * or refused by the transport, and for a reply held behind a permission question only when it
+   * plays or is dropped. A reply the bridge refuses (trigger phrase, hold full) shows none; Claude
+   * already has the refusal as its tool result.
    */
   #say(call: SayCall): SayOutcome {
+    const deliver = (): SayOutcome =>
+      this.#delegation.acceptSay(call.text, (fate) => {
+        this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");
+      });
     const adapter = this.#adapter;
     if (adapter !== null) {
-      const outcome = adapter.acceptSay(call, () => this.#delegation.onSay(call.text));
-      if (outcome !== "not-bound-session") this.#sayNotices.publish(call, outcome);
+      const outcome = adapter.acceptSay(call, deliver);
+      if (outcome === "sent" || outcome === "no-live-call") this.#sayNotices.publish(call, outcome);
       return outcome;
     }
-    const outcome: SayOutcome = call.sessionId === null
-      ? (this.#delegation.onSay(call.text) ? "sent" : "no-live-call")
-      : "not-bound-session";
+    const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
     return outcome;
   }

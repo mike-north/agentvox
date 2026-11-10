@@ -136,6 +136,29 @@ describe("say result", () => {
     expect(Object.keys(SAY_RESULT_TEXT).sort()).toEqual([...SAY_OUTCOMES].sort());
     expect(SAY_RESULT_TEXT.sent).toBe("Sent to the voice agent.");
   });
+
+  it("never tells Claude a held or refused reply was spoken", () => {
+    // A held reply may still be dropped, so its result promises nothing beyond the wait and says
+    // what happens if the call ends first.
+    expect(SAY_RESULT_TEXT["held-for-permission"]).toMatch(/^Held: /u);
+    expect(SAY_RESULT_TEXT["held-for-permission"]).toContain("if the call ends first, it is dropped and nobody hears it");
+    expect(SAY_RESULT_TEXT["held-for-permission"]).not.toContain(SAY_RESULT_TEXT.sent);
+    for (const refused of ["hold-full", "contains-trigger-phrase"] as const) {
+      expect(SAY_RESULT_TEXT[refused]).toMatch(/^Not spoken: /u);
+      expect(SAY_RESULT_TEXT[refused]).toContain("nobody heard");
+    }
+  });
+
+  it("tells Claude how to recover from each refusal", () => {
+    expect(SAY_RESULT_TEXT["hold-full"]).toContain("Put your reply in the terminal.");
+    expect(SAY_RESULT_TEXT["contains-trigger-phrase"]).toContain("Say the same thing in other words.");
+  });
+
+  it("accepts the hold and refusal outcomes as results", () => {
+    for (const outcome of ["held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
+      expect(sayResultSchema.parse({ ok: true, outcome }).outcome).toBe(outcome);
+    }
+  });
 });
 
 describe("doctor input", () => {

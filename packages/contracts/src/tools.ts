@@ -64,8 +64,22 @@ export const sayInputSchema = z.object(sayShape);
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
  * registered.
+ * `held-for-permission`: a permission question is waiting for the user's spoken answer, and a
+ * reply beside it could steer that answer, so the text waits and plays once the question is
+ * settled; if the call ends or the bridge is re-bound first, it is dropped unspoken.
+ * `hold-full`: as many replies as the bridge holds behind a question already wait, so this one
+ * was not spoken. `contains-trigger-phrase`: the text holds a phrase the bridge acts on when the
+ * voice agent speaks it (stopping Claude, hanging up, or the pending permission's answer), so it
+ * was not spoken.
  */
-export const SAY_OUTCOMES = ["sent", "not-bound-session", "no-live-call"] as const;
+export const SAY_OUTCOMES = [
+  "sent",
+  "not-bound-session",
+  "no-live-call",
+  "held-for-permission",
+  "hold-full",
+  "contains-trigger-phrase",
+] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
 
 /** Body of the bridge's 200 answer to a `say` call. */
@@ -81,6 +95,12 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.",
+  "held-for-permission":
+    "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it. Do not send it again.",
+  "hold-full":
+    "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
+  "contains-trigger-phrase":
+    "Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.",
 };
 
 /**

@@ -426,17 +426,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /**
-   * Filters a `say` by session, then uses the synchronous voice handoff's result. Session identity
-   * alone never proves the text was sent; a refused handoff is recorded as `no-live-call`.
-   * A call naming any other session is
+   * Filters a `say` by session, then reports what the router's handoff did with it (`deliver`):
+   * spoken now, held behind a permission question, refused, or not taken by any live call.
+   * Session identity alone never proves the text was sent. A call naming any other session is
    * not spoken. One naming no session (`vox say` run where Claude Code set no session id) is
    * eligible, as is any call while the bound id is still unknown: there is nothing to compare
    * against, and a `say` carries no working directory to adopt an id by, so it never adopts one.
    */
-  acceptSay(call: SayCall, deliver: () => boolean): SayOutcome {
+  acceptSay(call: SayCall, deliver: () => SayOutcome): SayOutcome {
     const boundId = this.#session.sessionId;
     const speaksForBound = !this.#closed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
-    const outcome: SayOutcome = speaksForBound ? (deliver() ? "sent" : "no-live-call") : "not-bound-session";
+    const outcome: SayOutcome = speaksForBound ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, speaksForBound ? (this.#deps.requestInScope?.() ?? null) : null));
     return outcome;
   }
