@@ -30,10 +30,14 @@
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { DELIVERY_STATES, bridgeStateSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { ignoredProjectEnvFiles, userEnvFilePath } from "./env-file.js";
+import { grantsOthersAccess } from "./private-files.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
@@ -120,7 +124,10 @@ const snapshotSchema = z.looseObject({
       .nullable(),
     agent: z.looseObject({ requests: z.array(z.looseObject({ delivery: z.string() })) }),
     permission: z.looseObject({ toolName: z.string() }).nullable(),
-    features: z.looseObject({ remoteLinks: z.boolean() }),
+    features: z.looseObject({
+      remoteLinks: z.boolean(),
+      voice: z.looseObject({ missing: z.array(z.string()) }).optional().catch(undefined),
+    }),
   }),
 });
 
@@ -139,15 +146,62 @@ function failure(message: string): { readonly ok: false; readonly message: strin
   return { ok: false, message };
 }
 
+/** Where the configuration lines look: the directory `.env` files are searched from and the home directory. */
+export interface InspectLocation {
+  readonly cwd: string;
+  readonly home: string;
+}
+
+/**
+ * The report's configuration lines. When the bridge lacks a setting a call needs, they say where
+ * it goes and whether that file exists; a project's `.env` that holds Agent Vox settings (no
+ * longer read from a project) and a settings file other users can read are always pointed out.
+ * They name files and settings, never values.
+ */
+function configLines({ cwd, home }: InspectLocation, missing: readonly string[]): string[] {
+  const userFile = userEnvFilePath(home);
+  const lines: string[] = [];
+  if (missing.length > 0) {
+    lines.push(
+      `Settings: the bridge lacks ${missing.join(" and ")}; put ${missing.length > 1 ? "them" : "it"} in ~/.agentvox/.env (${existsSync(userFile) ? "found" : "not found"}) or in the shell`,
+    );
+  }
+  for (const { file, names } of ignoredProjectEnvFiles(cwd, userFile)) {
+    lines.push(
+      `Note: ${file} holds ${names.join(", ")}, which Agent Vox no longer reads from a project; move them to ~/.agentvox/.env`,
+    );
+  }
+  if (grantsOthersAccess(userFile)) {
+    lines.push(
+      "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
+    );
+  }
+  return lines;
+}
+
 /**
  * Polls the bridge on `port` once, reads its version, and words what it reports. Never rejects.
- * The report has no trailing newline; `vox doctor` adds one.
+ * The report has no trailing newline; `vox doctor` adds one. `location` says where the
+ * configuration lines look; by default the working directory and the user's home.
  */
-export async function inspectBridge(port: number, fetchImpl: typeof fetch = fetch): Promise<InspectOutcome> {
-  const [polled, bridgeIdentity] = await Promise.all([pollSnapshot(port, fetchImpl), readBridgeIdentity(port, fetchImpl)]);
-  if (!polled.ok) return polled;
+export async function inspectBridge(
+  port: number,
+  fetchImpl: typeof fetch = fetch,
+  location: InspectLocation = { cwd: process.cwd(), home: homedir() },
+): Promise<InspectOutcome> {
+  const [polled, bridgeIdentity] = await Promise.all([
+    pollSnapshot(port, fetchImpl),
+    readBridgeIdentity(port, fetchImpl),
+  ]);
+  if (!polled.ok) return failure([polled.message, ...configLines(location, [])].join("\n"));
   const { snapshot, raw } = polled;
-  return { ok: true, report: formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw)) };
+  return {
+    ok: true,
+    report: [
+      formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw)),
+      ...configLines(location, snapshot.state.features.voice?.missing ?? []),
+    ].join("\n"),
+  };
 }
 
 type Polled =

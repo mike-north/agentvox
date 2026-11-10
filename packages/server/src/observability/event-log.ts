@@ -9,6 +9,9 @@
  * human line); and appending it to the day's file, rotating to `bridge-YYYY-MM-DD-N.jsonl` once a
  * file reaches its size cap and pruning days older than the retention window at start-up.
  *
+ * The directory and its files are owner-only (`0700` / `0600`): the log holds spoken text and
+ * working directories. Directories and files left by an earlier run are narrowed at start-up.
+ *
  * Invariant: the log never blocks or breaks its callers. `emit` is synchronous and never throws;
  * file writes are queued in memory and drained in the background; a write that fails is counted
  * in `writeErrors`, never thrown; a sink that throws is skipped. The bridge must keep serving a
@@ -22,15 +25,20 @@
  */
 import { randomBytes } from "node:crypto";
 import { readdirSync, statSync, unlinkSync } from "node:fs";
-import { appendFile, mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
+import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventLevel, EventSink, LoggedEvent } from "./events.js";
+import {
+  AGENTVOX_HOME,
+  PRIVATE_FILE_MODE,
+  ensurePrivateDir,
+  makePrivate,
+} from "../private-files.js";
 import { redact } from "./redact.js";
 
 /** Where the event files live unless `VOX_EVENTS_DIR` names another directory. */
-export const DEFAULT_EVENTS_DIR = join(homedir(), ".agentvox", "events");
+export const DEFAULT_EVENTS_DIR = join(AGENTVOX_HOME, "events");
 
 /** A file is rotated once it reaches this size; a line is never split across files. */
 export const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -107,6 +115,13 @@ export interface EventLogOptions {
   readonly now?: () => Date;
   readonly maxFileBytes?: number;
   readonly keepDays?: number;
+  /**
+   * Whether `dir` is the bridge's own, to be narrowed to the owner if it already exists with wider
+   * permissions. True by default only for {@link DEFAULT_EVENTS_DIR}: a directory named through
+   * `VOX_EVENTS_DIR` may be a home or a shared folder, so an existing one is left as it is (a new
+   * one is still created owner-only, and the event files in either are owner-only).
+   */
+  readonly narrowDir?: boolean;
   /** In-process consumers (the terminal), handed each event after redaction, in emit order. */
   readonly sinks?: readonly ((e: LoggedEvent) => void)[];
 }
@@ -131,6 +146,7 @@ export class EventLog {
   readonly #run: string;
   readonly #now: () => Date;
   readonly #maxFileBytes: number;
+  readonly #narrowDir: boolean;
   readonly #sinks: readonly ((e: LoggedEvent) => void)[];
   #seq = 0;
   #writeErrors = 0;
@@ -146,7 +162,9 @@ export class EventLog {
     this.#run = opts.run;
     this.#now = opts.now ?? (() => new Date());
     this.#maxFileBytes = opts.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+    this.#narrowDir = opts.narrowDir ?? opts.dir === DEFAULT_EVENTS_DIR;
     this.#sinks = opts.sinks ?? [];
+    this.#narrowExisting();
     this.#prune(opts.keepDays ?? DEFAULT_KEEP_DAYS);
   }
 
@@ -243,6 +261,20 @@ export class EventLog {
     return { date, index, bytes };
   }
 
+  /** Narrows an events directory and event files left by an earlier run to the owner. */
+  #narrowExisting(): void {
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir);
+    } catch {
+      return;
+    }
+    if (this.#narrowDir) makePrivate(this.#dir);
+    for (const name of names) {
+      if (EVENT_FILE.test(name)) makePrivate(join(this.#dir, name));
+    }
+  }
+
   /** Deletes event files dated more than `keepDays` before the clock's UTC date. */
   #prune(keepDays: number): void {
     const now = this.#now();
@@ -284,10 +316,10 @@ export class EventLog {
       for (let batch = this.#queue.shift(); batch !== undefined; batch = this.#queue.shift()) {
         try {
           if (!this.#dirReady) {
-            await mkdir(this.#dir, { recursive: true });
+            ensurePrivateDir(this.#dir, { narrowExisting: this.#narrowDir });
             this.#dirReady = true;
           }
-          await appendFile(batch.path, batch.text, "utf8");
+          await appendFile(batch.path, batch.text, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
         } catch {
           this.#writeErrors += batch.count;
         }

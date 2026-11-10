@@ -837,8 +837,6 @@ describe("call.place with a voice setting missing reads .env again (restart dead
   beforeEach(async () => {
     await server.close();
     const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
-    // An empty package root, so no real `.env` above the test's is ever read.
-    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
     envFile = join(cwd, ".env");
     writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\n");
     const deps: LiveSessionDeps = {
@@ -860,7 +858,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
         events.push(event);
       },
       resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
-      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+      rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
   });
@@ -873,7 +871,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     expect(refused.body).toMatchObject({
       type: "rejected",
       reason: "unavailable",
-      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      message: "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     });
     expect(state().features.voice).toEqual({ missing: ["OPENAI_API_KEY"] });
     expect(state().session).toBeNull();
@@ -906,7 +904,7 @@ describe("call.place with a voice setting missing reads .env again (restart dead
     expect(refused.body).toMatchObject({
       type: "rejected",
       reason: "unavailable",
-      message: "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      message: "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     });
     writeFileSync(envFile, "OPENAI_PROJECT_ID=proj-test-not-real\nOPENAI_API_KEY=sk-test-not-real-0123456789abcdef\n");
     const started = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
@@ -948,7 +946,6 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   async function startBridge(contents: string): Promise<void> {
     await server.close();
     const cwd = mkdtempSync(join(tmpdir(), "agentvox-env-project-"));
-    const packageRoot = join(mkdtempSync(join(tmpdir(), "agentvox-env-pkg-")), "a", "b");
     envFile = join(cwd, ".env");
     writeFileSync(envFile, contents);
     createdWith = [];
@@ -973,14 +970,19 @@ describe("a start OpenAI refused over the key or project reads .env again on the
       },
     };
     server = new AgentVoxServer({
-      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, ...rereadVoiceSettings(cwd, packageRoot, {}) },
+      config: {
+        ...DEFAULT_CONFIG,
+        port: 0,
+        openBrowser: false,
+        ...rereadVoiceSettings({}, envFile),
+      },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       liveSessionDeps: deps,
       emit: (event) => {
         events.push(event);
       },
       resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
-      rereadVoiceSettings: () => rereadVoiceSettings(cwd, packageRoot, {}),
+      rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
   }

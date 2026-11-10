@@ -399,9 +399,23 @@ const APPEND_EVENT_TYPE = {
   instructions: "session.instructions.append",
 } as const satisfies Record<VoiceCommand["kind"], string>;
 
-/** Builds the OpenAI client; `project` makes the SDK send the `OpenAI-Project` header. */
+/**
+ * Where the key, the project and the call's audio offer are sent. Always stated, because the SDK
+ * otherwise takes `OPENAI_BASE_URL` from the environment, and whoever controls that variable
+ * would receive them.
+ */
+export const OPENAI_BASE_URL = "https://api.openai.com/v1";
+
+/**
+ * Builds the OpenAI client for {@link OPENAI_BASE_URL}; `project` makes the SDK send the
+ * `OpenAI-Project` header.
+ */
 export function createOpenAiClient(apiKey: string, projectId: string | null): OpenAI {
-  return new OpenAI({ apiKey, ...(projectId !== null ? { project: projectId } : {}) });
+  return new OpenAI({
+    apiKey,
+    baseURL: OPENAI_BASE_URL,
+    ...(projectId !== null ? { project: projectId } : {}),
+  });
 }
 
 /** Production network seams backed by the OpenAI SDK. */

@@ -8,13 +8,13 @@ Any time you touch `.env`, environment variables, logs, test fixtures, or debug 
 ## Rules
 
 1. **Never read `.env` aloud.** Do not `cat`, `grep` for values, `echo $OPENAI_API_KEY`, dump `env`,
-   or paste a key into a message, log, test or commit. The repository `.env` holds the OpenAI key
-   and project id and may hold AWS settings.
+   or paste a key into a message, log, test or commit. The bridge's `~/.agentvox/.env` holds the
+   OpenAI key and project id and may hold AWS settings.
 2. **Check presence, not value.** To see whether a variable is set, use a test that prints nothing
    secret, for example:
 
    ```bash
-   grep -c '^OPENAI_API_KEY=.' .env
+   grep -c '^OPENAI_API_KEY=.' ~/.agentvox/.env
    ```
 
    ```bash
@@ -27,7 +27,7 @@ Any time you touch `.env`, environment variables, logs, test fixtures, or debug 
    copy keys into tracked files. Fixtures use obviously fake values.
 4. **Code never logs credentials.** Log that a value is set or absent, never the value, and never
    send a key to the page, the mailbox bucket or a URL.
-5. **AWS credentials come from the SDK's default chain.** Do not add them to `.env` or code.
+5. **AWS credentials come from the SDK's default chain.** Do not add them to `~/.agentvox/.env` or code.
 
 ## Verify
 

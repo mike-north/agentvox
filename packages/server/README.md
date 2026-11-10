@@ -114,14 +114,20 @@ known-safe variables, so that form asks for approval every time.
    [choosing the MCP tool or the CLI](#choose-how-claude-speaks-mcp-tool-or-cli) and allowing
    its permission rule.
 
-2. Put your OpenAI credentials in a `.env` file in your project (or export them in your shell):
+2. Put your OpenAI credentials in `~/.agentvox/.env` (or export them in the shell you start
+   Claude Code from). Agent Vox reads only that file, never a project's `.env`, and keeps it
+   readable by you alone:
 
    ```bash
+   # ~/.agentvox/.env
    OPENAI_API_KEY=sk-proj-...
    OPENAI_PROJECT_ID=proj_...
    ```
 
-   The key needs GPT-Live access.
+   The key needs GPT-Live access. This is the same
+   whether Claude speaks through the MCP tool or the `vox` command. `vox doctor` (or the `doctor`
+   tool) says where Agent Vox is looking, and points out a project `.env` that holds these
+   settings and is no longer read.
 
 3. In the Claude Code session you want to talk to, press **Call** on the bar above the prompt (or
    run `/vox:voice`).

@@ -12,15 +12,17 @@
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
- *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no `.env`.
+ *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
- *    (`doctor-command.ts`), the same report as the MCP `doctor` tool. It reads no `.env` either.
+ *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
+ *    It reads no settings file either, but points out a project `.env` that holds settings which
+ *    are no longer read.
  *
  * Each command has its own `--help` page.
  *
- * The OpenAI key and project, and the mailbox's bucket and region, come from the environment; the
- * nearest `.env` (current directory upward, then the package root) fills in any that the shell
- * does not set.
+ * The OpenAI key and project, the mailbox's bucket and region, the user's name and the log
+ * settings come from the shell, and from `~/.agentvox/.env` for any the shell does not set. That is
+ * the only `.env` read: never a project's, and never merged into the process's environment.
  *
  * `start` and `probe` record what they do in the event log (`observability/event-log.ts`, in
  * `~/.agentvox/events` unless `VOX_EVENTS_DIR` names another directory); the terminal shows each
@@ -29,14 +31,29 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
-import { execFile } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { readPackageVersion } from "./package-version.js";
 import { DEFAULT_CONFIG } from "./config.js";
-import { loadDotEnv, rereadVoiceSettings, voiceSettingsFrom } from "./env-file.js";
-import { EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "./observability/event-log.js";
+import {
+  readUserEnvFile,
+  rereadVoiceSettings,
+  resolveSettings,
+  userEnvFilePath,
+  voiceSettingsFrom,
+  type Settings,
+} from "./env-file.js";
+import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
+import { openBrowser } from "./open-browser.js";
+import {
+  EventLog,
+  eventsDirFromEnv,
+  humanLine,
+  newRunId,
+  terminalStream,
+  transcriptLoggingFromEnv,
+} from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
 import { bridgePortFromEnv } from "./bridge-port.js";
@@ -192,18 +209,6 @@ async function resolveBoundSession(cli: ParsedCli): Promise<BoundSession> {
   return resolveSession(cli.session, { cwd: cli.cwd });
 }
 
-function openBrowser(url: string): void {
-  const [cmd, args] =
-    process.platform === "darwin"
-      ? ["open", [url]]
-      : process.platform === "win32"
-        ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-  execFile(cmd, args, () => {
-    // best effort; the URL is printed regardless
-  });
-}
-
 /**
  * Writes an event to the terminal as its human line. The line starts with the full UTC instant,
  * not just the time of day: the launcher appends stdout to one file across restarts and days, and
@@ -215,9 +220,17 @@ function printEvent(e: LoggedEvent): void {
   (stream === "stderr" ? process.stderr : process.stdout).write(`${humanLine(e)}\n`);
 }
 
-/** The event log for this process: the events directory from the environment, printed as it goes. */
-function openEventLog(run: string): EventLog {
-  return new EventLog({ dir: eventsDirFromEnv(process.env), run, sinks: [printEvent] });
+/**
+ * The event log for this process: the events directory from `settings`, printed as it goes. The
+ * state directory (`~/.agentvox`) is made owner-only here, wherever the events go.
+ */
+function openEventLog(
+  run: string,
+  settings: Readonly<Record<string, string | undefined>> = process.env,
+): EventLog {
+  const dir = eventsDirFromEnv(settings);
+  ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
+  return new EventLog({ dir, run, sinks: [printEvent] });
 }
 
 async function runProbe(cli: ParsedCli): Promise<void> {
@@ -249,13 +262,13 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 }
 
 /**
- * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell or `.env`), else none.
+ * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell or settings file), else none.
  * An empty value names nobody; a non-empty one the page could not use is an error, not silently
  * dropped.
  */
-function pageUserName(flag: string | undefined): string | null {
+function pageUserName(flag: string | undefined, settings: Settings): string | null {
   const [raw, source] =
-    flag !== undefined ? [flag, "--user"] : [process.env["VOX_USER_NAME"] ?? "", "VOX_USER_NAME"];
+    flag !== undefined ? [flag, "--user"] : [settings.VOX_USER_NAME ?? "", "VOX_USER_NAME"];
   if (raw.trim() === "") return null;
   const name = parseUserName(raw);
   if (name === null) {
@@ -265,29 +278,34 @@ function pageUserName(flag: string | undefined): string | null {
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
-  // What the shell set, before `.env` fills in the rest: a later re-read keeps these and takes
-  // everything else from the file as it is then.
-  const shellVoiceSettings = { OPENAI_API_KEY: process.env["OPENAI_API_KEY"], OPENAI_PROJECT_ID: process.env["OPENAI_PROJECT_ID"] };
-  const envFile = loadDotEnv(cli.cwd, PACKAGE_ROOT);
-  const userName = pageUserName(cli.user);
-  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([import("./mailbox/s3-store.js"), import("./server.js")]);
-  const mailbox = storeFromEnv(process.env);
+  // The user's settings file fills in what the shell does not set; it is read, never merged into
+  // `process.env`, and a later re-read keeps the shell's values and takes the rest from the file
+  // as it is then.
+  const shell = process.env;
+  const userEnv = readUserEnvFile();
+  const settings = resolveSettings(shell, userEnv.values);
+  const userName = pageUserName(cli.user, settings);
+  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([
+    import("./mailbox/s3-store.js"),
+    import("./server.js"),
+  ]);
+  const mailbox = storeFromEnv(settings);
   const run = newRunId();
-  const events = openEventLog(run);
+  const events = openEventLog(run, settings);
   const server = new AgentVoxServer({
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
       voice: cli.voice,
       openBrowser: cli.open,
-      ...voiceSettingsFrom(process.env),
+      ...voiceSettingsFrom(settings),
       mailbox,
-      logTranscript: transcriptLoggingFromEnv(process.env),
+      logTranscript: transcriptLoggingFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     emit: events.emit,
     run,
-    rereadVoiceSettings: () => rereadVoiceSettings(cli.cwd, PACKAGE_ROOT, shellVoiceSettings),
+    rereadVoiceSettings: () => rereadVoiceSettings(shell),
   });
   // Installed before anything is awaited, so a stop that arrives during start-up still records
   // the bridge stopping and flushes the log.
@@ -318,11 +336,16 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({
-    level: "info",
+    level: userEnv.tightened ? "warn" : "info",
     src: "cli",
     kind: "bridge.env-file",
-    msg: envFile === null ? ".env: none found; using the shell's environment only" : `.env: read ${envFile}`,
-    data: { path: envFile },
+    msg:
+      userEnv.file === null
+        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
+        : userEnv.tightened
+          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
+          : `.env: read ${userEnv.file}`,
+    data: { path: userEnv.file },
   });
   events.emit({
     level: "info",
@@ -334,7 +357,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
         : `remote links: enabled (bucket ${mailbox.bucket})`,
     data: { bucket: mailbox?.bucket ?? null },
   });
-  if (process.env["OPENAI_API_KEY"] === undefined || process.env["OPENAI_API_KEY"] === "") {
+  if (settings.OPENAI_API_KEY === undefined || settings.OPENAI_API_KEY === "") {
     events.emit({
       level: "warn",
       src: "cli",
@@ -342,7 +365,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       msg: "OPENAI_API_KEY is not set: hooks and the page work, but voice cannot start",
       data: { name: "OPENAI_API_KEY" },
     });
-  } else if (process.env["OPENAI_PROJECT_ID"] === undefined || process.env["OPENAI_PROJECT_ID"] === "") {
+  } else if (settings.OPENAI_PROJECT_ID === undefined || settings.OPENAI_PROJECT_ID === "") {
     events.emit({
       level: "warn",
       src: "cli",

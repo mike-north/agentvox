@@ -1,0 +1,130 @@
+/**
+ * `doctor`'s configuration lines: where Agent Vox reads its settings from, and a warning when a
+ * project's `.env` holds Agent Vox settings that are no longer read. Both agent surfaces share one
+ * inspector, so the lines are tested through it. The warning names the file and the setting names,
+ * never a value.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { inspectBridge } from "../../src/doctor-command.js";
+import { readPackageVersion } from "../../src/package-version.js";
+
+const STATE_BASE = {
+  call: { phase: "idle", media: null, placement: null },
+  muted: false,
+  session: null,
+  agent: { requests: [], lastEnded: null },
+  permission: null,
+};
+
+const stateMissing = (missing: string[]) => ({ ...STATE_BASE, features: { remoteLinks: false, voice: { missing } } });
+
+let missing: string[] = [];
+
+const fakeFetch: typeof fetch = (input) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const body = url.endsWith("/api/health")
+    ? { ok: true, version: readPackageVersion() }
+    : { run: "r1", rev: 1, state: stateMissing(missing), answers: [] };
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+};
+
+let root: string;
+let project: string;
+let home: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "vox-doctor-config-"));
+  project = join(root, "project");
+  home = join(root, "home");
+  missing = [];
+  mkdirSync(project);
+  mkdirSync(join(home, ".agentvox"), { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function report(): Promise<string> {
+  const outcome = await inspectBridge(7331, fakeFetch, { cwd: project, home });
+  if (!outcome.ok) throw new Error(outcome.message);
+  return outcome.report;
+}
+
+describe("doctor configuration lines", () => {
+  it("says where the keys go, and that the file is missing when it is, when the bridge lacks them", async () => {
+    missing = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"];
+    expect(await report()).toContain(
+      "Settings: the bridge lacks OPENAI_API_KEY and OPENAI_PROJECT_ID; put them in ~/.agentvox/.env (not found) or in the shell",
+    );
+  });
+
+  it("says the file is present when it is", async () => {
+    missing = ["OPENAI_PROJECT_ID"];
+    writeFileSync(join(home, ".agentvox", ".env"), "OPENAI_API_KEY=sk-fake\n", { mode: 0o600 });
+    const text = await report();
+    expect(text).toContain("Settings: the bridge lacks OPENAI_PROJECT_ID; put it in ~/.agentvox/.env (found) or in the shell");
+    expect(text).not.toContain("sk-fake");
+  });
+
+  it("adds no configuration line when the bridge has what a call needs", async () => {
+    expect(await report()).not.toContain("Settings:");
+  });
+
+  // Regression: keys kept in a project `.env` stopped working with no word about why.
+  it("flags a project .env that holds Agent Vox settings, naming the file and the settings but no value", async () => {
+    writeFileSync(
+      join(project, ".env"),
+      "OPENAI_API_KEY=sk-fake-secret\nOPENAI_PROJECT_ID=proj-fake\nOTHER=1\n",
+    );
+    const text = await report();
+    expect(text).toContain(
+      `Note: ${join(project, ".env")} holds OPENAI_API_KEY, OPENAI_PROJECT_ID, which Agent Vox no longer reads from a project; move them to ~/.agentvox/.env`,
+    );
+    expect(text).not.toContain("sk-fake-secret");
+    expect(text).not.toContain("proj-fake");
+  });
+
+  it("stays quiet about a project .env that holds nothing of Agent Vox's", async () => {
+    writeFileSync(join(project, ".env"), "DATABASE_URL=postgres://x\n");
+    expect(await report()).not.toContain("Note: ");
+  });
+
+  it("warns when the user's file is readable by others", async () => {
+    writeFileSync(join(home, ".agentvox", ".env"), "OPENAI_API_KEY=sk-fake\n", { mode: 0o644 });
+    expect(await report()).toContain(
+      "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
+    );
+  });
+
+  // Regression: with no bridge running (the usual state after an upgrade moved the keys), doctor
+  // answered only "not running" and said nothing about the project .env that is now ignored.
+  describe("when no bridge answers", () => {
+    const down: typeof fetch = () => Promise.reject(new TypeError("fetch failed"));
+
+    it("still points out an ignored project .env, with the reason there is no report", async () => {
+      writeFileSync(join(project, ".env"), "OPENAI_API_KEY=sk-fake-secret\n");
+      const outcome = await inspectBridge(7331, down, { cwd: project, home });
+      expect(outcome.ok).toBe(false);
+      const message = outcome.ok ? "" : outcome.message;
+      expect(message).toContain("Agent Vox is not running on port 7331");
+      expect(message).toContain(
+        `Note: ${join(project, ".env")} holds OPENAI_API_KEY, which Agent Vox no longer reads from a project; move them to ~/.agentvox/.env`,
+      );
+      expect(message).not.toContain("sk-fake-secret");
+    });
+
+    it("adds nothing when there is nothing to point out", async () => {
+      const outcome = await inspectBridge(7331, down, { cwd: project, home });
+      expect(outcome).toEqual({ ok: false, message: "Agent Vox is not running on port 7331; start it with /vox:voice" });
+    });
+  });
+});

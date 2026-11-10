@@ -1056,12 +1056,12 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
 }
 
 /**
- * `missing` .env settings, as the line that says the band can't call and what to do. Pressing Call
+ * `missing` voice settings (kept in `~/.agentvox/.env` or the shell), as the line that says the band can't call and what to do. Pressing Call
  * again is enough once they are added: the bridge reads .env again when a call finds one missing.
  */
 function missingLine(missing: readonly string[]): string {
   const many = missing.length > 1;
-  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in .env. Add ${many ? "them" : "it"}, then press Call again.`;
+  return `Can't call: ${missing.join(" and ")} ${many ? "aren't" : "isn't"} set in ~/.agentvox/.env or your shell. Add ${many ? "them" : "it"}, then press Call again.`;
 }
 
 /**

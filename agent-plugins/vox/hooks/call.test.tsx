@@ -320,7 +320,7 @@ for (const surface of SURFACES) {
     const engine = standIn(on, HERE, idleState(HERE));
     await $.session.start(start);
     await clock.settle();
-    const message = "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.";
+    const message = "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.";
     engine.bridge.respond = (posted) => ({
       type: "rejected",
       commandId: posted.command.id,
@@ -345,7 +345,7 @@ for (const surface of SURFACES) {
     answers(engine, { outcome: "placing", call: "call-1" }, true);
     const ui = await $.ui.mount({ ...BAND, surface });
     expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.text).toBe(
-      "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     );
     await ui.press({ key: "call" });
     await ui.unmount();

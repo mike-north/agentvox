@@ -26,7 +26,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -67,6 +68,14 @@ import type { ClaudeEvent } from "../../src/claude/events.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+/**
+ * tsx by address, and a scratch working directory: the processes run away from the repository, so
+ * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
+ * configuration lines `doctor` adds, and tsx is still found.
+ */
+const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
+
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
 const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 /** Lets `node dist/…` run the linked TypeScript sources; resolved from SERVER_ROOT, the cwd. */
@@ -77,7 +86,7 @@ const NODE_PATH = `${dirname(process.execPath)}:/usr/bin:/bin`;
 const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
 const NODE_ENV_FOR_SOURCES = {
   PATH: NODE_PATH,
-  NODE_OPTIONS: "--import tsx",
+  NODE_OPTIONS: `--import ${TSX_URL}`,
   VOX_EVENTS_DIR: EVENTS_DIR,
 };
 interface RunResult {
@@ -215,7 +224,7 @@ interface RunOptions {
 function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(opts.command ?? SCRIPT, args, {
-      cwd: SERVER_ROOT,
+      cwd: SCRATCH_CWD,
       detached: opts.timeoutMs !== undefined,
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
@@ -1271,7 +1280,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
       new StdioClientTransport({
         command: installFixture({ built: true }),
         args: ["mcp"],
-        cwd: SERVER_ROOT,
+        cwd: SCRATCH_CWD,
         env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: "1" },
         stderr: "pipe",
       }),
@@ -1358,7 +1367,7 @@ describe("vox start, naming the user in the page address", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
         ...args,
       ],
-      { cwd: SERVER_ROOT, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", ...env } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", ...env } },
     );
     try {
       return await new Promise<string>((resolve, reject) => {
@@ -1462,7 +1471,7 @@ describe("vox start records its events", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
       {
-        cwd: SERVER_ROOT,
+        cwd: SCRATCH_CWD,
         env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir },
       },
     );

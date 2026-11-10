@@ -145,7 +145,7 @@ for (const surface of ["terminal", "desktop"] as const) {
       "Can't call: denied",
       "Your call dropped: the connection was lost. Press Call to start again.",
       "The call didn't start: check the page",
-      "Can't call: OPENAI_API_KEY isn't set in .env. Add it, then press Call again.",
+      "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     ]);
     expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞 Begin voice call");
     expect(text(await ui.drawn())).toMatch(/^📞 Begin voice callCan't call:/);

@@ -16,7 +16,7 @@ pnpm build
 ```
 
 To talk to a session you also need an OpenAI key that can create GPT-Live sessions. Put it in a
-`.env` at the repository root (it is git-ignored):
+`.env` in `~/.agentvox/` (the bridge reads no project `.env`, so a checkout's own `.env` is not used):
 
 ```bash
 OPENAI_API_KEY=...
