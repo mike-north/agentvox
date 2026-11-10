@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { startBridge } from "../../e2e/harness/bridge.js";
 import { makeBridgeHome, removeBridgeHome } from "../../e2e/harness/bridge-home.js";
-import { LOCALSTACK_ENDPOINT_ENV, localstackEndpoint, phoneLinkKey, readPhoneLink, runBucketName, type MailboxStore } from "../../e2e/harness/localstack.js";
+import { LOCALSTACK_ENDPOINT_ENV, STALE_BUCKET_MS, localstackEndpoint, phoneLinkKey, readPhoneLink, runBucketName, staleRunBuckets, type MailboxStore } from "../../e2e/harness/localstack.js";
 import { freePort } from "../../e2e/harness/system.js";
 import { VoiceStandIn } from "../../e2e/harness/voice-stand-in.js";
 import { mintLink } from "../../src/link-command.js";
@@ -34,8 +34,16 @@ describe("the LocalStack endpoint", () => {
     expect(localstackEndpoint({ [LOCALSTACK_ENDPOINT_ENV]: "https://localstack.example.lan" })?.host).toBe("localstack.example.lan");
   });
 
-  it("is never AWS itself, whatever the region or service host", () => {
-    for (const url of ["https://s3.amazonaws.com", "https://s3.us-west-2.amazonaws.com", "https://my-bucket.s3.amazonaws.com", "https://S3.AMAZONAWS.COM"]) {
+  it("is never AWS itself, whatever the region, partition or service host", () => {
+    for (const url of [
+      "https://s3.amazonaws.com",
+      "https://s3.us-west-2.amazonaws.com",
+      "https://my-bucket.s3.amazonaws.com",
+      "https://S3.AMAZONAWS.COM",
+      // AWS's China partition has its own domain.
+      "https://s3.cn-north-1.amazonaws.com.cn",
+      "https://s3.cn-northwest-1.AMAZONAWS.COM.CN",
+    ]) {
       expect(() => localstackEndpoint({ [LOCALSTACK_ENDPOINT_ENV]: url })).toThrow(/LocalStack only/);
     }
   });
@@ -77,6 +85,39 @@ describe("the run's bucket name", () => {
     expect(a).toMatch(/^agentvox-e2e-[0-9a-f]{12}$/);
     expect(a.length).toBeLessThanOrEqual(63);
     expect(a).not.toBe(b);
+  });
+});
+
+describe("the sweep of earlier runs' buckets", () => {
+  const NOW = new Date("2026-11-10T12:00:00.000Z");
+  const ago = (ms: number): Date => new Date(NOW.getTime() - ms);
+
+  it("takes the loop's own buckets older than an hour", () => {
+    expect(staleRunBuckets([{ name: "agentvox-e2e-0123456789ab", created: ago(STALE_BUCKET_MS + 1000) }], NOW)).toEqual(["agentvox-e2e-0123456789ab"]);
+  });
+
+  it("leaves a run bucket an hour old or younger, which may belong to a run still going", () => {
+    expect(staleRunBuckets([{ name: "agentvox-e2e-0123456789ab", created: ago(STALE_BUCKET_MS) }, { name: "agentvox-e2e-ba9876543210", created: ago(60_000) }], NOW)).toEqual([]);
+  });
+
+  it("leaves every bucket not named as the loop names its own, however old", () => {
+    const old = ago(30 * 24 * 60 * 60_000);
+    expect(
+      staleRunBuckets(
+        [
+          { name: "agentvox-mailbox", created: old },
+          { name: "agentvox-e2e-0123456789AB", created: old },
+          { name: "agentvox-e2e-0123456789ab-extra", created: old },
+          { name: "x-agentvox-e2e-0123456789ab", created: old },
+          { name: "agentvox-e2e-0123", created: old },
+        ],
+        NOW,
+      ),
+    ).toEqual([]);
+  });
+
+  it("leaves a run bucket whose age it cannot tell", () => {
+    expect(staleRunBuckets([{ name: "agentvox-e2e-0123456789ab", created: undefined }], NOW)).toEqual([]);
   });
 });
 

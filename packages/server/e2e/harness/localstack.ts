@@ -16,6 +16,9 @@
  *    to AWS, with dummy credentials only: no real bucket, credential or `.env` value is used.
  *  - Everything it creates lives in one bucket named for the run, which {@link LocalstackMailbox.destroy}
  *    empties (every version and delete marker) and deletes.
+ *  - The only buckets it deletes besides its own are earlier runs' (named as `runBucketName`
+ *    names them) older than an hour, left by a run killed before teardown; each run sweeps them
+ *    first and reports what it swept.
  *
  * @see https://docs.localstack.cloud/aws/services/s3/ (path-style addressing, dummy credentials)
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html
@@ -57,7 +60,7 @@ export function localstackEndpoint(env: NodeJS.ProcessEnv): URL | null {
   const raw = env[LOCALSTACK_ENDPOINT_ENV];
   if (raw === undefined || raw.trim() === "") return null;
   const url = new URL(raw);
-  if (/(^|\.)amazonaws\.com$/i.test(url.hostname)) throw new Error(`${LOCALSTACK_ENDPOINT_ENV} names AWS (${url.hostname}); the loop uses LocalStack only`);
+  if (/(^|\.)amazonaws\.com(\.cn)?$/i.test(url.hostname)) throw new Error(`${LOCALSTACK_ENDPOINT_ENV} names AWS (${url.hostname}); the loop uses LocalStack only`);
   return url;
 }
 
@@ -99,6 +102,30 @@ export async function proveLocalstack(endpoint: URL): Promise<string> {
 /** A name for the run's bucket: lowercase, unique, and recognisably the loop's. */
 export function runBucketName(): string {
   return `agentvox-e2e-${randomBytes(6).toString("hex")}`;
+}
+
+/** The names {@link runBucketName} makes, and only those: what a sweep may ever delete. */
+const RUN_BUCKET = /^agentvox-e2e-[0-9a-f]{12}$/;
+
+/**
+ * How old a run's bucket must be before a later run sweeps it. A run lasts minutes and runs go
+ * one at a time, so an hour-old bucket belongs to a run that was killed before its teardown.
+ */
+export const STALE_BUCKET_MS = 60 * 60_000;
+
+/**
+ * The buckets a run sweeps: the loop's own (named as {@link runBucketName} names them) created
+ * more than {@link STALE_BUCKET_MS} before `now`. A bucket of unknown age is left alone.
+ */
+export function staleRunBuckets(buckets: readonly { readonly name: string; readonly created: Date | undefined }[], now: Date): string[] {
+  return buckets.filter((b) => RUN_BUCKET.test(b.name) && b.created !== undefined && now.getTime() - b.created.getTime() > STALE_BUCKET_MS).map((b) => b.name);
+}
+
+/** What a run's sweep of earlier runs' buckets did. */
+export interface Sweep {
+  readonly swept: readonly string[];
+  /** Buckets it meant to sweep and could not, each with why. */
+  readonly failed: readonly string[];
 }
 
 /** One object the bridge wrote through the run's store. */
@@ -154,12 +181,15 @@ export class LocalstackMailbox {
   readonly storeKind: "product" | "harness";
   /** Everything the bridge wrote, in order. */
   readonly uploads: Upload[] = [];
+  /** What this run swept of earlier, killed runs' buckets before making its own. */
+  readonly sweep: Sweep;
   readonly store: MailboxStore;
   readonly #s3: S3Module;
   readonly #client: S3.S3Client;
 
-  private constructor(endpoint: URL, bucket: string, s3: S3Module, client: S3.S3Client, inner: MailboxStore, storeKind: "product" | "harness") {
+  private constructor(endpoint: URL, bucket: string, s3: S3Module, client: S3.S3Client, inner: MailboxStore, storeKind: "product" | "harness", sweep: Sweep) {
     this.endpoint = endpoint;
+    this.sweep = sweep;
     this.bucket = bucket;
     this.#s3 = s3;
     this.#client = client;
@@ -177,8 +207,9 @@ export class LocalstackMailbox {
   }
 
   /**
-   * Proves `endpoint` is LocalStack, makes the run's versioned bucket there, and builds the store
-   * the bridge of `checkout` is given.
+   * Proves `endpoint` is LocalStack, sweeps the buckets earlier runs left there when they were
+   * killed before teardown, makes the run's versioned bucket, and builds the store the bridge of
+   * `checkout` is given.
    */
   static async create(checkout: string, endpoint: URL): Promise<LocalstackMailbox> {
     await proveLocalstack(endpoint);
@@ -193,6 +224,7 @@ export class LocalstackMailbox {
       // LocalStack on the LAN is signed by a local authority the system trusts and Node does not.
       requestHandler: { httpsAgent: LAN_TRUST },
     });
+    const sweep = await sweepStale(s3, client, new Date());
     const bucket = runBucketName();
     await client.send(new s3.CreateBucketCommand({ Bucket: bucket }));
     try {
@@ -204,7 +236,7 @@ export class LocalstackMailbox {
       // A store that ignored the client presigns for AWS's own host; the run then uses its own.
       const honoursClient = new URL(await product.presign("GET", "probe", 60_000)).host === endpoint.host;
       const inner = honoursClient ? product : harnessStore(s3, presigner, client, bucket);
-      return new LocalstackMailbox(endpoint, bucket, s3, client, inner, honoursClient ? "product" : "harness");
+      return new LocalstackMailbox(endpoint, bucket, s3, client, inner, honoursClient ? "product" : "harness", sweep);
     } catch (err) {
       // The bucket is still empty: nothing was written to it yet.
       await client.send(new s3.DeleteBucketCommand({ Bucket: bucket })).catch(() => undefined);
@@ -231,14 +263,8 @@ export class LocalstackMailbox {
   }
 
   /** Empties the bucket of every version and delete marker, then deletes it. */
-  async destroy(): Promise<void> {
-    for (;;) {
-      const res = await this.#client.send(new this.#s3.ListObjectVersionsCommand({ Bucket: this.bucket }));
-      const objects = [...(res.Versions ?? []), ...(res.DeleteMarkers ?? [])].map((v) => ({ Key: v.Key ?? "", VersionId: v.VersionId }));
-      if (objects.length === 0) break;
-      await this.#client.send(new this.#s3.DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: objects, Quiet: true } }));
-    }
-    await this.#client.send(new this.#s3.DeleteBucketCommand({ Bucket: this.bucket }));
+  destroy(): Promise<void> {
+    return emptyAndDelete(this.#s3, this.#client, this.bucket);
   }
 
   /** Whether the run's bucket is gone. */
@@ -256,6 +282,38 @@ export class LocalstackMailbox {
   close(): void {
     this.#client.destroy();
   }
+}
+
+/** Empties `bucket` of every version and delete marker, then deletes it. */
+async function emptyAndDelete(s3: S3Module, client: S3.S3Client, bucket: string): Promise<void> {
+  for (;;) {
+    const res = await client.send(new s3.ListObjectVersionsCommand({ Bucket: bucket }));
+    const objects = [...(res.Versions ?? []), ...(res.DeleteMarkers ?? [])].map((v) => ({ Key: v.Key ?? "", VersionId: v.VersionId }));
+    if (objects.length === 0) break;
+    await client.send(new s3.DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects, Quiet: true } }));
+  }
+  await client.send(new s3.DeleteBucketCommand({ Bucket: bucket }));
+}
+
+/**
+ * Deletes the stale buckets of earlier runs ({@link staleRunBuckets}) on the LocalStack `client`
+ * reaches, and nothing else. A bucket it cannot delete is reported, not fatal: it is an earlier
+ * run's leftover and does not touch this run.
+ */
+async function sweepStale(s3: S3Module, client: S3.S3Client, now: Date): Promise<Sweep> {
+  const listed = await client.send(new s3.ListBucketsCommand({}));
+  const stale = staleRunBuckets((listed.Buckets ?? []).map((b) => ({ name: b.Name ?? "", created: b.CreationDate })), now);
+  const swept: string[] = [];
+  const failed: string[] = [];
+  for (const name of stale) {
+    try {
+      await emptyAndDelete(s3, client, name);
+      swept.push(name);
+    } catch (err) {
+      failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { swept, failed };
 }
 
 /**

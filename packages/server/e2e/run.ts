@@ -9,6 +9,7 @@
  *   pnpm e2e:call --tier B --budget-minutes 6 …  allow more than the default 3 call-minutes for the run
  *   pnpm e2e:call --checkout <repo root>       another checkout's bridge, page, plugin and `vox`
  *   pnpm e2e:call --keep                       keep each run directory (logs, plugin copy, audio)
+ *   pnpm e2e:call --expect-unpinned phone-link  a checkout older than the pin: the pin check is waived, and says so
  *
  * For each scenario the runner owns, starts and tears down: a probe listener, a bridge on a fresh
  * free port, the voice stand-in (Tier A), a scratch Claude Code session in the run's own directory
@@ -16,13 +17,15 @@
  * isolated before the call, makes the checks every run makes after it, stops only what it
  * started (by the pid or terminal id it recorded), and removes the run's traces from the user's
  * Claude Code config. A phone-link scenario also gets a LocalStack bucket of its own for the
- * bridge's mailbox, deleted at teardown; it runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` names
- * LocalStack, and is skipped otherwise. One run at a time: a run takes the machine-wide run lock first and waits for
- * a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
+ * bridge's mailbox, deleted at teardown, and its Chrome profile (which holds the link) is removed
+ * even under `--keep`; it runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` names LocalStack, and is
+ * skipped otherwise. `--expect-unpinned` waives its pin check for a checkout older than the pin.
+ * One run at a time: a run takes the machine-wide run lock first and waits for a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -98,6 +101,8 @@ interface Owned {
   standIn: VoiceStandIn | null;
   /** The run's LocalStack bucket, in a phone-link run. */
   mailbox: LocalstackMailbox | null;
+  /** Whether a phone link was minted: Chrome's profile then holds it, key fragment and all. */
+  linkMinted: boolean;
   /** The teardown, once begun: every caller awaits the same one. */
   finished: Promise<Finished> | null;
 }
@@ -169,6 +174,17 @@ function finish(owned: Owned): Promise<Finished> {
     const chrome = owned.chrome;
     if (chrome !== null) await bounded(notes, "stop Chrome", () => chrome.stop());
     else if (owned.chromePid !== null) signalGroup(owned.chromePid, "SIGKILL");
+    if (owned.linkMinted) {
+      // Chrome's history and session files hold the whole link, its key fragment included; they
+      // go even when the run directory is kept.
+      const profile = join(owned.runDir, "chrome");
+      await bounded(notes, "remove Chrome's profile, which holds the link", () => rm(profile, { recursive: true, force: true }));
+      checks.push({
+        name: "the run's Chrome profile, which held the phone link, was removed",
+        ok: !existsSync(profile),
+        evidence: existsSync(profile) ? `${profile} is still there` : `${profile} is gone`,
+      });
+    }
     const standIn = owned.standIn;
     if (standIn !== null) await bounded(notes, "close the stand-in", () => standIn.close());
     const probe = owned.probe;
@@ -378,7 +394,15 @@ async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
   return lines;
 }
 
-async function runScenario(scenario: Scenario, tier: Tier, checkout: string, keep: boolean, runsDir: string): Promise<ScenarioResult> {
+/** How the command line asked every scenario of the run to be run. */
+interface RunOptions {
+  /** Keep each run directory (`--keep`); a minted link's Chrome profile is removed regardless. */
+  readonly keep: boolean;
+  /** The checkout mints unpinned links (`--expect-unpinned`): waive the phone-link pin check. */
+  readonly expectUnpinned: boolean;
+}
+
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string): Promise<ScenarioResult> {
   const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
   const sessionCwd = join(runDir, "session");
   // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
@@ -407,6 +431,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     bridge: null,
     standIn: null,
     mailbox: null,
+    linkMinted: false,
     finished: null,
   };
   pending.add(owned);
@@ -438,6 +463,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       if (endpoint === null) throw new Error(`${scenario.name} places its call from a phone link: export ${LOCALSTACK_ENDPOINT_ENV}`);
       owned.mailbox = await LocalstackMailbox.create(checkout, endpoint);
       notes.push(`mailbox: LocalStack bucket ${owned.mailbox.bucket} at ${endpoint.host}, the ${owned.mailbox.storeKind === "product" ? "checkout's own store" : "harness's store (the checkout's takes no client)"}`);
+      const { swept, failed } = owned.mailbox.sweep;
+      notes.push(`mailbox: swept ${swept.length === 0 ? "no stale run bucket" : `stale run buckets ${swept.join(", ")}`}${failed.length === 0 ? "" : `; could not sweep ${failed.join("; ")}`}`);
     }
     const mailbox = owned.mailbox;
     owned.bridge = await startBridge({
@@ -493,6 +520,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
         ? null
         : {
             mailbox,
+            expectUnpinned: options.expectUnpinned,
             mint: async () => {
               // `vox link`'s own mint, called in-process: the link never reaches a terminal.
               const { mintLink } = (await import(pathToFileURL(join(checkout, "packages/server/src/link-command.ts")).href)) as {
@@ -504,6 +532,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
               const key = phoneLinkKey(link);
               if (key === null) throw new Error("the minted link has no #m= fragment carrying a key");
               linkKeys.push(key);
+              owned.linkMinted = true;
               return {
                 ...readPhoneLink(link, mailbox.bucket),
                 open: () => chrome.navigate(link),
@@ -523,21 +552,28 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       probe: { port: probe.port, connections: () => probe.connections() },
       probeSocket: { path: probeSocket.path, connections: () => probeSocket.connections() },
       signal: controller.signal,
-      startCall: async () => {
-        // The companion page waits for Start call. A phone page dials as it loads, and shows Start
-        // call only when the browser wants a gesture first; either way the call is pressed once.
-        const deadline = Date.now() + 30_000;
-        for (;;) {
-          if (bridge.events.some((e) => e.kind === "voice.started")) break;
-          if ((await chrome.page.evaluate("!document.getElementById('start').hidden").catch(() => false)) === true) {
-            await chrome.page.evaluate("document.getElementById('start').click()");
-            break;
+      startCall: async (sinceSeq = bridge.events.at(-1)?.seq ?? 0) => {
+        if (scenario.caller === "companion-page") {
+          // The companion page places a call only when Start call is pressed; a call it placed
+          // without one would be a regression, so the press is required.
+          await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");
+          await chrome.page.evaluate("document.getElementById('start').click()");
+        } else {
+          // A phone page dials as it loads, and shows Start call only when the browser wants a
+          // gesture first; either way the call is placed once.
+          const deadline = Date.now() + 30_000;
+          for (;;) {
+            if (bridge.events.some((e) => e.seq > sinceSeq && e.kind === "voice.started")) break;
+            if ((await chrome.page.evaluate("!document.getElementById('start').hidden").catch(() => false)) === true) {
+              await chrome.page.evaluate("document.getElementById('start').click()");
+              break;
+            }
+            if (Date.now() > deadline) throw new Error("page: timed out waiting for the Start call button or a call the phone page placed itself");
+            controller.signal.throwIfAborted();
+            await new Promise((r) => setTimeout(r, 200));
           }
-          if (Date.now() > deadline) throw new Error("page: timed out waiting for the Start call button or a call the page placed itself");
-          controller.signal.throwIfAborted();
-          await new Promise((r) => setTimeout(r, 200));
         }
-        await waitForEvent(bridge.events, "the voice session ready", (e) => e.kind === "voice.ready", 45_000, controller.signal);
+        await waitForEvent(bridge.events, "the voice session ready", (e) => e.seq > sinceSeq && e.kind === "voice.ready", 45_000, controller.signal);
       },
       hangUp: async () => {
         const how = await hangUp({
@@ -634,7 +670,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   notes.push(...finished.notes);
   checks.push(...finished.checks);
   if (linkKeys.length > 0) {
-    // Everything the report and the run directory keep: none may hold a link's key.
+    // Everything the report keeps, and what the run directory keeps once teardown has removed the
+    // Chrome profile (whose history holds the whole link): none may hold a link's key.
     const recorded = [JSON.stringify(events), screen, ...notes, ...checks.map((c) => c.evidence), JSON.stringify(owned.standIn?.record.received ?? [])];
     const leaked = linkKeys.filter((key) => recorded.some((text) => text.includes(key)));
     checks.push({
@@ -657,7 +694,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     screenTail: screen.split("\n").slice(-40).join("\n"),
     audio: owned.standIn?.record.audio ?? null,
   };
-  if (!keep) rmSync(runDir, { recursive: true, force: true });
+  if (!options.keep) rmSync(runDir, { recursive: true, force: true });
   return result;
 }
 
@@ -696,6 +733,7 @@ async function main(): Promise<void> {
       tier: { type: "string", default: "A" },
       checkout: { type: "string" },
       keep: { type: "boolean", default: false },
+      "expect-unpinned": { type: "boolean", default: false },
       "budget-minutes": { type: "string" },
     },
   });
@@ -753,7 +791,7 @@ async function main(): Promise<void> {
       continue;
     }
     process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
-    const result = await runScenario(scenario, tier, checkout, values.keep, runsDir);
+    const result = await runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir);
     usedMinutes += callMs(result.events) / 60_000;
     process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
     results.push(result);

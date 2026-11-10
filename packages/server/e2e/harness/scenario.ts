@@ -43,6 +43,11 @@ export interface PhoneContext {
   /** The run's LocalStack bucket, and everything the bridge wrote to it. */
   readonly mailbox: LocalstackMailbox;
   /**
+   * Whether the run was told the checkout mints unpinned links (`--expect-unpinned`): the pin
+   * check is then waived, and says so, instead of failing.
+   */
+  readonly expectUnpinned: boolean;
+  /**
    * Mints a link through the bridge's own mint path (the surface command `vox link` sends),
    * in-process, so the link never reaches a terminal, a transcript or the report.
    */
@@ -86,11 +91,12 @@ export interface ScenarioContext {
   readonly signal: AbortSignal;
   /**
    * Starts the call from the page in the tab and waits until the bridge reports the voice session
-   * ready: presses Start call when the page shows it (the companion page always; a phone page only
-   * when the browser wants a gesture first), and otherwise waits for the call the phone page placed
-   * as it loaded.
+   * ready. On the companion page it always waits for Start call and presses it. On a phone page,
+   * which dials as it loads, it presses Start call only when the browser wants a gesture first, and
+   * otherwise accepts the call the page placed. Only events after `sinceSeq` count (by default,
+   * the last event when it is called), so an earlier call is never taken for this one.
    */
-  startCall(): Promise<void>;
+  startCall(sinceSeq?: number): Promise<void>;
   /** Presses End on the page and waits until the bridge reports the call over; returns at once if it already is (its end logged, or Tier B's cap hung it up). */
   hangUp(): Promise<void>;
   /** Waits for the first bridge event (from this run) matching `match`. */

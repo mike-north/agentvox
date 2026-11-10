@@ -41,7 +41,7 @@ e2e/
   scenarios/<name>.ts  one small file per scenario: utterance, stand-in script, assertions
 ```
 
-`pnpm e2e:call [scenario...] [--tier A|B] [--budget-minutes <n>] [--checkout <repo root>] [--keep]`.
+`pnpm e2e:call [scenario...] [--tier A|B] [--budget-minutes <n>] [--checkout <repo root>] [--keep] [--expect-unpinned]`.
 `--checkout` runs another checkout's bridge, page, plugin and `vox` from this branch's harness, so
 a PR's branch can be looped without stacking the loop on it; that checkout must be built. The
 harness's safety rails (the port guard, the plugin patch, the isolation checks, the trace checks,
@@ -512,11 +512,14 @@ so the scenario carries no copy; a checkout without them fails the scenario on i
 
 `phone-link` (Tier A) places its call the way a phone does, through the bridge's mailbox, with
 LocalStack standing in for S3. It runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (the
-loop refuses an `amazonaws.com` host); without it the runner prints a SKIP line and runs the rest.
+loop refuses an `amazonaws.com` or `amazonaws.com.cn` host); without it the runner prints a SKIP
+line and runs the rest.
 
 - **The bucket.** Each run makes its own versioned bucket, `agentvox-e2e-<random>`, with dummy
   credentials, and teardown empties it of every version and deletes it; a check says so. Nothing
-  reads `~/.agentvox/.env` or a real bucket.
+  reads `~/.agentvox/.env` or a real bucket. A run killed outright (SIGKILL) cannot tear down, so
+  each run first sweeps the loop's own buckets (named as it names them) older than an hour, on the
+  LocalStack endpoint only, and its notes say what it swept.
 - **The store.** The bridge gets the bucket through its `mailbox` config and a store through its
   `mailboxStore` seam: the checkout's own `createS3Store` over a path-style client aimed at
   LocalStack when the checkout's store takes a client, and otherwise the harness's store with the
@@ -527,13 +530,26 @@ loop refuses an `amazonaws.com` host); without it the runner prints a SKIP line 
   surface command `vox link` sends, so the link never reaches a terminal or the session. The
   scenario gets the page's object key and version, and a way to open the link; never the link.
   After the run the runner checks that no event, note, check, screen or message to the stand-in
-  holds the link's key.
-- **The checks.** The page the link names is the one the bridge uploaded; when the link names a
-  version, it is the upload's, and a decoy written over the key afterwards does not change what the
-  link serves. A checkout that mints unpinned links still completes, and the report says the link
-  was not pinned. The tab that places the call is the phone page (`agentvox-page` is `remote`)
-  from the run's bucket; `mailbox.answered` names the link's mailbox and the answer object was
-  written; then the branch question runs as in `what-branch`.
+  holds the link's key. Chrome's profile does hold it (its history), so teardown removes the
+  profile on every path that reaches it (a pass, a failure, an interrupt), even under `--keep`,
+  and a check says so.
+- **The checks** (`harness/phone-checks.ts`).
+  - The bridge uploaded the link's page exactly once.
+  - The link pins that upload's version. The bucket is versioned, so a link with no `versionId`
+    fails the run. A checkout older than the pin runs with `--expect-unpinned`, and the report then
+    names the check as waived.
+  - Before anything else is written, the link serves the phone page (its `agentvox-page`
+    `remote` marker, at the upload's length).
+  - When pinned, a decoy written over the key afterwards does not change what the link serves.
+  - The tab that places the call is the phone page from the run's bucket.
+  - The call that came up after the link was opened is the phone's: `mailbox.answered` names the
+    link's mailbox, `voice.started` names the page `mailbox:<the answered offer's client>`, and
+    the answer object was written.
+  - Then the branch question runs as in `what-branch`.
+- **Starting the call.** The phone page dials as it loads, so `startCall` accepts a call the page
+  placed itself, counting only events after the link was opened, and presses Start call only when
+  the page shows it. The companion page's scenarios still wait for Start call and press it: a
+  companion page that dialed by itself would fail them.
 
 ## Scenarios after the slice
 
