@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { own } from "../support/owned-children.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
@@ -96,7 +97,7 @@ async function freePort(): Promise<number> {
 async function spawnBridge(shell: Record<string, string> = {}, lookup = false, ownGroup = false): Promise<void> {
   const port = await freePort();
   bridgePort = port;
-  bridge = spawn(
+  bridge = own(spawn(
     process.execPath,
     [
       "--import",
@@ -117,7 +118,7 @@ async function spawnBridge(shell: Record<string, string> = {}, lookup = false, o
       // Leading its own process group, as a terminal job does: its pid is then the group id.
       detached: ownGroup,
     },
-  );
+  ));
   bridge.stdout?.on("data", (d: Buffer) => (output += d.toString("utf8")));
   bridge.stderr?.on("data", (d: Buffer) => (output += d.toString("utf8")));
 }

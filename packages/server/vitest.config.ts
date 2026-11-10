@@ -12,6 +12,8 @@ export default defineConfig({
       fileURLToPath(new URL("../../scripts/bridge-guard/vitest-setup.ts", import.meta.url)),
       "test/support/isolate-home.ts",
       "test/support/no-real-claude.ts",
+      // Stops every bridge a test started, after each test and whenever the worker stops.
+      "test/support/reap-owned-children.ts",
     ],
   },
 });

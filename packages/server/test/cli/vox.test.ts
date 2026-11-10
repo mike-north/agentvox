@@ -83,6 +83,7 @@ import {
 } from "../say-texts.js";
 import { listen, listenPrivately, type RunningServer, type RunningSocket } from "../http/helpers.js";
 import { guardedPath } from "../support/no-real-claude.js";
+import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
@@ -1769,7 +1770,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
       if (value === undefined) Reflect.deleteProperty(childEnv, name);
       else childEnv[name] = value;
     }
-    const child = spawn(
+    const child = own(spawn(
       installFixture({ built: true }),
       [
         "start",
@@ -1783,7 +1784,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
         ...args,
       ],
       { cwd: SCRATCH_CWD, env: childEnv },
-    );
+    ));
     try {
       return await new Promise<{ address: string; stderr: string }>((resolve, reject) => {
         let stdout = "";
@@ -1880,6 +1881,8 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
     const home = join(work, "home");
     mkdirSync(home);
     const pidFile = join(work, "vox.pid");
+    // start-bridge.sh leaves the bridge running in the background; the worker stops it by this pid.
+    ownPidFile(pidFile);
     // Stands in for `vox` on the session's PATH: the real installed script, binding to an absent
     // inbox socket instead of resolving a live Claude Code session, and recording its pid.
     const voxBin = join(work, "vox");
@@ -1952,7 +1955,7 @@ writeFileSync(join(NO_SESSIONS_BIN, "claude"), "#!/bin/sh\necho '[]'\n", { mode:
 describe("vox start refusing an unsafe private socket", () => {
   /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
   function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
-    const child = spawn(
+    const child = own(spawn(
       installFixture({ built: true }),
       [
         "start",
@@ -1967,7 +1970,7 @@ describe("vox start refusing an unsafe private socket", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
       { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
-    );
+    ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const stop = async (): Promise<void> => {
       if (child.exitCode === null) child.kill("SIGTERM");
@@ -2164,7 +2167,7 @@ describe("vox start records its events", { timeout: 15_000 }, () => {
       }),
     );
     if (address === null || typeof address === "string") throw new Error("no port");
-    const child = spawn(
+    const child = own(spawn(
       installFixture({ built: true }),
       [
         "start",
@@ -2180,7 +2183,7 @@ describe("vox start records its events", { timeout: 15_000 }, () => {
         cwd: SCRATCH_CWD,
         env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir },
       },
-    );
+    ));
     let stdout = "";
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     await new Promise<void>((resolve, reject) => {
@@ -2291,7 +2294,7 @@ describe("vox stop", () => {
 
   it("stops a real bridge, reports it, and the port then refuses", async () => {
     const bridgePort = await freePort();
-    const child = spawn(
+    const child = own(spawn(
       installFixture({ built: true }),
       [
         "start",
@@ -2304,7 +2307,7 @@ describe("vox stop", () => {
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
       { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" } },
-    );
+    ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const socketPath = bridgeSocketPath(TEST_HOME, bridgePort);
     try {
