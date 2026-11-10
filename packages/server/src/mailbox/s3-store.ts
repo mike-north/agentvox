@@ -6,13 +6,22 @@
  * the rest of the mailbox code can be tested against an in-memory fake. Unlike `crypto.ts` and
  * `link.ts` it is Node-only: it relies on the SDK's default credential chain.
  */
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  GetBucketVersioningCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 /** Narrow view of the S3 operations the mailbox needs; implemented by the SDK and by test fakes. */
 export interface MailboxStore {
-  /** Writes `body` at `key`, replacing any existing object. */
-  putObject(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  /**
+   * Writes `body` at `key`, replacing any existing object. Resolves the version id S3 assigned to
+   * what was written, or null when the bucket keeps no versions (S3 returns none, or the literal
+   * `null`, for a bucket that was never versioned or has suspended it).
+   */
+  putObject(key: string, body: Uint8Array, contentType: string): Promise<string | null>;
   /**
    * Reads the object at `key`, or resolves null when it does not exist. Never holds more than
    * `maxBytes + 1` bytes of it: an object larger than `maxBytes` rejects with
@@ -22,11 +31,84 @@ export interface MailboxStore {
   getObject(key: string, maxBytes: number): Promise<Uint8Array | null>;
   /**
    * Returns a presigned URL for `method` on `key`, valid for `ttlMs`. PUT URLs bind `contentType`
-   * so the signed header matches what the holder sends.
+   * so the signed header matches what the holder sends. A GET given `versionId` names that exact
+   * object version: a later write to the key makes a newer version and the URL keeps serving this
+   * one. (S3 authorizes such a GET as `s3:GetObjectVersion`.)
    */
-  presign(method: "GET" | "PUT", key: string, ttlMs: number, contentType?: string): Promise<string>;
+  presign(
+    method: "GET" | "PUT",
+    key: string,
+    ttlMs: number,
+    contentType?: string,
+    versionId?: string,
+  ): Promise<string>;
   /** When the signing credentials expire, or null if they do not or cannot be determined. */
   credentialExpiry(): Promise<Date | null>;
+}
+
+/** Whether a bucket keeps object versions, which is what lets a link pin the page it was minted for. */
+export type BucketVersioning = "Enabled" | "Suspended" | "Unversioned";
+
+/** How long the doctor waits for S3 before reporting that it could not reach it. */
+export const DOCTOR_S3_TIMEOUT_MS = 3_000;
+
+/** Raised when a bounded S3 read outlasts its deadline; named so the report can say "timed out". */
+class S3TimeoutError extends Error {
+  constructor(ms: number) {
+    super(`S3 did not answer within ${String(ms)} ms`);
+    this.name = "TimeoutError";
+  }
+}
+
+/** Races `work` against a deadline, so a hung credential lookup or connection cannot hold the report. */
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new S3TimeoutError(ms));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Options for {@link bucketVersioning}. */
+export interface BucketVersioningOptions {
+  /** Test seam: the client to use instead of one built from the default credential chain. */
+  readonly client?: S3Client;
+  /** Deadline for the whole read; {@link DOCTOR_S3_TIMEOUT_MS} by default. */
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Reads whether `bucket` keeps object versions. Needs `s3:GetBucketVersioning`. Bounded for
+ * `vox doctor`, which a person or the agent is waiting on: one attempt, a connect and request
+ * timeout, and an overall deadline that also covers credential lookup. Rejects with the SDK's
+ * error (such as AccessDenied) or a `TimeoutError` when the answer cannot be had.
+ */
+export async function bucketVersioning(
+  opts: S3StoreOptions,
+  options: BucketVersioningOptions = {},
+): Promise<BucketVersioning> {
+  const timeoutMs = options.timeoutMs ?? DOCTOR_S3_TIMEOUT_MS;
+  const client =
+    options.client ??
+    new S3Client({
+      region: opts.region,
+      maxAttempts: 1,
+      requestHandler: { connectionTimeout: timeoutMs, requestTimeout: timeoutMs },
+    });
+  try {
+    const res = await withDeadline(client.send(new GetBucketVersioningCommand({ Bucket: opts.bucket })), timeoutMs);
+    return res.Status === "Enabled" || res.Status === "Suspended" ? res.Status : "Unversioned";
+  } finally {
+    if (options.client === undefined) client.destroy();
+  }
 }
 
 /** Where the mailbox lives: one private bucket in one region. */
@@ -59,15 +141,19 @@ function isNotFound(err: unknown): boolean {
   return e.name === "NoSuchKey" || e.$metadata?.httpStatusCode === 404;
 }
 
-/** Creates the real S3-backed store using the default AWS credential chain. */
-export function createS3Store(opts: S3StoreOptions): MailboxStore {
-  const client = new S3Client({ region: opts.region });
+/**
+ * Creates the real S3-backed store using the default AWS credential chain. `client` is a test seam
+ * (for an S3-compatible server or a canned response); the product never passes one.
+ */
+export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Client({ region: opts.region })): MailboxStore {
   const { bucket } = opts;
   return {
     async putObject(key, body, contentType) {
-      await client.send(
+      const res = await client.send(
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
       );
+      const id = res.VersionId;
+      return id === undefined || id === "" || id === "null" ? null : id;
     },
     async getObject(key, maxBytes) {
       try {
@@ -86,11 +172,11 @@ export function createS3Store(opts: S3StoreOptions): MailboxStore {
         throw err;
       }
     },
-    presign(method, key, ttlMs, contentType) {
+    presign(method, key, ttlMs, contentType, versionId) {
       const command =
         method === "PUT"
           ? new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType })
-          : new GetObjectCommand({ Bucket: bucket, Key: key });
+          : new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId });
       return getSignedUrl(client, command, { expiresIn: Math.floor(ttlMs / 1000) });
     },
     async credentialExpiry() {

@@ -16,9 +16,11 @@ name without dots: the link uses the bucket's virtual-hosted HTTPS address
 match, so the phone cannot load the page.
 
 Then give the AWS identity the bridge uses this policy; there is no delete permission. The
-`ListBucket` statement may let S3 answer 404 rather than 403 for an object that does not exist
-yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It does
-not matter which: the bridge and the phone both treat either answer as "not there yet".
+`GetObjectVersion` action lets a link name the exact version of the page it was minted for (see
+"Pin the phone page"), and `GetBucketVersioning` lets `vox doctor` check that the bucket keeps
+versions. The `ListBucket` statement may let S3 answer 404 rather than 403 for an object that does
+not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It
+does not matter which: the bridge and the phone both treat either answer as "not there yet".
 
 ```json
 {
@@ -26,8 +28,13 @@ not matter which: the bridge and the phone both treat either answer as "not ther
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"],
       "Resource": "arn:aws:s3:::<bucket>/calls/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetBucketVersioning",
+      "Resource": "arn:aws:s3:::<bucket>"
     },
     {
       "Effect": "Allow",
@@ -92,6 +99,38 @@ S3 applies lifecycle rules in a daily pass, so "a day" can run a little longer.
 aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
 ```
 
+## Pin the phone page
+
+The phone runs the page stored in the bucket, so a link is only as trustworthy as that page. On a
+**versioned** bucket the bridge pins it: it uploads the page, reads the version id S3 returns, and
+presigns the page's address with that version. A later write to the same key makes a newer version
+and the link still loads the one it was minted for, so nobody who can write to the bucket can swap
+the page under a link. Whoever holds `s3:DeleteObjectVersion` can still remove the pinned version,
+which breaks the link (nothing is served instead); that is a denial of service, not a swap.
+
+Turn versioning on once. It can later be suspended but never turned off:
+
+```bash
+aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Status=Enabled
+```
+
+Then check these three things:
+
+- The bridge's policy has `s3:GetObjectVersion` on `calls/*`. A presigned address that names a
+  version is authorized as `GetObjectVersion`, not `GetObject`.
+- The lifecycle rules above are applied, in particular `NoncurrentVersionExpiration`. The bridge
+  rewrites the call's status and control objects every few seconds during a call, and on a
+  versioned bucket each rewrite leaves a version behind; without the rule the bucket grows
+  without bound.
+- `vox doctor` prints nothing about the pin. On a bucket that does not keep versions it prints one
+  line saying the phone page is not pinned and pointing here; phone links still work, unpinned,
+  exactly as before.
+
+Pinning covers the page only. The offer, answer and status objects are sealed under keys a bucket
+writer does not hold, so a swapped one fails to open and is ignored. It does not cover the
+bucket's other objects: every object in the bucket shares one web origin, so keep the bucket to a
+single writer, as the next section says.
+
 ## The link is a credential
 
 Treat a phone link like a password for your agent session:
@@ -108,9 +147,10 @@ Treat a phone link like a password for your agent session:
   call. A later call uses a new link and new keys.
 - **Write access to the bucket is the same as call access.** The phone runs the page that is
   stored in the bucket. Anyone or anything that can write to `calls/*` can replace that page
-  after the link is minted and take the link's key when you open it. Sealing protects the offer
-  and answer from people who can only read the bucket; it does not protect you from people who
-  can write to it.
+  after the link is minted and take the link's key when you open it, unless the bucket is versioned
+  and the link pins the page (see "Pin the phone page"). Sealing protects the offer and answer from
+  people who can only read the bucket; it does not protect you from people who can write to it,
+  and a pinned link still trusts the bucket's other objects, which share its web origin.
 - **Read access to the bucket, together with the link, is also call access.** The phone's offer
   opens with the link's key and carries the key that protects the call's own channel. The bridge
   overwrites the offer as soon as it has read it, so the current object holds it only for the
@@ -124,12 +164,9 @@ So keep the bucket to yourself:
 - Use a **dedicated bucket** for Agent Vox, not one that already holds other things, and let
   **only one identity write to it**: the AWS identity the bridge runs as. Do not attach the
   bridge's policy to roles or users that other people or automation use.
-- Turn on **object versioning** (`aws s3api put-bucket-versioning --bucket <bucket>
---versioning-configuration Status=Enabled`). It records every object written under `calls/`,
-  so a replaced page can be spotted and restored. The version id of the page can also be placed
-  in the page's presigned URL, which makes the link load that exact version and no other; the
-  bridge does not add the version id to the link yet, so today versioning gives you the record,
-  not the pin.
+- Turn on **object versioning** (see "Pin the phone page"). It records every object written under
+  `calls/`, so a replaced page can be spotted and restored, and it lets each link name the exact
+  page version it was minted for, so the page under a link cannot be swapped.
 - **With versioning on, an overwrite does not erase.** The bridge erases the phone's offer and
   the call's last status by overwriting them with an empty object. On a versioned bucket each
   overwrite only adds a new version: what was there before stays readable to anyone with
@@ -210,7 +247,8 @@ bind or tool routes.
 - **Bucket write access is call access.** An attacker with write access to the bucket cannot read
   audio, or the offer or answer, from what is stored. They can, however, replace the page for a
   call that has been minted but not yet opened, and that page can take the link's key and with it
-  the call. Read-only access without the link, or only the ability to withhold or delete
+  the call. On a versioned bucket the link names the page's exact version, so that replacement is
+  not what the link loads (see "Pin the phone page"). Read-only access without the link, or only the ability to withhold or delete
   objects, is limited to denial of service; read access with the link is call access while an
   offer waits to be answered (see "The link is a credential"). This is why the bucket should have a single writer (see "The link is a
   credential").

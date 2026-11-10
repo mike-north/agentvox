@@ -12,6 +12,8 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { fakeStore } from "../mailbox/fake-store.js";
 
 const run = promisify(execFile);
 /** tsx by address, since the processes run in a scratch directory where it cannot be found by name. */
@@ -192,6 +195,63 @@ describe("doctor on both agent surfaces", () => {
         `vox: Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
       );
       expect(stderr).not.toMatch(/sandbox/i);
+    });
+  });
+
+  // The bucket line comes from the one inspector, so both surfaces say the same.
+  describe("the phone link's bucket", () => {
+    const UNPINNED =
+      'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")';
+
+    it("reports an unversioned bucket identically from vox doctor and the MCP tool, with one read-only request", async () => {
+      const requests: string[] = [];
+      const s3 = createHttpServer((req, res) => {
+        requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
+        res
+          .writeHead(200, { "content-type": "application/xml" })
+          .end('<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>');
+      });
+      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+      await server.close();
+      server = new AgentVoxServer({
+        config: {
+          ...DEFAULT_CONFIG,
+          port: 0,
+          openBrowser: false,
+          openaiApiKey: "test-key-not-real",
+          openaiProjectId: "test-project",
+          mailbox: { bucket: "parity-bucket", region: "us-east-1" },
+        },
+        mailboxStore: fakeStore().store,
+        publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+        presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+      });
+      port = await server.listen();
+      const bucketEnv = {
+        VOX_MAILBOX_BUCKET: "parity-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
+      };
+      try {
+        const cli = await cliReport(bucketEnv);
+        const mcp = await mcpReport(bucketEnv);
+
+        expect(cli.stdout).toBe(`${mcp}\n`);
+        expect(mcp.split("\n")).toContain(UNPINNED);
+        expect(requests).toEqual(["GET /parity-bucket/?versioning=", "GET /parity-bucket/?versioning="]);
+        for (const output of [cli.stdout, mcp]) {
+          expect(output).not.toContain("not-real");
+          expect(output).not.toContain("parity-bucket");
+        }
+      } finally {
+        await new Promise<void>((resolve) => {
+          s3.close(() => {
+            resolve();
+          });
+        });
+      }
     });
   });
 });

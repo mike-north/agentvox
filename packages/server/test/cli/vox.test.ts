@@ -13,7 +13,8 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import {
   chmodSync,
   copyFileSync,
@@ -79,6 +80,8 @@ const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
  * configuration lines `doctor` adds, and tsx is still found.
  */
 const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+/** An empty home directory for subprocesses that read `~/.agentvox/.env`. */
+const DOCTOR_HOME = mkdtempSync(join(tmpdir(), "vox-cli-home-"));
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
@@ -1202,7 +1205,8 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   ): Promise<RunResult> =>
     run(["doctor", ...args], {
       command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, ...env },
+      // A throwaway HOME: doctor reads ~/.agentvox/.env, and a test must never see the real one.
+      env: { ...NODE_ENV_FOR_SOURCES, HOME: DOCTOR_HOME, ...env },
     });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
@@ -1241,6 +1245,155 @@ describe("vox doctor", { timeout: 15_000 }, () => {
       `${header()}Call: live on the phone\nSession: proj (claude-code), id s-42, reachable, activity seen\n` +
         "Requests in flight: none\nPermission: none pending\nRemote links: configured\n",
     );
+  });
+
+  /**
+   * The phone page's pin needs a versioned mailbox bucket. The doctor reads the bucket's versioning
+   * with `GetBucketVersioning` (`GET /<bucket>?versioning`, path-style on an S3-compatible
+   * endpoint) and says so only when the bucket does not keep versions.
+   *
+   * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html
+   */
+  describe("the phone page's pin", () => {
+    let s3: HttpServer;
+    let s3Status: number;
+    let s3Body: string;
+    const requests: string[] = [];
+
+    beforeEach(async () => {
+      s3Status = 200;
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>";
+      requests.length = 0;
+      s3 = createHttpServer((req, res) => {
+        requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
+        res.writeHead(s3Status, { "content-type": "application/xml" }).end(s3Body);
+      });
+      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+    });
+    afterEach(async () => {
+      await new Promise<void>((resolve) => {
+        s3.close(() => {
+          resolve();
+        });
+      });
+    });
+
+    const pinDoctor = (extra: Record<string, string> = {}): Promise<RunResult> => {
+      snapshotAnswer = snapshotOf(bridgeState({ features: { remoteLinks: true, voice: { missing: [] } } }));
+      const endpoint = extra["AWS_ENDPOINT_URL"] ?? `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
+      return doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: endpoint,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
+        ...extra,
+      });
+    };
+
+    it("says in one line, naming the one-time fix, that an unversioned bucket leaves the page unpinned", async () => {
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(requests).toEqual(["GET /pin-test-bucket/?versioning="]);
+      const notes = res.stdout.split("\n").filter((line) => line.includes("object versions"));
+      expect(notes).toEqual([
+        'Note: the phone link\'s bucket does not keep object versions, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link. Turn on versioning once to fix it (docs/phone-link.md, "Pin the phone page")',
+      ]);
+    });
+
+    it("says nothing about the pin when the bucket keeps versions", async () => {
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Enabled</Status></VersioningConfiguration>";
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(res.stdout).not.toContain("object versions");
+      expect(res.stdout).not.toContain("pinned");
+    });
+
+    const READ_FAILED = "Note: could not read whether the phone link's bucket keeps object versions";
+
+    it("says a suspended bucket is not pinned", async () => {
+      s3Body = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Status>Suspended</Status></VersioningConfiguration>";
+      const res = await pinDoctor();
+
+      expect(res.stdout.split("\n").filter((line) => line.includes("object versions"))).toHaveLength(1);
+      expect(res.stdout).toContain("its phone page is not pinned");
+    });
+
+    it("names AccessDenied and the permission when the bucket refuses, and prints no message text", async () => {
+      s3Status = 403;
+      s3Body = "<Error><Code>AccessDenied</Code><Message>secret-detail-not-for-output</Message></Error>";
+      const res = await pinDoctor();
+
+      expect(res.code).toBe(0);
+      expect(res.stdout.split("\n")).toContain(
+        `${READ_FAILED} (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)`,
+      );
+      expect(res.stdout).not.toContain("secret-detail-not-for-output");
+    });
+
+    it("names a missing bucket, without blaming the policy", async () => {
+      s3Status = 404;
+      s3Body = "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>";
+      const res = await pinDoctor();
+
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (NoSuchBucket; the bucket does not exist)`);
+      expect(res.stdout).not.toContain("policy");
+    });
+
+    it("says there are no AWS credentials, without blaming the policy", async () => {
+      const res = await pinDoctor({ AWS_ACCESS_KEY_ID: "", AWS_SECRET_ACCESS_KEY: "", AWS_EC2_METADATA_DISABLED: "true", AWS_CONFIG_FILE: "/dev/null", AWS_SHARED_CREDENTIALS_FILE: "/dev/null" });
+
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (no AWS credentials in this environment)`);
+      expect(res.stdout).not.toContain("policy");
+    });
+
+    // Regression: the read was unbounded, so an unreachable S3 held every doctor run (and the MCP tool) for ~12 s.
+    it("reports an unreachable S3 within a few seconds, naming the class and not the policy", async () => {
+      const endpoint = `http://127.0.0.1:${String((s3.address() as AddressInfo).port)}`;
+      await new Promise<void>((resolve) => {
+        s3.close(() => {
+          resolve();
+        });
+      });
+      const started = Date.now();
+      const res = await pinDoctor({ AWS_ENDPOINT_URL: endpoint });
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(res.stdout).toMatch(/\(could not reach S3 \(ECONNREFUSED\)\)|\(S3 did not answer in time\)/);
+      expect(res.stdout).not.toContain("policy");
+      s3 = createHttpServer(() => undefined);
+      await new Promise<void>((resolve) => s3.listen(0, "127.0.0.1", resolve));
+    });
+
+    it("gives up on an S3 that accepts the connection and never answers, within the bound", async () => {
+      s3.removeAllListeners("request");
+      s3.on("request", () => undefined);
+      const started = Date.now();
+      const res = await pinDoctor();
+
+      expect(Date.now() - started).toBeLessThan(8_000);
+      expect(res.stdout.split("\n")).toContain(`${READ_FAILED} (S3 did not answer in time)`);
+    });
+
+    // The gate: with remote links off the doctor must not look at the bucket. With dummy
+    // credentials, a doctor that ignored the gate would send a request and print a versions line.
+    it("does not look at the bucket when remote links are off", async () => {
+      snapshotAnswer = snapshotOf(bridgeState());
+      const address = s3.address() as AddressInfo;
+      const res = await doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: `http://127.0.0.1:${String(address.port)}`,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
+      });
+
+      expect(res.code).toBe(0);
+      expect(requests).toEqual([]);
+      expect(res.stdout).not.toContain("object versions");
+    });
   });
 
   it("reports two requests in flight by delivery state, and the tool a permission is pending for", async () => {

@@ -399,18 +399,21 @@ export class MailboxService {
     const id = newMailboxId();
     const key = newKey();
     const ticket = { v: LINK_VERSION, id, key } as const;
-    // Presigning needs no object to exist, so the URLs come first: this mailbox's copy of the page
-    // carries the offer and answer URLs sealed inside it, which keeps the link itself short. The
-    // call-time URLs are not among them: they go only to the phone whose offer is accepted.
-    const [pageUrl, offerPutUrl, answerGetUrl] = await Promise.all([
-      store.presign("GET", pageKey(id), ttlMs),
+    // The offer and answer URLs come first: this mailbox's copy of the page carries them sealed
+    // inside it, which keeps the link itself short. The call-time URLs are not among them: they go
+    // only to the phone whose offer is accepted.
+    const [offerPutUrl, answerGetUrl] = await Promise.all([
       store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
       store.presign("GET", answerKey(id), ttlMs),
     ]);
     const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
     const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
     const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
-    await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
+    const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
+    // On a versioned bucket the page's link names the exact version just written, so a later write
+    // to the key cannot swap the page under the link. An unversioned bucket gives no version to
+    // name, and the link is minted unpinned.
+    const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
     if (generation !== this.#generation) {
       throw new Error("Mailbox mint was superseded by a newer mint");
     }

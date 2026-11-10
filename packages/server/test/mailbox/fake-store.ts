@@ -9,6 +9,8 @@ import { ObjectTooLargeError, type MailboxStore } from "../../src/mailbox/s3-sto
 export interface FakeStoreOptions {
   /** Expiry the fake reports from `credentialExpiry()`; omitted means credentials do not expire. */
   readonly credentialExpiry?: Date;
+  /** When true the fake behaves like a versioned bucket: every write gets a version id and old versions stay readable. */
+  readonly versioned?: boolean;
 }
 
 /** A fake store plus handles to inspect what was stored and presigned. */
@@ -24,6 +26,8 @@ export interface FakeStore {
    * test can read what a slot held before it was overwritten.
    */
   readonly writes: { readonly key: string; readonly body: Uint8Array }[];
+  /** Every version of every key written through `putObject` when the fake is versioned, by version id. */
+  readonly versions: Map<string, Uint8Array>;
 }
 
 /** Builds a {@link FakeStore}; `presign` returns `https://fake.s3/${key}?m=${method}&ttl=${String(ttlMs)}`. */
@@ -31,19 +35,23 @@ export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
   const objects = new Map<string, Uint8Array>();
   const presigned: string[] = [];
   const writes: { key: string; body: Uint8Array }[] = [];
+  const versions = new Map<string, Uint8Array>();
   const store: MailboxStore = {
     putObject(key, body) {
       objects.set(key, body);
       writes.push({ key, body });
-      return Promise.resolve();
+      if (options.versioned !== true) return Promise.resolve(null);
+      const versionId = `v${String(versions.size + 1)}`;
+      versions.set(versionId, body);
+      return Promise.resolve(versionId);
     },
     getObject(key, maxBytes) {
       const body = objects.get(key) ?? null;
       if (body !== null && body.byteLength > maxBytes) return Promise.reject(new ObjectTooLargeError(key, maxBytes));
       return Promise.resolve(body);
     },
-    presign(method, key, ttlMs) {
-      const url = `https://fake.s3/${key}?m=${method}&ttl=${String(ttlMs)}`;
+    presign(method, key, ttlMs, _contentType, versionId) {
+      const url = `https://fake.s3/${key}?m=${method}&ttl=${String(ttlMs)}${versionId === undefined ? "" : `&versionId=${versionId}`}`;
       presigned.push(url);
       return Promise.resolve(url);
     },
@@ -51,5 +59,5 @@ export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
       return Promise.resolve(options.credentialExpiry ?? null);
     },
   };
-  return { store, objects, presigned, writes };
+  return { store, objects, presigned, writes, versions };
 }
