@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": ".", "noEmit": true, "types": ["node"] },
   "include": ["src/**/*.ts", "test/**/*.ts", "e2e/**/*.ts", "vitest.config.ts"],
-  "exclude": ["src/web/**", "test/web/media/**"]
+  "exclude": ["src/web/**", "test/web/media/**", "test/web/browser/**"]
 }
