@@ -3,9 +3,10 @@
  * that provoked a violation, even when the code under test swallowed the error. See
  * `net-guard.ts` (network) and `spawn-guard.ts` (spawned bridge clients).
  *
- * Wired into the vitest config of every package whose tests can start a process or open a
- * socket. The guard's handle is also published on `globalThis` so a package can prove its config
- * is wired without importing from this directory.
+ * Wired into the vitest config of every workspace package, because any test can start a process or
+ * open a socket; `scripts/bridge-guard-wiring.test.ts` fails when a config lacks it. The guard's
+ * handle is also published on `globalThis` so a package can prove its config is wired without
+ * importing from this directory.
  */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,6 +31,7 @@ if (process.env[GUARD_LOG_ENV] === undefined || process.env[GUARD_LOG_ENV] === "
 installNetGuard();
 installFetchGuard();
 installSpawnGuard();
+
 
 (globalThis as Record<symbol, unknown>)[GUARD_HANDLE] = { drain: drainViolations };
 

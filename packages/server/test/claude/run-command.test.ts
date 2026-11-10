@@ -92,7 +92,10 @@ describe("execRunCommand", () => {
   // had loaded into it.
   it("starts a child without loader hooks or secrets", async () => {
     const out = await execRunCommand("/usr/bin/env", []);
-    const names = out.split("\n").map((line) => line.split("=")[0]);
+    // The test guard adds its own `--import` preload to every child's NODE_OPTIONS; whatever else
+    // is left in it came from the code under test.
+    const lines = out.split("\n").map((line) => line.replace(/^(NODE_OPTIONS=)(.*?)\s*--import \S*bridge-guard\/child-preload\.ts\s*$/, "$1$2"));
+    const names = lines.filter((line) => line !== "NODE_OPTIONS=").map((line) => line.split("=")[0]);
     for (const name of Object.keys(DANGEROUS)) expect(names).not.toContain(name);
     expect(names).toContain("PATH");
   });

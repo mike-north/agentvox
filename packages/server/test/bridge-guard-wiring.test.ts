@@ -5,7 +5,7 @@
  * fails if the package's `setupFiles` entry is removed. The violation provoked here is consumed so
  * this test itself passes. Nothing leaves the process.
  */
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 /** The handle the guard's setup file publishes on `globalThis`. */
 interface GuardHandle {
@@ -17,6 +17,12 @@ function guard(): GuardHandle | undefined {
 }
 
 describe("the bridge guard in this package's test setup", () => {
+  // Checked before any request goes out: run without the package's config, this file must stop
+  // here rather than send its "should be refused" request to whatever listens on 7331.
+  beforeAll(() => {
+    if (guard() === undefined) throw new Error("the bridge guard is not armed: run vitest with this package's config");
+  });
+
   it("is armed", () => {
     expect(guard()).toBeDefined();
   });

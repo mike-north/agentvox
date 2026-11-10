@@ -33,12 +33,22 @@ and cannot be undone.
 
 ## Running tests
 
-The test setups of the server package, the plugin and `scripts/` arm a guard
-(`scripts/bridge-guard/`) that fails any test that reaches `127.0.0.1:7331`, `localhost` or `[::1]`
-on that port, by `fetch`, `http`, `net` or a spawned `vox`, `bridge-hook.sh`, `start-bridge.sh`,
-`cli.js` or `claude --plugin-dir`. A bridge client spawned by a test needs a test port (`VOX_PORT`
-or `--port`), a `curl` stub first on `PATH` (shell clients), or `VOX_TEST_DEFAULT_PORT_BLOCKED=1` to
-assert unset, empty or invalid behaviour under the in-child block.
+The vitest setups of the server package, the plugin's contract tests (`*.spec.ts`), `packages/contracts`
+and `scripts/` arm a guard (`scripts/bridge-guard/`); a test in `scripts/` fails if a config lacks it.
+It fails any test that reaches port 7331 on this machine, by `fetch`, `http`, `net` or a spawned
+program, however the address is spelled, and records the attempt so a test that swallows the error
+still fails. Every program a test spawns gets a Node preload and a guard-owned `curl` shim first on
+`PATH`, so `vox say`, hook scripts and Node entry points cannot reach 7331 whatever their command
+line says. The plugin's engine suite (`claude plugin test .`) is not under the guard: it never opens
+a socket, because `fake-bridge.ts` answers the hooks' `http.fetch` and `process.run`.
+
+A recognised bridge client (`vox`, `start-bridge.sh`, `bridge-hook.sh`, a Node `cli` entry, `claude`
+with `-p` or `--plugin-dir`) must also come with proof that the test chose its port: `VOX_PORT` or
+`start --port` set to a test port; or a `curl` stub first on `PATH` (shell clients); or
+`VOX_TEST_DEFAULT_PORT_BLOCKED=1` to assert what an unset, empty or invalid port does, relying on the
+preload and the shim; or, for hooks, a script that no longer names 7331. A `claude` run needs its own
+`CLAUDE_CONFIG_DIR`. Not covered: worker threads, a program that calls `curl` by absolute path, and
+clients that are neither Node nor `curl`.
 
 1. **Run `pnpm test` (or vitest) only on a branch whose harness has the guard**, or with `VOX_PORT`
    exported to an unused port in that same shell (`export VOX_PORT=47999`). On a branch without the
