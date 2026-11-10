@@ -9,23 +9,27 @@
  * for it, saying who holds it, and refuses with that holder named if it does not come free in
  * time.
  *
- * The lock is a file created exclusively in the user's temporary directory, holding the holder's
- * pid, a token of its own and what it is running. A lock whose pid is no longer running (a run
- * killed outright) is stale and is taken over. Release removes the file only while it still holds
- * this holder's token, so a run never removes another's lock.
+ * The lock is one file per user at a fixed path, `/tmp/agentvox-e2e-call-<uid>.lock`. It follows
+ * neither `TMPDIR` nor `HOME`, since two shells of one user can differ in both (an agent's sandboxed
+ * shell beside an hc terminal) and must still find the same lock. It holds the holder's pid, a
+ * token of its own, what it is running and the directory its run directories go in. It is
+ * written in full to a file of its own and then linked into place, so it never exists empty.
+ * A lock whose pid is no longer running (a run killed outright) is stale and is taken over, and
+ * the run that took it over is told whose it was, so it can clean up after the dead run (see
+ * `run-manifest.ts`). Release removes the file only while it still holds this holder's token, so a
+ * run never removes another's lock.
  *
  * What it does not cover: a run from a harness older than the lock takes no lock, which is why the
  * config check also tolerates other loop runs' entries (see `claude-traces.ts`).
  */
-import { linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync, closeSync } from "node:fs";
+import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { userInfo } from "node:os";
 import { isRunning } from "./system.js";
 
-/** Where the lock lives: the user's temporary directory, shared by every checkout's runs. */
-export function defaultRunLockPath(): string {
-  return join(tmpdir(), "agentvox-e2e-call.lock");
+/** Where the lock lives: one fixed path per user, shared by every checkout's runs and every shell. */
+export function defaultRunLockPath(uid: number = userInfo().uid): string {
+  return `/tmp/agentvox-e2e-call-${String(uid)}.lock`;
 }
 
 /** Who holds the lock and what they run, as written in the lock file. */
@@ -35,6 +39,8 @@ export interface RunLockHolder {
   readonly startedAt: string;
   readonly checkout: string;
   readonly scenarios: readonly string[];
+  /** Where the holder puts its run directories, each with its manifest; null if it named none. */
+  readonly runsDir: string | null;
 }
 
 /** A lock file younger than this that cannot be read is being written; older, it is stale. */
@@ -53,11 +59,19 @@ export interface RunLockRequest {
   readonly path?: string;
   readonly checkout: string;
   readonly scenarios: readonly string[];
+  /** Where this run puts its run directories, recorded so a run taking over its lock can clean up. */
+  readonly runsDir?: string;
   /** How long to wait for another run to finish before refusing. */
   readonly waitMs: number;
   readonly pollMs?: number;
   /** Called once, when the run first finds the lock held, with who holds it. */
   readonly onWait?: (holder: RunLockHolder | null) => void;
+}
+
+/** A held lock, and the stale holders this run moved aside on the way to it (null: unreadable). */
+export interface AcquiredRunLock {
+  readonly lock: RunLock;
+  readonly tookOverFrom: readonly (RunLockHolder | null)[];
 }
 
 /** Describes a holder for a person reading the loop's output. */
@@ -69,6 +83,14 @@ export function describeHolder(holder: RunLockHolder | null): string {
 
 /** Takes the lock, waiting up to `waitMs` for another run to finish; rejects naming the holder. */
 export async function acquireRunLock(request: RunLockRequest): Promise<RunLock> {
+  return (await acquireRunLockTakingOver(request)).lock;
+}
+
+/**
+ * Takes the lock as {@link acquireRunLock} does, and also says whose stale locks this run moved
+ * aside: the dead runs it is now responsible for cleaning up after.
+ */
+export async function acquireRunLockTakingOver(request: RunLockRequest): Promise<AcquiredRunLock> {
   const path = request.path ?? defaultRunLockPath();
   const holder: RunLockHolder = {
     pid: process.pid,
@@ -76,14 +98,17 @@ export async function acquireRunLock(request: RunLockRequest): Promise<RunLock> 
     startedAt: new Date().toISOString(),
     checkout: request.checkout,
     scenarios: request.scenarios,
+    runsDir: request.runsDir ?? null,
   };
+  const tookOverFrom: (RunLockHolder | null)[] = [];
   const deadline = Date.now() + request.waitMs;
   let told = false;
   for (;;) {
-    if (tryCreate(path, holder)) return held(path, holder);
+    if (tryCreate(path, holder)) return { lock: held(path, holder), tookOverFrom };
     const current = readHolder(path);
     if (current.kind === "stale") {
-      takeOverStale(path, current.holder);
+      const taken = takeOverStale(path, current.holder);
+      if (taken !== null) tookOverFrom.push(taken.holder);
       continue;
     }
     if (current.kind === "gone") continue;
@@ -117,21 +142,24 @@ function held(path: string, holder: RunLockHolder): RunLock {
   };
 }
 
-/** Creates the lock file exclusively with `holder` in it; false if it already exists. */
+/**
+ * Creates the lock with `holder` in it; false if it already exists. The holder is written in full
+ * to a file of this run's own first and then linked into place, which fails if the lock exists,
+ * so the lock is never seen empty: a run taking over a stale lock cannot mistake a lock being
+ * written for an unreadable one.
+ */
 function tryCreate(path: string, holder: RunLockHolder): boolean {
-  let fd: number;
+  const draft = `${path}.new-${String(process.pid)}-${randomBytes(4).toString("hex")}`;
+  writeFileSync(draft, `${JSON.stringify(holder)}\n`, { flag: "wx", mode: 0o600 });
   try {
-    fd = openSync(path, "wx", 0o600);
+    linkSync(draft, path);
+    return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw err;
-  }
-  try {
-    writeSync(fd, `${JSON.stringify(holder)}\n`);
   } finally {
-    closeSync(fd);
+    unlinkSync(draft);
   }
-  return true;
 }
 
 type HolderState =
@@ -164,6 +192,7 @@ function parseHolder(text: string): RunLockHolder | null {
       startedAt: typeof value.startedAt === "string" ? value.startedAt : "an unknown time",
       checkout: typeof value.checkout === "string" ? value.checkout : "an unknown checkout",
       scenarios: Array.isArray(value.scenarios) ? value.scenarios.filter((s): s is string => typeof s === "string") : [],
+      runsDir: typeof value.runsDir === "string" ? value.runsDir : null,
     };
   } catch {
     return null;
@@ -172,14 +201,16 @@ function parseHolder(text: string): RunLockHolder | null {
 
 /**
  * Removes a stale lock without removing a live one that replaced it meanwhile: the lock is moved
- * aside, and put back if what was moved is not the stale holder's.
+ * aside, and put back if what was moved is not the stale holder's. True when what this run moved
+ * aside was a stale lock, with whose it was (null: unreadable), so this run, and no other,
+ * cleans up after it; null when this run removed nothing.
  */
-function takeOverStale(path: string, stale: RunLockHolder | null): void {
+function takeOverStale(path: string, stale: RunLockHolder | null): { readonly holder: RunLockHolder | null } | null {
   const aside = `${path}.stale-${String(process.pid)}-${randomBytes(4).toString("hex")}`;
   try {
     renameSync(path, aside);
   } catch {
-    return; // Someone else moved or removed it first.
+    return null; // Someone else moved or removed it first.
   }
   let moved: RunLockHolder | null = null;
   try {
@@ -187,7 +218,8 @@ function takeOverStale(path: string, stale: RunLockHolder | null): void {
   } catch {
     moved = null;
   }
-  if (moved !== null && moved.token !== stale?.token && isRunning(moved.pid)) {
+  const replaced = moved !== null && moved.token !== stale?.token && isRunning(moved.pid);
+  if (replaced) {
     try {
       linkSync(aside, path);
     } catch {
@@ -199,4 +231,5 @@ function takeOverStale(path: string, stale: RunLockHolder | null): void {
   } catch {
     // Already gone.
   }
+  return replaced ? null : { holder: moved };
 }

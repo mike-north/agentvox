@@ -21,6 +21,7 @@
 import type { LiveCreateParams, LiveCreateResponse } from "openai/resources/live/live";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import { SUSTAINED_VOICED_PACKETS } from "./run-checks.js";
 import { createPeer, type WeriftDataChannel, type WeriftPeerConnection } from "./werift.js";
 
 /** One command the bridge sent the "model" on the sideband, as the stand-in recorded it. */
@@ -54,7 +55,11 @@ export interface StandInRecord {
     firstVoicedMs: number | null;
     /** The payload sizes of the first {@link LEADING_PACKETS} packets, in arrival order. */
     leadingSizes: number[];
-    /** Where the first voiced packets fell: index in the stream and arrival time, at most {@link LEADING_VOICED_PACKETS}. */
+    /**
+     * Where voiced packets fell (index in the stream and arrival time), from the first until the
+     * first run of {@link SUSTAINED_VOICED_PACKETS} in a row, which is where sound starts; at most
+     * {@link VOICED_RECORD_LIMIT}.
+     */
     voicedAt: { index: number; ms: number; bytes: number }[];
   };
   /**
@@ -124,10 +129,19 @@ export const VOICED_PAYLOAD_BYTES = 60;
 export const LEADING_PACKETS = 50;
 
 /**
- * How many voiced packets the record keeps the place of: enough that stray loud packets in the
- * leading silence cannot use them all up before the request's words, which run to dozens.
+ * A backstop on how many voiced packets the record keeps the place of. The record stops on its own
+ * once it holds the start of sound, so stray loud packets in the leading silence (at most the
+ * silence's 600 or so) never push the request's words out; this only bounds a stream that never
+ * sustains sound at all: a minute of packets.
  */
-export const LEADING_VOICED_PACKETS = 100;
+export const VOICED_RECORD_LIMIT = 3000;
+
+/** Whether `voicedAt` ends with {@link SUSTAINED_VOICED_PACKETS} packets in a row: it holds where sound starts. */
+function holdsSoundStart(voicedAt: readonly { readonly index: number }[]): boolean {
+  const last = voicedAt.at(-1);
+  const first = voicedAt.at(-SUSTAINED_VOICED_PACKETS);
+  return last !== undefined && first !== undefined && voicedAt.length >= SUSTAINED_VOICED_PACKETS && last.index - first.index === SUSTAINED_VOICED_PACKETS - 1;
+}
 
 /** The stand-in's microphone record; see {@link StandInRecord.audio}. */
 export type AudioRecord = StandInRecord["audio"];
@@ -139,10 +153,19 @@ export function noteAudioPacket(audio: AudioRecord, bytes: number, ms: number): 
   audio.bytes += bytes;
   audio.firstPacketMs ??= ms;
   if (bytes > VOICED_PAYLOAD_BYTES) {
-    if (audio.voicedAt.length < LEADING_VOICED_PACKETS) audio.voicedAt.push({ index: audio.packets - 1, ms, bytes });
+    if (audio.voicedAt.length < VOICED_RECORD_LIMIT && !holdsSoundStart(audio.voicedAt)) audio.voicedAt.push({ index: audio.packets - 1, ms, bytes });
     audio.voiced += 1;
     audio.firstVoicedMs ??= ms;
   }
+}
+
+/**
+ * When the user's words were spoken, on the call's timeline, for words said `atMs` into the call:
+ * ending then and, unless `spokenForMs` says they took time, starting then too. Never backdated
+ * past what the scenario says, since the bridge orders turns, cuts and replies by these stamps.
+ */
+export function userSpeechSpan(atMs: number, spokenForMs = 0): { start_ms: number; end_ms: number } {
+  return { start_ms: Math.max(0, atMs - spokenForMs), end_ms: atMs };
 }
 
 /** How long a stand-in wait lasts before it fails the scenario, unless the scenario says otherwise. */
@@ -329,16 +352,23 @@ export class VoiceStandIn {
     return this.waitFor(`${String(packets)} voiced microphone packets`, () => (this.record.audio.voiced >= packets ? this.record.audio.voiced : undefined), timeoutMs);
   }
 
-  /** The user's words, as GPT-Live transcribes them: one input transcript delta. */
-  userSays(text: string): void {
+  /**
+   * The user's words, as GPT-Live transcribes them: one input transcript delta. The bridge places
+   * each fragment on the call's timeline by its `start_ms` (which turn it belongs to, whether it
+   * came before or after a cut or a reply), so the stamp must say when the words were spoken. The
+   * stand-in has no audio of these words to time, so it stamps them as spoken at the instant the
+   * scenario says them, ending then. A scenario that means them to have taken time passes
+   * `spokenForMs`, and must say them no sooner than that long after where it means the speech to
+   * begin: the span never reaches back before the call started.
+   */
+  userSays(text: string, opts: { readonly spokenForMs?: number } = {}): void {
     const call = this.#live();
     const at = Date.now() - call.startedAt;
     this.#both(call, {
       type: "session.input_transcript.delta",
       event_id: this.#eventId(),
       delta: text,
-      start_ms: Math.max(0, at - 2000),
-      end_ms: at,
+      ...userSpeechSpan(at, opts.spokenForMs),
     });
   }
 

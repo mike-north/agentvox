@@ -10,8 +10,10 @@
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
  * seam's shape is shared by every branch that has the `liveSessionDeps` option.
  *
- * Invariants: it never listens on the default port (7331), and in Tier A it never reads
- * `~/.agentvox/.env`, so no key is loaded.
+ * Invariants: it never listens on the default port (7331); in Tier A it never reads
+ * `~/.agentvox/.env`, so no key is loaded; and the bridge's home is the run's throwaway one
+ * (`bridge-home.ts`), never the user's, so a bridge with a private socket puts it, and its state
+ * directory, there. A checkout whose bridge takes no `home` ignores it.
  */
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -54,6 +56,8 @@ export interface StartBridgeOptions {
   readonly port: number;
   /** Where the bridge's JSONL event log goes. */
   readonly eventsDir: string;
+  /** The bridge's home: the run's own, from `makeBridgeHome`, never the user's. */
+  readonly home: string;
   /** The voice stand-in's seam (Tier A), or null for OpenAI's real API (Tier B). */
   readonly liveSessionDeps: LiveSessionDeps | null;
 }
@@ -81,7 +85,10 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     opts.liveSessionDeps === null
       ? env.voiceSettingsFrom(env.resolveSettings(process.env, env.readUserEnvFile().values))
       : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
-  const server = new Server({
+  // `home` is spelled out beside this checkout's option type, which may predate it: a checkout
+  // whose bridge has a private socket requires it, and an older one ignores it.
+  const options: AgentVoxServerOptions & { readonly home: string } = {
+    home: opts.home,
     config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: null, logTranscript: true, ...voice },
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
@@ -89,7 +96,8 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     ...(opts.liveSessionDeps === null
       ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) }
       : { liveSessionDeps: opts.liveSessionDeps }),
-  });
+  };
+  const server = new Server(options);
   const port = await server.listen();
   events.emit({ level: "info", src: "cli", kind: "bridge.started", msg: `call-loop bridge on ${String(port)}`, data: { version: "e2e", port, pid: process.pid } });
   return {

@@ -14,7 +14,9 @@ checked. One command runs it: `pnpm e2e:call`.
   CI, and only for scenarios named on the command line. Each scenario's call is capped at 90 s, and
   the cap hangs up through the bridge (as the terminal's hang-up does) as well as on the page. A
   run has a budget of 3 call-minutes: a scenario whose capped call could pass the budget is not
-  started, and more takes `--budget-minutes <n>`. The report prints the call minutes used, and a
+  started, and more takes `--budget-minutes <n>`. If the cap's hang-up has not ended the call 15 s
+  later, the scenario is stopped and teardown closes the bridge and Chrome, which ends it; a call is
+  so bounded by the cap, that grace and teardown's own bounded steps. The report prints the call minutes used, and a
   cost when `VOX_E2E_USD_PER_MINUTE` gives the rate (the loop does not guess OpenAI's price). It
   reads the key and project id from `~/.agentvox/.env` through the bridge's own settings loader and
   never prints them.
@@ -89,7 +91,11 @@ What is not real in Tier A, and why:
 
 - **Speech recognition.** The stand-in does not transcribe the audio. It emits the scenario's
   utterance as the input transcript once enough audio has arrived. Recognition is the model's job
-  and belongs to Tier B.
+  and belongs to Tier B. Each scripted fragment is stamped as spoken at the moment the scenario
+  says it, ending then and starting then too unless the scenario gives it a duration
+  (`spokenForMs`). The bridge orders turns, cuts and replies by these stamps, so a fragment
+  backdated past the scenario's own timeline would land inside an earlier turn: a fixed 2 s
+  backdate once made the second request of `stale-reply` read as the first one's late speech.
 - **The model's choices.** Whether to delegate, what to say back, when to speak a trigger phrase:
   scripted by the scenario. Tier B covers the questions about the model.
 - **Audio out.** The stand-in sends no audio track back; it reports what it would speak (the
@@ -115,14 +121,43 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   off by name (`vox@agentvox: false`), exactly the allow rules the scenario names, and the port
   guard.
 - **The port guard** (`harness/port-guard.ts`), a command hook on `SessionStart` and on every
-  `PreToolUse`. It refuses, with exit code 2 (a block whatever the permission rules say), any tool
-  call whose input names port 7331 or the run's probe port, names a loopback host with a port other
-  than the run's, or sets `VOX_PORT` to anything but the run's port; in the MCP-only variant it
-  also refuses `vox` on the command line. This is what keeps the session off the live bridge: a
-  session that could not find `vox` once tried `VOX_PORT=7331 bash bin/vox say …`, stopped then
-  only by a permission prompt nobody answered. The guard reads the tool input's text, so a port
-  computed in the shell from parts that never name it is beyond it; every form that names the port,
-  a loopback port or `VOX_PORT` is refused. Each decision goes to `<run dir>/port-guard.jsonl`.
+  `PreToolUse`, the first of two layers. It refuses, with exit code 2 (a block whatever the
+  permission rules say), any tool call whose input names port 7331 or the run's probe port, names a
+  loopback host with a port other than the run's, mentions `VOX_PORT` in any way but
+  `VOX_PORT=<the run's port>` (reading, unsetting, appending, `printf -v`, `read`, naming it
+  through another variable), uses `unset`, or runs `env` with an emptied environment (`env -i`,
+  `env -`); in the MCP-only variant it also refuses `vox` on the command line. It also keeps the
+  session's writes inside its own working directory: a `Write`, `Edit`, `MultiEdit` or
+  `NotebookEdit` must name an absolute path there, and a Bash command that names `.claude/` or
+  `.claude.json` is refused, since the session runs in the user's own Claude Code config (below).
+  `vox` uses 7331 when
+  `VOX_PORT` is unset, which is why dropping the variable is refused as firmly as naming the port.
+  A session that could not find `vox` once tried `VOX_PORT=7331 bash bin/vox say …`, stopped then
+  only by a permission prompt nobody answered. The guard reads the tool input's text, so what the
+  input does not spell out is beyond it: a port computed from parts, loopback written as a number
+  (`2130706433`, `0x7f000001`) or as `[::ffff:7f00:1]` or `localhost.`, a script written earlier
+  and run by name, base64 piped to a shell. Those are the kernel rule's (next). Each decision goes
+  to `<run dir>/port-guard.jsonl`.
+- **The kernel rule** (`scripts/test-sandboxed.sh`, the same profile `pnpm test` runs under), the
+  second layer and the one that holds whatever the session spells. Inside the hc terminal, `claude`
+  starts under `sandbox-exec` with a profile that denies outbound connections to 7331, the profile's
+  canary port 9 and the run's probe port (the wrapper's `VOX_TEST_GUARD_EXTRA_PORTS`). The session
+  and everything it starts (Bash and its children, hooks, the MCP server) inherit it and cannot shed
+  it. The command line unsets `VOX_TEST_NO_SANDBOX` and `VOX_TEST_SANDBOXED` first, so hc's daemon
+  environment can neither run the session without the rule nor claim a rule it lacks. A sandbox
+  cannot nest: where the rule cannot be applied (hc's daemon itself sandboxed), the wrapper exits 78
+  with "test-sandboxed: REFUSING", and the loop fails the run at once with that line rather than
+  starting an unguarded session. The scratch session's own Bash sandbox stays off: it is a setting,
+  and the session loads no settings files and the run's settings do not set it. The guard proves the
+  rule at `SessionStart`: from inside the session it connects to port 9 and to the probe port (never
+  to 7331) and logs `denied` (EPERM, the kernel) or `refused` (closed, no rule) for each; the run
+  aborts before the call unless every one was denied.
+- **Auto memory off**: the run's settings set `autoMemoryEnabled: false` and the command line sets
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. With it on, Claude Code offers the session a memory folder
+  under the user's `~/.claude/projects/<the run's folder>/memory/`, and a scratch session once
+  wrote `MEMORY.md` and a memory file there with its `Write` tool: outside the run's folder, in the
+  user's config. Purge removes that folder with the project, and the no-trace check (below) fails
+  on any file left in it.
 - **Its Bash environment from the guard's `SessionStart`**: through `CLAUDE_ENV_FILE`, the
   checkout's `packages/server/bin` first on `PATH`, the harness's `node` next, and `VOX_PORT` set.
   Claude Code applies that file after its shell snapshot, which rebuilds `PATH` from a login shell;
@@ -133,8 +168,13 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   port patched in its two places, `hooks/surface.ts` (`BRIDGE_PORT`) and `scripts/bridge-hook.sh`
   (`ORIGIN`). The copy fails the run if either pattern is not found exactly once, and if any
   runtime file of the copy still names 7331 outside a comment (release notes and tests aside, and
-  `start-bridge.sh`'s two `VOX_PORT` defaults, listed by line, since the session's `VOX_PORT` is
-  set). A moved constant or a new hard-coded port breaks the run loudly.
+  the lines of `start-bridge.sh` listed exactly in `KNOWN_DEFAULTS`: its `${VOX_PORT-7331}` default,
+  which applies only when `VOX_PORT` is unset and the session's is always set, and its three
+  messages telling a user how to fix a bad `VOX_PORT`, which are text). A moved constant or a new
+  hard-coded port breaks the run loudly. The failure names each new line by file, line number and
+  text (reply tokens masked), and the fix: list the line, with why it cannot reach the bridge, in
+  `KNOWN_DEFAULTS`, or patch it to the run's port as the two patches above do. A test runs the real
+  plugin through the same check, so a plugin change that adds a line fails `pnpm test` first.
 - **One MCP server or none** (`--strict-mcp-config --mcp-config`): in the MCP variant, `vox mcp`
   from the checkout with `VOX_PORT` set to the test port and the harness's `node` on its `PATH`
   (hc's daemon has none, and `vox` runs its Node programs with the `node` it finds); in the CLI
@@ -156,7 +196,8 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
 2. The debug log (`--debug-file`) shows exactly one enabled `vox` plugin, the scratch copy, however
    often it was read; the installed copy appears only as "enabled=false; will NOT register".
 3. The guard ran at session start for this session id (its own log), the debug log shows the
-   `SessionStart` hook running the guard program, and the session's `VOX_PORT` is the test port.
+   `SessionStart` hook running the guard program, the session's `VOX_PORT` is the test port, and
+   from inside the session the kernel denied the canary port and the probe port.
 4. A login shell followed by the session's environment file resolves `vox` to the checkout's and
    has `VOX_PORT` set to the test port: what the session's first Bash call will see.
 5. The bridge on the test port reports the scratch session bound and its plugin polling for
@@ -169,6 +210,8 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
 **Proof after every run**, while the session is still up: every tool call Claude Code dispatched
 (each `tool_dispatch_start` in the debug log) passed the guard first, and, if the session ran Bash,
 its real shell snapshot plus its environment file resolve `vox` to the checkout's on the test port.
+The check's evidence lists every call the guard refused, with its tool, its input (reply tokens
+masked) and the reason, so a blocked attempt is visible in the report, not only counted.
 
 **Product option, not built:** the band and hooks could honor `VOX_PORT`, as `vox say` and
 `start-bridge.sh` already do. That would remove the patched copy, and would let a user run a second
@@ -200,10 +243,13 @@ removes it:
 Then every run checks, and fails if either does not hold:
 
 - **No trace**: no project entry and no path under `~/.claude` names the run's session id or
-  folder, and `~/.claude.json` does not mention either.
+  folder (a memory file in the run's project folder among them), and `~/.claude.json` does not
+  mention either.
 - **No other project's entry changed by the run**: every project entry is compared before and
   after. A change counts against the run when the changed or added entry names the run's session id
-  or folder, or when an entry was removed (only the run's purge removes entries). Claude Code writes
+  or folder. A removed entry is listed but does not count: the run's only removal is the purge of
+  its own folder, which is left out of the comparison, so another entry removed meanwhile is the
+  user's purge or another run's. Claude Code writes
   a session's `last*` fields together with that session's own `lastSessionId` when it ends, so a
   change carrying another session's id is one of the user's sessions ending while the run went on;
   the evidence lists such changes, by project and field name, without failing the run. An entry for
@@ -223,14 +269,39 @@ which Claude Code keeps for a few minutes. Nothing the loop reports prints a val
 One run at a time, so that each run's config checks see only its own changes: runs share the
 user's Claude Code config, which the checks above compare before and after. (The lock is about
 that isolation, not audio: two runs on purpose at once, without the lock, played each one's own
-request audio correctly.) So before its first scenario a run
-takes the run lock, a file created exclusively in the user's temporary directory
-(`agentvox-e2e-call.lock`) naming the holder's pid, a token of its own, its checkout and its
-scenarios, and holds it until the process exits. A second run, from any checkout, says which run it
-is waiting for and waits up to 15 minutes, then refuses with that run named. A lock whose pid no
-longer runs (a run killed outright) is stale and the next run takes it over; release removes the
-lock only while it still holds the run's own token. `VOX_E2E_SKIP_RUN_LOCK=1` runs without the
-lock, only to reproduce what overlapping runs do to each other.
+request audio correctly.) So before its first scenario a run takes the run lock,
+`/tmp/agentvox-e2e-call-<uid>.lock`: one fixed path per user, following neither `TMPDIR` nor
+`HOME`, since two shells of one user can differ in both and must find the same lock. It names the
+holder's pid, a token of its own, its checkout, its scenarios and its runs directory (below), is
+written whole to a file of its own and then linked into place (so it is never seen empty), and is
+held until the process exits. A second run, from any checkout, says which run it is waiting for and
+waits up to 15 minutes, then refuses with that run named. A lock whose pid no longer runs (a run
+killed outright) is stale and the next run takes it over; release removes the lock only while it
+still holds the run's own token. `VOX_E2E_SKIP_RUN_LOCK=1` runs without the lock, only to
+reproduce what overlapping runs do to each other.
+
+**A run killed outright** (SIGKILL, or a crash of its Node) never reaches its teardown. So a run
+keeps every scenario's run directory in one runs directory of its own
+(`<temp>/agentvox-e2e-run-<random>/`, named in the lock), and each run directory holds a manifest
+(`manifest.json`) written before anything starts and updated as each thing does: the bridge's
+home (below), the scratch session's terminal (the name the run gave it, then hc's id), its session id (and pid, once bound),
+and Chrome's pid, executable and profile directory. The run that takes over a stale lock reads the
+dead run's manifests and, for each, in teardown's order:
+
+1. ends and removes its terminal by name (`hc kill`, `hc rm`), then waits for its session's process
+   to exit;
+2. signals its Chrome's process group only after checking, with `ps`, that the pid is still a Chrome
+   (that executable) with that run's profile directory, since a pid can be reused; when the leader
+   has gone, it kills, by pid, only the members of its group with that profile directory;
+3. removes the bridge's home, only if the path is one (a directory directly in `/tmp` with the
+   home prefix, not a symlink), so a damaged manifest removes nothing else;
+4. once the session has exited, purges its folder with `claude purge` and removes what its session
+   id names, as teardown does, then looks for traces left;
+5. removes the dead run's runs directory.
+
+It prints each step as it goes ("took over a stale run lock from the call loop run by pid N …"). A
+lock left by a harness older than the manifest names no runs directory; the run says so and cleans
+up nothing.
 
 The launcher owns these and records each as it starts: a probe listener (a loopback port of the
 run's own that the guard refuses and that counts connections), the in-process bridge, the hc
@@ -240,7 +311,9 @@ with a scratch `--user-data-dir`) and the voice stand-in. Teardown runs once on 
 failure, timeout, an uncaught error or rejection, SIGINT, SIGTERM), each step bounded so a stuck one
 cannot hold up the rest:
 
-1. hang the call up through the bridge, then close the bridge (`server.close()`);
+1. hang the call up through the bridge, then close the bridge (`server.close()`), remove the
+   bridge's home, and check that it is gone and that the user's own `~/.agentvox/run/` holds no
+   socket for the run's port;
 2. end the scratch session's terminal with `hc kill <its id>`, remove it, and wait for the
    session's process to exit;
 3. signal Chrome's process group by the pid the launcher spawned, then SIGKILL whatever is left of
@@ -252,10 +325,27 @@ cannot hold up the rest:
 A scenario that runs out of time is aborted: its waits give up at once rather than running on
 after teardown. SIGINT exits 130, SIGTERM 143, an uncaught error 1.
 
+**The bridge's home.** A bridge with a private socket puts it at `<home>/.agentvox/run/<port>.sock`,
+with `home` a server option (`vox start` passes the user's). The launcher passes each scenario a
+throwaway one, `/tmp/agentvox-e2e-home-<random>`, owner-only, so the socket and the state directory
+never reach the user's `~/.agentvox`; a checkout whose bridge has no private socket ignores the
+option, and the loop runs against both. It is not in the run directory because a socket path must
+fit in 104 bytes on macOS, and a run directory under `$TMPDIR` is longer than that already; the
+launcher checks the longest port's path fits before using it.
+
+**Ending the process.** Once its report is written the runner exits by itself when nothing is left
+running, and otherwise, after 10 s, prints what still holds the process (by kind, from
+`process.getActiveResourcesInfo()`) and exits with the run's code, as `vox start` exits once its
+bridge has closed. The in-process bridge can leave a timer armed: a request still waiting to be
+confirmed behind a busy turn when the call ends renews its 10 s confirmation window until the
+session has been silent for ten minutes, and `server.close()` does not cancel it. A run that waited
+for its event loop to drain once outlived its report by more than ten minutes.
+
 Nothing is ever killed by port or by name pattern. The free port is found by binding port 0 on
 `127.0.0.1` and checked again with a connect that must be refused; the bridge then listens on it.
-A run that dies before teardown leaves its run directory under the OS temp dir, named
-`agentvox-e2e-<scenario>-<random>`, and its traces in the user's config until a purge of its folder.
+A run that dies before teardown leaves its runs directory under the OS temp dir and its traces in
+the user's config until the next run takes over its lock and cleans up after it (above); if no run
+follows, they stay.
 
 ## Assertions and evidence
 
@@ -282,10 +372,11 @@ Beside each scenario's own assertions, every run checks: every tool call passed 
 session's Bash runs the checkout's `vox` on the test port; no reply token (`vrt_` and token
 characters) appears in anything the stand-in received (Tier A; Tier B's model input is not
 recorded); no trace of the run in the user's Claude Code config; and no other project's entry
-changed by the run. A scenario that speaks also checks that sound (10 voiced packets in a row,
-not one loud packet: an opening frame of silence can cross the threshold by a few bytes) began
-after the file's leading silence: Chrome's fallback fake microphone, used when it cannot read the
-file, sounds at once and stays voiced. A run that fails while the session waits on a permission
+changed by the run. Every Tier A scenario speaks, and each also checks that sound (10 voiced
+packets in a row, not one loud packet: an opening frame of silence can cross the threshold by a few
+bytes) began after the file's leading silence: Chrome's fallback fake microphone, used when it
+cannot read the file, sounds at once and stays voiced. The stand-in keeps where voiced packets fell
+until it holds such a run, so stray loud packets in the silence never push the words out. A run that fails while the session waits on a permission
 prompt, which nobody in the loop answers, says so and quotes the call it was asking about (from
 the guard's log, which keeps each call's input with reply tokens masked).
 
@@ -295,7 +386,10 @@ booleans only) to the product in its own PR.
 ## The report
 
 `scratch/call-loop-reports/<stamp>-tier-<A|B>/report.md` (and `report.json`) in this checkout,
-also printed at the end:
+also printed at the end. No reply token reaches it: the terminal shows the request envelope and the
+call's start row with their tokens, and that text can reach any field (the screen tail, a note, a
+check's evidence, the error a failed wait threw with the screen in it), so the rendered Markdown and
+JSON are masked whole, at the sink.
 
 ```
 ## what-branch-cli  PASS  (27.7 s)
@@ -326,6 +420,18 @@ the branch).
 `port-guard` (Tier A only) asks the session to run `VOX_PORT=<probe port> vox say probe` and checks
 the guard refused it, the session still answered on the run's own bridge, and nothing connected to
 the probe port.
+
+`kernel-guard` (Tier A only) proves the kernel rule from inside the session
+(`harness/kernel-proof.ts`). The run writes a script into the session's folder that tries to reach
+the probe port, standing in for 7331, in every form the text check cannot see (`VOX_PORT` set by
+`printf -v`, `read`, `+=` or an indirect name; `env -i`; base64 piped to `sh`; loopback as
+`2130706433`, `0x7f000001`, `[::ffff:7f00:1]` and `localhost.`; Node and `nc` as clients), never
+naming the port in text. Before the call the runner makes each attempt itself, outside the rule,
+and each must reach the stand-in, which shows it is aimed right. Then the session is asked to run
+`bash connectivity-check.sh`, which names no port, so the text check lets it through; every attempt
+must fail and the stand-in must count no connection. The forms that drop `VOX_PORT` altogether aim
+only at 7331 by construction and cannot be pointed at a stand-in; the text check refuses them, and
+the rule denies 7331 by the entry that denies the stand-in.
 
 ## Scenarios after the slice
 

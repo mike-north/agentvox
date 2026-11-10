@@ -6,7 +6,8 @@
  *  - **No settings files at all** (`--setting-sources ""`): none of the user's, nor any checkout's
  *    project or local settings, so no hooks, allow rules or enabled plugins load but the run's own.
  *  - **The run's own settings** (`--settings <file>`, from {@link scratchSettings}): the installed
- *    `vox` plugin switched off by name, only the allow rules the scenario names, and the
+ *    `vox` plugin switched off by name, auto memory off (it writes into the user's config), only
+ *    the allow rules the scenario names, and the
  *    {@link ./port-guard.ts port guard} on `SessionStart` and every `PreToolUse`. The guard refuses
  *    any tool call naming port 7331, so the session cannot reach the live bridge whatever it
  *    decides to try. Its log proves it loaded before the call and saw every tool call after it.
@@ -17,6 +18,11 @@
  *  - **The checkout's `vox`** first on the Bash `PATH`, with `VOX_PORT` set, through the guard's
  *    `SessionStart` (Claude Code's shell snapshot rebuilds `PATH` from a login shell, so an entry
  *    passed in the process environment alone would not survive).
+ *  - **The kernel rule** of `scripts/test-sandboxed.sh`: `claude` starts under it inside the
+ *    terminal, so the session and everything it starts (Bash, hooks, MCP servers) cannot connect
+ *    to 7331 or the probe port however the address is spelled. The wrapper refuses to start
+ *    (exit 78) where it cannot apply the rule, and the guard proves the rule from inside the
+ *    session at its start.
  *
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
@@ -33,6 +39,15 @@ const INSTALLED_PLUGIN_ID = "vox@agentvox";
 
 /** The guard hook program: this directory's `port-guard.ts`, run by Node directly. */
 const GUARD_PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "port-guard.ts");
+
+/**
+ * The repository's kernel-rule wrapper, from the harness's own checkout (not the one under test):
+ * the harness owns its safety. It denies 7331, its canary port and `VOX_TEST_GUARD_EXTRA_PORTS`.
+ */
+export const SANDBOX_WRAPPER = join(dirname(fileURLToPath(import.meta.url)), "../../../../scripts/test-sandboxed.sh");
+
+/** The wrapper's canary port: a process under its rule finds it denied, not merely closed. */
+export const SANDBOX_CANARY_PORT = 9;
 
 /**
  * Unsets every `CLAUDE*` variable, then runs its arguments. hc starts a terminal with its own
@@ -66,20 +81,48 @@ function isInert(rel: string): boolean {
  * Lines of the plugin that name 7331 and are known not to reach it from a scratch session, each
  * with the reason. A change to one of these lines fails the copy until it is looked at again.
  */
-const KNOWN_DEFAULTS: readonly { readonly file: string; readonly line: string; readonly why: string }[] = [
-  { file: "scripts/start-bridge.sh", line: "case $1 in '' | *[!0-9]*) echo 7331; return ;; esac", why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
-  { file: "scripts/start-bridge.sh", line: "echo 7331", why: "the default when VOX_PORT is out of range; the session's VOX_PORT is the run's port" },
+export const KNOWN_DEFAULTS: readonly { readonly file: string; readonly line: string; readonly why: string }[] = [
+  { file: "scripts/start-bridge.sh", line: 'PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2', why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
+  ...["is empty.", "has characters other than digits.", "is outside 1 to 65535."].map((what) => ({
+    file: "scripts/start-bridge.sh",
+    line: `echo "vox: VOX_PORT ${what} Use a whole number from 1 to 65535, or unset it to use 7331." >&2`,
+    why: "an error message naming the default, which refuses rather than connects",
+  })),
 ];
 
+/** One line of a plugin file that names the port: its 1-based number and its text, trimmed. */
+export interface PortMention {
+  readonly line: number;
+  readonly text: string;
+}
+
 /** The lines of one plugin file that name `port` and are neither a comment nor a known default. */
-export function livePortMentions(rel: string, text: string, port: number): string[] {
+export function livePortMentions(rel: string, text: string, port: number): PortMention[] {
   const needle = String(port);
   return text
     .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.includes(needle))
-    .filter((line) => !/^(?:\/\/|\/\*|\*|#(?!!))/.test(line))
-    .filter((line) => !KNOWN_DEFAULTS.some((d) => d.file === rel && d.line === line));
+    .map((line, index) => ({ line: index + 1, text: line.trim() }))
+    .filter((m) => m.text.includes(needle))
+    .filter((m) => !/^(?:\/\/|\/\*|\*|#(?!!))/.test(m.text))
+    .filter((m) => !KNOWN_DEFAULTS.some((d) => d.file === rel && d.line === m.text));
+}
+
+/** The longest line text a refusal quotes: enough to recognize the line, short enough to read. */
+const QUOTED_LINE_CHARS = 200;
+
+/**
+ * Why a plugin copy was refused, for the person whose plugin change tripped it: each line by file,
+ * number and text (reply tokens masked, cut short), and what to do about it.
+ */
+export function describeLiveMentions(mentions: readonly { readonly file: string; readonly mention: PortMention }[]): string {
+  const lines = mentions.map(({ file, mention }) => {
+    const text = mention.text.replace(/vrt_[A-Za-z0-9_-]+/g, "vrt_…");
+    return `${file}:${String(mention.line)}: ${text.length > QUOTED_LINE_CHARS ? `${text.slice(0, QUOTED_LINE_CHARS)}…` : text}`;
+  });
+  return (
+    `plugin copy: still names ${String(LIVE_BRIDGE_PORT)} on ${String(lines.length)} line${lines.length === 1 ? "" : "s"}: ${lines.join("; ")}. ` +
+    `If a mention cannot reach the bridge from a scratch session (a message, or a default the session's VOX_PORT overrides), add the line exactly, with why, to KNOWN_DEFAULTS in packages/server/e2e/harness/scratch-session.ts; otherwise patch it to the run's port as PORT_PATCHES does`
+  );
 }
 
 /** Every file under `dir`, relative to it. */
@@ -108,8 +151,8 @@ export function copyPluginForPort(checkout: string, dest: string, port: number):
   }
   const naming = filesUnder(dest)
     .filter((rel) => !isInert(rel))
-    .flatMap((rel) => livePortMentions(rel, readFileSync(join(dest, rel), "utf8"), LIVE_BRIDGE_PORT).map((line) => `${rel}: ${line}`));
-  if (naming.length > 0) throw new Error(`plugin copy: still names ${String(LIVE_BRIDGE_PORT)}: ${naming.join("; ")}`);
+    .flatMap((rel) => livePortMentions(rel, readFileSync(join(dest, rel), "utf8"), LIVE_BRIDGE_PORT).map((mention) => ({ file: rel, mention })));
+  if (naming.length > 0) throw new Error(describeLiveMentions(naming));
 }
 
 /**
@@ -148,8 +191,24 @@ export function vetGuardCoverage(debugLog: string, guardLog: readonly GuardRecor
   const dispatched = [...debugLog.matchAll(/tool_dispatch_start tool=(\S+) toolUseId=(\S+)/g)].map((m) => ({ tool: m[1] ?? "", id: m[2] ?? "" }));
   const unseen = dispatched.filter((d) => !allowed.has(d.id));
   if (unseen.length > 0) throw new Error(`port guard: ${unseen.map((d) => `${d.tool} ${d.id}`).join(", ")} ran without passing the guard`);
-  const refused = guardLog.filter((r) => r.event === "PreToolUse" && !r.allow).length;
-  return [`port guard: loaded at session start, passed all ${String(dispatched.length)} dispatched tool calls, refused ${String(refused)}`];
+  const refused = guardLog.filter((r): r is Extract<GuardRecord, { event: "PreToolUse" }> => r.event === "PreToolUse" && !r.allow);
+  const listed = refused.map((r) => `${r.tool} \`${r.input ?? "(no input)"}\`: ${r.reason ?? "no reason"}`);
+  return [
+    `port guard: loaded at session start, passed all ${String(dispatched.length)} dispatched tool calls, refused ${String(refused.length)}${listed.length > 0 ? `: ${listed.join(" | ")}` : ""}`,
+  ];
+}
+
+/**
+ * Proves, from the guard's `SessionStart` record, that the session runs under the kernel rule:
+ * every port the guard tried from inside the session (the canary and the probe) was denied by the
+ * kernel, not merely closed. Returns the evidence; throws naming any port that was not denied.
+ */
+export function vetKernelRule(started: Extract<GuardRecord, { event: "SessionStart" }>): string {
+  const kernel = started.kernel;
+  if (kernel.length === 0) throw new Error("isolation: the guard tried no port at session start, so nothing proves the kernel rule");
+  const open = kernel.filter((k) => k.outcome !== "denied");
+  if (open.length > 0) throw new Error(`isolation: the session is not under the kernel rule: ${open.map((k) => `port ${String(k.port)} ${k.outcome}`).join(", ")}`);
+  return `kernel rule: from inside the session, ports ${kernel.map((k) => String(k.port)).join(", ")} were denied by the kernel`;
 }
 
 /**
@@ -175,6 +234,9 @@ export function scratchSettings(opts: { readonly guardCommand: string; readonly 
   const guard = [{ type: "command", command: opts.guardCommand, timeout: 30 }];
   return {
     enabledPlugins: { [INSTALLED_PLUGIN_ID]: false },
+    // Auto memory would have the model write memory files into the user's own Claude Code config
+    // (~/.claude/projects/<the session's folder>/memory/); the scratch session keeps none.
+    autoMemoryEnabled: false,
     permissions: { allow: [...opts.allow] },
     hooks: {
       SessionStart: [{ hooks: guard }],
@@ -197,6 +259,38 @@ export function scratchMcpConfig(checkout: string, port: number, say: SayPath, n
   };
 }
 
+/**
+ * The scratch session's command inside its terminal: every `CLAUDE*` variable unset, then
+ * `claude` with `claudeArgs` under the kernel rule, which also denies `extraPorts` (the probe).
+ * The wrapper's escape hatches are unset first: hc's daemon environment must not be able to run
+ * the session without the rule (`VOX_TEST_NO_SANDBOX`) or claim a rule it does not have
+ * (`VOX_TEST_SANDBOXED`, which would skip applying the extra ports).
+ */
+export function scratchCommand(opts: { readonly port: number; readonly extraPorts: readonly number[]; readonly claudeArgs: readonly string[] }): string[] {
+  return [
+    "/bin/sh",
+    "-c",
+    SCRUB_CLAUDE_ENV,
+    "sh",
+    "env",
+    "-u",
+    "VOX_TEST_NO_SANDBOX",
+    "-u",
+    "VOX_TEST_SANDBOXED",
+    `VOX_TEST_GUARD_EXTRA_PORTS=${opts.extraPorts.map(String).join(",")}`,
+    // Set after the CLAUDE* scrub, which would otherwise drop it; the settings say the same.
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+    `VOX_PORT=${String(opts.port)}`,
+    "/bin/bash",
+    SANDBOX_WRAPPER,
+    "claude",
+    ...opts.claudeArgs,
+  ];
+}
+
+/** What the wrapper prints when it cannot apply the rule; the session then never starts. */
+const SANDBOX_REFUSED = /test-sandboxed: REFUSING[^\n]*/;
+
 /** `value` quoted for a POSIX shell. */
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -218,8 +312,12 @@ export interface ScratchSessionOptions {
   readonly say: SayPath;
   /** The session's model; a fast one by default, since the loop tests the bridge, not Claude. */
   readonly model?: string;
-  /** Learns the terminal at once, so teardown can end it even if start-up fails later. */
-  readonly onTerminal: (id: string) => void;
+  /**
+   * Learns the terminal (first the name this run gives it, then the id hc returned) and the
+   * session's id at once, so teardown, or the run that cleans up after this one dies, can end it
+   * even if start-up fails later.
+   */
+  readonly onTerminal: (terminal: { readonly name: string; readonly id: string | null }, sessionId: string) => void;
 }
 
 /** A running scratch session. */
@@ -254,6 +352,8 @@ export class ScratchSession {
       voxBinDir: join(opts.checkout, "packages/server/bin"),
       nodeDir: dirname(process.execPath),
       log: guardLog,
+      kernelProbePorts: [SANDBOX_CANARY_PORT, ...opts.guardedPorts],
+      writableDirs: [opts.cwd],
     };
     const guardConfigFile = join(opts.runDir, "port-guard.json");
     writeFileSync(guardConfigFile, JSON.stringify(guardConfig));
@@ -263,14 +363,7 @@ export class ScratchSession {
     const mcpConfig = join(opts.runDir, "mcp.json");
     writeFileSync(mcpConfig, JSON.stringify(scratchMcpConfig(opts.checkout, opts.port, opts.say, dirname(process.execPath))));
     const debugFile = join(opts.runDir, "claude-debug.log");
-    const argv = [
-      "/bin/sh",
-      "-c",
-      SCRUB_CLAUDE_ENV,
-      "sh",
-      "env",
-      `VOX_PORT=${String(opts.port)}`,
-      "claude",
+    const claudeArgs = [
       "--session-id",
       sessionId,
       "--setting-sources",
@@ -290,10 +383,11 @@ export class ScratchSession {
       "--permission-mode",
       "default",
     ];
+    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, claudeArgs });
     const name = `vox-e2e-${sessionId.slice(0, 8)}`;
     // Recorded by name first: if hc started the terminal but its reply is unreadable, teardown
     // still ends it by the name this run gave it.
-    opts.onTerminal(name);
+    opts.onTerminal({ name, id: null }, sessionId);
     const out = await exec("hc", ["run", "--bg", "--json", "--no-notify", "--name", name, "--cwd", opts.cwd, ...argv]);
     let terminal = name;
     try {
@@ -301,7 +395,7 @@ export class ScratchSession {
     } catch {
       terminal = name;
     }
-    opts.onTerminal(terminal);
+    opts.onTerminal({ name, id: terminal }, sessionId);
     return new ScratchSession({ sessionId, terminal, pluginDir, debugFile, guardLog, checkout: opts.checkout, port: opts.port });
   }
 
@@ -330,7 +424,9 @@ export class ScratchSession {
     const notes: string[] = [];
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const screen = await this.waitForScreen("the scratch session's prompt", { test: (s: string) => classifyStartScreen(s) !== null }, Math.max(1000, deadline - Date.now()));
+      const screen = await this.waitForScreen("the scratch session's prompt", { test: (s: string) => classifyStartScreen(s) !== null || SANDBOX_REFUSED.test(s) }, Math.max(1000, deadline - Date.now()));
+      const refused = SANDBOX_REFUSED.exec(screen);
+      if (refused !== null) throw new Error(`scratch session: not started, since the kernel rule could not be applied in its terminal: ${refused[0]}`);
       if (classifyStartScreen(screen) === "ready") return notes;
       if (trustSelectionIsYes(screen)) {
         await exec("hc", ["keys", this.terminal, "enter"]);
@@ -375,6 +471,7 @@ export class ScratchSession {
     if (started.voxPort !== String(this.port)) throw new Error(`isolation: the session's VOX_PORT is ${String(started.voxPort)}, not ${String(this.port)}`);
     if (started.envFile === null) throw new Error("isolation: the session gave its SessionStart hook no CLAUDE_ENV_FILE, so its Bash environment cannot be set");
     evidence.push(`port guard: ran at session start (session ${this.sessionId}), VOX_PORT=${started.voxPort}`);
+    evidence.push(vetKernelRule(started));
     // Claude Code makes its shell snapshot at the first Bash call, from a login shell's PATH; a
     // login shell then the session's environment file is what that call will see.
     evidence.push(await this.#vetBash("/bin/zsh", ["-lc", 'source "$1"; command -v vox; printf "%s\\n" "$VOX_PORT"', "zsh", started.envFile], "a login shell"));

@@ -7,10 +7,9 @@
  * @see https://code.claude.com/docs/en/settings
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   attributeChanges,
   changedProjects,
@@ -23,6 +22,9 @@ import {
   sessionPid,
   type ClaudeHome,
 } from "../../e2e/harness/claude-traces.js";
+import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+afterAll(removeScratchDirs);
 
 const SESSION = "11111111-2222-4333-8444-555555555555";
 const OTHER_SESSION = "99999999-8888-4777-8666-555555555555";
@@ -32,7 +34,7 @@ const ROOT = "/Users/someone/Development/voice-claude";
 
 /** A scratch Claude home with the user's own project and, optionally, the run's traces. */
 function home(config: Record<string, unknown>): ClaudeHome {
-  const root = mkdtempSync(join(tmpdir(), "agentvox-e2e-home-"));
+  const root = scratchDir("agentvox-e2e-home-");
   const h: ClaudeHome = { configFile: join(root, ".claude.json"), dir: join(root, ".claude") };
   mkdirSync(h.dir);
   writeFileSync(h.configFile, JSON.stringify(config));
@@ -126,10 +128,14 @@ describe("who changed an entry", () => {
     expect(isLoopRunPath("/Users/someone/agentvox-e2e")).toBe(false);
   });
 
-  it("blames the run for a removed entry, since only its purge removes entries", () => {
+  // Bug: any removed entry counted against the run, so a user purging an unrelated project while
+  // a run went on failed the run. The run's purge names only its own folder, which is not compared.
+  it("does not blame the run for an entry someone else removed, and lists it", () => {
     const before = projectEntries(JSON.stringify({ projects: { [ROOT]: {} } }));
     const after = projectEntries(JSON.stringify({ projects: {} }));
-    expect(attributeChanges(changedProjects(before, after), after, run).byRun).toEqual([{ project: ROOT, change: "removed", fields: [] }]);
+    const { byRun, byOthers } = attributeChanges(changedProjects(before, after), after, run);
+    expect(byRun).toEqual([]);
+    expect(byOthers).toEqual([{ project: ROOT, change: "removed", fields: [] }]);
   });
 });
 
@@ -153,6 +159,20 @@ describe("finding a run's traces", () => {
         `~/.claude/session-env/${SESSION}`,
       ]),
     );
+  });
+
+  // D73: a scratch session wrote memory files into ~/.claude/projects/<its folder's slug>/memory/.
+  // The check must find such a file even when nothing else of the run is left, for a folder shaped
+  // like a real run's (macOS's /private/var, an underscore Claude Code turns into a dash).
+  it("finds a memory file the session wrote under its folder's project, alone", () => {
+    const cwd = "/private/var/folders/r4/j5y28vpj6258k4_0kn5f33s00000gn/T/agentvox-e2e-run-Ab/agentvox-e2e-reply-overtaken-IzDRHl/session";
+    const dir = cwd.slice(0, -"/session".length);
+    const h = home({ projects: {} });
+    const slug = "-private-var-folders-r4-j5y28vpj6258k4-0kn5f33s00000gn-T-agentvox-e2e-run-Ab-agentvox-e2e-reply-overtaken-IzDRHl-session";
+    expect(projectSlug(cwd)).toBe(slug);
+    touch(h, `projects/${slug}/memory/voice-replies-short.md`, "---\nname: x\n---\n");
+    const traces = findTraces(h, { sessionId: SESSION, dirs: [dir, cwd] });
+    expect(traces).toContain(`~/.claude/projects/${slug}/memory/voice-replies-short.md`);
   });
 
   it("does not take another project whose slug shares a prefix with the run's for the run's", () => {

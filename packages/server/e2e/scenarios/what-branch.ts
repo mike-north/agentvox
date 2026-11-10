@@ -11,7 +11,7 @@
  * only what the real model decides: that it delegates the spoken question and receives the reply.
  */
 import { exec } from "../harness/system.js";
-import { SUSTAINED_VOICED_PACKETS, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../harness/run-checks.js";
+import { requestAudioCheck, sayPathsUsed } from "../harness/run-checks.js";
 import type { Scenario } from "../harness/scenario.js";
 import type { SayPath } from "../harness/scratch-session.js";
 
@@ -42,12 +42,8 @@ function whatBranch(say: SayPath): Scenario {
         // The request's words (about two seconds of speech) must reach the model before it "hears" them.
         const voiced = await ctx.standIn.waitForSpeech(50, 30_000);
         ctx.check("the request's speech reached the voice model over WebRTC", voiced >= 50, `${String(voiced)} voiced RTP packets received`);
-        const audio = ctx.standIn.record.audio;
-        ctx.check(
-          "the voiced audio is the request's file, not Chrome's own fake tone",
-          speechFollowedSilence(audio),
-          `first packet at ${String(audio.firstPacketMs)} ms, sound (${String(SUSTAINED_VOICED_PACKETS)} voiced packets in a row) from ${String(sustainedVoiceStart(audio.voicedAt)?.ms ?? "never")} ms, first single voiced packet at ${String(audio.firstVoicedMs)} ms (the file's words start 12 s in)`,
-        );
+        const audio = requestAudioCheck(ctx.standIn.record.audio);
+        ctx.check(audio.name, audio.ok, audio.evidence);
         ctx.standIn.userSays(UTTERANCE);
         request = ctx.standIn.delegate();
       } else {

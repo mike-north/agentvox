@@ -5,6 +5,7 @@
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { GuardRecord } from "./port-guard.js";
+import type { Check } from "./scenario.js";
 import type { SayPath } from "./scratch-session.js";
 
 /**
@@ -61,6 +62,18 @@ export function speechFollowedSilence(audio: { readonly firstPacketMs: number | 
   const start = sustainedVoiceStart(audio.voicedAt);
   if (audio.firstPacketMs === null || start === null) return false;
   return start.ms - audio.firstPacketMs >= LEADING_SILENCE_MS * 0.75;
+}
+
+/**
+ * The check every scenario that speaks makes once its request's speech has arrived: that the sound
+ * is the request's file, not Chrome's own fake tone (see {@link speechFollowedSilence}).
+ */
+export function requestAudioCheck(audio: { readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null; readonly voicedAt: readonly VoicedPacket[] }): Check {
+  return {
+    name: "the voiced audio is the request's file, not Chrome's own fake tone",
+    ok: speechFollowedSilence(audio),
+    evidence: `first packet at ${String(audio.firstPacketMs)} ms, sound (${String(SUSTAINED_VOICED_PACKETS)} voiced packets in a row) from ${String(sustainedVoiceStart(audio.voicedAt)?.ms ?? "never")} ms, first single voiced packet at ${String(audio.firstVoicedMs)} ms (the file's words start ${String(LEADING_SILENCE_MS / 1000)} s in)`,
+  };
 }
 
 /**

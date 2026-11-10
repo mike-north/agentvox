@@ -99,8 +99,9 @@ export function changedProjects(before: ReadonlyMap<string, string>, after: Read
  * Splits changed entries into those the run made and those other sessions made. Claude Code writes
  * a session's `last*` fields together with that session's own `lastSessionId` when it ends, so a
  * changed or added entry that names neither the run's session id nor its directory was written by
- * another session (one of the user's, ending while the run went on). A removed entry counts
- * against the run, since only a loop's purge removes entries.
+ * another session (one of the user's, ending while the run went on). A removed entry was removed
+ * by someone else too: the run's only removal is its purge, which names its own folder alone, and
+ * the caller leaves the run's own folder out of the comparison.
  *
  * An entry for a path inside another loop run's directory is that run's own, whatever happened to
  * it: a run that overlaps this one (one from a harness without the run lock) adds its entry and
@@ -117,7 +118,7 @@ export function attributeChanges(
     const now = after.get(change.project) ?? "";
     const namesRun = now.includes(run.sessionId) || run.dirs.some((dir) => now.includes(JSON.stringify(dir).slice(1, -1)));
     const anotherRuns = isLoopRunPath(change.project) && !run.dirs.some((dir) => change.project === dir || change.project.startsWith(`${dir}/`));
-    const byThisRun = !anotherRuns && (change.change === "removed" || namesRun);
+    const byThisRun = !anotherRuns && change.change !== "removed" && namesRun;
     (byThisRun ? byRun : byOthers).push(change);
   }
   return { byRun, byOthers };

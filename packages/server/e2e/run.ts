@@ -21,13 +21,13 @@
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { LoggedEvent } from "../src/observability/events.js";
 import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bridge.js";
-import { HeadlessChrome, signalGroup } from "./harness/chrome.js";
+import { CHROME_PATH, HeadlessChrome, signalGroup } from "./harness/chrome.js";
 import {
   attributeChanges,
   changedProjects,
@@ -43,18 +43,28 @@ import {
   type ChangedProject,
   type ClaudeHome,
 } from "./harness/claude-traces.js";
+import { bridgeHomeTraces, makeBridgeHome, removeBridgeHome } from "./harness/bridge-home.js";
+import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
+import { exitAfterReport } from "./harness/exit-after-report.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
-import { acquireRunLock, describeHolder } from "./harness/run-lock.js";
+import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
+import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
-import { countingListener, exec, freePort, invocationDir, synthesizeSpeech, type CountingListener } from "./harness/system.js";
+import { countingListener, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const THIS_CHECKOUT = resolve(HERE, "../../..");
 /** Tier B's cap on each scenario's call. */
 const TIER_B_CALL_CAP_MS = 90_000;
+/**
+ * How long after the cap's hang-up a Tier B call may still be up before the scenario is stopped
+ * outright: teardown then closes the bridge and kills Chrome, which ends the call whether or not
+ * the hang-up worked. A call is so bounded by the cap, this grace and teardown's own steps.
+ */
+const TIER_B_HANG_UP_GRACE_MS = 15_000;
 /** Tier B's default budget of call-minutes for a whole run; more takes `--budget-minutes`. */
 const TIER_B_DEFAULT_BUDGET_MINUTES = 3;
 /** How long a scratch session may take to show its prompt and appear among Claude's sessions. */
@@ -68,6 +78,8 @@ const RUN_LOCK_WAIT_MS = 15 * 60_000;
 interface Owned {
   readonly runDir: string;
   readonly sessionCwd: string;
+  /** The bridge's throwaway home (`bridge-home.ts`), outside the run directory. */
+  readonly bridgeHome: string;
   readonly home: ClaudeHome;
   readonly projectsBefore: ReadonlyMap<string, string>;
   probe: CountingListener | null;
@@ -127,6 +139,14 @@ function finish(owned: Owned): Promise<Finished> {
       await bounded(notes, "hang up through the bridge", () => bridge.server.endVoice());
       await bounded(notes, "close the bridge", () => bridge.close());
     }
+    // Once the bridge has closed, nothing listens on its socket any more.
+    removeBridgeHome(owned.bridgeHome);
+    const leftByBridge = bridgeHomeTraces({ bridgeHome: owned.bridgeHome, userHome: homedir(), port: bridge?.port ?? null });
+    checks.push({
+      name: "the run's bridge left nothing outside its run directory",
+      ok: leftByBridge.length === 0,
+      evidence: leftByBridge.length === 0 ? `its home ${owned.bridgeHome} removed, and the user's ~/.agentvox holds no socket for its port` : leftByBridge.join("; "),
+    });
     const terminal = owned.session?.terminal ?? owned.terminal;
     if (terminal !== null) await bounded(notes, "end the scratch terminal", () => stopTerminal(terminal));
     const sessionId = owned.session?.sessionId ?? null;
@@ -184,7 +204,7 @@ function finish(owned: Owned): Promise<Finished> {
         name: "the run changed no other project's entry in ~/.claude.json",
         ok: byRun.length === 0,
         evidence:
-          (byRun.length === 0 ? `${String(owned.projectsBefore.size)} entries compared; none names the run or was removed` : `changed by the run: ${describe(byRun)}`) +
+          (byRun.length === 0 ? `${String(owned.projectsBefore.size)} entries compared; none names the run` : `changed by the run: ${describe(byRun)}`) +
           (byOthers.length === 0 ? "" : `; changed meanwhile by other sessions and runs, not naming this run: ${describe(byOthers)}`),
       });
     }
@@ -215,9 +235,14 @@ process.once("unhandledRejection", (reason) => {
   exitAfterTeardown(1);
 });
 
-/** Resolves `promise`, or aborts `controller` and rejects with `what` after `ms`. */
+/**
+ * Resolves `promise`, or aborts `controller` and rejects with `what` after `ms`. Also rejects as
+ * soon as `controller` is aborted from elsewhere (the Tier B call cap), so a scenario stuck in a
+ * wait that ignores the signal still stops.
+ */
 function within<T>(what: string, ms: number, controller: AbortController, promise: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
@@ -226,9 +251,14 @@ function within<T>(what: string, ms: number, controller: AbortController, promis
         controller.abort(err);
         reject(err);
       }, ms);
+      onAbort = () => {
+        reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error(`${what}: stopped`));
+      };
+      controller.signal.addEventListener("abort", onAbort, { once: true });
     }),
   ]).finally(() => {
     clearTimeout(timer);
+    if (onAbort !== undefined) controller.signal.removeEventListener("abort", onAbort);
   });
 }
 
@@ -272,13 +302,71 @@ async function makeSessionCwd(runDir: string, checkout: string): Promise<string>
   return cwd;
 }
 
-async function runScenario(scenario: Scenario, tier: Tier, checkout: string, keep: boolean): Promise<ScenarioResult> {
-  const runDir = realpathSync(mkdtempSync(join(tmpdir(), `agentvox-e2e-${scenario.name}-`)));
-  const sessionCwd = await makeSessionCwd(runDir, checkout);
+/** The prefix of the directory a whole `pnpm e2e:call` run keeps its run directories in. */
+const RUNS_DIR_PREFIX = "agentvox-e2e-run-";
+
+/** Clean-up after a dead run, through the real machine: hc, ps, signals and `claude purge`. */
+function cleanupDeps(home: ClaudeHome): CleanupDeps {
+  return {
+    home,
+    groupMembers: processGroupMembers,
+    isRunning,
+    signal: (pid, signal) => {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    },
+    waitForExit,
+    hcKill: async (name) => {
+      await exec("hc", ["kill", name]).catch(() => "");
+    },
+    hcRm: async (name) => {
+      await exec("hc", ["rm", name]).catch(() => "");
+    },
+    purge: (dir) => purgeProject(dir, cleanEnv()),
+  };
+}
+
+/**
+ * Cleans up after a run whose stale lock this run took over, from the manifests in its runs
+ * directory, then removes that directory. Returns what it did, for the person running the loop.
+ */
+async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
+  if (stale === null) return ["took over an unreadable stale run lock; nothing in it names a run to clean up after"];
+  const lines = [`took over a stale run lock from ${describeHolder(stale)}, which is no longer running`];
+  if (stale.runsDir === null) return [...lines, "its lock names no runs directory (a harness older than the run manifest), so nothing was cleaned up after it"];
+  const manifests = readManifests(stale.runsDir);
+  if (manifests.length === 0) lines.push(`no manifest in ${stale.runsDir}: it had started nothing`);
+  for (const manifest of manifests) {
+    lines.push(`its run of ${manifest.scenario} (${manifest.runDir}):`);
+    for (const line of await cleanUpDeadRun(manifest, cleanupDeps(userClaudeHome()))) lines.push(`  ${line}`);
+  }
+  if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
+    rmSync(stale.runsDir, { recursive: true, force: true });
+    lines.push(`removed its runs directory ${stale.runsDir}`);
+  }
+  return lines;
+}
+
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, keep: boolean, runsDir: string): Promise<ScenarioResult> {
+  const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
+  const sessionCwd = join(runDir, "session");
+  // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
+  const bridgeHome = makeBridgeHome();
+  const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
+  try {
+    await makeSessionCwd(runDir, checkout);
+  } catch (err) {
+    removeBridgeHome(bridgeHome);
+    throw err;
+  }
   const home = userClaudeHome();
   const owned: Owned = {
     runDir,
     sessionCwd,
+    bridgeHome,
     home,
     projectsBefore: snapshotProjects(home),
     probe: null,
@@ -310,7 +398,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav);
 
     owned.standIn = tier === "A" ? new VoiceStandIn() : null;
-    owned.bridge = await startBridge({ checkout, port, eventsDir: join(runDir, "events"), liveSessionDeps: owned.standIn?.deps ?? null });
+    owned.bridge = await startBridge({ checkout, port, eventsDir: join(runDir, "events"), home: bridgeHome, liveSessionDeps: owned.standIn?.deps ?? null });
     const bridge = owned.bridge;
 
     owned.session = await ScratchSession.start({
@@ -321,14 +409,16 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       runDir,
       allowedTools: scenario.allowedTools,
       say: scenario.say,
-      onTerminal: (id) => {
-        owned.terminal = id;
+      onTerminal: (terminal, sessionId) => {
+        owned.terminal = terminal.id ?? terminal.name;
+        manifest.update({ terminal, session: { id: sessionId, pid: null } });
       },
     });
     const session = owned.session;
     for (const line of await session.waitUntilReady(SESSION_READY_MS)) notes.push(line);
     for (const line of await session.proveBeforeCall()) notes.push(`isolation: ${line}`);
     owned.sessionPid = await bindWhenListed(bridge, session);
+    manifest.update({ session: { id: session.sessionId, pid: owned.sessionPid } });
     const bound = await waitForEvent(bridge.events, "the session bound", (e) => e.kind === "session.bound");
     notes.push(`bound: ${bound.msg}`);
     // A user's session has its plugin polling long before they speak; start the call only once
@@ -342,6 +432,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
       url: `http://127.0.0.1:${String(port)}/`,
       onSpawn: (pid) => {
         owned.chromePid = pid;
+        manifest.update({ chrome: { pid, executable: CHROME_PATH, profileDir: join(runDir, "chrome") } });
       },
     });
     const chrome = owned.chrome;
@@ -380,18 +471,24 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     };
     const cap = tier === "B" ? Math.min(scenario.timeoutMs, TIER_B_CALL_CAP_MS + 60_000) : scenario.timeoutMs;
     // The cap ends the call through the bridge (as the terminal's hang-up does) and on the page.
+    let hardStop: ReturnType<typeof setTimeout> | undefined;
     const callCap =
       tier === "B"
         ? setTimeout(() => {
             notes.push("Tier B call cap reached: hanging up");
             void bridge.server.endVoice().catch(() => false);
             void chrome.page.evaluate("document.getElementById('end').click()").catch(() => undefined);
+            hardStop = setTimeout(() => {
+              const ended = bridge.events.some((e) => e.kind === "call.ended" || e.kind === "voice.ended" || e.kind === "voice.closed");
+              if (!ended) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
+            }, TIER_B_HANG_UP_GRACE_MS);
           }, TIER_B_CALL_CAP_MS)
         : undefined;
     try {
       await within(scenario.name, cap, controller, scenario.run(ctx));
     } finally {
       clearTimeout(callCap);
+      clearTimeout(hardStop);
     }
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
@@ -508,31 +605,39 @@ async function main(): Promise<void> {
   // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
   const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";
   if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: running without the run lock, to reproduce overlapping runs; other runs may fail this one\n");
-  const lock = unlocked ? null : await acquireRunLock({
-    checkout,
-    scenarios: scenarios.map((s) => s.name),
-    waitMs: RUN_LOCK_WAIT_MS,
-    onWait: (holder) => {
-      process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
-    },
-  });
+  // Every run directory of this run goes in here, which the lock names, so that a run taking over
+  // this one's lock after it was killed finds the manifests of what it started.
+  const runsDir = realpathSync(mkdtempSync(join(tmpdir(), RUNS_DIR_PREFIX)));
+  const acquired = unlocked
+    ? null
+    : await acquireRunLockTakingOver({
+        checkout,
+        scenarios: scenarios.map((s) => s.name),
+        runsDir,
+        waitMs: RUN_LOCK_WAIT_MS,
+        onWait: (holder) => {
+          process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
+        },
+      });
   // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
   process.once("exit", () => {
-    lock?.release();
+    acquired?.lock.release();
+    if (!values.keep) rmSync(runsDir, { recursive: true, force: true });
   });
+  for (const stale of acquired?.tookOverFrom ?? []) {
+    for (const line of await cleanUpAfter(stale)) process.stdout.write(`${line}\n`);
+  }
 
   const results: ScenarioResult[] = [];
   let usedMinutes = 0;
   const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
   for (const scenario of scenarios) {
-    if (tier === "B" && usedMinutes + capMinutes > budgetMinutes) {
-      process.stdout.write(
-        `SKIP ${scenario.name}: its call could run ${capMinutes.toFixed(1)} min, and ${usedMinutes.toFixed(2)} of the run's ${budgetMinutes.toFixed(1)} call-minutes are used (raise with --budget-minutes)\n`,
-      );
+    if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
+      process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
       continue;
     }
     process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
-    const result = await runScenario(scenario, tier, checkout, values.keep);
+    const result = await runScenario(scenario, tier, checkout, values.keep, runsDir);
     usedMinutes += callMs(result.events) / 60_000;
     process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
     results.push(result);
@@ -555,7 +660,13 @@ async function main(): Promise<void> {
   process.exitCode = results.every((r) => r.ok) && results.length === scenarios.length ? 0 : 1;
 }
 
-main().catch((err: unknown) => {
-  process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exitCode = 2;
-});
+main().then(
+  () => {
+    exitAfterReport(typeof process.exitCode === "number" ? process.exitCode : 0);
+  },
+  (err: unknown) => {
+    process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 2;
+    exitAfterReport(2);
+  },
+);

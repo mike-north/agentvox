@@ -6,13 +6,18 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { acquireRunLock, describeHolder, type RunLockHolder } from "../../e2e/harness/run-lock.js";
+import { existsSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { dirname, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { acquireRunLock, acquireRunLockTakingOver, defaultRunLockPath, describeHolder, type RunLockHolder } from "../../e2e/harness/run-lock.js";
+import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
-const lockPath = (): string => join(mkdtempSync(join(tmpdir(), "agentvox-e2e-lock-")), "call.lock");
+afterAll(removeScratchDirs);
+
+const lockPath = (): string => {
+  return join(scratchDir("agentvox-e2e-lock-"), "call.lock");
+};
 const request = (path: string, waitMs = 0) => ({ path, checkout: "/checkout", scenarios: ["what-branch-mcp"], waitMs, pollMs: 50 });
 
 const children: ChildProcess[] = [];
@@ -106,7 +111,64 @@ describe("the run lock", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ pid, token: "other" });
   });
 
+  it("tells the run that took over a killed run's lock whose it was, its runs directory included", async () => {
+    const path = lockPath();
+    const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    const pid = child.pid ?? 0;
+    await new Promise((r) => child.once("exit", r));
+    writeHolder(path, { pid, runsDir: "/tmp/agentvox-e2e-run-dead" });
+    const { lock, tookOverFrom } = await acquireRunLockTakingOver({ ...request(path), runsDir: "/tmp/agentvox-e2e-run-mine" });
+    expect(tookOverFrom).toEqual([expect.objectContaining({ pid, token: "other", runsDir: "/tmp/agentvox-e2e-run-dead" }) as unknown]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ runsDir: "/tmp/agentvox-e2e-run-mine" });
+    lock.release();
+  });
+
+  it("tells a run that found the lock free that it took over nothing", async () => {
+    const { lock, tookOverFrom } = await acquireRunLockTakingOver(request(lockPath()));
+    expect(tookOverFrom).toEqual([]);
+    lock.release();
+  });
+
+  // The lock is written whole and then linked into place, so it is never seen empty: a run taking
+  // over a stale lock could otherwise take a lock being written for an unreadable one and remove it.
+  it("leaves no draft beside the lock, whether it took the lock or found it held", async () => {
+    const path = lockPath();
+    const lock = await acquireRunLock(request(path));
+    await expect(acquireRunLock(request(path))).rejects.toThrow(/holds the call loop's run lock/);
+    expect(readdirSync(dirname(path))).toEqual(["call.lock"]);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ token: lock.holder.token });
+    lock.release();
+    expect(readdirSync(dirname(path))).toEqual([]);
+  });
+
   it("describes an unreadable holder without inventing one", () => {
     expect(describeHolder(null)).toBe("another call loop run");
+  });
+});
+
+describe("where the run lock lives", () => {
+  const saved = process.env["TMPDIR"];
+  afterEach(() => {
+    if (saved === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = saved;
+  });
+
+  // Bug: the lock was under os.tmpdir(), which follows TMPDIR, so two shells of one user with
+  // different TMPDIRs (an agent's sandboxed shell beside an hc terminal) took different locks.
+  it("is the same path whatever TMPDIR says, so every shell of the user finds one lock", () => {
+    const a = scratchDir("agentvox-e2e-tmpa-");
+    const b = scratchDir("agentvox-e2e-tmpb-");
+    process.env["TMPDIR"] = a;
+    expect(tmpdir()).toBe(a);
+    const underA = defaultRunLockPath();
+    process.env["TMPDIR"] = b;
+    expect(tmpdir()).toBe(b);
+    expect(defaultRunLockPath()).toBe(underA);
+    expect(underA.startsWith(a) || underA.startsWith(b)).toBe(false);
+  });
+
+  it("is per user", () => {
+    expect(defaultRunLockPath()).toBe(`/tmp/agentvox-e2e-call-${String(userInfo().uid)}.lock`);
+    expect(defaultRunLockPath(501)).not.toBe(defaultRunLockPath(502));
   });
 });

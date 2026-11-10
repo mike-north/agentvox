@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
-import { noteAudioPacket, type AudioRecord } from "../../e2e/harness/voice-stand-in.js";
+import { noteAudioPacket, userSpeechSpan, type AudioRecord } from "../../e2e/harness/voice-stand-in.js";
 import type { GuardRecord } from "../../e2e/harness/port-guard.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
@@ -55,6 +55,21 @@ describe("the request's speech", () => {
   it("takes a few loud packets scattered through the silence for silence", () => {
     const quiet = silence(553).map((bytes, i) => (i % 50 === 0 ? 70 : bytes));
     expect(speechFollowedSilence(streamOf([...RECORDED_OPENING, ...quiet, ...speech(90)]))).toBe(true);
+  });
+
+  // Bug: the record kept only the first 100 voiced packets, so more than 100 stray loud packets in
+  // the leading silence pushed the request's words out of it and the check failed a good run.
+  it("still finds the request's words after more than a hundred stray loud packets in the silence", () => {
+    const quiet = silence(553).map((bytes, i) => (i % 3 === 0 ? 70 : bytes));
+    const audio = streamOf([...RECORDED_OPENING, ...quiet, ...speech(90)]);
+    expect(audio.voicedAt.length).toBeGreaterThan(100 + SUSTAINED_VOICED_PACKETS);
+    expect(speechFollowedSilence(audio)).toBe(true);
+  });
+
+  it("stops recording voiced packets once it holds where sound starts", () => {
+    const audio = streamOf([...silence(600), ...speech(500)]);
+    expect(audio.voicedAt).toHaveLength(SUSTAINED_VOICED_PACKETS);
+    expect(audio.voiced).toBe(500);
   });
 
   it("still fails a tone that is voiced from the first packet on, as Chrome's fallback is", () => {
@@ -126,5 +141,18 @@ describe("a run stalled on a permission prompt", () => {
 
   it("is none when the session asked for no permission", () => {
     expect(permissionStall([hookArrived("stop")], [guarded("Bash", "ls")])).toBeNull();
+  });
+});
+
+describe("when the stand-in says the user spoke", () => {
+  // Bug: every fragment was backdated by 2 s, so words said just after a cut were logged as the
+  // cut request's late speech (stale-reply).
+  it("is the instant the scenario says the words, not earlier", () => {
+    expect(userSpeechSpan(30_000)).toEqual({ start_ms: 30_000, end_ms: 30_000 });
+  });
+
+  it("spans the time the scenario says the words took, never before the call began", () => {
+    expect(userSpeechSpan(30_000, 1500)).toEqual({ start_ms: 28_500, end_ms: 30_000 });
+    expect(userSpeechSpan(500, 1500)).toEqual({ start_ms: 0, end_ms: 500 });
   });
 });

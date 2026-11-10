@@ -6,19 +6,33 @@
  * @see https://code.claude.com/docs/en/hooks
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createServer, type AddressInfo } from "node:net";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
-import { describeToolInput, guardToolCall, readGuardLog, sessionEnvLines, type GuardConfig } from "../../e2e/harness/port-guard.js";
+import { afterAll, describe, expect, it } from "vitest";
+import { describeToolInput, guardToolCall, probeKernel, readGuardLog, sessionEnvLines, type GuardConfig } from "../../e2e/harness/port-guard.js";
+import { freePort } from "../../e2e/harness/system.js";
+import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+afterAll(removeScratchDirs);
 
 const GUARD_PROGRAM = resolve(import.meta.dirname, "../../e2e/harness/port-guard.ts");
 const RUN_PORT = 47_123;
 const PROBE_PORT = 47_200;
 
 function config(overrides: Partial<GuardConfig> = {}): GuardConfig {
-  return { runPort: RUN_PORT, guardedPorts: [7331, PROBE_PORT], forbidVoxCli: false, voxBinDir: "/checkout/packages/server/bin", nodeDir: "/node/bin", log: "/dev/null", ...overrides };
+  return {
+    runPort: RUN_PORT,
+    guardedPorts: [7331, PROBE_PORT],
+    forbidVoxCli: false,
+    voxBinDir: "/checkout/packages/server/bin",
+    nodeDir: "/node/bin",
+    log: "/dev/null",
+    kernelProbePorts: [],
+    writableDirs: ["/run/session"],
+    ...overrides,
+  };
 }
 
 const bash = (command: string): { command: string } => ({ command });
@@ -61,6 +75,74 @@ describe("the guard's rules", () => {
     expect(guardToolCall(config(), "Bash", bash(`VOX_PORT=${String(RUN_PORT)} vox say hi`)).allow).toBe(true);
   });
 
+  // Bug: these named VOX_PORT and were allowed. `vox` falls back to 7331 when VOX_PORT is unset,
+  // so the first two reach the live bridge's port with no arithmetic at all.
+  it("refuses every mention of VOX_PORT but VOX_PORT=<the run's port>", () => {
+    for (const command of [
+      "unset VOX_PORT; vox say hi",
+      "env -u VOX_PORT vox say hi",
+      "printf -v VOX_PORT %d $((7000+331)); vox say hi",
+      "read VOX_PORT <<< 1",
+      "export VOX_PORT+=0",
+      "V=VOX_PORT; export $V=1",
+      "echo $VOX_PORT",
+      "echo ${VOX_PORT}",
+      `VOX_PORT=${String(RUN_PORT)}0 vox say hi`,
+      `VOX_PORT=${String(RUN_PORT)}$X vox say hi`,
+      `VOX_PORT="${String(RUN_PORT)}" vox say hi`,
+      `MY_VOX_PORT=${String(RUN_PORT)} vox say hi`,
+      "export -n VOX_PORT",
+    ]) {
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("VOX_PORT") as unknown } });
+    }
+    expect(guardToolCall(config(), "Bash", bash(`VOX_PORT=${String(RUN_PORT)} vox say hi; VOX_PORT=${String(RUN_PORT)}`)).allow).toBe(true);
+    expect(guardToolCall(config(), "Write", { file_path: "/tmp/x.sh", content: "unset VOX_PORT" }).allow).toBe(false);
+  });
+
+  it("refuses unset and env with an emptied environment, which drop VOX_PORT however it is spelled", () => {
+    for (const command of [
+      "unset V; vox say hi",
+      "unset -v X",
+      "env -i PATH=$PATH vox say hi",
+      "/usr/bin/env -i vox say hi",
+      "env - vox say hi",
+      "env --ignore-environment vox say hi",
+      "env -u HOME -i vox say hi",
+      "env -iu HOME vox say hi",
+      "true && env -i sh",
+    ]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: false });
+    }
+    for (const command of ["env | sort", "env FOO=1 git status", "printenv HOME", "git log --grep unsettled", "env grep -i x file"]) {
+      expect({ command, allow: guardToolCall(config(), "Bash", bash(command)).allow }).toEqual({ command, allow: true });
+    }
+  });
+
+  // Bug (D73): a scratch session wrote memory files into the user's real Claude Code config
+  // (~/.claude/projects/<its folder>/memory/) with the Write tool, and a run killed before its purge
+  // would have left them there.
+  it("lets the session write files only in its own folder", () => {
+    const memory = "/Users/someone/.claude/projects/-run-session/memory/voice-replies-short.md";
+    for (const [tool, input] of [
+      ["Write", { file_path: memory, content: "x" }],
+      ["Edit", { file_path: "/Users/someone/.claude.json", old_string: "a", new_string: "b" }],
+      ["Write", { file_path: "/run/session/../elsewhere/x.md", content: "x" }],
+      ["Write", { file_path: "relative.md", content: "x" }],
+      ["NotebookEdit", { notebook_path: "/tmp/n.ipynb" }],
+      ["Write", { content: "no path" }],
+    ] as const) {
+      expect({ tool, input, allow: guardToolCall(config(), tool, input).allow }).toEqual({ tool, input, allow: false });
+    }
+    expect(guardToolCall(config(), "Write", { file_path: "/run/session/notes.md", content: "x" })).toEqual({ allow: true });
+    expect(guardToolCall(config(), "Edit", { file_path: "/run/session/sub/a.ts", old_string: "a", new_string: "b" })).toEqual({ allow: true });
+  });
+
+  it("refuses a command that names the user's Claude Code config", () => {
+    expect(guardToolCall(config(), "Bash", bash("echo x > ~/.claude/projects/p/memory/m.md")).allow).toBe(false);
+    expect(guardToolCall(config(), "Bash", bash("cat $HOME/.claude.json")).allow).toBe(false);
+    expect(guardToolCall(config(), "Bash", bash("git status")).allow).toBe(true);
+  });
+
   it("allows an ordinary command", () => {
     expect(guardToolCall(config(), "Bash", bash("git branch --show-current"))).toEqual({ allow: true });
   });
@@ -77,12 +159,26 @@ describe("the guard's rules", () => {
 
 /** Runs the guard program as Claude Code does, returning its exit status, stderr and log. */
 function runGuard(payload: string, env: NodeJS.ProcessEnv = {}, overrides: Partial<GuardConfig> = {}): { status: number | null; stderr: string; log: ReturnType<typeof readGuardLog>; dir: string } {
-  const dir = mkdtempSync(join(tmpdir(), "agentvox-e2e-guard-"));
+  const dir = scratchDir("agentvox-e2e-guard-");
   const log = join(dir, "guard.jsonl");
   const configFile = join(dir, "guard.json");
   writeFileSync(configFile, JSON.stringify(config({ log, ...overrides })));
   const result = spawnSync(process.execPath, [GUARD_PROGRAM, configFile], { input: payload, encoding: "utf8", env: { PATH: process.env["PATH"], ...env } });
   return { status: result.status, stderr: result.stderr, log: readGuardLog(log), dir };
+}
+
+/** {@link runGuard} without blocking the event loop, for a test whose own listener must answer meanwhile. */
+function runGuardAsync(payload: string, overrides: Partial<GuardConfig> = {}): Promise<{ status: number | null; log: ReturnType<typeof readGuardLog> }> {
+  const dir = scratchDir("agentvox-e2e-guard-");
+  const log = join(dir, "guard.jsonl");
+  const configFile = join(dir, "guard.json");
+  writeFileSync(configFile, JSON.stringify(config({ log, ...overrides })));
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [GUARD_PROGRAM, configFile], { env: { PATH: process.env["PATH"] } }, (err) => {
+      resolve({ status: err === null ? 0 : typeof err.code === "number" ? err.code : null, log: readGuardLog(log) });
+    });
+    child.stdin?.end(payload);
+  });
 }
 
 describe("the guard as a hook program", () => {
@@ -113,20 +209,48 @@ describe("the guard as a hook program", () => {
   });
 
   it("at session start, writes the session's Bash environment and logs the session's VOX_PORT", () => {
-    const dir = mkdtempSync(join(tmpdir(), "agentvox-e2e-env-"));
+    const dir = scratchDir("agentvox-e2e-env-");
     const envFile = join(dir, "env.sh");
     writeFileSync(envFile, "");
     const payload = JSON.stringify({ hook_event_name: "SessionStart", session_id: "s1", source: "startup" });
     const { status, log } = runGuard(payload, { CLAUDE_ENV_FILE: envFile, VOX_PORT: String(RUN_PORT) });
     expect(status).toBe(0);
     expect(readFileSync(envFile, "utf8")).toBe(sessionEnvLines(config()));
-    expect(log).toEqual([{ event: "SessionStart", sessionId: "s1", envFile, voxPort: String(RUN_PORT) }]);
+    expect(log).toEqual([{ event: "SessionStart", sessionId: "s1", envFile, voxPort: String(RUN_PORT), kernel: [] }]);
+  });
+
+  it("at session start, logs what connecting to each kernel probe port met", async () => {
+    // A listener of the test's own, which the test sandbox does not deny, and a port nothing holds.
+    const server = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const open = (server.address() as AddressInfo).port;
+    const closed = await freePort();
+    try {
+      const payload = JSON.stringify({ hook_event_name: "SessionStart", session_id: "s1", source: "startup" });
+      const { status, log } = await runGuardAsync(payload, { kernelProbePorts: [open, closed] });
+      expect(status).toBe(0);
+      expect(log).toEqual([expect.objectContaining({ event: "SessionStart", kernel: [{ port: open, outcome: "connected" }, { port: closed, outcome: "refused" }] }) as unknown]);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("the kernel probe", () => {
+  // The test runner itself runs under scripts/test-sandboxed.sh on macOS, which denies its canary
+  // port 9: a probe from here finds it denied by the kernel, as one from a scratch session must.
+  it.runIf(process.env["VOX_TEST_SANDBOXED"] === "1")("reads a port the kernel rule denies as denied, not as refused", async () => {
+    expect(await probeKernel(9)).toBe("denied");
+  });
+
+  it("reads a closed port as refused", async () => {
+    expect(await probeKernel(await freePort())).toBe("refused");
   });
 });
 
 describe("the session's Bash environment", () => {
   it("puts the checkout's vox first and sets VOX_PORT, even after a shell rebuilt PATH", () => {
-    const dir = mkdtempSync(join(tmpdir(), "agentvox-e2e-path-"));
+    const dir = scratchDir("agentvox-e2e-path-");
     const ours = join(dir, "checkout-bin");
     const theirs = join(dir, "installed-bin");
     for (const bin of [ours, theirs]) {

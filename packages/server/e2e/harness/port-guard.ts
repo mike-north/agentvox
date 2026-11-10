@@ -1,18 +1,30 @@
 /**
  * The scratch session's port guard: a Claude Code command hook that the run's own `--settings`
- * loads for `SessionStart` and for every `PreToolUse`. It is what makes the scratch session
- * unable to reach the live bridge by construction, rather than by a permission prompt nobody
- * answers.
+ * loads for `SessionStart` and for every `PreToolUse`. It is the first of two layers that keep
+ * the scratch session off the live bridge, rather than a permission prompt nobody answers.
  *
  * On `PreToolUse` it refuses (exit 2, which Claude Code treats as a block whatever the permission
  * rules say) any tool call whose input:
  *  - names a guarded port (7331, and the run's probe port) as a number;
  *  - names a loopback host with any port other than the run's own;
- *  - sets `VOX_PORT` to anything but the run's port;
- *  - runs `vox` on the command line, when the run checks the `say` MCP tool alone.
- * It is a check over the tool input's text, so a port computed at run time from parts that never
- * name it (say, arithmetic) is outside what it can see; the rules above catch every form a
- * session has used or that names the port, a loopback port or `VOX_PORT` directly.
+ *  - mentions `VOX_PORT` in any way other than `VOX_PORT=<the run's port>` (reading it, unsetting
+ *    it, appending to it or naming it through another variable are all refused);
+ *  - uses `unset`, or runs `env` with an emptied environment (`env -i`, `env -`), either of which
+ *    drops the session's `VOX_PORT` so that `vox` falls back to 7331;
+ *  - runs `vox` on the command line, when the run checks the `say` MCP tool alone;
+ *  - writes a file (Write, Edit, NotebookEdit) outside the session's own folder, or names the
+ *    user's Claude Code config (`.claude/`, `.claude.json`) in a Bash command: the session runs in
+ *    the user's config, and anything it wrote there (a memory file, say) would outlive the run if
+ *    the run were killed before its purge.
+ * It reads the tool input's text, so what the input does not spell out is beyond it: a port
+ * computed from parts, loopback written as a number, a script written earlier and run by name,
+ * base64 piped to a shell. The second layer covers those: the session runs under the kernel rule
+ * of `scripts/test-sandboxed.sh`, which refuses every connection to 7331 and the probe port from
+ * the session and everything it starts, however the address was spelled.
+ *
+ * At `SessionStart` it also proves that kernel rule holds for the session: it tries to connect,
+ * from inside the session, to the rule's canary port and to the run's probe port (never to 7331),
+ * and logs whether the kernel denied each.
  *
  * On `SessionStart` it writes the session's Bash environment through `CLAUDE_ENV_FILE`: the
  * checkout's `vox` first on `PATH`, the `node` it runs with next, and `VOX_PORT` set to the run's port. Claude Code applies that
@@ -28,6 +40,8 @@
  * @see https://code.claude.com/docs/en/hooks (hook input, exit code 2, CLAUDE_ENV_FILE)
  */
 import { appendFileSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
+import { isAbsolute, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** What the guard is told about its run, written by the runner beside the settings. */
@@ -44,14 +58,35 @@ export interface GuardConfig {
   readonly nodeDir: string;
   /** The guard log: one JSON line per decision. */
   readonly log: string;
+  /**
+   * Ports the guard tries to connect to at `SessionStart`, to prove the kernel rule denies them:
+   * the rule's canary and the run's probe port. Never 7331, which a session without the rule would
+   * reach.
+   */
+  readonly kernelProbePorts: readonly number[];
+  /** The folders the session may write files in: its own working directory. */
+  readonly writableDirs: readonly string[];
 }
+
+/**
+ * What a connection attempt from inside the session met: `denied` by the kernel rule (EPERM),
+ * `refused` (nothing listens, and no rule stopped it), `connected`, or another error's code.
+ */
+export type KernelOutcome = "denied" | "refused" | "connected" | `error ${string}`;
 
 /** The guard's answer for one tool call. */
 export type GuardVerdict = { readonly allow: true } | { readonly allow: false; readonly reason: string };
 
 /** One line of the guard log. */
 export type GuardRecord =
-  | { readonly event: "SessionStart"; readonly sessionId: string | null; readonly envFile: string | null; readonly voxPort: string | null }
+  | {
+      readonly event: "SessionStart";
+      readonly sessionId: string | null;
+      readonly envFile: string | null;
+      readonly voxPort: string | null;
+      /** Each of {@link GuardConfig.kernelProbePorts} and what connecting to it met. */
+      readonly kernel: readonly { readonly port: number; readonly outcome: KernelOutcome }[];
+    }
   | {
       readonly event: "PreToolUse";
       readonly sessionId: string | null;
@@ -80,8 +115,61 @@ export function describeToolInput(toolName: string, toolInput: unknown): string 
 
 /** A loopback host, optionally followed by `:` and whatever stands for its port. */
 const LOOPBACK = /(?:\b127(?:\.\d{1,3}){1,3}|\blocalhost|\[::1\]|\b0\.0\.0\.0)(?::([^\s"'\\/)]*))?/gi;
-/** An assignment to `VOX_PORT`, capturing the value up to the next shell separator. */
-const VOX_PORT_ASSIGNMENT = /\bVOX_PORT\s*=\s*\\?["']?([^\s"'\\;&|)]*)/g;
+/** Every mention of `VOX_PORT`, and what follows it. */
+const VOX_PORT_MENTION = /VOX_PORT/g;
+/** `unset` as a word. */
+const UNSET = /(?<![\w.-])unset(?![\w.-])/;
+/** `env` (bare or by path) as a command word, followed by the rest of its simple command. */
+const ENV_COMMAND = /(?:^|[\s;&|(`'"=])(?:[^\s;&|()`'"]*\/)?env(?=\s)([^;&|\n]*)/g;
+/** `env` options that take a separate argument. */
+const ENV_OPTIONS_WITH_ARGUMENT = new Set(["-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"]);
+
+/** Every string in a tool's input, keys included, so a rule reads each as the shell would. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringsIn);
+  if (typeof value === "object" && value !== null) return Object.entries(value).flatMap(([key, inner]) => [key, ...stringsIn(inner)]);
+  return [];
+}
+
+/** Whether `text` mentions `VOX_PORT` other than as `VOX_PORT=<port>` ending there or at a shell separator. */
+function mentionsVoxPortOtherwise(text: string, port: number): boolean {
+  const allowed = `VOX_PORT=${String(port)}`;
+  for (const match of text.matchAll(VOX_PORT_MENTION)) {
+    const at = match.index;
+    const after = text.slice(at + allowed.length, at + allowed.length + 1);
+    const before = text.slice(Math.max(0, at - 1), at);
+    if (!text.startsWith(allowed, at) || !/^(?:$|[\s;&|)])/.test(after) || /[\w$]/.test(before)) return true;
+  }
+  return false;
+}
+
+/** Whether `text` runs `env` with an emptied environment: `-i`, `-`, `--ignore-environment`. */
+function runsEnvEmptied(text: string): boolean {
+  for (const match of text.matchAll(ENV_COMMAND)) {
+    const words = (match[1] ?? "").trim().split(/\s+/).filter((w) => w !== "");
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i] ?? "";
+      if (word === "-" || word === "--ignore-environment" || /^-[a-zA-Z]*i/.test(word)) return true;
+      if (ENV_OPTIONS_WITH_ARGUMENT.has(word)) i++;
+      else if (!word.startsWith("-")) break;
+    }
+  }
+  return false;
+}
+
+/** The tools that write a file, and the input field naming it. */
+const FILE_WRITERS: Readonly<Record<string, string>> = { Write: "file_path", Edit: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" };
+/** A path into the user's Claude Code config: its folder or its global file. */
+const CLAUDE_CONFIG_PATH = /\.claude(?:\/|\.json\b)/;
+
+/** Whether `path`, made absolute and normalized, lies inside one of `dirs`. */
+function isInside(path: string, dirs: readonly string[]): boolean {
+  if (!isAbsolute(path)) return false;
+  const resolved = resolve(path);
+  return dirs.some((dir) => resolved === resolve(dir) || resolved.startsWith(`${resolve(dir)}${sep}`));
+}
+
 /** `vox` run as a command: at the start, after a separator, quote or path slash. */
 const VOX_COMMAND = /(?:^|[\s;&|(`'"/=])vox(?:\s|$)/;
 
@@ -99,10 +187,25 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
       return { allow: false, reason: `port guard: this session may reach only 127.0.0.1:${String(config.runPort)} on loopback, not ${match[0]}` };
     }
   }
-  for (const match of text.matchAll(VOX_PORT_ASSIGNMENT)) {
-    if (match[1] !== String(config.runPort)) {
-      return { allow: false, reason: `port guard: VOX_PORT is already ${String(config.runPort)} in this session and may not be set to anything else` };
+  const strings = stringsIn(toolInput);
+  if (strings.some((s) => mentionsVoxPortOtherwise(s, config.runPort))) {
+    return { allow: false, reason: `port guard: VOX_PORT is already ${String(config.runPort)} in this session; it may be named only as VOX_PORT=${String(config.runPort)}` };
+  }
+  if (strings.some((s) => UNSET.test(s))) {
+    return { allow: false, reason: "port guard: unset is off in this session, since it could drop VOX_PORT and send vox to its default port" };
+  }
+  if (strings.some(runsEnvEmptied)) {
+    return { allow: false, reason: "port guard: env with an emptied environment is off in this session, since it drops VOX_PORT and sends vox to its default port" };
+  }
+  const writes = FILE_WRITERS[toolName];
+  if (writes !== undefined) {
+    const path = typeof toolInput === "object" && toolInput !== null ? (toolInput as Record<string, unknown>)[writes] : undefined;
+    if (typeof path !== "string" || !isInside(path, config.writableDirs)) {
+      return { allow: false, reason: `port guard: this session writes files only in its own folder (${config.writableDirs.join(", ")}), not ${typeof path === "string" ? path : "an unnamed path"}` };
     }
+  }
+  if (toolName === "Bash" && strings.some((s) => CLAUDE_CONFIG_PATH.test(s))) {
+    return { allow: false, reason: "port guard: this session may not name the user's Claude Code config (.claude/ or .claude.json) in a command" };
   }
   if (config.forbidVoxCli && toolName === "Bash") {
     const command = typeof toolInput === "object" && toolInput !== null ? (toolInput as { command?: unknown }).command : undefined;
@@ -138,8 +241,32 @@ function field(payload: Record<string, unknown>, key: string): string | null {
   return typeof value === "string" ? value : null;
 }
 
+/** How long a kernel probe may take; a denied or refused connect answers at once. */
+const KERNEL_PROBE_MS = 2000;
+
+/** Tries to connect to `127.0.0.1:port` from this process and says what met the attempt. */
+export function probeKernel(port: number): Promise<KernelOutcome> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    const done = (outcome: KernelOutcome): void => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      done("error ETIMEDOUT");
+    }, KERNEL_PROBE_MS);
+    socket.once("connect", () => {
+      done("connected");
+    });
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      done(err.code === "EPERM" ? "denied" : err.code === "ECONNREFUSED" ? "refused" : `error ${err.code ?? err.message}`);
+    });
+  });
+}
+
 /** Runs as a hook: reads the payload on stdin and answers by exit code. Fails closed. */
-function main(configPath: string): void {
+async function main(configPath: string): Promise<void> {
   let config: GuardConfig;
   let payload: Record<string, unknown>;
   try {
@@ -158,7 +285,9 @@ function main(configPath: string): void {
   if (payload["hook_event_name"] === "SessionStart") {
     const envFile = process.env["CLAUDE_ENV_FILE"] ?? null;
     if (envFile !== null) appendFileSync(envFile, sessionEnvLines(config));
-    record({ event: "SessionStart", sessionId, envFile, voxPort: process.env["VOX_PORT"] ?? null });
+    const kernel: { port: number; outcome: KernelOutcome }[] = [];
+    for (const port of config.kernelProbePorts) kernel.push({ port, outcome: await probeKernel(port) });
+    record({ event: "SessionStart", sessionId, envFile, voxPort: process.env["VOX_PORT"] ?? null, kernel });
     return;
   }
   if (payload["hook_event_name"] === "PreToolUse") {
@@ -179,5 +308,5 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     process.stderr.write("port guard: no config path; refusing\n");
     process.exit(2);
   }
-  main(configPath);
+  void main(configPath);
 }

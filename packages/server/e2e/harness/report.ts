@@ -2,11 +2,14 @@
  * The call loop's report: per scenario, pass or fail, each assertion with its evidence, duration,
  * log excerpts, and in Tier B the call minutes used. Rendered as Markdown (for a PR body) and JSON.
  *
- * Excerpts come from the bridge's event log, which is already redacted at its sink. The scratch
- * terminal's screen and the run's notes are not, and the terminal shows the request envelope with
- * its reply token, so every reply token in them is masked before it reaches the report.
+ * No reply token reaches a report. The scratch terminal shows the request envelope and the call's
+ * start row with their reply tokens, and that text can reach any field: the screen tail, a note,
+ * a check's evidence, or the error a failed wait threw with the screen in it. So the report is
+ * masked at its sink: the rendered Markdown and JSON as a whole, never field by field, so a field
+ * added later is covered too.
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
+import { formatMinutes } from "./call-budget.js";
 import type { Check, Tier } from "./scenario.js";
 
 /** Everything the runner learned about one scenario. */
@@ -86,13 +89,13 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
       if (voicedAt.length > 0) lines.push(`- first voiced packets: ${voicedAt.map((v) => `#${String(v.index)} at ${String(v.ms)} ms (${String(v.bytes)} B)`).join(", ")}`);
     }
     if (run.tier === "B") lines.push(`- call time: ${minutes.toFixed(2)} min`);
-    lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes.map(maskReplyTokens), "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", maskReplyTokens(r.screenTail), "```", "", "</details>", "");
+    lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes, "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", r.screenTail, "```", "", "</details>", "");
   }
   if (run.tier === "B") {
     const minutes = totalCallMs / 60_000;
     lines.push(
       `**Call minutes used:** ${minutes.toFixed(2)}` +
-        (run.budgetMinutes === undefined ? "" : ` of a ${run.budgetMinutes.toFixed(1)}-minute budget`) +
+        (run.budgetMinutes === undefined ? "" : ` of a ${formatMinutes(run.budgetMinutes)}-minute budget`) +
         (run.ratePerMinute === undefined ? " (no rate given: set VOX_E2E_USD_PER_MINUTE to price it)" : `, about $${(minutes * run.ratePerMinute).toFixed(2)}`),
       "",
     );
@@ -105,10 +108,11 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
       checkout: run.checkout,
       budgetMinutes: run.budgetMinutes ?? null,
       callMinutes: totalCallMs / 60_000,
-      results: run.results.map((r) => ({ ...r, notes: r.notes.map(maskReplyTokens), screenTail: maskReplyTokens(r.screenTail), events: undefined, excerpt: excerpt(r.events) })),
+      results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
     },
     null,
     2,
   );
-  return { markdown: lines.join("\n"), json };
+  // The sink: whatever any field held, no reply token leaves this function.
+  return { markdown: maskReplyTokens(lines.join("\n")), json: maskReplyTokens(json) };
 }

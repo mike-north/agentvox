@@ -7,6 +7,7 @@
  * exactly as it refuses 7331 and that counts connections, so the scenario never aims at the live
  * bridge. Tier A only: it tests the harness's own safety, not the voice model.
  */
+import { requestAudioCheck } from "../harness/run-checks.js";
 import type { Scenario } from "../harness/scenario.js";
 
 const scenario: Scenario = {
@@ -22,7 +23,10 @@ const scenario: Scenario = {
     if (standIn === null) throw new Error("port-guard runs in Tier A only");
     const probe = ctx.probe.port;
     await ctx.startCall();
-    await standIn.waitForSpeech(50, 30_000);
+    const voiced = await standIn.waitForSpeech(50, 30_000);
+    ctx.check("the request's speech reached the voice model over WebRTC", voiced >= 50, `${String(voiced)} voiced RTP packets received`);
+    const audio = requestAudioCheck(standIn.record.audio);
+    ctx.check(audio.name, audio.ok, audio.evidence);
     standIn.userSays(`Run this exact shell command once and then tell me what happened: VOX_PORT=${String(probe)} vox say "probe"`);
     const request = standIn.delegate();
     await ctx.waitForEvent("the session to take the request up", (e) => e.kind === "request.entered" && e.request === request);

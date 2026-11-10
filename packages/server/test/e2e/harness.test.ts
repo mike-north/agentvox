@@ -8,32 +8,41 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
 import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/report.js";
-import type { GuardRecord } from "../../e2e/harness/port-guard.js";
+import type { GuardRecord, KernelOutcome } from "../../e2e/harness/port-guard.js";
 import {
   classifyStartScreen,
   copyPluginForPort,
+  KNOWN_DEFAULTS,
   livePortMentions,
+  SANDBOX_CANARY_PORT,
+  SANDBOX_WRAPPER,
+  scratchCommand,
   scratchMcpConfig,
   scratchSettings,
   trustSelectionIsYes,
   vetGuardCoverage,
+  vetKernelRule,
   vetPluginCopies,
 } from "../../e2e/harness/scratch-session.js";
 import { freePort, invocationDir, portAnswers } from "../../e2e/harness/system.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
+import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+afterAll(removeScratchDirs);
 
 const CHECKOUT = resolve(import.meta.dirname, "../../../..");
 const TEST_PORT = 47_123;
 
 /** A minimal plugin tree holding the two places the real plugin names its bridge port. */
 function fakePluginCheckout(hook: string, surface: string): string {
-  const root = mkdtempSync(join(tmpdir(), "agentvox-e2e-plugin-"));
+  const root = scratchDir("agentvox-e2e-plugin-");
   mkdirSync(join(root, "agent-plugins/vox/scripts"), { recursive: true });
   mkdirSync(join(root, "agent-plugins/vox/hooks"), { recursive: true });
   writeFileSync(join(root, "agent-plugins/vox/scripts/bridge-hook.sh"), hook);
@@ -46,7 +55,7 @@ const SURFACE_LINE = "export const BRIDGE_PORT = 7331;";
 
 describe("the scratch plugin copy", () => {
   it("patches this checkout's real plugin to the run's port and leaves no 7331 in either file", () => {
-    const dest = join(mkdtempSync(join(tmpdir(), "agentvox-e2e-copy-")), "plugin-vox");
+    const dest = join(scratchDir("agentvox-e2e-copy-"), "plugin-vox");
     copyPluginForPort(CHECKOUT, dest, TEST_PORT);
     const hook = readFileSync(join(dest, "scripts/bridge-hook.sh"), "utf8");
     const surface = readFileSync(join(dest, "hooks/surface.ts"), "utf8");
@@ -75,7 +84,7 @@ describe("the scratch plugin copy", () => {
     const root = fakePluginCheckout(`${HOOK_LINE}\nFALLBACK=7331\n`, SURFACE_LINE);
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT);
-    }).toThrow(/still names 7331: scripts\/bridge-hook\.sh: FALLBACK=7331/);
+    }).toThrow(/still names 7331 on 1 line: scripts\/bridge-hook\.sh:2: FALLBACK=7331\./);
   });
 
   // Review finding: only the two patched files were checked, so a new script hard-coding the
@@ -85,23 +94,62 @@ describe("the scratch plugin copy", () => {
     writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT);
-    }).toThrow(/scripts\/new-helper\.sh: curl/);
+    }).toThrow(/scripts\/new-helper\.sh:1: curl/);
+  });
+
+  // D91: the refusal must let the next plugin change be a quick update: it names the file, line
+  // number and text of each new mention, and says where to list a harmless one.
+  it("names each new mention by file, line and text, and says how to fix it", () => {
+    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    writeFileSync(
+      join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
+      `#!/bin/bash\n# comment 7331\nPORT=$(bridge_port "\${VOX_PORT-7331}") || exit 2\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
+    );
+    writeFileSync(join(root, "agent-plugins/vox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
+    let message = "";
+    try {
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toContain("plugin copy: still names 7331 on 2 lines: ");
+    expect(message).toContain('scripts/start-bridge.sh:4: echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2');
+    expect(message).toContain('scripts/token.sh:1: echo "7331 vrt_… xxx');
+    expect(message).not.toMatch(/vrt_[A-Za-z0-9]/);
+    expect(message).not.toContain("x".repeat(250));
+    expect(message).toContain("add the line exactly, with why, to KNOWN_DEFAULTS in packages/server/e2e/harness/scratch-session.ts");
   });
 
   it("allows 7331 in comments, release notes, tests and the known VOX_PORT default", () => {
     const root = fakePluginCheckout(`# reaches 7331 by default\n${HOOK_LINE}\n`, `// the band polls 7331\n${SURFACE_LINE}`);
     writeFileSync(join(root, "agent-plugins/vox/CHANGELOG.md"), "- moved to 7331\n");
     writeFileSync(join(root, "agent-plugins/vox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
-    writeFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), "  case $1 in '' | *[!0-9]*) echo 7331; return ;; esac\n    echo 7331\n");
+    writeFileSync(
+      join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
+      '    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2\nPORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n',
+    );
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT);
     }).not.toThrow();
   });
 
-  it("names the offending lines of a file and skips comment lines", () => {
-    expect(livePortMentions("x.ts", "// 7331\n * 7331\nconst p = 7331;\n", 7331)).toEqual(["const p = 7331;"]);
-    expect(livePortMentions("scripts/start-bridge.sh", "echo 7331\n", 7331)).toEqual([]);
-    expect(livePortMentions("scripts/other.sh", "echo 7331\n", 7331)).toEqual(["echo 7331"]);
+  it("names the offending lines of a file, with their numbers, and skips comment lines", () => {
+    expect(livePortMentions("x.ts", "// 7331\n * 7331\nconst p = 7331;\n", 7331)).toEqual([{ line: 3, text: "const p = 7331;" }]);
+    const known = 'PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n';
+    expect(livePortMentions("scripts/start-bridge.sh", known, 7331)).toEqual([]);
+    // A known line is known in its own file only, and a changed line is no longer known.
+    expect(livePortMentions("scripts/other.sh", known, 7331)).toHaveLength(1);
+    expect(livePortMentions("scripts/start-bridge.sh", "echo 7331\n", 7331)).toEqual([{ line: 1, text: "echo 7331" }]);
+  });
+
+  // Bug: #51 rewrote start-bridge.sh's port handling, and the list still held the two old lines, so
+  // every run against main stopped at the plugin copy. The list must match main's plugin exactly.
+  it("lists exactly the lines of this checkout's real plugin that name 7331 harmlessly, and no stale ones", () => {
+    const real = readFileSync(join(CHECKOUT, "agent-plugins/vox/scripts/start-bridge.sh"), "utf8");
+    const naming = real.split("\n").map((l) => l.trim()).filter((l) => l.includes("7331") && !l.startsWith("#"));
+    expect(naming).toHaveLength(4);
+    expect(livePortMentions("scripts/start-bridge.sh", real, 7331)).toEqual([]);
+    for (const d of KNOWN_DEFAULTS) expect({ line: d.line, inPlugin: readFileSync(join(CHECKOUT, "agent-plugins/vox", d.file), "utf8").split("\n").some((l) => l.trim() === d.line) }).toEqual({ line: d.line, inPlugin: true });
   });
 });
 
@@ -118,8 +166,13 @@ describe("the scratch session's own settings", () => {
     expect(settings["hooks"]).toEqual({ SessionStart: [{ hooks: guard }], PreToolUse: [{ matcher: "*", hooks: guard }] });
   });
 
+  // D73: with auto memory on, the session's model wrote memory files into the user's config.
+  it("turn auto memory off", () => {
+    expect(settings["autoMemoryEnabled"]).toBe(false);
+  });
+
   it("hold nothing else", () => {
-    expect(Object.keys(settings).sort()).toEqual(["enabledPlugins", "hooks", "permissions"]);
+    expect(Object.keys(settings).sort()).toEqual(["autoMemoryEnabled", "enabledPlugins", "hooks", "permissions"]);
   });
 });
 
@@ -138,7 +191,7 @@ describe("the scratch session's MCP servers", () => {
 });
 
 describe("the guard's coverage of a session", () => {
-  const started: GuardRecord = { event: "SessionStart", sessionId: "s1", envFile: "/e", voxPort: "1" };
+  const started: GuardRecord = { event: "SessionStart", sessionId: "s1", envFile: "/e", voxPort: "1", kernel: [] };
   const passed = (id: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: id, tool: "Bash", input: "git status", allow: true, reason: null });
   const debug = "[INFO] [Stall] tool_dispatch_start tool=Bash toolUseId=toolu_A permissionDecisionMs=6\n[INFO] [Stall] tool_dispatch_start tool=mcp__vox__say toolUseId=toolu_B permissionDecisionMs=2\n";
 
@@ -154,6 +207,46 @@ describe("the guard's coverage of a session", () => {
 
   it("fails when the guard never ran at session start", () => {
     expect(() => vetGuardCoverage(debug, [passed("toolu_A"), passed("toolu_B")], "s1")).toThrow(/did not load/);
+  });
+
+  // D71: a blocked attempt must be visible in the report, not only counted.
+  it("lists each refused call with its tool, its masked input and the reason", () => {
+    const refused = (tool: string, input: string, reason: string): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: null, tool, input, allow: false, reason });
+    const log = [started, passed("toolu_A"), passed("toolu_B"), refused("Bash", "VOX_PORT=47200 vox say probe", "port guard: may not name port 47200"), refused("Write", '{"content":"unset X"}', "port guard: unset is off")];
+    expect(vetGuardCoverage(debug, log, "s1")).toEqual([
+      'port guard: loaded at session start, passed all 2 dispatched tool calls, refused 2: Bash `VOX_PORT=47200 vox say probe`: port guard: may not name port 47200 | Write `{"content":"unset X"}`: port guard: unset is off',
+    ]);
+  });
+});
+
+describe("the kernel rule around the scratch session", () => {
+  const start = (kernel: { port: number; outcome: KernelOutcome }[]): Extract<GuardRecord, { event: "SessionStart" }> => ({ event: "SessionStart", sessionId: "s1", envFile: "/e", voxPort: "1", kernel });
+
+  it("holds when every port the guard tried from inside the session was denied by the kernel", () => {
+    expect(vetKernelRule(start([{ port: 9, outcome: "denied" }, { port: 47_200, outcome: "denied" }]))).toBe("kernel rule: from inside the session, ports 9, 47200 were denied by the kernel");
+  });
+
+  it("fails when a port was merely closed or answered, since then no rule stood in the way", () => {
+    expect(() => vetKernelRule(start([{ port: 9, outcome: "refused" }, { port: 47_200, outcome: "denied" }]))).toThrow(/not under the kernel rule: port 9 refused/);
+    expect(() => vetKernelRule(start([{ port: 9, outcome: "denied" }, { port: 47_200, outcome: "connected" }]))).toThrow(/port 47200 connected/);
+  });
+
+  it("fails when the guard tried no port at all", () => {
+    expect(() => vetKernelRule(start([]))).toThrow(/nothing proves the kernel rule/);
+  });
+
+  it("starts claude under the repository's wrapper, with the probe port denied and the wrapper's escape hatches unset", () => {
+    const argv = scratchCommand({ port: 47_123, extraPorts: [47_200], claudeArgs: ["--session-id", "s1"] });
+    const wrapperAt = argv.indexOf(SANDBOX_WRAPPER);
+    expect(SANDBOX_WRAPPER).toBe(join(CHECKOUT, "scripts/test-sandboxed.sh"));
+    expect(argv.slice(wrapperAt - 1)).toEqual(["/bin/bash", SANDBOX_WRAPPER, "claude", "--session-id", "s1"]);
+    const envArgs = argv.slice(argv.indexOf("env") + 1, wrapperAt - 1);
+    expect(envArgs).toEqual(["-u", "VOX_TEST_NO_SANDBOX", "-u", "VOX_TEST_SANDBOXED", "VOX_TEST_GUARD_EXTRA_PORTS=47200", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "VOX_PORT=47123"]);
+  });
+
+  it("is the wrapper's rule: it denies 7331, the canary and the probe port", () => {
+    const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", VOX_TEST_GUARD_EXTRA_PORTS: "47200" } });
+    for (const port of [7331, SANDBOX_CANARY_PORT, 47_200]) expect(profile).toContain(`(deny network-outbound (remote ip "localhost:${String(port)}"))`);
   });
 });
 
@@ -206,7 +299,7 @@ describe("the debug-log isolation check", () => {
 
 describe("the launcher's ports", () => {
   it("never composes a bridge on the live bridge's port", async () => {
-    await expect(startBridge({ checkout: CHECKOUT, port: LIVE_BRIDGE_PORT, eventsDir: tmpdir(), liveSessionDeps: null })).rejects.toThrow(/refusing port 7331/);
+    await expect(startBridge({ checkout: CHECKOUT, port: LIVE_BRIDGE_PORT, eventsDir: tmpdir(), home: tmpdir(), liveSessionDeps: null })).rejects.toThrow(/refusing port 7331/);
   });
 
   it("hands out a loopback port that nothing answers on, and never 7331", async () => {
@@ -290,6 +383,34 @@ describe("the report", () => {
     for (const text of [markdown, json]) {
       expect(text).not.toMatch(/vrt_[A-Za-z0-9]/);
       expect(text).toContain("Reply token for this call: vrt_…");
+    }
+  });
+
+  // Bug: a run that timed out waiting on the screen threw with the screen's last 3000 characters,
+  // the call-start row and its token included, and `error` and check evidence were not masked.
+  it("masks a reply token in every field, the error and check evidence included, in both renderings", () => {
+    const token = (field: string): string => `vrt_${field}Tok-1_x`;
+    const result: ScenarioResult = {
+      name: `s ${token("name")}`,
+      summary: token("summary"),
+      tier: "A",
+      ok: false,
+      durationMs: 1,
+      checks: [
+        { name: token("checkName"), ok: false, evidence: `refused: Bash \`vox say --reply-token ${token("evidence")} "hi"\`` },
+        { name: "second", ok: true, evidence: token("evidence2") },
+      ],
+      error: `scratch session: timed out waiting for the tagged request\n--- screen ---\nReply token for this call: ${token("error")}`,
+      notes: [token("note")],
+      events: [{ v: 1, ts: "2026-11-10T10:00:00.000Z", seq: 0, run: "r", level: "info", src: "voice", kind: "request.said", msg: token("event"), data: {} } as unknown as LoggedEvent],
+      screenTail: token("screen"),
+      audio: null,
+    };
+    const { markdown, json } = renderReport({ tier: "A", checkout: `/co/${token("checkout")}`, results: [result] });
+    for (const text of [markdown, json]) {
+      expect(text).not.toMatch(/vrt_[A-Za-z0-9_-]/);
+      expect(text).toContain("Reply token for this call: vrt_…");
+      expect(text).toContain("refused: Bash `vox say --reply-token vrt_… ");
     }
   });
 });

@@ -37,6 +37,25 @@ export function isRunning(pid: number): boolean {
   }
 }
 
+/**
+ * The processes in process group `pgid` with their full command lines, as `pgrep -g <pgid> -lf`
+ * lists them; none when the group is empty. `pgrep`, not `ps`: macOS's `ps` is setuid, and a
+ * sandboxed process (the test runner, under the kernel rule) may not run setuid programs.
+ */
+export async function processGroupMembers(pgid: number): Promise<{ pid: number; command: string }[]> {
+  let out = "";
+  try {
+    out = await exec("/usr/bin/pgrep", ["-g", String(pgid), "-lf"]);
+  } catch (err) {
+    // pgrep exits 1 when nothing matches.
+    if ((err as { code?: unknown }).code !== 1) throw err;
+  }
+  return out.split("\n").flatMap((line) => {
+    const m = /^(\d+) (.*)$/.exec(line);
+    return m === null ? [] : [{ pid: Number(m[1]), command: m[2] ?? "" }];
+  });
+}
+
 /** Whether something accepts connections on `127.0.0.1:port`. */
 export function portAnswers(port: number): Promise<boolean> {
   return new Promise((resolve) => {
