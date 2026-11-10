@@ -20,6 +20,7 @@ import {
   rereadVoiceSettings,
   resolveSettings,
   userEnvFilePath,
+  userNameSetIn,
 } from "../src/env-file.js";
 
 let root: string;
@@ -260,4 +261,35 @@ describe("ignoredProjectEnvFiles", () => {
     expect(run.status).toBe(0);
     expect(JSON.parse(run.stdout.trim())).toEqual([]);
   }, 15_000);
+});
+
+describe("userNameSetIn", () => {
+  it("reads only VOX_USER_NAME, as loading the file would, the last setting winning", () => {
+    const file = settingsFile('OPENAI_API_KEY=sk-fake\nexport VOX_USER_NAME="Ada [dev]"\n# VOX_USER_NAME=Old\nVOX_USER_NAME=\'Grace\'\n');
+    expect(userNameSetIn(file)).toBe("Grace");
+    expect(userNameSetIn(settingsFile('export VOX_USER_NAME="Ada [dev]"\n'))).toBe("Ada [dev]");
+  });
+
+  it("is undefined when the file sets no name, or does not exist", () => {
+    expect(userNameSetIn(settingsFile("OPENAI_API_KEY=sk-fake\n# VOX_USER_NAME=Ada\n"))).toBeUndefined();
+    expect(userNameSetIn(join(root, "absent.env"))).toBeUndefined();
+  });
+
+  it("leaves a file other users can read exactly as it was", () => {
+    // readUserEnvFile narrows such a file; a diagnostic must not.
+    const file = settingsFile("VOX_USER_NAME=Ada\n", 0o644);
+    expect(userNameSetIn(file)).toBe("Ada");
+    expect(statSync(file).mode & 0o777).toBe(0o644);
+  });
+
+  it("does not follow a symlink or read an oversized file", () => {
+    const target = join(root, "elsewhere.env");
+    writeFileSync(target, "VOX_USER_NAME=Ada\n");
+    const link = join(root, "link.env");
+    symlinkSync(target, link);
+    expect(userNameSetIn(link)).toBeUndefined();
+    const big = join(root, "big.env");
+    writeFileSync(big, `VOX_USER_NAME=Ada\n${"#".repeat(64 * 1024)}\n`);
+    expect(userNameSetIn(big)).toBeUndefined();
+  });
 });

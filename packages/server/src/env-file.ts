@@ -145,19 +145,49 @@ function settingLine(name: SettingName): RegExp {
 const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETTINGS.map((name) => [name, settingLine(name)]);
 
 /**
- * The names of the Agent Vox settings that `file` sets, or none when it is not a plain, small
- * regular file. The file is not followed if it is a symlink and is never opened if it is a pipe or
- * a device, so a planted `.env` cannot make the scan block or grow without bound; the contents are
- * matched line by line and only names are kept.
+ * The text of `file` for a read-only scan, or null when it is not a plain, small regular file. The
+ * file is not followed if it is a symlink and is never opened if it is a pipe or a device, so a
+ * planted `.env` cannot make the scan block or grow without bound. Nothing about the file is
+ * changed (its mode included).
  */
-function settingsNamedIn(file: string): SettingName[] {
+function scannableEnvText(file: string): string | null {
   try {
     const info = lstatSync(file);
-    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return [];
-    const text = readFileSync(file, "utf8");
-    return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
+    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
+    return readFileSync(file, "utf8");
   } catch {
-    return [];
+    return null;
+  }
+}
+
+/**
+ * The names of the Agent Vox settings that `file` sets, or none when it cannot be scanned (see
+ * {@link scannableEnvText}); the contents are matched line by line and only names are kept.
+ */
+function settingsNamedIn(file: string): SettingName[] {
+  const text = scannableEnvText(file);
+  if (text === null) return [];
+  return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
+}
+
+/** A single line that sets `VOX_USER_NAME`. */
+const USER_NAME_LINE = new RegExp(settingLine("VOX_USER_NAME").source, "");
+
+/**
+ * The `VOX_USER_NAME` that `file` sets, read without changing the file: the same guarded read as
+ * the project scan, and only the lines that set that one setting are parsed (the last one wins,
+ * as when the file is loaded). Undefined when the file sets none or cannot be scanned. For
+ * diagnostics that must stay read-only, where {@link readUserEnvFile} would narrow the file.
+ */
+export function userNameSetIn(file: string): string | undefined {
+  const text = scannableEnvText(file);
+  if (text === null) return undefined;
+  const lines = text.split(/\r?\n/u).filter((line) => USER_NAME_LINE.test(line));
+  if (lines.length === 0) return undefined;
+  try {
+    return parseEnv(lines.join("\n"))["VOX_USER_NAME"];
+  } catch {
+    return undefined;
   }
 }
 
