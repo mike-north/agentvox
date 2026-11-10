@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
-import { callMs } from "../../e2e/harness/report.js";
+import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/report.js";
 import type { GuardRecord } from "../../e2e/harness/port-guard.js";
 import {
   classifyStartScreen,
@@ -266,5 +266,30 @@ describe("reading a fresh scratch session's screen", () => {
 
   it("reports neither while the session is still starting", () => {
     expect(classifyStartScreen(" ▐▛███▛█   Claude Code v2.1.322\n")).toBeNull();
+  });
+});
+
+describe("the report", () => {
+  // Bug: the scratch terminal's tail, quoted in the report, showed the request envelope's reply
+  // token, and reports are pasted into PR bodies.
+  it("masks every reply token in the terminal tail and the notes, in both renderings", () => {
+    const result: ScenarioResult = {
+      name: "s",
+      summary: "",
+      tier: "A",
+      ok: true,
+      durationMs: 1,
+      checks: [],
+      error: null,
+      notes: ["said with vrt_noteToken123"],
+      events: [],
+      screenTail: "  Reply token for this call: vrt_hcfAbC-12_x",
+      audio: null,
+    };
+    const { markdown, json } = renderReport({ tier: "A", checkout: "/co", results: [result] });
+    for (const text of [markdown, json]) {
+      expect(text).not.toMatch(/vrt_[A-Za-z0-9]/);
+      expect(text).toContain("Reply token for this call: vrt_…");
+    }
   });
 });

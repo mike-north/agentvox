@@ -2,8 +2,9 @@
  * The call loop's report: per scenario, pass or fail, each assertion with its evidence, duration,
  * log excerpts, and in Tier B the call minutes used. Rendered as Markdown (for a PR body) and JSON.
  *
- * Excerpts come from the bridge's event log, which is already redacted at its sink; nothing here
- * adds a key, a token or any text the log did not hold.
+ * Excerpts come from the bridge's event log, which is already redacted at its sink. The scratch
+ * terminal's screen and the run's notes are not, and the terminal shows the request envelope with
+ * its reply token, so every reply token in them is masked before it reaches the report.
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { Check, Tier } from "./scenario.js";
@@ -24,6 +25,14 @@ export interface ScenarioResult {
   readonly screenTail: string;
   /** Microphone packets the stand-in received (Tier A only). */
   readonly audio: { readonly packets: number; readonly bytes: number; readonly voiced: number; readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null } | null;
+}
+
+/** A reply token as the bridge mints them; see `run-checks.ts`. */
+const REPLY_TOKEN = /vrt_[A-Za-z0-9_-]+/g;
+
+/** `text` with every reply token masked, keeping only its prefix. */
+export function maskReplyTokens(text: string): string {
+  return text.replace(REPLY_TOKEN, "vrt_…");
 }
 
 /** Event kinds worth quoting in a report: the call's and the request's milestones. */
@@ -63,7 +72,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
     if (r.audio !== null) lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
     if (run.tier === "B") lines.push(`- call time: ${minutes.toFixed(2)} min`);
-    lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes, "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", r.screenTail, "```", "", "</details>", "");
+    lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes.map(maskReplyTokens), "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", maskReplyTokens(r.screenTail), "```", "", "</details>", "");
   }
   if (run.tier === "B") {
     const minutes = totalCallMs / 60_000;
@@ -82,7 +91,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
       checkout: run.checkout,
       budgetMinutes: run.budgetMinutes ?? null,
       callMinutes: totalCallMs / 60_000,
-      results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
+      results: run.results.map((r) => ({ ...r, notes: r.notes.map(maskReplyTokens), screenTail: maskReplyTokens(r.screenTail), events: undefined, excerpt: excerpt(r.events) })),
     },
     null,
     2,
