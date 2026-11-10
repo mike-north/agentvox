@@ -46,7 +46,7 @@ import {
 import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
-import { CallCap, callHasEnded, hangUp, isCallEnd } from "./harness/call-end.js";
+import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
@@ -552,6 +552,9 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
   }
 
   const events = owned.bridge?.events ?? [];
+  // A call that fell away is a failure, whenever it happened; teardown's own hang-up comes after this.
+  const dropped = dropCheck(events);
+  if (dropped !== null) checks.push(dropped);
   const finished = await finish(owned);
   pending.delete(owned);
   notes.push(...finished.notes);
@@ -564,7 +567,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, kee
     durationMs: Date.now() - started,
     checks,
     error,
-    capEnd: callCap?.reportLine() ?? null,
+    capEnd: callCap?.reportLine(events) ?? null,
     notes,
     events: [...events],
     screenTail: screen.split("\n").slice(-40).join("\n"),

@@ -1,13 +1,15 @@
 /**
  * How a scenario's call comes to an end: the scenario hangs up, or, in Tier B, the per-call cap
- * hangs up for it.
+ * hangs up for it. Any other end is a drop, which is a failure of the run.
  *
  * This module knows whether a call is already over, so that a scenario's hang-up after the cap
  * returns at once. Otherwise it would wait on an End button the page keeps disabled once a call is
- * over, and record the cap's end as the scenario's own failure. It also keeps what the report says
- * about the cap. It does not press buttons or read the bridge's log itself: `run.ts` hands it
- * those steps.
+ * over, and record the cap's end as the scenario's own failure. It tells an end the run caused
+ * from a drop, so a call that fell away is never mistaken for a hang-up. It also keeps what the
+ * report says about the cap. It does not press buttons or read the bridge's log itself: `run.ts`
+ * hands it those steps.
  */
+import { callDropReason } from "@agtvox/contracts";
 import type { LoggedEvent } from "../../src/observability/events.js";
 
 /** The bridge events that mean the call is over: the call ended, or the voice session ended or closed. */
@@ -23,6 +25,47 @@ export function callHasEnded(events: readonly Pick<LoggedEvent, "kind">[]): bool
   return events.some(isCallEnd);
 }
 
+/** An event as the drop check reads it: its kind and, for the voice session's end, its `reason`. */
+type EndEvent = Pick<LoggedEvent, "kind" | "data">;
+
+/** The voice session's own end events, which carry GPT-Live's close reason (or "disconnected"). */
+const VOICE_END_KINDS: ReadonlySet<string> = new Set(["voice.ended", "voice.closed"]);
+
+/** What a drop is called when its end event carries no usable reason. */
+const MISSING_REASON = "(missing)";
+
+/**
+ * Finds a call that ended without the run ending it: a voice end whose reason the bridge counts
+ * as a drop (`callDropReason`, the same classification the page shows) and that no hang-up
+ * preceded. A hang-up is a `call.ended` event, which the bridge logs for the scenario's hang-up
+ * and for the cap's alike. After one, the voice session's close (even a late `disconnected`) is
+ * the run's own doing; a drop logged before any is still a drop, whether or not the cap fires
+ * later. The log is read back from JSONL, so `data.reason` is not trusted to be a string: a voice
+ * end without a usable reason fails closed, as a drop with reason "(missing)". Returns the first
+ * drop's reason, or null.
+ */
+export function findDrop(events: readonly EndEvent[]): string | null {
+  for (const event of events) {
+    if (event.kind === "call.ended") return null;
+    if (!VOICE_END_KINDS.has(event.kind)) continue;
+    const reason = (event.data as { reason?: unknown } | null | undefined)?.reason;
+    if (typeof reason !== "string") return MISSING_REASON;
+    if (callDropReason(reason) !== null) return reason;
+  }
+  return null;
+}
+
+/** The failed check a dropped call adds to the run; null when the call did not drop. */
+export function dropCheck(events: readonly EndEvent[]): { name: string; ok: false; evidence: string } | null {
+  const reason = findDrop(events);
+  if (reason === null) return null;
+  return {
+    name: "the call stayed up until the run hung it up",
+    ok: false,
+    evidence: `the call dropped (reason: ${reason}); nothing in the run ended it`,
+  };
+}
+
 /**
  * Tier B's cap on one scenario's call, as a hang-up and the report see it: its limit, and whether
  * it has ended the call.
@@ -32,7 +75,7 @@ export class CallCap {
 
   constructor(readonly limitMs: number) {}
 
-  /** Records that the cap fired and hung the call up. */
+  /** Records that the cap fired and set about hanging the call up. */
   reach(): void {
     this.#reached = true;
   }
@@ -41,16 +84,21 @@ export class CallCap {
     return this.#reached;
   }
 
-  /** The report's line for a call the cap ended; null while it has not. */
-  reportLine(): string | null {
-    return this.#reached ? `the Tier B call cap (${String(this.limitMs / 1000)} s) ended the call` : null;
+  /**
+   * The report's line for a call the cap ended; null until the cap has fired and the bridge has
+   * logged the call's end among `events`, since a hang-up that did not land ended nothing.
+   */
+  reportLine(events: readonly Pick<LoggedEvent, "kind">[]): string | null {
+    return this.#reached && callHasEnded(events)
+      ? `the Tier B call cap (${String(this.limitMs / 1000)} s) ended the call`
+      : null;
   }
 }
 
 /** What a hang-up does on the page and in the bridge's log, injected by the runner. */
 export interface HangUpSteps {
   /** The bridge's events so far (a live array). */
-  readonly events: readonly Pick<LoggedEvent, "kind">[];
+  readonly events: readonly EndEvent[];
   /** Whether the cap has already hung the call up. */
   capReached(): boolean;
   /** Waits for the page's End button to be enabled, then presses it. */
@@ -61,9 +109,12 @@ export interface HangUpSteps {
 
 /**
  * Hangs the call up, unless it is already over: an end is logged, or the cap has hung it up and
- * its own grace period bounds the rest. Says which it was.
+ * its own grace period bounds the rest. Says which it was. Rejects when the call dropped, naming
+ * the reason, since a call that fell away is not one the run hung up.
  */
 export async function hangUp(steps: HangUpSteps): Promise<"hung up" | "already over"> {
+  const reason = findDrop(steps.events);
+  if (reason !== null) throw new Error(`the call dropped before the hang-up (reason: ${reason})`);
   if (steps.capReached() || callHasEnded(steps.events)) return "already over";
   await steps.pressEnd();
   await steps.waitForEnd();
