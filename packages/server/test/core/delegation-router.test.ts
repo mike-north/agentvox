@@ -3020,6 +3020,24 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
+    // A re-offer's frame quotes what the user said since the first offer, but the re-offered reply
+    // left those words out of the user's, so the model saying them back counted as the reply.
+    it("counts the words a re-offer quotes as the user's (bug: echoing the quoted words voiced the re-offer)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      const reply = "The parser is fixed; the build finished and deployed cleanly.";
+      h.router.acceptSay(reply);
+      h.router.onInputTranscript(inputDelta("has the build finished and deployed yet", 4_000, 4_900));
+      h.voice.length = 0;
+      replyWindowRunsOut(h);
+      expect(h.voice.map((v) => (v.kind === "commentary" ? v.content : ""))).toEqual([expect.stringContaining('the user said: "has the build finished and deployed yet"')]);
+      h.nowMs += 500;
+      h.router.onOutputTranscript(outputDelta("You asked whether the build finished and deployed yet. ", 9_000, 10_500));
+      replyWindowRunsOut(h);
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "quiet", reoffered: true }]);
+    });
+
     it("judges a pending reply unheard, without offering it again, when the call ends", async () => {
       const h = harness();
       await aTakenUp(h);

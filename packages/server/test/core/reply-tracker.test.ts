@@ -63,7 +63,7 @@ function rig(): Rig {
 }
 
 const REPLY = "This checkout is on the call-handoff-bugs branch, two commits ahead of main.";
-const offer = { requestId: "d_1", text: REPLY, reoffer: false, staleSince: null, askedWith: "what branch is this?" } as const;
+const offer = { requestId: "d_1", text: REPLY, reoffer: false, staleSince: null, askedWith: "what branch is this?", quotedSince: "" } as const;
 
 /** Whether the model saying `sentences`, in order, after `reply` is offered voices it. */
 function voices(reply: string, sentences: readonly string[], askedWith = ""): boolean {
@@ -196,6 +196,27 @@ describe("what counts as the model saying a reply", () => {
       expect(judged("Merged.", "merge the PR", ["So you want me to merge it?"])).toEqual(["unheard"]);
     });
 
+    // The user's words since the offer: the model echoing a follow-up the user asked shared the
+    // reply's words, and the reply was taken as heard.
+    it("counts the user's words since the offer as theirs (bug: echoing a follow-up voiced the reply)", () => {
+      const { tracker, verdicts, advance, say } = rig();
+      tracker.offer({ ...offer, text: "The deploy finished and the staging site is live.", askedWith: "" });
+      tracker.userSpoke("is the staging site live yet");
+      say("You want to know whether the staging site is live.", 800);
+      advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(verdicts.map((v) => v.kind)).toEqual(["unheard"]);
+    });
+
+    // The stale frame's words: the model echoing the newer request a stale reply was framed with
+    // shared the reply's words, and the reply was taken as heard.
+    it("counts the words a stale reply was framed with as the user's (bug: echoing the newer request voiced a stale reply)", () => {
+      const { tracker, verdicts, advance, say } = rig();
+      tracker.offer({ ...offer, text: "The deploy finished and the staging site is live.", askedWith: "", staleSince: "deploy the staging site and check it is live" });
+      say("You asked me to deploy the staging site and check it's live.", 800);
+      advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(verdicts.map((v) => v.kind)).toEqual(["unheard"]);
+    });
+
     it("is not voiced by a lead-in made of the request's words, spoken after the offer", () => {
       const reply = "The parser bug is fixed and the parser tests pass now.";
       const asked = "fix the parser bug and its tests";
@@ -219,6 +240,49 @@ describe("what counts as the model saying a reply", () => {
       expect(verdicts).toEqual([]);
       say("It's done, it shipped.");
       expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+    });
+  });
+
+  // When few of the reply's content words were its own, it was matched on its function words
+  // too, and a restatement of the request voiced it on "is", "and" and "now" without saying any
+  // of the result.
+  describe("never decides a match on function words when the reply has content words of its own (bug: a restatement voiced the reply on function words)", () => {
+    function judged(reply: string, askedWith: string, sentence: string): ReplyVerdict["kind"][] {
+      const { tracker, verdicts, advance, say } = rig();
+      tracker.offer({ ...offer, text: reply, askedWith });
+      say(sentence, 900);
+      advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      return verdicts.map((v) => v.kind);
+    }
+    const PARSER = "The parser bug is fixed and the parser tests pass now.";
+
+    it("is not voiced by the model saying what it will check", () => {
+      expect(judged(PARSER, "fix the parser bug", "I'll check on the parser bug and whether it is fixed now.")).toEqual(["unheard"]);
+    });
+
+    it("is not voiced by the model asking the request back, even in the reply's words", () => {
+      expect(judged(PARSER, "fix the parser bug", "So you want the parser bug fixed and its tests passing, is that right?")).toEqual(["unheard"]);
+    });
+
+    it("is not voiced by a restatement of a deploy that shares one of the reply's own content words", () => {
+      expect(judged("Deployed to staging; the site is live now.", "deploy to staging", "Deploying to staging is what you want, and the site too?")).toEqual(["unheard"]);
+      // Said as a statement, so only the reply's own content words can rule it out.
+      expect(judged("Deployed to staging; the site is live now.", "deploy to staging", "Deploying to staging is what you want, and the site too.")).toEqual(["unheard"]);
+    });
+
+    it("is not voiced by a restatement of a merge that shares one of the reply's own content words", () => {
+      expect(judged("Merged, and CI is green.", "merge the PR", "So you want it merged and CI is checked?")).toEqual(["unheard"]);
+      expect(judged("Merged, and CI is green.", "merge the PR", "You want it merged and CI is checked.")).toEqual(["unheard"]);
+    });
+
+    it("is voiced by a sentence carrying the reply's own content words", () => {
+      expect(judged(PARSER, "fix the parser bug", "Yes, the tests pass now.")).toEqual(["voiced"]);
+      expect(judged("Deployed to staging; the site is live now.", "deploy to staging", "It's on staging, and the site is live.")).toEqual(["voiced"]);
+      expect(judged("Merged, and CI is green.", "merge the PR", "Done, and CI is green.")).toEqual(["voiced"]);
+    });
+
+    it("lets a question carry a reply that asks one", () => {
+      expect(judged("The tests pass. Should I push the branch?", "run the tests", "Tests pass; should I push the branch?")).toEqual(["voiced"]);
     });
   });
 

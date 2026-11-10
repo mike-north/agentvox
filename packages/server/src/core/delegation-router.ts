@@ -1587,6 +1587,7 @@ export class DelegationRouter {
       reoffer: false,
       staleSince: stale ? saidSince : null,
       askedWith: target === null ? "" : (this.#requestWords.get(target.id) ?? ""),
+      quotedSince: "",
     });
     if (target !== null) {
       this.#earlyOutcomeWords.end(target.id);
@@ -1669,7 +1670,8 @@ export class DelegationRouter {
       this.#replyUnheard(reply, "quiet");
       return;
     }
-    this.#replies.offer({ ...reply, reoffer: true });
+    // The frame quotes what the user said since the first offer; the model may say it back.
+    this.#replies.offer({ ...reply, reoffer: true, quotedSince: sinceTurns.join(" ") });
     this.#emit({
       level: "debug",
       kind: "request.reply-reoffered",
