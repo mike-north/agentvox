@@ -61,10 +61,10 @@ Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same
 A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A). For a question
 about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real model: it costs
 money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-minutes` says
-otherwise. The loop picks its own free port, and a guard in the scratch session refuses any tool
-call naming 7331. `--checkout <dir>` runs the loop against another built checkout. A new scenario
-is one file in `packages/server/e2e/scenarios/`. See
-`docs/superpowers/specs/2026-11-10-call-test-loop.md`.
+otherwise. Runs go one at a time: a second run waits for the first. The loop picks its own free
+port, and a guard in the scratch session refuses any tool call naming 7331. `--checkout <dir>`
+runs the loop against another built checkout. A new scenario is one file in
+`packages/server/e2e/scenarios/`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
 

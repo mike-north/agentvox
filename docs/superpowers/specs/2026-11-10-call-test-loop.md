@@ -205,7 +205,10 @@ Then every run checks, and fails if either does not hold:
   or folder, or when an entry was removed (only the run's purge removes entries). Claude Code writes
   a session's `last*` fields together with that session's own `lastSessionId` when it ends, so a
   change carrying another session's id is one of the user's sessions ending while the run went on;
-  the evidence lists such changes, by project and field name, without failing the run. A strict
+  the evidence lists such changes, by project and field name, without failing the run. An entry for
+  a path inside another loop run's folder (`agentvox-e2e-<scenario>-<random>`) is that run's own,
+  whether it was added, changed or removed, and never counts against this run: the run lock below
+  keeps runs apart, but a run from a harness older than the lock takes no lock. A strict
   byte-for-byte comparison would fail whenever any other session ends mid-run.
 
 What stays, and the loop leaves alone because it is the user's: the top-level counters and other
@@ -215,6 +218,15 @@ which Claude Code keeps for a few minutes. Nothing the loop reports prints a val
 `~/.claude.json`; results name projects and fields only.
 
 ## Lifecycle and teardown
+
+One run at a time. Runs share the user's Claude Code config, which the checks above compare before
+and after, and one machine's audio, Chrome and speech synthesis. So before its first scenario a run
+takes the run lock, a file created exclusively in the user's temporary directory
+(`agentvox-e2e-call.lock`) naming the holder's pid, a token of its own, its checkout and its
+scenarios, and holds it until the process exits. A second run, from any checkout, says which run it
+is waiting for and waits up to 15 minutes, then refuses with that run named. A lock whose pid no
+longer runs (a run killed outright) is stale and the next run takes it over; release removes the
+lock only while it still holds the run's own token.
 
 The launcher owns these and records each as it starts: a probe listener (a loopback port of the
 run's own that the guard refuses and that counts connections), the in-process bridge, the hc

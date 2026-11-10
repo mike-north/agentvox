@@ -15,6 +15,7 @@ import {
   attributeChanges,
   changedProjects,
   findTraces,
+  isLoopRunPath,
   leftoversBySession,
   projectEntries,
   projectSlug,
@@ -99,6 +100,30 @@ describe("who changed an entry", () => {
     const before = projectEntries(JSON.stringify({ projects: { [other]: { hasTrustDialogAccepted: true } } }));
     const after = projectEntries(JSON.stringify({ projects: {} }));
     expect(attributeChanges(changedProjects(before, after), after, run)).toEqual({ byRun: [], byOthers: [{ project: other, change: "removed", fields: [] }] });
+  });
+
+  // A run overlapping another loop run (one from a harness without the run lock) sees that run's
+  // entry appear, change and go; none of it is this run's doing.
+  it("does not blame the run for another loop run adding or changing its own entry", () => {
+    const other = "/private/var/folders/xy/T/agentvox-e2e-port-guard-Qw3rTy/session";
+    const before = projectEntries(JSON.stringify({ projects: { [ROOT]: {} } }));
+    const added = projectEntries(JSON.stringify({ projects: { [ROOT]: {}, [other]: { hasTrustDialogAccepted: true } } }));
+    expect(attributeChanges(changedProjects(before, added), added, run)).toEqual({ byRun: [], byOthers: [{ project: other, change: "added", fields: [] }] });
+    const changed = projectEntries(JSON.stringify({ projects: { [ROOT]: {}, [other]: { hasTrustDialogAccepted: true, lastCost: 1 } } }));
+    expect(attributeChanges(changedProjects(added, changed), changed, run).byRun).toEqual([]);
+  });
+
+  it("still blames the run for its own folder's entry, which the loop-run exemption does not cover", () => {
+    const before = projectEntries(JSON.stringify({ projects: {} }));
+    const after = projectEntries(JSON.stringify({ projects: { [RUN_CWD]: { lastSessionId: SESSION } } }));
+    expect(attributeChanges(changedProjects(before, after), after, run).byRun).toEqual([{ project: RUN_CWD, change: "added", fields: [] }]);
+  });
+
+  it("knows a loop run's directory and what is inside it, and nothing else", () => {
+    expect(isLoopRunPath(RUN_DIR)).toBe(true);
+    expect(isLoopRunPath(RUN_CWD)).toBe(true);
+    expect(isLoopRunPath(ROOT)).toBe(false);
+    expect(isLoopRunPath("/Users/someone/agentvox-e2e")).toBe(false);
   });
 
   it("blames the run for a removed entry, since only its purge removes entries", () => {

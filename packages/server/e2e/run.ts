@@ -15,7 +15,8 @@
  * bound to that bridge, and headless Chrome on the companion page. It proves the session is
  * isolated before the call, makes the checks every run makes after it, stops only what it
  * started (by the pid or terminal id it recorded), and removes the run's traces from the user's
- * Claude Code config. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
+ * Claude Code config. One run at a time: a run takes the machine-wide run lock first and waits for
+ * a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
@@ -38,11 +39,13 @@ import {
   snapshotProjects,
   userClaudeHome,
   waitForExit,
+  isLoopRunPath,
   type ChangedProject,
   type ClaudeHome,
 } from "./harness/claude-traces.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { replyTokensIn } from "./harness/run-checks.js";
+import { acquireRunLock, describeHolder } from "./harness/run-lock.js";
 import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { countingListener, exec, freePort, synthesizeSpeech, type CountingListener } from "./harness/system.js";
@@ -58,6 +61,8 @@ const TIER_B_DEFAULT_BUDGET_MINUTES = 3;
 const SESSION_READY_MS = 60_000;
 /** Longest any one teardown step may take, so a stuck step cannot hold up the rest. */
 const TEARDOWN_STEP_MS = 15_000;
+/** How long a run waits for another run's lock before refusing; a long run of scenarios fits. */
+const RUN_LOCK_WAIT_MS = 15 * 60_000;
 
 /** What the runner started for one scenario, recorded the moment each thing exists. */
 interface Owned {
@@ -173,13 +178,14 @@ function finish(owned: Owned): Promise<Finished> {
       const after = snapshotProjects(owned.home);
       const changed = changedProjects(owned.projectsBefore, after).filter((c) => !c.project.startsWith(owned.runDir));
       const { byRun, byOthers } = attributeChanges(changed, after, { sessionId, dirs: [owned.runDir, owned.sessionCwd] });
-      const describe = (list: readonly ChangedProject[]): string => list.map((c) => `${c.project} ${c.change}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}`).join("; ");
+      const describe = (list: readonly ChangedProject[]): string =>
+        list.map((c) => `${c.project} ${c.change}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}${isLoopRunPath(c.project) ? " (another loop run's own)" : ""}`).join("; ");
       checks.push({
         name: "the run changed no other project's entry in ~/.claude.json",
         ok: byRun.length === 0,
         evidence:
           (byRun.length === 0 ? `${String(owned.projectsBefore.size)} entries compared; none names the run or was removed` : `changed by the run: ${describe(byRun)}`) +
-          (byOthers.length === 0 ? "" : `; changed meanwhile by other sessions (their own lastSessionId, not the run's): ${describe(byOthers)}`),
+          (byOthers.length === 0 ? "" : `; changed meanwhile by other sessions and runs, not naming this run: ${describe(byOthers)}`),
       });
     }
     return { notes, checks };
@@ -487,6 +493,19 @@ async function main(): Promise<void> {
   }
   const scenarios = (await loadScenarios(positionals)).filter((s) => s.tiers.includes(tier));
   if (scenarios.length === 0) throw new Error(`no scenario runs in Tier ${tier}`);
+
+  const lock = await acquireRunLock({
+    checkout,
+    scenarios: scenarios.map((s) => s.name),
+    waitMs: RUN_LOCK_WAIT_MS,
+    onWait: (holder) => {
+      process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
+    },
+  });
+  // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
+  process.once("exit", () => {
+    lock.release();
+  });
 
   const results: ScenarioResult[] = [];
   let usedMinutes = 0;

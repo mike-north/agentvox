@@ -1,6 +1,6 @@
 /**
- * The loop's small dealings with the machine: a free test port, the request audio, and running a
- * command to completion. Each keeps to what the run itself owns.
+ * The loop's small dealings with the machine: a free test port, the request audio, whether a
+ * process still runs, and running a command to completion. Each keeps to what the run itself owns.
  */
 import { execFile } from "node:child_process";
 import { createServer, connect } from "node:net";
@@ -13,6 +13,16 @@ const run = promisify(execFile);
 export async function exec(file: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   const { stdout } = await run(file, [...args], { ...opts, maxBuffer: 16 * 1024 * 1024 });
   return stdout;
+}
+
+/** Whether process `pid` is still running (one owned by another user counts as running). */
+export function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 /** Whether something accepts connections on `127.0.0.1:port`. */

@@ -28,7 +28,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
-import { exec } from "./system.js";
+import { exec, isRunning } from "./system.js";
 
 /** Where a user's Claude Code state lives: the global config file and the config folder. */
 export interface ClaudeHome {
@@ -100,8 +100,11 @@ export function changedProjects(before: ReadonlyMap<string, string>, after: Read
  * a session's `last*` fields together with that session's own `lastSessionId` when it ends, so a
  * changed or added entry that names neither the run's session id nor its directory was written by
  * another session (one of the user's, ending while the run went on). A removed entry counts
- * against the run, since only a loop's purge removes entries, unless it is another loop run's own
- * session folder: loop runs in parallel each purge their own.
+ * against the run, since only a loop's purge removes entries.
+ *
+ * An entry for a path inside another loop run's directory is that run's own, whatever happened to
+ * it: a run that overlaps this one (one from a harness without the run lock) adds its entry and
+ * purges it while this run goes on. Those always count as others'.
  */
 export function attributeChanges(
   changes: readonly ChangedProject[],
@@ -113,15 +116,19 @@ export function attributeChanges(
   for (const change of changes) {
     const now = after.get(change.project) ?? "";
     const namesRun = now.includes(run.sessionId) || run.dirs.some((dir) => now.includes(JSON.stringify(dir).slice(1, -1)));
-    const removedByRun = change.change === "removed" && !isLoopSessionFolder(change.project);
-    (removedByRun || namesRun ? byRun : byOthers).push(change);
+    const anotherRuns = isLoopRunPath(change.project) && !run.dirs.some((dir) => change.project === dir || change.project.startsWith(`${dir}/`));
+    const byThisRun = !anotherRuns && (change.change === "removed" || namesRun);
+    (byThisRun ? byRun : byOthers).push(change);
   }
   return { byRun, byOthers };
 }
 
-/** Whether `path` is a loop run's own session folder, `<temp>/agentvox-e2e-<scenario>-<random>/session`. */
-export function isLoopSessionFolder(path: string): boolean {
-  return /\/agentvox-e2e-[^/]+\/session$/.test(path);
+/**
+ * Whether `path` is a loop run's directory or inside one: `<temp>/agentvox-e2e-<scenario>-<random>`,
+ * where the run's scratch session works in `session/`.
+ */
+export function isLoopRunPath(path: string): boolean {
+  return /\/agentvox-e2e-[^/]+(?:\/|$)/.test(path);
 }
 
 /** Claude Code's folder name for a project path under `~/.claude/projects/`. */
@@ -227,16 +234,6 @@ export function sessionPid(home: ClaudeHome, sessionId: string): number | null {
     }
   }
   return null;
-}
-
-/** Whether process `pid` is still running. */
-export function isRunning(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /** Waits until process `pid` has exited; false if it is still running after `timeoutMs`. */
