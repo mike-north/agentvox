@@ -31,6 +31,24 @@ and cannot be undone.
 5. **Page-only changes need no restart.** Rebuild and reload the page instead (see the
    `run-agentvox-locally` skill).
 
+## Running tests
+
+The test setups of the server package, the plugin and `scripts/` arm a guard
+(`scripts/bridge-guard/`) that fails any test that reaches `127.0.0.1:7331`, `localhost` or `[::1]`
+on that port, by `fetch`, `http`, `net` or a spawned `vox`, `bridge-hook.sh`, `start-bridge.sh`,
+`cli.js` or `claude --plugin-dir`. A bridge client spawned by a test needs a test port (`VOX_PORT`
+or `--port`), a `curl` stub first on `PATH` (shell clients), or `VOX_TEST_DEFAULT_PORT_BLOCKED=1` to
+assert unset, empty or invalid behaviour under the in-child block.
+
+1. **Run `pnpm test` (or vitest) only on a branch whose harness has the guard**, or with `VOX_PORT`
+   exported to an unused port in that same shell (`export VOX_PORT=47999`). On a branch without the
+   guard, an unset, empty or malformed `VOX_PORT` in a test falls back to 7331.
+2. **Every probe sets `VOX_PORT` explicitly**, to a port of your own listener. This covers `vox say`,
+   `vox link`, `vox doctor`, the MCP tools and the hook scripts you run by hand.
+3. **Unset and empty cases are tested only against a stub** (a fake `curl` on `PATH`) or by
+   inspecting the URL, never against the network. A new test that spawns a bridge client uses the
+   same rule or the guard fails it.
+
 ## Verify
 
-You did not end a call you were not asked to end.
+You did not end a call you were not asked to end, and no test or probe you ran reached 7331.
