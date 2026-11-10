@@ -26,6 +26,11 @@ If a unit test mocks a dependency, some integration test should exercise the rea
 5. **Cite external specs** with `@see` in the test file's opening comment.
 6. **Subprocess tests resolve the real node** (`process.execPath`), since a version-manager shim may
    not survive a stripped `PATH`.
+7. **A test that starts a bridge owns it.** Wrap the spawn of `vox start` (or any process meant to
+   stay up) in `own()` from `test/support/owned-children.ts`, or `ownPidFile()` when a script
+   starts it in the background. The worker then stops it after the test, even one that timed
+   out, and when the run is interrupted; a `finally` alone loses it. An unregistered bridge fails
+   the test.
 
 ## Verify
 

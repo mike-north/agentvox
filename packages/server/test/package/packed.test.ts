@@ -24,6 +24,7 @@ import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { own } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 
 /** A bridge run id, as the correlation contract defines it: `r_` and six hex characters. */
@@ -202,7 +203,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         VOX_PORT: String(port),
         VOX_EVENTS_DIR: join(stale, "events"),
       };
-      const bridge = spawn(
+      const bridge = own(spawn(
         process.execPath,
         [
           join(stale, "dist/cli.js"),
@@ -214,7 +215,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
           join(stale, "fake.sock"),
         ],
         { cwd: stale, env },
-      );
+      ));
       const client = new Client(
         { name: "stale-build-host", version: "0.0.0" },
         { capabilities: {} },
