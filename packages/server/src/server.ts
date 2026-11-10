@@ -956,18 +956,6 @@ export class AgentVoxServer {
   }
 
   /**
-   * A `say` call from Claude's tool: session filtering precedes the router's handoff, and the
-   * outcome records what that handoff did rather than assuming session eligibility means speech.
-   * While nothing is bound, only a call naming no session is eligible: there is no session to
-   * tell it apart from. No accepted text is saved for a future call.
-   *
-   * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
-   * or refused by the transport, and for a reply held behind a permission question only when it
-   * plays or is dropped. A reply refused for its reply token shows one too, since something tried
-   * to speak in this session and was stopped. A reply refused for its text or the hold's size
-   * (trigger phrase, hold full) shows none; Claude already has the refusal as its tool result.
-   */
-  /**
    * What the bound session's plugin gets from `POST /api/reply-token`: the live call's token and
    * the row that hands it to the main conversation, only for the bound session's exact, known id
    * while a call is live.
@@ -979,6 +967,18 @@ export class AgentVoxServer {
     return { token, handoff: renderCallStartRow(token) };
   }
 
+  /**
+   * A `say` call from Claude's tool: session filtering precedes the router's handoff, and the
+   * outcome records what that handoff did rather than assuming session eligibility means speech.
+   * While nothing is bound, only a call naming no session is eligible: there is no session to
+   * tell it apart from. No accepted text is saved for a future call.
+   *
+   * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
+   * or refused by the transport, and for a reply held behind a permission question only when it
+   * plays or is dropped. A reply refused for its reply token shows one too, since something tried
+   * to speak in this session and was stopped. A reply refused for its text or the hold's size
+   * (trigger phrase, hold full) shows none; Claude already has the refusal as its tool result.
+   */
   #say(call: SayCall): SayOutcome {
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
