@@ -2913,7 +2913,9 @@ describe("honest rejoin background", () => {
  * The bridge's own checks on spoken consent, which hold however the voice model was steered.
  * A verdict, a stop or a hang-up counts only once the user has spoken since the model could last
  * have been steered without them (the pending question, or the call's start). Text from outside
- * the bridge enters the permission's appends bounded, and never beside the codeword.
+ * the bridge enters the permission's appends bounded, and never beside the codeword. `say` text
+ * never carries a trigger phrase or the pending codeword, and while a permission waits for the
+ * user's answer Claude's replies are held, not spoken, and play in order once it is settled.
  */
 describe("spoken consent the bridge enforces itself", () => {
   /** Timers armed to wait for a late transcript of the user's answer. */
@@ -3238,6 +3240,124 @@ describe("spoken consent the bridge enforces itself", () => {
       h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}. `, 2000, 2500));
       for (const t of graceTimers(h)) t.fn();
       expect(h.events.map((e) => e.kind)).not.toContain("hangup.scheduled");
+    });
+  });
+
+  describe("say never carries a trigger phrase or the pending codeword", () => {
+    it.each([
+      ["the stop phrase", `Done. ${STOP_PHRASE}.`],
+      ["the stop phrase in other case and punctuation", "stopping, claude... NOW"],
+      ["the hang-up phrase", `${HANG_UP_PHRASE}.`],
+      ["the hang-up phrase inside a sentence", "I am hanging up the old config."],
+    ])("refuses text containing %s, and sends nothing", (_name, text) => {
+      const h = harness();
+      expect(h.router.acceptSay(text)).toBe("contains-trigger-phrase");
+      expect(h.voice).toEqual([]);
+      expect(h.events.map((e) => e.kind)).toContain("request.say-refused");
+    });
+
+    it("refuses text containing the pending permission's codeword", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const before = h.voice.length;
+      expect(h.router.acceptSay("Please confirm aloud: Maple.")).toBe("contains-trigger-phrase");
+      expect(h.voice).toHaveLength(before);
+    });
+
+    it("speaks ordinary text, and words that only resemble a phrase", () => {
+      const h = harness();
+      expect(h.router.acceptSay("The tests pass. I stopped the watcher and hung the banner.")).toBe("sent");
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", content: "The tests pass. I stopped the watcher and hung the banner." });
+    });
+
+    it("speaks the codeword's words once no permission is pending", () => {
+      const h = harness();
+      expect(h.router.acceptSay("The maple theme is in.")).toBe("sent");
+    });
+  });
+
+  describe("say is held while a permission waits for the user's answer", () => {
+    it("holds the reply, sends nothing, and plays it after the verdict", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      const fates: unknown[] = [];
+      const before = h.voice.length;
+      expect(h.router.acceptSay("The build passed.", (fate) => fates.push(fate))).toBe("held-for-permission");
+      expect(h.voice).toHaveLength(before);
+      expect(fates).toEqual([]);
+      h.router.onInputTranscript(inputDelta("yes", 4000, 4500));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+      expect(h.voice.at(-1)).toMatchObject({ kind: "commentary", content: "The build passed." });
+      expect(fates).toEqual([{ kind: "sent" }]);
+    });
+
+    it.each([
+      ["the hold expires", (h: Harness) => { h.timers.find((t) => t.ms === 20_000 && !t.cancelled)?.fn(); }],
+      ["Claude Code stops waiting", (h: Harness) => { h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" }); }],
+      ["the session goes away", (h: Harness) => { goneAway(h); }],
+    ])("plays held replies in order when %s", (_name, settle) => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      h.router.acceptSay("First.");
+      h.router.acceptSay("Second.");
+      settle(h);
+      const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      expect(said.slice(-2)).toEqual(["First.", "Second."]);
+      expect(h.router.pendingPermission()).toBeNull();
+    });
+
+    it("holds at most four replies and refuses the next one", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      for (let i = 1; i <= 4; i++) expect(h.router.acceptSay(`Reply ${String(i)}.`)).toBe("held-for-permission");
+      expect(h.router.acceptSay("Reply 5.")).toBe("hold-full");
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+      const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      expect(said).not.toContain("Reply 5.");
+      expect(said.slice(-4)).toEqual(["Reply 1.", "Reply 2.", "Reply 3.", "Reply 4."]);
+    });
+
+    it("drops held replies when the call ends, never speaking them in a later call", () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs, null);
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Held reply.", (fate) => fates.push(fate));
+      h.router.onVoiceEnded();
+      expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }]);
+      h.router.onVoiceStarted(h.nowMs + 60_000, null);
+      h.router.onVoiceReady();
+      expect(h.voice.some((c) => c.content.includes("Held reply."))).toBe(false);
+      expect(h.events.map((e) => e.kind)).toContain("request.say-dropped");
+      expect(h.events.filter((e) => e.kind === "request.said")).toEqual([]);
+    });
+
+    it("drops held replies on a re-bind, since they were the previous session's", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Old session's reply.", (fate) => fates.push(fate));
+      h.router.onSessionBound();
+      expect(fates).toEqual([{ kind: "dropped", reason: "re-bound" }]);
+      expect(h.voice.some((c) => c.content === "Old session's reply.")).toBe(false);
+    });
+
+    it("drops a held reply the voice transport refuses when it is due", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      const fates: unknown[] = [];
+      h.router.acceptSay("Held reply.", (fate) => fates.push(fate));
+      h.voiceUp = false;
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+      expect(fates).toEqual([{ kind: "dropped", reason: "no-live-call" }]);
+    });
+
+    it("refuses a trigger phrase rather than holding it", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      expect(h.router.acceptSay(`${HANG_UP_PHRASE}.`)).toBe("contains-trigger-phrase");
     });
   });
 

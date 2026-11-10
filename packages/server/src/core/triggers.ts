@@ -84,6 +84,20 @@ export function detectTrigger(
 }
 
 /**
+ * True when `text` contains, anywhere and in any case or punctuation, a phrase the bridge acts on
+ * when the voice model speaks it: the stop or hang-up phrase, or `codeword` (the pending
+ * permission's, null when none is pending), which is all an approval or denial adds to its verb.
+ * Text Claude asks the voice model to speak is refused when this holds, so reading a reply aloud
+ * can never be what stops Claude, ends the call or settles a permission. Matching is on whole
+ * words, so "stopped" or "hung" never match; a phrase inside a longer sentence does.
+ */
+export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
+  const words = ` ${normalize(text)} `;
+  const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
+  return phrases.some((phrase) => words.includes(` ${normalize(phrase)} `));
+}
+
+/**
  * Sentence terminator (plus any closing quote/bracket) that is followed by whitespace. Requiring
  * the whitespace keeps "3.5" and "foo.ts" intact; a terminator at the very end of the buffer is
  * held back because the next delta might continue the token.

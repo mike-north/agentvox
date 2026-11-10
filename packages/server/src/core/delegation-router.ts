@@ -22,6 +22,10 @@
  *    the call began. The model's words alone are never enough, since text that reached the model
  *    (a `say`, a tool name, a command) could have prompted them. Whether the user spoke is read
  *    only from the fact that a fragment of their speech was transcribed, never from what it says.
+ *  - Text Claude asks the voice model to speak never contains a trigger phrase or the pending
+ *    codeword, and while a permission waits for the user's answer Claude's replies are held, not
+ *    spoken; they play in order once it is settled, and are dropped if the call or the binding
+ *    ends first. A held reply is never reported spoken unless it was handed to the voice model.
  *  - Text from outside the bridge (a tool name, a command) enters an append to the voice model
  *    only bounded and flattened to one line, and never in the append that carries the codeword.
  *  - Spoken requests queue; none replaces another. Each is handed over the moment it is spoken and
@@ -63,7 +67,7 @@ import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
-import { SentenceSplitter, detectTrigger, type Trigger } from "./triggers.js";
+import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type Trigger } from "./triggers.js";
 import { TranscriptAssembler } from "./turns.js";
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
@@ -157,6 +161,27 @@ export interface HeldPermission {
 }
 
 /**
+ * What the router did with a reply Claude asked it to speak. `sent`: handed to the voice model now.
+ * `no-live-call`: no voice session took it. `held-for-permission`: a permission is waiting for the
+ * user's spoken answer, so the reply waits too and plays once that is settled, unless the call or
+ * the binding ends first. `hold-full`: as many replies as the hold keeps are already waiting, so
+ * this one is not spoken. `contains-trigger-phrase`: the text holds a phrase the bridge acts on when
+ * the voice model speaks it, so it is not spoken.
+ */
+export type SayDisposition = "sent" | "no-live-call" | "held-for-permission" | "hold-full" | "contains-trigger-phrase";
+
+/** How a held reply ended: handed to the voice model, or dropped unspoken and why. */
+export type HeldSayFate =
+  | { readonly kind: "sent" }
+  | { readonly kind: "dropped"; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
+
+/** A reply held while a permission waits, and who is told how it ended. */
+interface HeldSay {
+  readonly text: string;
+  readonly settled: ((fate: HeldSayFate) => void) | undefined;
+}
+
+/**
  * A trigger phrase the voice model spoke before any user speech since its anchor was transcribed.
  * It waits briefly for a transcript of speech that began before the phrase ended.
  */
@@ -215,6 +240,13 @@ const DEFAULT_TOOL_THROTTLE_MS = 5_000;
 const DEFAULT_QUIET_FLUSH_MS = 700;
 const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 const STOP_EXCERPT_CHARS = 300;
+
+/**
+ * How many of Claude's replies are held while a permission waits for the user's answer. Claude
+ * itself waits on the permission, so a held reply is rare (a subagent, or a caller that is not
+ * Claude); the bound keeps a flood from piling up behind the question.
+ */
+export const MAX_HELD_SAYS = 4;
 
 /**
  * How long a trigger phrase spoken before any user speech was transcribed waits for a late
@@ -367,7 +399,8 @@ export class DelegationRouter {
   #callSpeech: number[] = [];
   /** Trigger phrases waiting for a late transcript of the user's speech, oldest first. */
   #unheard: UnheardTrigger[] = [];
-
+  /** Replies held while the pending permission waits, oldest first. */
+  #heldSays: HeldSay[] = [];
   #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
   #cancelQuietTimer: (() => void) | null = null;
   #lastPermissionHandledAt = Number.NEGATIVE_INFINITY;
@@ -661,6 +694,7 @@ export class DelegationRouter {
     }
     this.#dropUnheard("call-ended");
     this.#releasePermissionToTerminal("the call ended");
+    this.#dropHeldSays("call-ended");
     this.#splitter.flush();
     this.#statusChanged();
   }
@@ -695,6 +729,8 @@ export class DelegationRouter {
     // A phrase still waiting for a transcript was spoken for the previous binding.
     this.#dropUnheard("re-bound");
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
+    // Replies held behind it were the previous session's; the call now speaks for another one.
+    this.#dropHeldSays("re-bound");
     if (released !== null) this.#permissionNowInTerminal(released.delegationId);
   }
 
@@ -733,6 +769,7 @@ export class DelegationRouter {
     }
     const released = this.#releasePermissionToTerminal("the session is no longer reachable");
     if (released !== null) this.#permissionNowInTerminal(released.delegationId);
+    this.#playHeldSays();
   }
 
   /**
@@ -773,7 +810,7 @@ export class DelegationRouter {
         this.#onStop(event.finalText);
         return;
       case "say":
-        this.onSay(event.text);
+        this.acceptSay(event.text);
         return;
       case "permission.requested":
         this.#onPermissionRequest(event);
@@ -1106,15 +1143,88 @@ export class DelegationRouter {
   }
 
   /**
-   * Attempts to hand Claude's reply to the current voice session, returning whether it accepted
-   * the text. A refusal records no spoken summary; it is never queued for a later call.
+   * Claude asked for `text` to be spoken; returns what became of it ({@link SayDisposition}).
+   * Text holding a trigger phrase or the pending codeword is refused. While a permission waits
+   * for the user's answer the reply is held, and `settled` is told how it ends (handed to the
+   * voice model or dropped); it is not called for a reply that is not held.
+   */
+  acceptSay(text: string, settled?: (fate: HeldSayFate) => void): SayDisposition {
+    this.#lastSessionActivityAt = this.#now();
+    if (containsTriggerPhrase(text, this.#pending?.codeword ?? null)) {
+      this.#sayRefused(text, "contains-trigger-phrase");
+      return "contains-trigger-phrase";
+    }
+    const pending = this.#pending;
+    if (pending !== null) {
+      if (this.#heldSays.length >= MAX_HELD_SAYS) {
+        this.#sayRefused(text, "hold-full");
+        return "hold-full";
+      }
+      this.#heldSays.push({ text, settled });
+      this.#emit({
+        level: "info",
+        kind: "request.say-held",
+        msg: `say held until the permission question is settled (${String(this.#heldSays.length)} waiting)`,
+        ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
+        data: { chars: text.length, held: this.#heldSays.length },
+      });
+      return "held-for-permission";
+    }
+    return this.#speak(text) ? "sent" : "no-live-call";
+  }
+
+  /** {@link acceptSay}, answering only whether the reply was handed to the voice model now. */
+  onSay(text: string): boolean {
+    return this.acceptSay(text) === "sent";
+  }
+
+  /** Records a reply refused unspoken; its words are not logged. */
+  #sayRefused(text: string, reason: "contains-trigger-phrase" | "hold-full"): void {
+    this.#emit({
+      level: "warn",
+      kind: "request.say-refused",
+      msg: reason === "hold-full" ? `say refused: ${String(MAX_HELD_SAYS)} replies already wait behind the permission question` : "say refused: its text contains a trigger phrase",
+      ids: this.#requestIds(),
+      data: { chars: text.length, reason },
+    });
+  }
+
+  /** Plays the replies held behind a settled permission, in order. */
+  #playHeldSays(): void {
+    for (const held of this.#heldSays.splice(0)) {
+      if (this.#speak(held.text)) {
+        held.settled?.({ kind: "sent" });
+      } else {
+        this.#sayDropped(held, "no-live-call");
+      }
+    }
+  }
+
+  /** Drops the held replies unspoken, because `reason` left nobody they were meant for. */
+  #dropHeldSays(reason: "call-ended" | "re-bound"): void {
+    for (const held of this.#heldSays.splice(0)) this.#sayDropped(held, reason);
+  }
+
+  #sayDropped(held: HeldSay, reason: "call-ended" | "re-bound" | "no-live-call"): void {
+    this.#emit({
+      level: "warn",
+      kind: "request.say-dropped",
+      msg: `held say dropped unspoken: ${reason === "call-ended" ? "the call ended" : reason === "re-bound" ? "the bridge was re-bound" : "no live call took it"}`,
+      ids: this.#requestIds(),
+      data: { chars: held.text.length, reason },
+    });
+    held.settled?.({ kind: "dropped", reason });
+  }
+
+  /**
+   * Hands Claude's reply to the current voice session, returning whether it accepted the text.
+   * A refusal records no spoken summary; it is never queued for a later call.
    * The words belong to the current turn's most recently taken-up request and reach
    * the voice keyed to it, but do not answer it: only the turn's end does. With no such request
    * the words are spoken unattributed; while a request still waits to be taken up they are an
    * earlier turn's, neither proof it arrived nor its answer.
    */
-  onSay(text: string): boolean {
-    this.#lastSessionActivityAt = this.#now();
+  #speak(text: string): boolean {
     const target = this.#attributionTarget();
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content: text })) return false;
     if (target !== null) {
@@ -1210,6 +1320,7 @@ export class DelegationRouter {
         data: { holdMs },
       });
       this.#permissionNowInTerminal(held.delegationId);
+      this.#playHeldSays();
     }, holdMs);
     this.#pending = {
       requestId: event.id,
@@ -1267,6 +1378,7 @@ export class DelegationRouter {
       content:
         "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
     });
+    this.#playHeldSays();
   }
 
   /**
@@ -1525,6 +1637,7 @@ export class DelegationRouter {
           ? "Permission granted; Claude is continuing."
           : "Permission denied; Claude will work around it or stop.",
     });
+    this.#playHeldSays();
   }
 
   async #stopClaude(): Promise<void> {

@@ -7,7 +7,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
  */
 import { describe, expect, it } from "vitest";
-import { SentenceSplitter, detectTrigger } from "../../src/core/triggers.js";
+import { SentenceSplitter, containsTriggerPhrase, detectTrigger } from "../../src/core/triggers.js";
 
 const PENDING = { codeword: "walnut" };
 
@@ -187,5 +187,27 @@ describe("SentenceSplitter", () => {
       s.push(d),
     );
     expect(sentences.map((x) => detectTrigger(x, PENDING))).toEqual([null, { kind: "approve" }]);
+  });
+});
+
+describe("containsTriggerPhrase", () => {
+  it("finds the stop and hang-up phrases anywhere, in any case or punctuation", () => {
+    expect(containsTriggerPhrase("All done. Stopping Claude now.", null)).toBe(true);
+    expect(containsTriggerPhrase("stopping -- CLAUDE, now!", null)).toBe(true);
+    expect(containsTriggerPhrase("I'm hanging up the old config.", null)).toBe(true);
+    expect(containsTriggerPhrase("Hanging\nup", null)).toBe(true);
+  });
+
+  it("finds the pending codeword, whole words only", () => {
+    expect(containsTriggerPhrase("Say copper falcon.", "copper falcon")).toBe(true);
+    expect(containsTriggerPhrase("Say Copper-Falcon.", "copper falcon")).toBe(true);
+    expect(containsTriggerPhrase("The copper wire and a falcon.", "copper falcon")).toBe(false);
+    expect(containsTriggerPhrase("copperfalcon", "copper falcon")).toBe(false);
+  });
+
+  it("passes words that only resemble a phrase", () => {
+    expect(containsTriggerPhrase("I stopped the watcher and hung the banner.", null)).toBe(false);
+    expect(containsTriggerPhrase("Stopping the server now.", null)).toBe(false);
+    expect(containsTriggerPhrase("Approving copper falcon.", null)).toBe(false);
   });
 });

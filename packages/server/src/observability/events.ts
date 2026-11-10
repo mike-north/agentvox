@@ -195,6 +195,12 @@ export interface EventCatalogue {
    * `earlierTurn` when no request is in scope but one waits, so the words are an earlier turn's.
    */
   "request.said": { readonly chars: number; readonly earlierTurn: boolean };
+  /** Claude's reply was held because a permission waits for the user's answer; `held` replies now wait. */
+  "request.say-held": { readonly chars: number; readonly held: number };
+  /** Claude's reply was refused unspoken: its text holds a trigger phrase, or the hold is full. */
+  "request.say-refused": { readonly chars: number; readonly reason: "contains-trigger-phrase" | "hold-full" };
+  /** A held reply was dropped unspoken: the call ended, the bridge was re-bound, or no live call took it. */
+  "request.say-dropped": { readonly chars: number; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
   /** The turn that took the request up ended; whether Claude spoke for it or said nothing. */
   "request.turn-ended": { readonly summary: "spoken" | "silent" };
   /** The bridge briefed a resumed call with the retained conversation. */
