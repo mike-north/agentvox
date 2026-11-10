@@ -7,7 +7,7 @@
  *
  * Isomorphic: imported by the page bundle as well as the bridge, so no `node:` imports.
  */
-import { parseUserName, USER_NAME_PARAM } from "@agtvox/contracts";
+import { parseUserName, USER_NAME_PARAM, userNameRefusal } from "@agtvox/contracts";
 
 /** The call's user name carried by a page URL's query string (`location.search`), or null. */
 export function userNameFromSearch(search: string): string | null {
@@ -43,4 +43,20 @@ export function voiceAddressee(userName: string | null): Addressee {
   if (userName === null) return addressee(null);
   const quoted = `"${userName}"`;
   return { name: quoted, nameAtStart: quoted, possessive: `${quoted}'s` };
+}
+
+/**
+ * A user name read from a setting (`--user`, `VOX_USER_NAME`): the usable name, or none. A blank
+ * setting names nobody. A name the call contract refuses is never an error: nothing a name says
+ * may stop a bridge or a call, so it is not used, and `notUsed` says why in words that name the
+ * setting, what was found and what a name may hold; the call then says "the user".
+ */
+export function userNameSetting(
+  raw: string | undefined,
+  source: string,
+): { readonly name: string | null; readonly notUsed: string | null } {
+  if (raw === undefined || raw.trim() === "") return { name: null, notUsed: null };
+  const name = parseUserName(raw);
+  if (name !== null) return { name, notUsed: null };
+  return { name: null, notUsed: `${source} not used: ${userNameRefusal(raw)}. The voice agent says "the user".` };
 }

@@ -4,9 +4,12 @@
  * rejects one on the wire).
  *
  * Expected values follow the stated contract (the companion-page brief): trimmed, 1 to 40
- * characters, no control characters or line breaks.
+ * characters, no control characters or line breaks; and, as decided for names, none of the
+ * bidirectional controls, the zero-width space or the byte-order mark, while the zero-width
+ * joiner and non-joiner and the soft hyphen are allowed.
  *
  * @see https://www.unicode.org/reports/tr44/#General_Category_Values (Cc, Zl, Zp)
+ * @see https://www.unicode.org/reports/tr9/#Explicit_Directional_Formatting_Characters
  * @see https://www.rfc-editor.org/rfc/rfc8866 (SDP; the offer is carried byte for byte)
  */
 import { describe, expect, expectTypeOf, it } from "vitest";
@@ -15,6 +18,8 @@ import {
   MAX_USER_NAME_CHARS,
   USER_NAME_PARAM,
   parseUserName,
+  USER_NAME_RULE,
+  userNameProblem,
   userNameSchema,
   voiceCallRequestSchema,
   type VoiceCallRequest,
@@ -48,9 +53,19 @@ describe("parseUserName", () => {
 });
 
 describe("parseUserName keeps a name display text", () => {
-  it("drops a name holding a format character, which could make it read differently from what it holds", () => {
-    for (const raw of ["Ada\u202eevil", "A\u200bda", "Ada\u2066x", "Ad\ufeffa"]) {
-      expect(parseUserName(raw)).toBeNull();
+  it("drops a name holding a bidirectional control, a zero-width space or a byte-order mark", () => {
+    const refused = [
+      "Ada\u061cx", "Ada\u200ex", "Ada\u200fx", "Ada\u202ax", "Ada\u202bx", "Ada\u202cx", "Ada\u202dx", "Ada\u202eevil",
+      "Ada\u2066x", "Ada\u2067x", "Ada\u2068x", "Ada\u2069x", "A\u200bda", "Ad\ufeffa",
+    ];
+    for (const raw of refused) expect(parseUserName(raw), JSON.stringify(raw)).toBeNull();
+  });
+
+  it("accepts the joiners and the soft hyphen that real names are spelled with", () => {
+    // Regression: every format character was refused, so a Persian name's zero-width non-joiner,
+    // an emoji sequence's zero-width joiner and a soft hyphen made a real name unusable.
+    for (const raw of ["علی\u200cرضا", "Hossein\u200czadeh", "Ada 👨\u200d💻", "Ada\u00adline"]) {
+      expect(parseUserName(raw), JSON.stringify(raw)).toBe(raw);
     }
   });
 
@@ -67,7 +82,33 @@ describe("parseUserName keeps a name display text", () => {
   });
 });
 
+describe("userNameProblem", () => {
+  it("names what was found, with the code point of a character that cannot be seen", () => {
+    expect(userNameProblem("Ada")).toBeNull();
+    expect(userNameProblem("   ")).toBe("is empty");
+    expect(userNameProblem("a".repeat(41))).toBe("is longer than 40 characters");
+    expect(userNameProblem("Ada\nx")).toBe("contains a control or line-break character (U+000A)");
+    expect(userNameProblem("Ada\u202eevil")).toBe("contains a bidirectional control (U+202E)");
+    expect(userNameProblem("A\u200bda")).toBe("contains a zero-width space (U+200B)");
+    expect(userNameProblem("Ad\ufeffa")).toBe("contains a byte-order mark (U+FEFF)");
+    expect(userNameProblem('Robert "Bob" Smith')).toBe('contains a double quote (")');
+    expect(userNameProblem("Ana [dev]")).toBe("contains a square bracket ([)");
+    expect(userNameProblem("a\\b")).toBe("contains a backslash (\\)");
+  });
+});
+
 describe("userNameSchema", () => {
+  it("refuses with what was found and the rule", () => {
+    const result = userNameSchema.safeParse('Robert "Bob" Smith');
+    expect(result.error?.issues.map((i) => i.message)).toEqual([
+      'contains a double quote ("); a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar',
+    ]);
+    expect(USER_NAME_RULE).toBe(
+      "a name is 1 to 40 characters, without control characters, bidirectional controls, zero-width spaces, brackets, double quotes, backticks, backslashes or a vertical bar",
+    );
+  });
+
+
   it("yields the trimmed name", () => {
     expect(userNameSchema.parse("  Ada ")).toBe("Ada");
   });

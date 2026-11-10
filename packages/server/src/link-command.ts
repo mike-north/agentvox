@@ -28,6 +28,7 @@ import {
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
 
 /**
@@ -69,12 +70,20 @@ export class LinkUsageError extends Error {
 }
 
 /** What `vox link`'s arguments ask for: its help, or a mint naming this user (or nobody). */
-export type LinkRequest = { readonly help: true } | { readonly help: false; readonly user: string | null };
+export type LinkRequest =
+  | { readonly help: true }
+  | {
+      readonly help: false;
+      readonly user: string | null;
+      /** Why a configured name was left out, for stderr; absent when nothing was left out. */
+      readonly warning?: string;
+    };
 
 /**
  * Reads `vox link`'s arguments. The user's name comes from `--user`, else `VOX_USER_NAME`; an
- * empty one names nobody, and one the phone page could not use is a usage error rather than being
- * silently dropped.
+ * empty one names nobody. A `--user` the phone page could not use is a usage error, since it was
+ * typed for this link. A configured `VOX_USER_NAME` it could not use never stops the link: it is
+ * left out, and `warning` says why.
  */
 export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): LinkRequest {
   let parsed;
@@ -96,12 +105,15 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
   const { values, positionals } = parsed;
   if (values.help === true) return { help: true };
   if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
-  const [raw, source] = values.user !== undefined ? [values.user, "--user"] : [env["VOX_USER_NAME"] ?? "", "VOX_USER_NAME"];
-  if (raw.trim() === "") return { help: false, user: null };
-  // The contract's own wording, so the refusal names every rule a name must meet.
-  const name = userNameSchema.safeParse(raw);
+  if (values.user === undefined) {
+    const setting = userNameSetting(env["VOX_USER_NAME"], "VOX_USER_NAME");
+    return { help: false, user: setting.name, ...(setting.notUsed === null ? {} : { warning: setting.notUsed }) };
+  }
+  if (values.user.trim() === "") return { help: false, user: null };
+  // The contract's own wording: what was found, and what a name may hold.
+  const name = userNameSchema.safeParse(values.user);
   if (!name.success) {
-    throw new LinkUsageError(`invalid ${source}: ${name.error.issues[0]?.message ?? "not a usable name"}`);
+    throw new LinkUsageError(`invalid --user: ${name.error.issues[0]?.message ?? "not a usable name"}`);
   }
   return { help: false, user: name.data };
 }

@@ -12,9 +12,12 @@ commands reach the voice agent bounded, on one line and never beside the codewor
 and the characters of the voice model's control tokens are neutralized, and the user's name is
 quoted wherever it appears in the voice agent's instructions.
 
-**Breaking:** a call's user name (`?user=`, `--user`, `VOX_USER_NAME`) may no longer contain
-invisible format characters, brackets, quotes, backticks, backslashes or a vertical bar. To
-migrate: if `vox start` or `vox link` now stops with "invalid VOX_USER_NAME" or "invalid --user",
-remove those characters from the name in your shell profile or `.env` (for example
-`Robert "Bob" Smith` becomes `Robert Bob Smith`). A page address with such a name still opens the
-call, which then says "the user".
+**Breaking:** a call's user name (`?user=`, `--user`, `VOX_USER_NAME`) may no longer contain the
+bidirectional controls, the zero-width space, the byte-order mark, brackets, double quotes,
+backticks, backslashes or a vertical bar; the zero-width joiner and non-joiner and the soft hyphen
+stay allowed. Such a name never stops anything: Call, `/vox:voice`, `vox start` and a page address
+all go ahead without it, and the call says "the user". `vox start` and `vox link` warn
+"VOX_USER_NAME not used:" (or "--user not used:") with what they found, and `vox doctor` and the
+`doctor` tool report it. Only a `vox link --user` typed with such a name is refused (exit 2). To be
+called by name again, remove those characters from the name in your shell profile or `.env` (for
+example `Robert "Bob" Smith` becomes `Robert Bob Smith`).
