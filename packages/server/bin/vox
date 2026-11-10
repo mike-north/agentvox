@@ -30,14 +30,17 @@
 # its Bash tool runs, identifies the speaking session.
 set -uo pipefail
 
-# The bridge's port from VOX_PORT: a whole number from 1 to 65535 made only of digits, else the
-# default 7331 (bridgePortFromEnv in src/bridge-port.ts is the Node twin). VOX_PORT becomes part of
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: a whole number from
+# 1 to 65535 made only of digits, else the default 7331. VOX_PORT becomes part of
 # the URL this script posts the spoken text to, so anything else (a host, userinfo, a path) must
 # never reach it.
 bridge_port() {
   case $1 in '' | *[!0-9]*) echo 7331; return ;; esac
-  if [ "${#1}" -le 5 ] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ]; then
-    echo "$((10#$1))"
+  # Leading zeros do not change the number; drop them so the length check below bounds the value
+  # before the shell does arithmetic on it.
+  local digits=${1#"${1%%[!0]*}"}
+  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+    echo "${digits}"
   else
     echo 7331
   fi

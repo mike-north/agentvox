@@ -694,6 +694,7 @@ describe("vox say, reading VOX_PORT", () => {
     ["65535", "65535"],
     ["7331", "7331"],
     ["08080", "8080"],
+    ["000008080", "8080"],
   ])("uses VOX_PORT=%s (a whole number from 1 to 65535) as port %s", async (value, expected) => {
     expect(await urlPostedFor(value)).toBe(`http://127.0.0.1:${expected}/api/tools/say`);
   });
@@ -702,6 +703,7 @@ describe("vox say, reading VOX_PORT", () => {
     ["0"],
     ["65536"],
     ["99999999999999999999"],
+    ["18446744073709559696"],
     ["+8080"],
     [" 8080"],
     ["8080 "],

@@ -18,6 +18,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -97,6 +98,7 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
     ["1", "1"],
     ["65535", "65535"],
     ["8080", "8080"],
+    ["000008080", "8080"],
   ])("uses VOX_PORT=%s for the health check and the bridge's port", (value, port) => {
     const out = startBridge(value);
 
@@ -104,7 +106,7 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
     expect(portArg(out)).toBe(port);
   });
 
-  it.each([["0"], ["65536"], ["+8080"], [" 8080"], ["8080 "], ["-1"], ["80.5"], ["8080/x"], [""]])(
+  it.each([["0"], ["65536"], ["18446744073709559696"], ["+8080"], [" 8080"], ["8080 "], ["-1"], ["80.5"], ["8080/x"], [""]])(
     "falls back to the default port for VOX_PORT=%j",
     (value) => {
       const out = startBridge(value);
@@ -152,5 +154,88 @@ describe("start-bridge.sh, the log's permissions", () => {
     expect(modeOf(dir)).toBe(0o700);
     expect(modeOf(join(dir, "server.log"))).toBe(0o600);
     expect(readFileSync(join(dir, "server.log"), "utf8")).toContain("earlier output");
+  });
+});
+
+describe("start-bridge.sh, a log it cannot make private", () => {
+  const REFUSAL = (dir: string) =>
+    `vox: cannot make ${dir} private to you; fix its owner or mode and try again`;
+
+  /** A `chmod` ahead of the real one that records the mode of each path as it is called. */
+  function recordModesAtChmod(): string {
+    const record = join(work, "modes-at-chmod");
+    fakeExecutable(
+      "chmod",
+      `for p; do case $p in /*) printf '%s %s\\n' "$p" "$(stat -f %Lp "$p" 2>/dev/null || stat -c %a "$p")" >> "${record}";; esac; done\nexec /bin/chmod "$@"`,
+    );
+    return record;
+  }
+
+  function run(env: Record<string, string> = {}): { status: number | null; stderr: string } {
+    fakeExecutable("curl", "exit 22");
+    const voxBin = fakeExecutable("fake-vox", "exit 0");
+    const res = spawnSync("sh", ["-c", `umask 000 && exec bash "${SCRIPT}" s /w`], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_BIN: voxBin, ...env },
+      encoding: "utf8",
+    });
+    return { status: res.status, stderr: res.stderr };
+  }
+
+  // Under umask 000 a create-then-chmod script would hold a world-readable directory and log
+  // until chmod ran; the modes seen when chmod is called prove they were private from creation.
+  it("creates the directory and log private before any chmod runs", () => {
+    const record = recordModesAtChmod();
+
+    run();
+
+    const dir = join(home, ".agentvox");
+    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual([
+      `${dir} 700`,
+      `${join(dir, "server.log")} 600`,
+    ]);
+  });
+
+  it("refuses, naming the directory, when it cannot create the log there", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o500 });
+    chmodSync(dir, 0o500);
+    try {
+      const res = run();
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain(REFUSAL(dir));
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it("refuses a symlinked ~/.agentvox and writes nothing through it", () => {
+    const elsewhere = join(work, "elsewhere");
+    mkdirSync(elsewhere);
+    const dir = join(home, ".agentvox");
+    symlinkSync(elsewhere, dir);
+
+    const res = run();
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(REFUSAL(dir));
+    expect(existsSync(join(elsewhere, "server.log"))).toBe(false);
+  });
+
+  it("refuses a symlinked server.log and leaves its target untouched", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir);
+    const target = join(work, "target.log");
+    writeFileSync(target, "not ours\n", { mode: 0o644 });
+    chmodSync(target, 0o644);
+    const log = join(dir, "server.log");
+    symlinkSync(target, log);
+
+    const res = run();
+
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(REFUSAL(log));
+    expect(modeOf(target)).toBe(0o644);
+    expect(readFileSync(target, "utf8")).toBe("not ours\n");
   });
 });

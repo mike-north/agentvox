@@ -25,13 +25,16 @@ if [ -z "${SESSION_ID}" ]; then
   exit 2
 fi
 
-# VOX_PORT is a whole number from 1 to 65535 made only of digits, else the default 7331, as in
-# `bin/vox` and `bridgePortFromEnv` (packages/server/src/bridge-port.ts). It becomes part of the
-# health-check URL and of the port the bridge binds, so anything else must never reach either.
+# The bridge's port from VOX_PORT, by the one rule every `vox` client applies: a whole number from
+# 1 to 65535 made only of digits, else the default 7331. VOX_PORT becomes part of the health-check
+# URL and of the port the bridge binds, so anything else must never reach either.
 bridge_port() {
   case $1 in '' | *[!0-9]*) echo 7331; return ;; esac
-  if [ "${#1}" -le 5 ] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65535 ]; then
-    echo "$((10#$1))"
+  # Leading zeros do not change the number; drop them so the length check below bounds the value
+  # before the shell does arithmetic on it.
+  local digits=${1#"${1%%[!0]*}"}
+  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+    echo "${digits}"
   else
     echo 7331
   fi
@@ -65,9 +68,17 @@ fi
 # The log holds session ids and working directories, so it is for this user only: the directory
 # 0700 and the file 0600. The umask makes both private from the moment they are created (no window
 # where another user could open them); the chmod tightens ones an earlier version left looser.
-(umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}")
-chmod 700 "${LOG_DIR}"
-chmod 600 "${LOG_FILE}"
+# A symlinked directory or log is refused, since writing through it would put the log (or the
+# chmod) somewhere this script did not choose; so is any step that cannot make them private.
+refuse_log() {
+  echo "vox: cannot make $1 private to you; fix its owner or mode and try again" >&2
+  exit 1
+}
+for path in "${LOG_DIR}" "${LOG_FILE}"; do
+  [ -L "${path}" ] && refuse_log "${path}"
+done
+(umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}") 2>/dev/null || refuse_log "${LOG_DIR}"
+chmod 700 "${LOG_DIR}" 2>/dev/null && chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &
