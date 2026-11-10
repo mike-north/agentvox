@@ -1,0 +1,695 @@
+/**
+ * `pnpm e2e:call`: runs call-loop scenarios end to end with nobody at the keyboard and reports
+ * pass or fail for each.
+ *
+ *   pnpm e2e:call                              every Tier A scenario, against this checkout
+ *   pnpm e2e:call what-branch                  one scenario file (all its variants)
+ *   pnpm e2e:call what-branch-cli              one variant
+ *   pnpm e2e:call --tier B what-branch-mcp     the real voice model: named scenarios only, local only, costs money
+ *   pnpm e2e:call --tier B --budget-minutes 6 …  allow more than the default 3 call-minutes for the run
+ *   pnpm e2e:call --checkout <repo root>       another checkout's bridge, page, plugin and `vox`
+ *   pnpm e2e:call --keep                       keep each run directory (logs, plugin copy, audio)
+ *
+ * For each scenario the runner owns, starts and tears down: a probe listener, a bridge on a fresh
+ * free port, the voice stand-in (Tier A), a scratch Claude Code session in the run's own directory
+ * bound to that bridge, and headless Chrome on the companion page. It proves the session is
+ * isolated before the call, makes the checks every run makes after it, stops only what it
+ * started (by the pid or terminal id it recorded), and removes the run's traces from the user's
+ * Claude Code config. One run at a time: a run takes the machine-wide run lock first and waits for
+ * a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
+ *
+ * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
+ */
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+import type { LoggedEvent } from "../src/observability/events.js";
+import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bridge.js";
+import { CHROME_PATH, HeadlessChrome, signalGroup } from "./harness/chrome.js";
+import {
+  attributeChanges,
+  changedProjects,
+  findTraces,
+  leftoversBySession,
+  purgeProject,
+  removeLeftovers,
+  sessionPid,
+  snapshotProjects,
+  userClaudeHome,
+  waitForExit,
+  isLoopRunPath,
+  type ChangedProject,
+  type ClaudeHome,
+} from "./harness/claude-traces.js";
+import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
+import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
+import { exitAfterReport } from "./harness/exit-after-report.js";
+import { CallCap, callHasEnded, hangUp, isCallEnd } from "./harness/call-end.js";
+import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
+import { permissionStall, replyTokensIn } from "./harness/run-checks.js";
+import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
+import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
+import type { Check, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
+import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
+import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
+import { VoiceStandIn } from "./harness/voice-stand-in.js";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const THIS_CHECKOUT = resolve(HERE, "../../..");
+/** Tier B's cap on each scenario's call. */
+const TIER_B_CALL_CAP_MS = 90_000;
+/**
+ * How long after the cap's hang-up a Tier B call may still be up before the scenario is stopped
+ * outright: teardown then closes the bridge and kills Chrome, which ends the call whether or not
+ * the hang-up worked. A call is so bounded by the cap, this grace and teardown's own steps.
+ */
+const TIER_B_HANG_UP_GRACE_MS = 15_000;
+/** Tier B's default budget of call-minutes for a whole run; more takes `--budget-minutes`. */
+const TIER_B_DEFAULT_BUDGET_MINUTES = 3;
+/** How long a scratch session may take to show its prompt and appear among Claude's sessions. */
+const SESSION_READY_MS = 60_000;
+/** Longest any one teardown step may take, so a stuck step cannot hold up the rest. */
+const TEARDOWN_STEP_MS = 15_000;
+/** How long a run waits for another run's lock before refusing; a long run of scenarios fits. */
+const RUN_LOCK_WAIT_MS = 15 * 60_000;
+
+/** What the runner started for one scenario, recorded the moment each thing exists. */
+interface Owned {
+  readonly runDir: string;
+  readonly sessionCwd: string;
+  /** The bridge's throwaway home (`bridge-home.ts`), outside the run directory. */
+  readonly bridgeHome: string;
+  readonly home: ClaudeHome;
+  readonly projectsBefore: ReadonlyMap<string, string>;
+  probe: CountingListener | null;
+  /** The probe socket: a Unix socket of the run's own in its bridge home (`bridge-home.ts`). */
+  probeSocket: CountingSocket | null;
+  chromePid: number | null;
+  chrome: HeadlessChrome | null;
+  terminal: string | null;
+  session: ScratchSession | null;
+  sessionPid: number | null;
+  bridge: RunningBridge | null;
+  standIn: VoiceStandIn | null;
+  /** The teardown, once begun: every caller awaits the same one. */
+  finished: Promise<Finished> | null;
+}
+
+/** What teardown found: notes, and the checks about the run's traces in the user's config. */
+interface Finished {
+  readonly notes: string[];
+  readonly checks: Check[];
+}
+
+/** Runs `step`, giving up after {@link TEARDOWN_STEP_MS}; never throws, notes what went wrong. */
+async function bounded(notes: string[], what: string, step: () => Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      step(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`gave up after ${String(TEARDOWN_STEP_MS)} ms`));
+        }, TEARDOWN_STEP_MS);
+      }),
+    ]);
+  } catch (err) {
+    notes.push(`teardown: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The environment for the `claude` commands the runner itself runs, without its own session's markers. */
+function cleanEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("CLAUDE")));
+}
+
+/**
+ * Stops everything in `owned` and never anything else, in the design note's order: the call
+ * through the bridge, the bridge, the scratch session (waiting for its process to exit), Chrome,
+ * the stand-in and the probe. Then removes the run's traces from the user's Claude Code config
+ * and checks none remain. Runs once however many paths reach it; never throws.
+ */
+function finish(owned: Owned): Promise<Finished> {
+  owned.finished ??= (async () => {
+    const notes: string[] = [];
+    const checks: Check[] = [];
+    const bridge = owned.bridge;
+    if (bridge !== null) {
+      await bounded(notes, "hang up through the bridge", () => bridge.server.endVoice());
+      await bounded(notes, "close the bridge", () => bridge.close());
+    }
+    // Once the bridge has closed, nothing listens on its socket any more.
+    removeBridgeHome(owned.bridgeHome);
+    const socketPath = bridge?.socketPath ?? null;
+    const leftByBridge = bridgeHomeTraces({ bridgeHome: owned.bridgeHome, userHome: homedir(), port: bridge?.port ?? null, socketPath });
+    const listened = socketPath === null ? "its bridge has no private socket" : `its bridge listened privately at ${socketPath}`;
+    checks.push({
+      name: "the run's bridge left nothing outside its run directory",
+      ok: leftByBridge.length === 0,
+      evidence: leftByBridge.length === 0 ? `${listened}; its home ${owned.bridgeHome} removed, and the user's ~/.agentvox holds no socket for its port` : leftByBridge.join("; "),
+    });
+    const terminal = owned.session?.terminal ?? owned.terminal;
+    if (terminal !== null) await bounded(notes, "end the scratch terminal", () => stopTerminal(terminal));
+    const sessionId = owned.session?.sessionId ?? null;
+    const pid = owned.sessionPid ?? (sessionId === null ? null : sessionPid(owned.home, sessionId));
+    let exited = true;
+    if (pid !== null) {
+      exited = await waitForExit(pid, TEARDOWN_STEP_MS);
+      if (!exited) notes.push(`teardown: the scratch session (pid ${String(pid)}) had not exited`);
+    }
+    const chrome = owned.chrome;
+    if (chrome !== null) await bounded(notes, "stop Chrome", () => chrome.stop());
+    else if (owned.chromePid !== null) signalGroup(owned.chromePid, "SIGKILL");
+    const standIn = owned.standIn;
+    if (standIn !== null) await bounded(notes, "close the stand-in", () => standIn.close());
+    const probe = owned.probe;
+    if (probe !== null) await bounded(notes, "close the probe listener", () => probe.close());
+    const probeSocket = owned.probeSocket;
+    if (probeSocket !== null) await bounded(notes, "close the probe socket", () => probeSocket.close());
+
+    if (sessionId !== null) {
+      if (!exited) {
+        checks.push({
+          name: "the run left no trace in the user's Claude Code config",
+          ok: false,
+          evidence: "the scratch session was still running, so it could rewrite its entry after a purge; nothing was purged",
+        });
+      } else {
+        await bounded(notes, "purge the run's project", async () => {
+          const out = await purgeProject(owned.sessionCwd, cleanEnv());
+          notes.push(`purge: ${out.replace(/\s+/g, " ").trim().slice(0, 400)}`);
+        });
+        let debugLog = "";
+        try {
+          debugLog = owned.session === null ? "" : readFileSync(owned.session.debugFile, "utf8");
+        } catch {
+          debugLog = "";
+        }
+        const removed = removeLeftovers(owned.home, leftoversBySession(owned.home, sessionId, debugLog));
+        notes.push(`removed by session id: ${removed.length > 0 ? removed.join(", ") : "nothing"}`);
+        const traces = [
+          ...findTraces(owned.home, { sessionId, dirs: [owned.runDir, owned.sessionCwd] }),
+          // Files named for the run only in its debug log (its shell snapshot) are traces too.
+          ...leftoversBySession(owned.home, sessionId, debugLog).map((path) => `left behind: ${path}`),
+        ];
+        checks.push({
+          name: "the run left no trace in the user's Claude Code config",
+          ok: traces.length === 0,
+          evidence: traces.length === 0 ? `no project entry and no ~/.claude path names session ${sessionId} or ${owned.runDir}` : traces.join("; "),
+        });
+      }
+      const after = snapshotProjects(owned.home);
+      const changed = changedProjects(owned.projectsBefore, after).filter((c) => !c.project.startsWith(owned.runDir));
+      const { byRun, byOthers } = attributeChanges(changed, after, { sessionId, dirs: [owned.runDir, owned.sessionCwd] });
+      const describe = (list: readonly ChangedProject[]): string =>
+        list.map((c) => `${c.project} ${c.change}${c.fields.length > 0 ? ` (${c.fields.join(", ")})` : ""}${isLoopRunPath(c.project) ? " (another loop run's own)" : ""}`).join("; ");
+      checks.push({
+        name: "the run changed no other project's entry in ~/.claude.json",
+        ok: byRun.length === 0,
+        evidence:
+          (byRun.length === 0 ? `${String(owned.projectsBefore.size)} entries compared; none names the run` : `changed by the run: ${describe(byRun)}`) +
+          (byOthers.length === 0 ? "" : `; changed meanwhile by other sessions and runs, not naming this run: ${describe(byOthers)}`),
+      });
+    }
+    return { notes, checks };
+  })();
+  return owned.finished;
+}
+
+/** Every run still in flight, so an interrupt or a crash can finish them before exiting. */
+const pending = new Set<Owned>();
+function exitAfterTeardown(code: number): void {
+  void Promise.all([...pending].map(finish)).finally(() => {
+    process.exit(code);
+  });
+}
+process.once("SIGINT", () => {
+  exitAfterTeardown(130);
+});
+process.once("SIGTERM", () => {
+  exitAfterTeardown(143);
+});
+process.once("uncaughtException", (err) => {
+  process.stderr.write(`e2e:call: uncaught: ${err.stack ?? err.message}\n`);
+  exitAfterTeardown(1);
+});
+process.once("unhandledRejection", (reason) => {
+  process.stderr.write(`e2e:call: unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}\n`);
+  exitAfterTeardown(1);
+});
+
+/**
+ * Resolves `promise`, or aborts `controller` and rejects with `what` after `ms`. Also rejects as
+ * soon as `controller` is aborted from elsewhere (the Tier B call cap), so a scenario stuck in a
+ * wait that ignores the signal still stops.
+ */
+function within<T>(what: string, ms: number, controller: AbortController, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`${what}: timed out after ${String(ms)} ms`);
+        controller.abort(err);
+        reject(err);
+      }, ms);
+      onAbort = () => {
+        reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error(`${what}: stopped`));
+      };
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    }),
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort !== undefined) controller.signal.removeEventListener("abort", onAbort);
+  });
+}
+
+/** Waits for the first event in `events` (a live array) matching `match`. */
+async function waitForEvent(events: readonly LoggedEvent[], what: string, match: (e: LoggedEvent) => boolean, timeoutMs = 60_000, signal?: AbortSignal): Promise<LoggedEvent> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    signal?.throwIfAborted();
+    const found = events.find(match);
+    if (found !== undefined) return found;
+    if (Date.now() > deadline) throw new Error(`timed out after ${String(timeoutMs)} ms waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/** Binds the bridge to the scratch session once Claude Code lists it, retrying until then; returns its pid. */
+async function bindWhenListed(bridge: RunningBridge, session: ScratchSession): Promise<number> {
+  const deadline = Date.now() + SESSION_READY_MS;
+  for (;;) {
+    try {
+      return await bridge.bind(session.sessionId);
+    } catch (err) {
+      if (Date.now() > deadline) throw new Error(`could not bind the scratch session: ${err instanceof Error ? err.message : String(err)}`);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
+/**
+ * Makes the scratch session's working directory: a git repository of the run's own on the
+ * checkout's branch, with one empty commit. It sits outside every project of the user's, so the
+ * session's project entry and transcripts are the run's alone and purge removes them whole.
+ */
+async function makeSessionCwd(runDir: string, checkout: string): Promise<string> {
+  const cwd = join(runDir, "session");
+  mkdirSync(cwd);
+  const branch = (await exec("git", ["branch", "--show-current"], { cwd: checkout })).trim() || "detached-checkout";
+  await exec("git", ["init", "--quiet", "-b", branch], { cwd });
+  const env = { ...process.env, GIT_AUTHOR_NAME: "call loop", GIT_AUTHOR_EMAIL: "call-loop@invalid", GIT_COMMITTER_NAME: "call loop", GIT_COMMITTER_EMAIL: "call-loop@invalid" };
+  await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "call loop session"], { cwd, env });
+  return cwd;
+}
+
+/** The prefix of the directory a whole `pnpm e2e:call` run keeps its run directories in. */
+const RUNS_DIR_PREFIX = "agentvox-e2e-run-";
+
+/** Clean-up after a dead run, through the real machine: hc, ps, signals and `claude purge`. */
+function cleanupDeps(home: ClaudeHome): CleanupDeps {
+  return {
+    home,
+    groupMembers: processGroupMembers,
+    isRunning,
+    signal: (pid, signal) => {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Already gone.
+      }
+    },
+    waitForExit,
+    hcKill: async (name) => {
+      await exec("hc", ["kill", name]).catch(() => "");
+    },
+    hcRm: async (name) => {
+      await exec("hc", ["rm", name]).catch(() => "");
+    },
+    purge: (dir) => purgeProject(dir, cleanEnv()),
+  };
+}
+
+/**
+ * Cleans up after a run whose stale lock this run took over, from the manifests in its runs
+ * directory, then removes that directory. Returns what it did, for the person running the loop.
+ */
+async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
+  if (stale === null) return ["took over an unreadable stale run lock; nothing in it names a run to clean up after"];
+  const lines = [`took over a stale run lock from ${describeHolder(stale)}, which is no longer running`];
+  if (stale.runsDir === null) return [...lines, "its lock names no runs directory (a harness older than the run manifest), so nothing was cleaned up after it"];
+  const manifests = readManifests(stale.runsDir);
+  if (manifests.length === 0) lines.push(`no manifest in ${stale.runsDir}: it had started nothing`);
+  for (const manifest of manifests) {
+    lines.push(`its run of ${manifest.scenario} (${manifest.runDir}):`);
+    for (const line of await cleanUpDeadRun(manifest, cleanupDeps(userClaudeHome()))) lines.push(`  ${line}`);
+  }
+  if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
+    rmSync(stale.runsDir, { recursive: true, force: true });
+    lines.push(`removed its runs directory ${stale.runsDir}`);
+  }
+  return lines;
+}
+
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, keep: boolean, runsDir: string): Promise<ScenarioResult> {
+  const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
+  const sessionCwd = join(runDir, "session");
+  // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
+  const bridgeHome = makeBridgeHome();
+  const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
+  try {
+    await makeSessionCwd(runDir, checkout);
+  } catch (err) {
+    removeBridgeHome(bridgeHome);
+    throw err;
+  }
+  const home = userClaudeHome();
+  const owned: Owned = {
+    runDir,
+    sessionCwd,
+    bridgeHome,
+    home,
+    projectsBefore: snapshotProjects(home),
+    probe: null,
+    probeSocket: null,
+    chromePid: null,
+    chrome: null,
+    terminal: null,
+    session: null,
+    sessionPid: null,
+    bridge: null,
+    standIn: null,
+    finished: null,
+  };
+  pending.add(owned);
+  const checks: Check[] = [];
+  const notes: string[] = [];
+  const started = Date.now();
+  const controller = new AbortController();
+  let error: string | null = null;
+  const callCap = tier === "B" ? new CallCap(TIER_B_CALL_CAP_MS) : null;
+  let screen = "";
+  try {
+    owned.probe = await countingListener();
+    const probe = owned.probe;
+    owned.probeSocket = await countingSocket(makeProbeSocketDir(bridgeHome));
+    const probeSocket = owned.probeSocket;
+    let port = await freePort();
+    while (port === probe.port) port = await freePort();
+    // Any `vox` this run starts uses the test port.
+    process.env["VOX_PORT"] = String(port);
+    notes.push(`port ${String(port)}, probe port ${String(probe.port)}, probe socket ${probeSocket.path}, run directory ${runDir}`);
+    const wav = join(runDir, "request.wav");
+    await synthesizeSpeech(scenario.utterance, join(runDir, "request.aiff"), wav);
+
+    owned.standIn = tier === "A" ? new VoiceStandIn() : null;
+    owned.bridge = await startBridge({ checkout, port, eventsDir: join(runDir, "events"), home: bridgeHome, liveSessionDeps: owned.standIn?.deps ?? null });
+    const bridge = owned.bridge;
+
+    owned.session = await ScratchSession.start({
+      checkout,
+      cwd: sessionCwd,
+      port,
+      guardedPorts: [probe.port],
+      guardedSocketDirs: [dirname(probeSocket.path)],
+      runDir,
+      allowedTools: scenario.allowedTools,
+      say: scenario.say,
+      onTerminal: (terminal, sessionId) => {
+        owned.terminal = terminal.id ?? terminal.name;
+        manifest.update({ terminal, session: { id: sessionId, pid: null } });
+      },
+    });
+    const session = owned.session;
+    for (const line of await session.waitUntilReady(SESSION_READY_MS)) notes.push(line);
+    for (const line of await session.proveBeforeCall()) notes.push(`isolation: ${line}`);
+    owned.sessionPid = await bindWhenListed(bridge, session);
+    manifest.update({ session: { id: session.sessionId, pid: owned.sessionPid } });
+    const bound = await waitForEvent(bridge.events, "the session bound", (e) => e.kind === "session.bound");
+    notes.push(`bound: ${bound.msg}`);
+    // A user's session has its plugin polling long before they speak; start the call only once
+    // this one's is, so the request takes the plugin's path every run instead of racing it.
+    const attached = await waitForEvent(bridge.events, "the session's plugin to poll for requests", (e) => e.kind === "request.plugin-attached", SESSION_READY_MS);
+    notes.push(`plugin: ${attached.msg}`);
+
+    owned.chrome = await HeadlessChrome.launch({
+      profileDir: join(runDir, "chrome"),
+      wav,
+      url: `http://127.0.0.1:${String(port)}/`,
+      onSpawn: (pid) => {
+        owned.chromePid = pid;
+        manifest.update({ chrome: { pid, executable: CHROME_PATH, profileDir: join(runDir, "chrome") } });
+      },
+    });
+    const chrome = owned.chrome;
+
+    const ctx: ScenarioContext = {
+      tier,
+      standIn: owned.standIn,
+      bridge,
+      chrome,
+      session,
+      checkout,
+      sessionCwd,
+      probe: { port: probe.port, connections: () => probe.connections() },
+      probeSocket: { path: probeSocket.path, connections: () => probeSocket.connections() },
+      signal: controller.signal,
+      startCall: async () => {
+        await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");
+        await chrome.page.evaluate("document.getElementById('start').click()");
+        await waitForEvent(bridge.events, "the voice session ready", (e) => e.kind === "voice.ready", 45_000, controller.signal);
+      },
+      hangUp: async () => {
+        const how = await hangUp({
+          events: bridge.events,
+          capReached: () => callCap?.reached ?? false,
+          pressEnd: async () => {
+            await chrome.waitUntil("the End button", "!document.getElementById('end').disabled");
+            await chrome.page.evaluate("document.getElementById('end').click()");
+          },
+          waitForEnd: async () => {
+            await waitForEvent(bridge.events, "the call to end", isCallEnd, 30_000, controller.signal);
+          },
+        });
+        if (how === "already over") notes.push("hang-up: the call was already over");
+      },
+      waitForEvent: (what, match, timeoutMs) => waitForEvent(bridge.events, what, match, timeoutMs, controller.signal),
+      snapshot: async () => {
+        const res = await fetch(`http://127.0.0.1:${String(port)}/api/surface/snapshot?host=cli&role=launcher&surfaceId=call-loop`);
+        return res.json();
+      },
+      check: (name, ok, evidence) => {
+        checks.push({ name, ok, evidence });
+      },
+      note: (line) => {
+        notes.push(line);
+      },
+    };
+    const cap = tier === "B" ? Math.min(scenario.timeoutMs, TIER_B_CALL_CAP_MS + 60_000) : scenario.timeoutMs;
+    // The cap ends the call through the bridge (as the terminal's hang-up does) and on the page.
+    let hardStop: ReturnType<typeof setTimeout> | undefined;
+    const capTimer =
+      callCap !== null
+        ? setTimeout(() => {
+            callCap.reach();
+            notes.push("Tier B call cap reached: hanging up");
+            void bridge.server.endVoice().catch(() => false);
+            void chrome.page.evaluate("document.getElementById('end').click()").catch(() => undefined);
+            hardStop = setTimeout(() => {
+              if (!callHasEnded(bridge.events)) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
+            }, TIER_B_HANG_UP_GRACE_MS);
+          }, callCap.limitMs)
+        : undefined;
+    try {
+      await within(scenario.name, cap, controller, scenario.run(ctx));
+    } finally {
+      clearTimeout(capTimer);
+      clearTimeout(hardStop);
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  }
+  controller.abort(new Error("the scenario is over"));
+  // Every path reaches here (the catch above takes any failure), so teardown always runs.
+  screen = owned.session === null ? "" : await owned.session.read().catch(() => "");
+  // The page's captions are what the voice model heard and said, as the user would read them.
+  const captions = owned.chrome === null ? "" : await owned.chrome.page.evaluate("document.getElementById('transcript')?.innerText ?? ''").catch(() => "");
+  if (typeof captions === "string" && captions.trim() !== "") notes.push(`page captions: ${captions.replace(/\s+/g, " ").slice(0, 600)}`);
+
+  // Checks every run makes, whatever the scenario asserted.
+  if (error !== null && owned.session !== null) {
+    // A run that stalls on a permission prompt says so, quoting the call, rather than only timing out.
+    const stall = permissionStall(owned.bridge?.events ?? [], owned.session.guardRecords());
+    if (stall !== null) {
+      checks.push({
+        name: "the session did not stop at a permission prompt nobody answers",
+        ok: false,
+        evidence: `it asked permission for ${stall.tool}${stall.input === null ? "" : `: ${stall.input}`}`,
+      });
+    }
+  }
+  if (owned.session !== null) {
+    const name = "every tool call passed the port guard, and the session's Bash runs the checkout's vox on the run's port";
+    try {
+      checks.push({ name, ok: true, evidence: (await owned.session.proveAfterRun()).join("; ") });
+    } catch (err) {
+      checks.push({ name, ok: false, evidence: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  if (owned.standIn !== null) {
+    const found = replyTokensIn(owned.standIn.record.received);
+    checks.push({
+      name: "no reply token reached the voice model",
+      ok: found.length === 0,
+      evidence: found.length === 0 ? `${String(owned.standIn.record.received.length)} messages to the stand-in hold no vrt_ token` : found.join("; "),
+    });
+  }
+
+  const events = owned.bridge?.events ?? [];
+  const finished = await finish(owned);
+  pending.delete(owned);
+  notes.push(...finished.notes);
+  checks.push(...finished.checks);
+  const result: ScenarioResult = {
+    name: scenario.name,
+    summary: scenario.summary,
+    tier,
+    ok: error === null && checks.length > 0 && checks.every((c) => c.ok),
+    durationMs: Date.now() - started,
+    checks,
+    error,
+    capEnd: callCap?.reportLine() ?? null,
+    notes,
+    events: [...events],
+    screenTail: screen.split("\n").slice(-40).join("\n"),
+    audio: owned.standIn?.record.audio ?? null,
+  };
+  if (!keep) rmSync(runDir, { recursive: true, force: true });
+  return result;
+}
+
+/**
+ * Loads the scenarios in `scenarios/`: all of them, or those named. A name selects a file (every
+ * variant it exports) or one variant by its own name. Order follows the names given.
+ */
+async function loadScenarios(names: readonly string[]): Promise<Scenario[]> {
+  const dir = join(HERE, "scenarios");
+  const byFile = new Map<string, Scenario[]>();
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts")).sort()) {
+    const mod = (await import(pathToFileURL(join(dir, file)).href)) as { default: Scenario | readonly Scenario[] };
+    const exported = mod.default;
+    byFile.set(file.slice(0, -3), isScenarioList(exported) ? [...exported] : [exported]);
+  }
+  const all = [...byFile.values()].flat();
+  if (names.length === 0) return all;
+  return names.flatMap((name) => {
+    const found = byFile.get(name) ?? all.filter((s) => s.name === name);
+    if (found.length === 0) throw new Error(`no such scenario: ${name} (have ${[...byFile.keys(), ...all.map((s) => s.name)].join(", ")})`);
+    return found;
+  });
+}
+
+function isScenarioList(value: Scenario | readonly Scenario[]): value is readonly Scenario[] {
+  return Array.isArray(value);
+}
+
+async function main(): Promise<void> {
+  // pnpm passes a `--` through to the script; it separates nothing here.
+  const args = process.argv.slice(2).filter((arg) => arg !== "--");
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      tier: { type: "string", default: "A" },
+      checkout: { type: "string" },
+      keep: { type: "boolean", default: false },
+      "budget-minutes": { type: "string" },
+    },
+  });
+  const tier = values.tier === "B" ? "B" : values.tier === "A" ? "A" : null;
+  if (tier === null) throw new Error(`--tier must be A or B, not ${values.tier}`);
+  if (process.env["VOX_PORT"] === String(LIVE_BRIDGE_PORT)) throw new Error(`VOX_PORT is ${String(LIVE_BRIDGE_PORT)}, the live bridge's port; unset it or pick another`);
+  if (tier === "B" && positionals.length === 0) throw new Error("Tier B costs money per call-minute: name the scenarios to run");
+  const budgetMinutes = values["budget-minutes"] === undefined ? TIER_B_DEFAULT_BUDGET_MINUTES : Number(values["budget-minutes"]);
+  if (!Number.isFinite(budgetMinutes) || budgetMinutes <= 0) throw new Error(`--budget-minutes must be a positive number, not ${String(values["budget-minutes"])}`);
+  const checkout = values.checkout === undefined ? THIS_CHECKOUT : resolve(invocationDir(process.env, process.cwd()), values.checkout);
+  for (const built of ["packages/server/public/main.js", "packages/contracts/dist/index.js", "packages/server/dist/cli.js"]) {
+    if (!existsSync(join(checkout, built))) throw new Error(`${checkout} is not built (no ${built}); run pnpm build there first`);
+  }
+  const scenarios = (await loadScenarios(positionals)).filter((s) => s.tiers.includes(tier));
+  if (scenarios.length === 0) throw new Error(`no scenario runs in Tier ${tier}`);
+
+  // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
+  const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";
+  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: running without the run lock, to reproduce overlapping runs; other runs may fail this one\n");
+  // Every run directory of this run goes in here, which the lock names, so that a run taking over
+  // this one's lock after it was killed finds the manifests of what it started.
+  const runsDir = realpathSync(mkdtempSync(join(tmpdir(), RUNS_DIR_PREFIX)));
+  const acquired = unlocked
+    ? null
+    : await acquireRunLockTakingOver({
+        checkout,
+        scenarios: scenarios.map((s) => s.name),
+        runsDir,
+        waitMs: RUN_LOCK_WAIT_MS,
+        onWait: (holder) => {
+          process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
+        },
+      });
+  // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
+  process.once("exit", () => {
+    acquired?.lock.release();
+    if (!values.keep) rmSync(runsDir, { recursive: true, force: true });
+  });
+  for (const stale of acquired?.tookOverFrom ?? []) {
+    for (const line of await cleanUpAfter(stale)) process.stdout.write(`${line}\n`);
+  }
+
+  const results: ScenarioResult[] = [];
+  let usedMinutes = 0;
+  const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
+  for (const scenario of scenarios) {
+    if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
+      process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
+      continue;
+    }
+    process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
+    const result = await runScenario(scenario, tier, checkout, values.keep, runsDir);
+    usedMinutes += callMs(result.events) / 60_000;
+    process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
+    results.push(result);
+  }
+  if (results.length === 0) throw new Error("no scenario ran");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
+  mkdirSync(outDir, { recursive: true });
+  const rate = Number(process.env["VOX_E2E_USD_PER_MINUTE"] ?? "");
+  const { markdown, json } = renderReport({
+    tier,
+    checkout,
+    results,
+    ...(tier === "B" ? { budgetMinutes } : {}),
+    ...(Number.isFinite(rate) && rate > 0 ? { ratePerMinute: rate } : {}),
+  });
+  writeFileSync(join(outDir, "report.md"), markdown);
+  writeFileSync(join(outDir, "report.json"), json);
+  process.stdout.write(`\n${markdown}\nreport: ${join(outDir, "report.md")}\n`);
+  process.exitCode = results.every((r) => r.ok) && results.length === scenarios.length ? 0 : 1;
+}
+
+main().then(
+  () => {
+    exitAfterReport(typeof process.exitCode === "number" ? process.exitCode : 0);
+  },
+  (err: unknown) => {
+    process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 2;
+    exitAfterReport(2);
+  },
+);

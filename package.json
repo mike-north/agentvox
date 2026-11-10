@@ -27,6 +27,7 @@
     "test:scripts": "bash scripts/test-sandboxed.sh vitest run --config scripts/vitest.config.ts",
     "test:sandbox": "vitest run --config scripts/vitest.config.ts bridge-guard.test.ts -t \"on macOS\"",
     "vitest": "bash scripts/test-sandboxed.sh vitest",
+    "e2e:call": "pnpm --filter agentvox e2e:call",
     "clean": "pnpm -r --if-present run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version-packages": "changeset version && node scripts/sync-plugin-versions.ts",
