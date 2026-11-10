@@ -40,6 +40,7 @@ import {
   EXTRA_PORTS_ENV,
   GUARD_LOG_ENV,
   defaultPortMessage,
+  isDefaultBridgeTarget,
   reportViolation,
 } from "./net-guard.ts";
 
@@ -52,21 +53,33 @@ type Kind = "shell-client" | "node-client" | "bridge-hook" | "claude";
 
 /** True for a word that is the `vox` command: `vox` alone or a `bin/vox` path, not any path ending in `vox`. */
 function isVoxCommand(word: string, file: string): boolean {
-  return word === "vox" || word.endsWith("/bin/vox") || word.endsWith(".bin/vox") || (word === file && basename(word) === "vox");
+  return (
+    word === "vox" ||
+    word.endsWith("/bin/vox") ||
+    word.endsWith(".bin/vox") ||
+    (word === file && basename(word) === "vox")
+  );
 }
 
 /** What kind of bridge client a command line is, or undefined when it is not recognised as one. */
-export function classify(file: string, args: readonly string[]): { kind: Kind; script?: string } | undefined {
+export function classify(
+  file: string,
+  args: readonly string[],
+): { kind: Kind; script?: string } | undefined {
   // Words inside a `bash -c` script count too: `printf x | bash "$BIN" say` is a call to `vox`.
-  const words = [file, ...args].flatMap((t) => [t, ...t.split(/[\s"'`|;&()]+/)]).filter((t) => t !== "");
+  const words = [file, ...args]
+    .flatMap((t) => [t, ...t.split(/[\s"'`|;&()]+/)])
+    .filter((t) => t !== "");
   if (basename(file) === "claude") {
     const hooksCanFire = args.some((a) => a === "-p" || a === "--print" || a === "--plugin-dir");
     return hooksCanFire ? { kind: "claude" } : undefined;
   }
   const hook = words.find((t) => t.endsWith("bridge-hook.sh"));
   if (hook !== undefined) return { kind: "bridge-hook", script: hook };
-  if (words.some((t) => t.endsWith("start-bridge.sh") || isVoxCommand(t, file))) return { kind: "shell-client" };
-  if (words.some((t) => /^(cli|voice-tools)\.(js|ts)$/.test(basename(t)))) return { kind: "node-client" };
+  if (words.some((t) => t.endsWith("start-bridge.sh") || isVoxCommand(t, file)))
+    return { kind: "shell-client" };
+  if (words.some((t) => /^(cli|voice-tools)\.(js|ts)$/.test(basename(t))))
+    return { kind: "node-client" };
   return undefined;
 }
 
@@ -96,7 +109,9 @@ function hasCurlStub(env: Record<string, string | undefined>): boolean {
 function scriptAvoidsDefaultPort(path: string | undefined): boolean {
   if (path === undefined) return false;
   try {
-    const live = readFileSync(path, "utf8").split("\n").filter((line) => !line.trimStart().startsWith("#"));
+    const live = readFileSync(path, "utf8")
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("#"));
     return !live.some((line) => line.includes(String(DEFAULT_BRIDGE_PORT)));
   } catch {
     return false;
@@ -109,8 +124,43 @@ function hasIsolatedClaudeConfig(env: Record<string, string | undefined>): boole
   return dir !== undefined && dir !== "" && dir !== join(homedir(), ".claude");
 }
 
+/** True when `word` is, or contains, a URL (or `host:port` form) addressing a guarded port on this machine. */
+function namesGuardedUrl(word: string): boolean {
+  for (const match of word.match(/(?:[a-z][a-z0-9+.-]*:\/\/)?[^\s"'<>]+/gi) ?? []) {
+    try {
+      const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(match) ? match : `http://${match}`);
+      if (url.port !== "" && isDefaultBridgeTarget(url.hostname, url.port)) return true;
+    } catch {
+      // Not a URL; keep looking.
+    }
+  }
+  return false;
+}
+
+/**
+ * Why a program that hands a URL to another process may not run: `open`, `xdg-open` and an
+ * `osascript` that talks to an application start their target through LaunchServices (or the
+ * desktop), outside this process tree, where the kernel rule in `scripts/test-sandboxed.sh` does not
+ * reach. A guarded loopback URL in their arguments is refused.
+ */
+function launcherRefusal(file: string, args: readonly string[]): string | undefined {
+  const name = basename(file);
+  const hands =
+    name === "open" ||
+    name === "xdg-open" ||
+    (name === "osascript" && args.join(" ").includes("tell application"));
+  if (!hands || !args.some(namesGuardedUrl)) return undefined;
+  return `${defaultPortMessage(`Spawning ${name} ${args.join(" ")}`.trim())} It would hand the address to another application, outside the reach of the test sandbox.`;
+}
+
 /** Why the spawn may not run, or undefined when it is not a recognised client or has its proof. */
-export function refusalFor(file: string, args: readonly string[], env: Record<string, string | undefined>): string | undefined {
+export function refusalFor(
+  file: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): string | undefined {
+  const launcher = launcherRefusal(file, args);
+  if (launcher !== undefined) return launcher;
   const client = classify(file, args);
   if (client === undefined) return undefined;
   const what = defaultPortMessage(`Spawning ${basename(file)} ${args.join(" ")}`.trim());
@@ -135,29 +185,51 @@ const SHIM_DIR_ENV = "VOX_TEST_GUARD_SHIM_DIR";
 /** The directory holding the guard's `curl` shim, created on first use and shared with descendants. */
 function curlShimDir(): string {
   const existing = process.env[SHIM_DIR_ENV];
-  if (existing !== undefined && existing !== "" && existsSync(join(existing, "curl"))) return existing;
+  if (existing !== undefined && existing !== "" && existsSync(join(existing, "curl")))
+    return existing;
   const dir = writeCurlShim(mkdtempSync(join(tmpdir(), "vox-guard-curl-")));
   process.env[SHIM_DIR_ENV] = dir;
   return dir;
 }
 
-/** Where a child with no `PATH` of its own finds programs: bash's usual default, with the shim first. */
+/** Where a child with no `PATH` of its own finds programs: bash's usual default. */
 const DEFAULT_SEARCH_PATH = "/usr/local/bin:/usr/bin:/bin";
 
-/** What every child is given on top of the environment its test chose. */
+/** True when some directory on `path` holds a `curl`: only then can a child reach the network through it. */
+function pathHoldsCurl(path: string): boolean {
+  return path.split(delimiter).some((dir) => dir !== "" && existsSync(join(dir, "curl")));
+}
+
+/**
+ * What every child is given on top of the environment its test chose. The `curl` shim goes in only
+ * when the child's effective search path (its own `PATH`, or the default one when it has none)
+ * holds a `curl`; a path with none must stay without one, or the guard would change what the code
+ * under test sees ("curl is missing").
+ */
 export function backstopsFor(env: Record<string, string | undefined>): Record<string, string> {
   const add: Record<string, string> = {};
   const options = env["NODE_OPTIONS"] ?? "";
   const preload = `--import ${PRELOAD_URL}`;
-  add["NODE_OPTIONS"] = options.includes(PRELOAD_URL) ? options : options === "" ? preload : `${options} ${preload}`;
+  add["NODE_OPTIONS"] = options.includes(PRELOAD_URL)
+    ? options
+    : options === ""
+      ? preload
+      : `${options} ${preload}`;
   const log = process.env[GUARD_LOG_ENV];
   if (log !== undefined && log !== "") add[GUARD_LOG_ENV] = log;
   const extra = process.env[EXTRA_PORTS_ENV];
   if (extra !== undefined && extra !== "") add[EXTRA_PORTS_ENV] = extra;
-  const dir = curlShimDir();
-  add[SHIM_DIR_ENV] = dir;
+  // The sandbox wrapper's marker and opt-out are carried down so the shim can tell which rule applies.
+  for (const name of ["VOX_TEST_SANDBOXED", "VOX_TEST_NO_SANDBOX"]) {
+    const value = process.env[name];
+    if (value !== undefined && value !== "") add[name] = value;
+  }
   const path = env["PATH"] ?? DEFAULT_SEARCH_PATH;
-  if (path.split(delimiter)[0] !== dir) add["PATH"] = `${dir}${delimiter}${path}`;
+  if (pathHoldsCurl(path)) {
+    const dir = curlShimDir();
+    add[SHIM_DIR_ENV] = dir;
+    if (path.split(delimiter)[0] !== dir) add["PATH"] = `${dir}${delimiter}${path}`;
+  }
   return add;
 }
 
@@ -171,7 +243,11 @@ function toRecord(pairs: readonly string[]): Record<string, string> {
 }
 
 /** Throws a recorded violation when a recognised client has no proof; otherwise returns the backstops to add. */
-function admit(file: string, args: readonly string[], env: Record<string, string | undefined>): Record<string, string> {
+function admit(
+  file: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+): Record<string, string> {
   const refusal = refusalFor(file, args, env);
   if (refusal !== undefined) {
     reportViolation(refusal);
@@ -185,7 +261,10 @@ interface SpawnOptionsLike {
   [key: string]: unknown;
 }
 
-function withAdditions(options: SpawnOptionsLike | undefined, add: Record<string, string>): SpawnOptionsLike {
+function withAdditions(
+  options: SpawnOptionsLike | undefined,
+  add: Record<string, string>,
+): SpawnOptionsLike {
   return { ...options, env: { ...(options?.env ?? process.env), ...add } };
 }
 
@@ -198,12 +277,17 @@ export function installSpawnGuard(): void {
 
   // Async family (spawn, execFile, exec, fork) all start a process through ChildProcess#spawn.
   const proto = cp.ChildProcess.prototype as unknown as {
-    spawn: (this: unknown, options: { file: string; args: string[]; envPairs: string[] }) => unknown;
+    spawn: (
+      this: unknown,
+      options: { file: string; args: string[]; envPairs: string[] },
+    ) => unknown;
   };
   const originalSpawn = proto.spawn;
   proto.spawn = function guardedSpawn(options) {
     const add = admit(options.file, options.args.slice(1), toRecord(options.envPairs));
-    const kept = options.envPairs.filter((pair) => !Object.keys(add).some((k) => pair.startsWith(`${k}=`)));
+    const kept = options.envPairs.filter(
+      (pair) => !Object.keys(add).some((k) => pair.startsWith(`${k}=`)),
+    );
     const pairs = Object.entries(add).map(([k, v]) => `${k}=${v}`);
     return Reflect.apply(originalSpawn, this, [{ ...options, envPairs: [...kept, ...pairs] }]);
   };
@@ -213,7 +297,10 @@ export function installSpawnGuard(): void {
   const execFileSyncOriginal = cp.execFileSync;
   const execSyncOriginal = cp.execSync;
 
-  const split = (a?: unknown, b?: unknown): { args: string[]; options: SpawnOptionsLike | undefined } =>
+  const split = (
+    a?: unknown,
+    b?: unknown,
+  ): { args: string[]; options: SpawnOptionsLike | undefined } =>
     Array.isArray(a)
       ? { args: a as string[], options: b as SpawnOptionsLike | undefined }
       : { args: [], options: a as SpawnOptionsLike | undefined };

@@ -228,6 +228,7 @@ describe("the curl shim, first on PATH for every spawned program", () => {
     spawnSync("curl", ["-sS", "--max-time", "5", ...args], {
       env: { PATH: SAFE_PATH },
       encoding: "utf8",
+      timeout: 15_000,
     });
 
   it.each([
@@ -274,9 +275,10 @@ describe("the curl shim, first on PATH for every spawned program", () => {
       mode: 0o755,
     });
     const env = { PATH: `${join(dir, "stub")}:${SAFE_PATH}` };
-    expect(spawnSync("curl", ["http://127.0.0.1:47999/"], { env, encoding: "utf8" }).stdout).toBe(
-      "stub saw: http://127.0.0.1:47999/\n",
-    );
+    expect(
+      spawnSync("curl", ["http://127.0.0.1:47999/"], { env, encoding: "utf8", timeout: 15_000 })
+        .stdout,
+    ).toBe("stub saw: http://127.0.0.1:47999/\n");
     expect(drainViolations()).toEqual([]);
   });
 
@@ -297,7 +299,7 @@ describe("the curl shim, first on PATH for every spawned program", () => {
     const out = spawnSync(
       "curl",
       ["-sS", "--max-time", "5", `http://127.0.0.1:${String(scratchPort)}/`],
-      { env, encoding: "utf8" },
+      { env, encoding: "utf8", timeout: 15_000 },
     );
     expect(out.status).toBe(7);
     expectBlocked();
@@ -310,11 +312,15 @@ describe("the curl shim, first on PATH for every spawned program", () => {
     });
     const guarded = `http://127.0.0.1:${String(scratchPort)}/`;
     const path = `${join(dir, "stub")}:${SAFE_PATH}`;
-    expect(spawnSync("curl", [guarded], { env: { PATH: path }, encoding: "utf8" }).status).toBe(7);
+    expect(
+      spawnSync("curl", [guarded], { env: { PATH: path }, encoding: "utf8", timeout: 15_000 })
+        .status,
+    ).toBe(7);
     expectBlocked();
     const declared = spawnSync("curl", [guarded], {
       env: { PATH: path, VOX_TEST_STUB_SEES_GUARDED_URL: "1" },
       encoding: "utf8",
+      timeout: 15_000,
     });
     expect(declared.stdout).toBe(`stub saw: ${guarded}\n`);
     expect(drainViolations()).toEqual([]);
@@ -353,6 +359,7 @@ describe("the curl shim, first on PATH for every spawned program", () => {
     const out = spawnSync("curl", ["-sS", "--max-time", "5", ...argsFor(scratchPort)], {
       env: { PATH: SAFE_PATH },
       encoding: "utf8",
+      timeout: 15_000,
     });
     expect(out.status).toBe(7);
     expectBlocked();
@@ -361,7 +368,11 @@ describe("the curl shim, first on PATH for every spawned program", () => {
   it.each([["-K"], ["--config"]])("refuses a config file (%s) that names a guarded url", (flag) => {
     const cfg = join(dir, "curl.cfg");
     writeFileSync(cfg, `silent\nurl = "http://127.0.0.1:${String(scratchPort)}/x"\n`);
-    const out = spawnSync("curl", [flag, cfg], { env: { PATH: SAFE_PATH }, encoding: "utf8" });
+    const out = spawnSync("curl", ["-sS", "--max-time", "5", flag, cfg], {
+      env: { PATH: SAFE_PATH },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
     expect(out.status).toBe(7);
     expectBlocked();
   });
@@ -684,28 +695,118 @@ describe("the test sandbox wrapper", () => {
 
   it("denies exactly port 7331 by default, and adds the extra ports", () => {
     expect(profileFor(undefined)).toBe(
-      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:7331"))\n',
+      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))(deny network-outbound (remote ip "localhost:7331"))\n',
     );
     expect(profileFor("5000, 6000,x")).toBe(
-      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:7331"))(deny network-outbound (remote ip "localhost:5000"))(deny network-outbound (remote ip "localhost:6000"))\n',
+      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))(deny network-outbound (remote ip "localhost:7331"))(deny network-outbound (remote ip "localhost:5000"))(deny network-outbound (remote ip "localhost:6000"))\n',
     );
   });
 
-  it("does not wrap twice", () => {
-    const out = spawnSync("bash", [wrapper, "bash", "-c", "echo inner"], {
-      env: cleanEnv({ VOX_TEST_SANDBOXED: "1" }),
-      encoding: "utf8",
-    });
-    expect(out.stdout).toBe("inner\n");
+  it("denies the canary port 9 as well, which a run claiming to be sandboxed must find denied", () => {
+    expect(profileFor(undefined)).toContain('(deny network-outbound (remote ip "localhost:9"))');
   });
 
   it("refuses without a command", () => {
     expect(spawnSync("bash", [wrapper], { env: cleanEnv(), encoding: "utf8" }).status).toBe(2);
   });
 
-  describe.skipIf(process.platform !== "darwin" || process.env["VOX_TEST_SANDBOXED"] === "1")(
-    "on macOS, with the profile applied to the scratch port",
+  // These tests apply sandbox rules themselves, and sandbox-exec cannot nest: they run only where the
+  // wrapper's own probe says a profile can be applied and the opt-out is not set.
+  const skipReason = ((): string | undefined => {
+    if (process.platform !== "darwin") return "not macOS";
+    if (process.env["VOX_TEST_NO_SANDBOX"] === "1") return "VOX_TEST_NO_SANDBOX=1";
+    if (process.env["VOX_TEST_SANDBOXED"] === "1")
+      return "already inside the wrapper; run pnpm test:sandbox";
+    if (
+      spawnSync("bash", [wrapper, "--can-apply"], { env: cleanEnv(), timeout: 15_000 }).status !== 0
+    ) {
+      return "a sandbox rule cannot be applied here (already sandboxed)";
+    }
+    return undefined;
+  })();
+
+  describe.skipIf(skipReason !== undefined)(
+    `on macOS, with the profile applied to the scratch port${skipReason === undefined ? "" : ` (skipped: ${skipReason})`}`,
     () => {
+      /** Runs the wrapper inside an outer sandbox that only denies a harmless port, as an agent's own sandbox would. */
+      const insideOuterSandbox = (
+        env: Record<string, string>,
+        ...command: string[]
+      ): { status: number | null; stdout: string; stderr: string } =>
+        spawnSync(
+          "sandbox-exec",
+          [
+            "-p",
+            '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))',
+            "bash",
+            wrapper,
+            ...command,
+          ],
+          { env: cleanEnv(env), encoding: "utf8", timeout: 20_000 },
+        );
+
+      it("refuses with exit 78 and its message when run inside another sandbox", () => {
+        const out = insideOuterSandbox({}, "echo", "ran");
+        expect(out.status).toBe(78);
+        expect(out.stderr).toMatch(/REFUSING to run: the sandbox rule cannot be applied here/);
+        expect(out.stdout).toBe("");
+      });
+
+      it("with VOX_TEST_NO_SANDBOX=1 warns, then runs the command", () => {
+        const out = insideOuterSandbox({ VOX_TEST_NO_SANDBOX: "1" }, "echo", "ran");
+        expect(out.status).toBe(0);
+        expect(out.stderr).toMatch(/WARNING/);
+        expect(out.stdout).toBe("ran\n");
+      });
+
+      it("does not trust VOX_TEST_SANDBOXED=1: it refuses when the canary port is not denied", () => {
+        const out = spawnSync("bash", [wrapper, "echo", "ran"], {
+          env: cleanEnv({ VOX_TEST_SANDBOXED: "1" }),
+          encoding: "utf8",
+          timeout: 20_000,
+        });
+        expect(out.status).toBe(78);
+        expect(out.stderr).toMatch(/not under the sandbox rule/);
+        expect(out.stdout).toBe("");
+      });
+
+      it("does not let a pass-through stub reach a listener, even with the declared exception", async () => {
+        mkdirSync(join(dir, "stub"));
+        writeFileSync(join(dir, "stub", "curl"), '#!/bin/bash\nexec /usr/bin/curl "$@"\n', {
+          mode: 0o755,
+        });
+        const env = {
+          PATH: `${join(dir, "stub")}:${SAFE_PATH}`,
+          VOX_TEST_STUB_SEES_GUARDED_URL: "1",
+        };
+        const code = await new Promise<number>((resolve) => {
+          execFile(
+            "curl",
+            ["-sS", "--max-time", "5", `http://127.0.0.1:${String(scratchPort)}/`],
+            { env, timeout: 20_000 },
+            (err) => {
+              resolve(
+                err === null
+                  ? 0
+                  : (((err as NodeJS.ErrnoException & { code?: number }).code as
+                      number | undefined) ?? 1),
+              );
+            },
+          );
+        });
+        expect(code).not.toBe(0);
+        expect(hits).toBe(0);
+      });
+
+      it("does not wrap twice when the variable is true", () => {
+        const out = spawnSync("bash", [wrapper, "bash", wrapper, "echo", "inner"], {
+          env: cleanEnv(),
+          encoding: "utf8",
+          timeout: 20_000,
+        });
+        expect(out.stdout).toBe("inner\n");
+      });
+
       /** Runs `command` under the wrapper's profile for the scratch port, asynchronously so the listener answers. */
       const sandboxed = (...command: string[]): Promise<{ code: number | null; stdout: string }> =>
         new Promise((resolve) => {
@@ -792,4 +893,51 @@ describe("the test sandbox wrapper", () => {
       });
     },
   );
+});
+
+describe("the backstops leave what the code under test observes alone", () => {
+  // A guard must not change what a program sees: a child whose PATH holds no curl must still find
+  // none, or code that reports "curl is missing" would be told otherwise.
+  it("a child whose PATH has no curl still finds none", () => {
+    mkdirSync(join(dir, "empty"));
+    const out = spawnSync("/bin/bash", ["-c", "command -v curl || echo none"], {
+      env: { PATH: join(dir, "empty") },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(out.stdout).toBe("none\n");
+    expect(drainViolations()).toEqual([]);
+  });
+
+  it("a child whose PATH has a curl finds the shim first", () => {
+    const out = spawnSync("/bin/bash", ["-c", "command -v curl"], {
+      env: { PATH: SAFE_PATH },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(out.stdout).toMatch(/vox-guard-curl-[^/]+\/curl\n$/);
+  });
+});
+
+describe("a program that hands an address to another application", () => {
+  // Refused by the pure check: if the guard ever failed, a real `open` would start a browser.
+  const url = (): string => `http://127.0.0.1:${String(scratchPort)}/`;
+
+  it.each([
+    ["open", ["-g", "{url}"]],
+    ["xdg-open", ["{url}"]],
+    ["/usr/bin/open", ["-a", "Safari", "{url}"]],
+    ["osascript", ["-e", 'tell application "Safari" to open location "{url}"']],
+  ])("%s with a guarded loopback URL is refused", (file, args) => {
+    const resolved = args.map((a) => a.replace("{url}", url()));
+    expect(refusalFor(file, resolved, { PATH: SAFE_PATH })).toMatch(GUARD_MESSAGE);
+  });
+
+  it("is admitted for another port, or for osascript that talks to no application", () => {
+    expect(refusalFor("open", ["http://127.0.0.1:47999/"], { PATH: SAFE_PATH })).toBeUndefined();
+    expect(refusalFor("open", ["README.md"], { PATH: SAFE_PATH })).toBeUndefined();
+    expect(
+      refusalFor("osascript", ["-e", `do shell script "echo ${url()}"`], { PATH: SAFE_PATH }),
+    ).toBeUndefined();
+  });
 });

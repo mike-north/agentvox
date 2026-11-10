@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -41,13 +42,20 @@ describe("vitest configs in the workspace", () => {
     );
   });
 
-  it("has a root config whose projects cover every suite, so a bare vitest run loads their guards", () => {
-    const root = readFileSync(join(ROOT, "vitest.config.ts"), "utf8");
-    for (const project of ["packages/*", "agent-plugins/vox", "scripts"]) expect(root).toContain(`"${project}"`);
-    expect(root).toContain("projects");
+  it("has a root config whose projects cover every suite, so a bare vitest run loads their guards", async () => {
+    // Loaded by URL, not a typed import: the root config is outside this suite's tsconfig rootDir.
+    const { default: root } = (await import(
+      pathToFileURL(join(ROOT, "vitest.config.ts")).href
+    )) as { default: { test?: { projects?: unknown } } };
+    expect(root.test?.projects).toEqual(
+      expect.arrayContaining(["packages/*", "agent-plugins/vox", "scripts"]),
+    );
   });
 
-  it.each(configs.map((c) => [c.slice(ROOT.length + 1), c] as const))("%s loads the bridge guard setup", (_name, path) => {
-    expect(readFileSync(path, "utf8")).toContain(SETUP);
-  });
+  it.each(configs.map((c) => [c.slice(ROOT.length + 1), c] as const))(
+    "%s loads the bridge guard setup",
+    (_name, path) => {
+      expect(readFileSync(path, "utf8")).toContain(SETUP);
+    },
+  );
 });

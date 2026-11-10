@@ -86,6 +86,11 @@ Write expected values from the spec or design doc, not from the program's curren
 snapshot or gold-master tests. Every bug fix comes with a regression test that fails without it.
 See `.claude/rules/testing.md` for the details.
 
+On macOS, `pnpm test` and `pnpm vitest` run under `scripts/test-sandboxed.sh`, a kernel rule that
+stops tests reaching a live bridge on port 7331. Inside another sandbox it exits 78 (a sandbox cannot
+nest); `VOX_TEST_NO_SANDBOX=1` runs with the environment guards only and skips the sandbox tests.
+Use `pnpm vitest`, not `pnpm exec vitest`, which loads the guards but not the kernel rule.
+
 ## Changesets
 
 Any user-visible change to a released package needs a changeset: the published `agentvox`

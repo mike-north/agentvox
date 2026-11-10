@@ -13,8 +13,8 @@
  * One declared exception: a test that asserts which URL a client built, against its own recording
  * stub, sets `VOX_TEST_STUB_SEES_GUARDED_URL=1`. The shim then hands a guarded URL to the next
  * `curl` if that is a script, and still refuses if it is a binary. A script can forward a request
- * (nothing here can tell), so on macOS the sandbox wrapper (`scripts/test-sandboxed.sh`) is what
- * makes the exception safe.
+ * (nothing here can tell), so on macOS the stub runs under the sandbox wrapper's rule: already
+ * inside `scripts/test-sandboxed.sh`, or else under a `sandbox-exec` the shim applies itself.
  *
  * This is a backstop carried in the environment, and anything that rebuilds the environment
  * (`env -i`, a `PATH` rewritten inside a child, `/usr/bin/curl` by absolute path) drops it; the
@@ -146,6 +146,23 @@ if [ -n "$hit_port" ]; then
     [ "$magic" = '#!' ] && script=1
   fi
   [ "$script" = 1 ] || refuse "$hit_host" "$hit_port"
+  # A script stub may forward the request, so it runs under the kernel rule: the wrapper's, when this
+  # process is verifiably inside it (VOX_TEST_SANDBOXED=1 is only a claim, so the canary port 9 must
+  # be denied too); else one applied here. Where neither is possible the stub gets the URL only
+  # under the VOX_TEST_NO_SANDBOX=1 opt-out, and is refused otherwise.
+  if [[ "$OSTYPE" == darwin* ]]; then
+    probe="$( (exec 3<>/dev/tcp/127.0.0.1/9) 2>&1 || true)"
+    if ! { [ "\${VOX_TEST_SANDBOXED:-}" = 1 ] && [[ "$probe" == *"not permitted"* ]]; }; then
+      profile="(version 1)(allow default)(deny network-outbound (remote ip \"localhost:9\"))"
+      IFS=,
+      for port in $guarded; do profile="$profile(deny network-outbound (remote ip \"localhost:$port\"))"; done
+      unset IFS
+      if /usr/bin/sandbox-exec -p "$profile" /usr/bin/true 2>/dev/null; then
+        exec /usr/bin/sandbox-exec -p "$profile" "$real" "$@"
+      fi
+      [ "\${VOX_TEST_NO_SANDBOX:-}" = 1 ] || refuse "$hit_host" "$hit_port"
+    fi
+  fi
 fi
 exec "$real" "$@"
 `;
