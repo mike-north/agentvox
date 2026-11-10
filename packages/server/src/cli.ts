@@ -14,6 +14,8 @@
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
  *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
+ *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
+ *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
  *    It reads no settings file either, but points out a project `.env` that holds settings which
@@ -60,6 +62,7 @@ import type { LoggedEvent } from "./observability/events.js";
 import { companionPageUrl } from "./page-url.js";
 import { bridgePortFromEnv } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
+import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { userNameSetting } from "./core/user-name.js";
@@ -89,6 +92,7 @@ Usage:
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
+  vox stop [--hang-up]                stop the running bridge (vox stop --help)
 
 The bridge binds to a running interactive Claude Code session. Usually Call on the band
 above that session's prompt (or /vox:voice) starts it for you; vox start is for starting it
@@ -308,10 +312,16 @@ async function runServer(cli: ParsedCli): Promise<void> {
     emit: events.emit,
     run,
     rereadVoiceSettings: () => rereadVoiceSettings(shell),
+    exit: () => {
+      shutdown();
+    },
   });
   // Installed before anything is awaited, so a stop that arrives during start-up still records
   // the bridge stopping and flushes the log.
+  let stopping = false;
   const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
     events.emit({ level: "info", src: "cli", kind: "bridge.stopped", msg: "shutting down", data: {} });
     void server
       .close()
@@ -431,8 +441,36 @@ async function runDoctor(argv: readonly string[]): Promise<void> {
   process.exitCode = 1;
 }
 
+/**
+ * `vox stop`: prints what happened and sets the exit status. A usage error prints the stop usage
+ * and exits 2, as `vox link`'s do.
+ */
+async function runStop(argv: readonly string[]): Promise<void> {
+  let request;
+  try {
+    request = parseStopArgs(argv);
+  } catch (err) {
+    if (!(err instanceof StopUsageError)) throw err;
+    process.stderr.write(`vox: ${err.message}\n${STOP_HELP}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (request.help) {
+    process.stdout.write(STOP_HELP);
+    return;
+  }
+  const outcome = await stopBridge(bridgePortFromEnv(process.env), request.hangUp, { env: process.env });
+  process.stdout.write(outcome.stdout);
+  process.stderr.write(outcome.stderr);
+  process.exitCode = outcome.code;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "stop") {
+    await runStop(argv.slice(1));
+    return;
+  }
   if (argv[0] === "doctor") {
     await runDoctor(argv.slice(1));
     return;

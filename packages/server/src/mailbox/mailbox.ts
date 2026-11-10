@@ -166,6 +166,12 @@ export interface MailboxServiceOptions {
    */
   readonly handOver: () => Promise<void>;
   /**
+   * Whether the bridge has agreed to stop and takes no new call. An offer that arrives then is
+   * refused (`stopping`) without touching the laptop's call: handing it over would tell the laptop
+   * page the call moved to a phone that never gets it.
+   */
+  readonly stopping: () => boolean;
+  /**
    * Ends the live session `answerOffer` just opened. Called only when the sealed answer could not
    * be delivered: the phone never learns the SDP, so the session would otherwise stay up, billed and
    * blocking every later call, with nobody on the other end.
@@ -851,15 +857,26 @@ export class MailboxService {
   }
 
   /**
-   * Seals and uploads the answer: busy when a phone already holds the call, otherwise the
-   * session's SDP. A laptop call is handed over first, so the call moves to the phone.
+   * Seals and uploads the answer: stopping once the bridge has agreed to stop, busy when a phone
+   * already holds the call, otherwise the session's SDP. A laptop call is handed over first, so
+   * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     try {
+      if (this.#opts.stopping()) {
+        await this.#refuseStopping(p, offer);
+        return;
+      }
       // First, so a storage failure here costs neither the laptop's call nor a voice session.
       const routes = await this.#callRoutes(p);
+      // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
+      // call, and handing that call over would tell the laptop page it moved to this phone.
+      if (this.#opts.stopping()) {
+        await this.#refuseStopping(p, offer);
+        return;
+      }
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
           level: "info",
@@ -911,6 +928,12 @@ export class MailboxService {
       });
       this.#startRemote(p, offer.callDrop === true, routes.callKey);
     } catch (err) {
+      // A stop agreed while this offer was being answered rejects the session: tell the phone why
+      // rather than leaving it to wait out its answer timeout.
+      if (this.#opts.stopping()) {
+        await this.#refuseStopping(p, offer).catch(() => undefined);
+        return;
+      }
       const error = describeError(err);
       this.#emit({
         level: "error",
@@ -922,6 +945,18 @@ export class MailboxService {
     } finally {
       this.#changed();
     }
+  }
+
+  /** Seals the `stopping` refusal for the phone whose offer arrived once the bridge agreed to stop. */
+  async #refuseStopping(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
+    await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "stopping" } });
+    this.#emit({
+      level: "info",
+      kind: "mailbox.answered-stopping",
+      msg: "refused the offer; the bridge is stopping",
+      ids: { mailbox: p.id },
+      data: {},
+    });
   }
 
   /** Ends the orphaned session through `abortCall`; its failure is logged, never thrown. */

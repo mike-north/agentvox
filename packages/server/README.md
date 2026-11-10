@@ -169,10 +169,11 @@ starts the call. Allow microphone access and talk.
 | `vox say <text>`      | Speaks a reply as short as can be while giving you what you need to understand and decide, at most six sentences (900 characters) through the call. This is how Claude answers aloud. |
 | `vox mcp`             | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                                                                                    |
 | `vox probe <text>`    | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                                                                               |
+| `vox stop`            | Stops the running bridge and waits until its port is closed. It refuses while a call is up; `vox stop --hang-up` ends the call first.                                                 |
 | `vox --version`       | Prints the version.                                                                                                                                                                   |
 
 Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox probe --help`,
-`vox mcp --help`).
+`vox stop --help`, `vox mcp --help`).
 
 ## Requirements
 

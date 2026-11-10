@@ -74,6 +74,8 @@ interface Harness {
   readonly events: EmitInput<EventKind>[];
   /** Mutable call state the service sees through `liveCall`. */
   readonly call: { live: LiveCall };
+  /** Mutable flag the service sees through `stopping`. */
+  readonly stop: { stopping: boolean };
   /** Spy passed as `handOver`; ends the laptop call (sets `call.live` to "none"). */
   readonly handOver: ReturnType<typeof vi.fn<() => Promise<void>>>;
   /** Spy passed as `onChanged`. */
@@ -108,6 +110,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   const answerOffer = vi.fn<(call: PhoneCallRequest) => Promise<string>>(() => Promise.resolve("answer"));
   const events: EmitInput<EventKind>[] = [];
   const call: { live: LiveCall } = { live: "none" };
+  const stop = { stopping: false };
   const handOver = vi.fn<() => Promise<void>>(() => {
     call.live = "none";
     return Promise.resolve();
@@ -128,6 +131,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     answerOffer,
     liveCall: () => call.live,
     handOver,
+    stopping: () => stop.stopping,
     abortCall,
     state: () => bridge.change,
     dispatch,
@@ -138,7 +142,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   };
   const service = new MailboxService(opts);
   services.push(service);
-  return { fake, service, answerOffer, events, call, handOver, onChanged, abortCall, bridge, dispatch };
+  return { fake, service, answerOffer, events, call, stop, handOver, onChanged, abortCall, bridge, dispatch };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -571,6 +575,40 @@ describe("MailboxService polling", () => {
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
     h.service.noteCallEnded();
+  });
+
+  // Regression: an offer in the stop window made the mailbox hand the laptop's call over (telling
+  // the laptop page it moved to the phone) and then left the phone to time out.
+  it("refuses a laptop-call offer as stopping, without handing the call over or opening a session", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.call.live = "laptop";
+    h.stop.stopping = true;
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
+    expect(await outerAnswer(h.fake, link)).toEqual({ attempt: 1, to: "client-1", outcome: { refused: "stopping" } });
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.call.live).toBe("laptop");
+    expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
+  });
+
+  it("refuses as stopping when the stop is agreed while the session is being opened", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.answerOffer.mockImplementationOnce(() => {
+      h.stop.stopping = true;
+      return Promise.reject(new Error("The bridge is stopping."));
+    });
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
+    expect(await outerAnswer(h.fake, link)).toEqual({ attempt: 1, to: "client-1", outcome: { refused: "stopping" } });
   });
 
   it("answers busy when another phone took the call before the offer arrived", async () => {

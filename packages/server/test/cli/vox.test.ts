@@ -38,6 +38,7 @@ import {
   type CommandHandlers,
 } from "../../src/bridge/commands.js";
 import { registerApiRoutes } from "../../src/http/api.js";
+import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
@@ -50,6 +51,7 @@ import {
   sayTooManyTokensMessage,
   type CommandArgs,
   type BridgeState,
+  type StopBridgeResponse,
   type CommandResult,
   type SayOutcome,
   type SurfaceIdentity,
@@ -810,6 +812,7 @@ describe("vox usage", () => {
       "vox probe [options] <text>",
       "vox link [options]",
       "vox doctor",
+      "vox stop [--hang-up]",
       "vox mcp",
     ]) {
       expect(res.stdout).toContain(usage);
@@ -825,6 +828,7 @@ describe("vox usage", () => {
       "vox probe --help",
       "vox link --help",
       "vox doctor --help",
+      "vox stop --help",
       "vox mcp --help",
     ]) {
       expect(res.stdout).toContain(help);
@@ -1712,5 +1716,160 @@ describe("vox log lines", () => {
         }),
       );
     }
+  });
+});
+
+/**
+ * `vox stop`: asks the bridge to exit through its stop route, then reports once the port refuses.
+ * One case runs a real bridge child on a port the OS reported free; the others use a stand-in
+ * route to produce the bridge's refusals and an older bridge's missing route. Every command sets
+ * VOX_PORT to a test port; nothing here can reach a bridge on 7331.
+ *
+ * Messages and exit codes follow the stop contract: stopped and not-running exit 0; a refusal
+ * because of a call, an older bridge and a lingering listener exit 1; a usage error exits 2.
+ */
+describe("vox stop", () => {
+  const stop = (args: readonly string[], stopPort: number, extraEnv: Record<string, string> = {}): Promise<RunResult> =>
+    run(["stop", ...args], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: String(stopPort), ...extraEnv },
+    });
+
+  /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
+  async function standIn(answer: StopBridgeResponse): Promise<{ server: RunningServer; hangUps: boolean[] }> {
+    const router = new Router();
+    const hangUps: boolean[] = [];
+    registerBridgeRoutes(router, {
+      stop: (options) => {
+        hangUps.push(options.hangUp);
+        return Promise.resolve(answer);
+      },
+      exit: () => undefined,
+    });
+    return { server: await listen(router), hangUps };
+  }
+
+  it("stops a real bridge, reports it, and the port then refuses", async () => {
+    const bridgePort = await freePort();
+    const child = spawn(
+      installFixture({ built: true }),
+      [
+        "start",
+        "--port",
+        String(bridgePort),
+        "--no-open",
+        "--socket",
+        join(mkdtempSync(join(tmpdir(), "agentvox-sock-")), "absent.sock"),
+        "--cwd",
+        mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
+      ],
+      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" } },
+    );
+    const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+    try {
+      for (let i = 0; i < 300; i++) {
+        const up = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`).then(
+          (r) => r.ok,
+          () => false,
+        );
+        if (up) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      const res = await stop([], bridgePort);
+
+      expect(res).toEqual({ code: 0, stdout: `Agent Vox stopped (port ${String(bridgePort)}).\n`, stderr: "" });
+      await expect(fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
+      expect(await exited).toBe(0);
+    } finally {
+      child.kill("SIGTERM");
+    }
+  }, 30_000);
+
+  it("says no bridge is running, and succeeds, when the port refuses", async () => {
+    const closed = await freePort();
+
+    const res = await stop([], closed);
+
+    expect(res).toEqual({
+      code: 0,
+      stdout: `Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`,
+      stderr: "",
+    });
+  });
+
+  // Regression (B1): inside Claude Code's sandbox (SANDBOX_RUNTIME=1) a refused loopback connection
+  // says nothing about the bridge, so "not running; nothing to stop" with exit 0 was false comfort
+  // while a call could be up.
+  it("does not claim the bridge is not running inside the sandbox, and exits 1", async () => {
+    const closed = await freePort();
+
+    const res = await stop([], closed, { SANDBOX_RUNTIME: "1" });
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(
+      `vox: Agent Vox could not be reached on port ${String(closed)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Run vox stop from your own terminal.\n`,
+    );
+  });
+
+  it.each(["0", "", "true"])("keeps the not-running answer when SANDBOX_RUNTIME is %j", async (value) => {
+    const closed = await freePort();
+    const res = await stop([], closed, { SANDBOX_RUNTIME: value });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe(`Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`);
+  });
+
+  it("refuses while a call is up, naming the phase, the session and --hang-up", async () => {
+    const { server: bridge, hangUps } = await standIn({
+      ok: false,
+      outcome: "call-not-idle",
+      phase: "live",
+      session: "my-session",
+    });
+    try {
+      const res = await stop([], Number(new URL(bridge.baseUrl).port));
+
+      expect(res.code).toBe(1);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toBe(
+        "vox: a call is up in my-session, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n",
+      );
+      expect(hangUps).toEqual([false]);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("sends hangUp with --hang-up", async () => {
+    const { server: bridge, hangUps } = await standIn({ ok: false, outcome: "call-not-idle", phase: "live", session: null });
+    try {
+      await stop(["--hang-up"], Number(new URL(bridge.baseUrl).port));
+
+      expect(hangUps).toEqual([true]);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it("tells an older bridge without the route how to stop it, never with an unscoped kill", async () => {
+    // The suite's stand-in bridge has no stop route, so it answers 404 as an older bridge does.
+    const res = await stop([], port);
+
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(
+      `vox: the Agent Vox on port ${String(port)} is older than this vox and cannot be stopped this way. Stop it where it was started (Ctrl-C). Or, only once vox doctor shows no call (an older bridge cannot refuse one, and this ends any call that is up), run: kill $(lsof -ti tcp:${String(port)} -sTCP:LISTEN)\n`,
+    );
+  });
+
+  it("is a usage error for an unknown option, and prints help for --help", async () => {
+    const bad = await stop(["--force"], port);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("vox: stop: unknown option --force");
+
+    const help = await stop(["--help"], port);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("vox stop [--hang-up]");
   });
 });

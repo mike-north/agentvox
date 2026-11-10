@@ -59,6 +59,15 @@ export {
   type RequestDelivered,
   type RequestDropped,
 } from "./agent-envelopes.js";
+export {
+  BRIDGE_STOP_PATH,
+  STOP_BLOCKING_PHASES,
+  stopBridgeRequestSchema,
+  stopBridgeResponseSchema,
+  type StopBlockingPhase,
+  type StopBridgeRequest,
+  type StopBridgeResponse,
+} from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {
   MAX_USER_NAME_CHARS,

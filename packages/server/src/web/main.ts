@@ -44,7 +44,7 @@ import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LaptopBusyError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
@@ -980,6 +980,7 @@ const voice = new VoiceClient(
     if (transport.mode === "mailbox") mailboxAttempted = true;
     return transport.exchange(sdp, clientId, signal).catch((err: unknown) => {
       if (err instanceof LaptopBusyError) update({ linkRefused: "busy" });
+      if (err instanceof LaptopStoppingError) update({ linkRefused: "stopping" });
       if (err instanceof LinkTakenError) update({ linkRefused: "taken" });
       throw err;
     });
