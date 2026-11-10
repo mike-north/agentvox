@@ -149,7 +149,7 @@ const KNOWN_SNAPSHOT_FIELDS: ReadonlySet<string> = new Set(["run", "rev", "state
 /** The inspector's result: the report, or why there is none (without any `vox:` prefix). */
 export type InspectOutcome =
   | { readonly ok: true; readonly report: string }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly message: string; readonly connectionFailed?: true };
 
 function failure(message: string): { readonly ok: false; readonly message: string } {
   return { ok: false, message };
@@ -205,6 +205,19 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
 }
 
 /**
+ * The Claude Code settings that take `vox say` and `vox doctor` out of the sandbox, with the allow
+ * rule that keeps them from prompting once they are no longer auto-approved. The same pattern is in
+ * `bin/vox`'s sandbox message and the READMEs.
+ */
+const SANDBOX_SETTINGS =
+  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
+
+/** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
+function sandboxUnreachableMessage(port: number): string {
+  return `Agent Vox could not be reached on port ${String(port)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running.`;
+}
+
+/**
  * The report's lines about the environment this inspector runs in, which decides whether the
  * agent's own commands can reach the bridge: Claude Code's sandbox (it sets `SANDBOX_RUNTIME=1`
  * for the commands it confines, and refuses their loopback connections, so `vox say` may fail
@@ -216,11 +229,13 @@ function environmentLines(env: Readonly<Record<string, string | undefined>>): st
   const lines: string[] = [];
   if (env["SANDBOX_RUNTIME"] === "1") {
     lines.push(
-      `Note: Claude Code's sandbox is on for this command, and it can refuse a connection to the bridge that is running; if \`vox say\` fails, add "sandbox": {"excludedCommands": ["vox *"]} to your Claude Code settings or use the MCP tool`,
+      `Note: Claude Code's sandbox is on for this command, and it can refuse a connection to the bridge that is running. Add ${SANDBOX_SETTINGS} to your Claude Code user settings (~/.claude/settings.json); it exempts only a single command that begins with vox, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or use the MCP tool; an organization's managed settings may not allow the exclusion`,
     );
   }
   if (!onPath("curl", env)) {
-    lines.push("Warning: curl was not found on PATH; hooks can not reach the bridge, and `vox say` needs it too");
+    lines.push(
+      "Warning: curl is not on this command's PATH: `vox say` can not run, and the hooks can not reach the bridge if Claude Code's own PATH lacks it too",
+    );
   }
   return lines;
 }
@@ -256,7 +271,9 @@ export async function inspectBridge(
   const nameNotUsed = configuredNameNotUsed(env, location.home);
   if (!polled.ok) {
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
-    return failure([polled.message, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"));
+    const message =
+      polled.connectionFailed && env["SANDBOX_RUNTIME"] === "1" ? sandboxUnreachableMessage(port) : polled.message;
+    return failure([message, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"));
   }
   const { snapshot, raw } = polled;
   return {
@@ -271,7 +288,7 @@ export async function inspectBridge(
 
 type Polled =
   | { readonly ok: true; readonly snapshot: Snapshot; readonly raw: unknown }
-  | { readonly ok: false; readonly message: string };
+  | { readonly ok: false; readonly message: string; readonly connectionFailed?: true };
 
 /** One launcher poll of the snapshot route, validated leniently. */
 async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Polled> {
@@ -283,7 +300,7 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
-    if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
+    if (isConnectionFailure(err)) return { ...failure(bridgeNotRunningMessage(port)), connectionFailed: true };
     return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
   }
   if (response.status === 404) {

@@ -54,7 +54,11 @@ NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /vox:voice"
 # commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
 # from a closed port (same exit status 7, same error text), so the bridge may well be running and the
 # message must not say it is not. Led by the fix that keeps the CLI path; the MCP tool is not sandboxed.
-SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add \"sandbox\": {\"excludedCommands\": [\"vox *\"]} to your Claude Code user or project settings, or speak with the vox MCP tool instead (see the README). If Agent Vox really is not running, start it with /vox:voice."
+# The settings snippet the message recommends, and the one place its exclusion pattern lives (the
+# doctor line in src/doctor-command.ts and the READMEs carry the same text). The exclusion also
+# removes the sandbox's auto-approval of the command, so the allow rule goes with it.
+SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
+SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add this to your Claude Code user settings (~/.claude/settings.json): ${SANDBOX_SETTINGS} It exempts only a single command that begins with vox, such as vox say \"<text>\" on its own, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or speak with the vox MCP tool instead (see the README); an organization's managed settings may not allow the exclusion. If Agent Vox really is not running, start it with /vox:voice."
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."

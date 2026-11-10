@@ -126,10 +126,13 @@ describe("doctor on both agent surfaces", () => {
 
   // D34-style environment lines come from the one inspector, so both surfaces say the same.
   describe("environment lines", () => {
-    const SANDBOX_LINE =
-      'Note: Claude Code\'s sandbox is on for this command, and it can refuse a connection to the bridge that is running; if `vox say` fails, add "sandbox": {"excludedCommands": ["vox *"]} to your Claude Code settings or use the MCP tool';
+    const SANDBOX_SETTINGS =
+      '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
+    const SANDBOX_LINE = `Note: Claude Code's sandbox is on for this command, and it can refuse a connection to the bridge that is running. Add ${SANDBOX_SETTINGS} to your Claude Code user settings (~/.claude/settings.json); it exempts only a single command that begins with vox, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or use the MCP tool; an organization's managed settings may not allow the exclusion`;
     const NO_CURL_LINE =
-      "Warning: curl was not found on PATH; hooks can not reach the bridge, and `vox say` needs it too";
+      "Warning: curl is not on this command's PATH: `vox say` can not run, and the hooks can not reach the bridge if Claude Code's own PATH lacks it too";
+    const SANDBOX_UNREACHABLE = (p: number): string =>
+      `Agent Vox could not be reached on port ${String(p)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running.`;
 
     it("says the sandbox is on, identically on both surfaces, when SANDBOX_RUNTIME=1", async () => {
       const cli = await cliReport({ SANDBOX_RUNTIME: "1" });
@@ -161,7 +164,7 @@ describe("doctor on both agent surfaces", () => {
       expect(cli.stdout).not.toMatch(/curl/);
     });
 
-    it("keeps both lines when no bridge answers, where the sandbox is the likeliest reason", async () => {
+    it("keeps both lines, and leads with the sandbox as the likely cause, when no bridge answers", async () => {
       await server.close();
       const empty = mkdtempSync(join(tmpdir(), "agentvox-nopath-"));
       const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
@@ -169,9 +172,26 @@ describe("doctor on both agent surfaces", () => {
         env: { PATH: empty, HOME: home, VOX_PORT: String(port), SANDBOX_RUNTIME: "1" },
       }).catch((error: unknown) => error as { stderr: string; code: number });
 
-      expect((failed as { code: number }).code).toBe(1);
-      expect((failed as { stderr: string }).stderr).toContain(SANDBOX_LINE);
-      expect((failed as { stderr: string }).stderr).toContain(NO_CURL_LINE);
+      const { code, stderr } = failed as { stderr: string; code: number };
+      expect(code).toBe(1);
+      expect(stderr.split("\n")[0]).toBe(`vox: ${SANDBOX_UNREACHABLE(port)}`);
+      expect(stderr).not.toContain("is not running");
+      expect(stderr.split("\n")).toContain(SANDBOX_LINE);
+      expect(stderr.split("\n")).toContain(NO_CURL_LINE);
+    });
+
+    it("still says the bridge is not running when no bridge answers outside the sandbox", async () => {
+      await server.close();
+      const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+        cwd: workdir,
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(port) },
+      }).catch((error: unknown) => error as { stderr: string; code: number });
+
+      const { stderr } = failed as { stderr: string };
+      expect(stderr.split("\n")[0]).toBe(
+        `vox: Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
+      );
+      expect(stderr).not.toMatch(/sandbox/i);
     });
   });
 });

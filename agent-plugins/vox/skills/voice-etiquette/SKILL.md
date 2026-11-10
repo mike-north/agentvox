@@ -33,7 +33,10 @@ started, not a repeat of what the user said.
    needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
    available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say "Done. The tests pass."`. It prints the same outcome the tool
-   would and exits 0 even when the bridge is down. Everything below applies to either form.
+   would and exits 0 even when the bridge is down. Run it as `vox say "<text>"` on its own: with
+   Claude Code's sandbox on, the user's exclusion (`vox say *`) matches only a single command that
+   begins with `vox`, so a `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;` stays sandboxed
+   and the reply is not spoken. Everything below applies to either form.
 2. **Keep speech speakable.** Never put code, JSON, diffs, stack traces, tables, or lists in `say`.
    Avoid file paths, identifiers, and hashes unless the user cannot act without them; say "the config
    file" rather than a full path. No markdown, no emoji.

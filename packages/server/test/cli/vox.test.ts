@@ -550,12 +550,31 @@ describe("vox say", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toMatch(/sandbox/i);
-    expect(res.stdout).toContain('"sandbox": {"excludedCommands": ["vox *"]}');
+    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+    expect(res.stdout).not.toContain('"vox *"');
+    // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
+    expect(res.stdout).toContain('"Bash(vox say:*)"');
+    expect(res.stdout).toContain("~/.claude/settings.json");
+    // The exclusion matches only a bare command, and managed settings may refuse it.
+    expect(res.stdout).toMatch(/single command that begins with vox/);
+    expect(res.stdout).toMatch(/no VOX_PORT= prefix, full path, pipe, heredoc, && or ;/);
+    expect(res.stdout).toMatch(/managed settings/);
     expect(res.stdout).toMatch(/may well be running/);
     expect(res.stdout.indexOf("excludedCommands")).toBeLessThan(res.stdout.indexOf("MCP"));
     expect(res.stdout).toMatch(/MCP/);
     expect(res.stdout).not.toMatch(/allowLocalBinding/);
     server = await listen(new Router()); // afterEach closes something
+  });
+
+  // Only the exact marker SANDBOX_RUNTIME=1 selects the sandbox wording: a looser test (any non-empty
+  // value) would tell users outside the sandbox to edit their settings.
+  it.each(["0", "", "true"])("keeps the not-running message when SANDBOX_RUNTIME is %j", async (value) => {
+    await server.close();
+    const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: value } });
+
+    expect(res.code).toBe(0);
+    expect(res.stdout.trim()).toBe(`Agent Vox is not running on port ${String(port)}; start it with /vox:voice`);
+    server = await listen(new Router());
   });
 
   // Bug: `vox say --help` posted the literal text "--help" to the bridge, to be spoken in the call.

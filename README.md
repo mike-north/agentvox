@@ -145,8 +145,9 @@ For the CLI:
 
 Both paths also give Claude a read-only `doctor`: it reports what the running bridge is doing
 (the call, the bound session, spoken requests in flight, a pending permission, whether remote
-links are configured) and prints no secret. It also says when Claude Code's sandbox is on for the
-command, and when `curl` is missing, which the hooks and `vox say` need. Claude runs `vox doctor` on the CLI path and calls
+links are configured) and prints no secret. It also says when Claude Code's
+sandbox is on for the command, and when `curl` is missing, which the hooks and `vox say` need.
+Claude runs `vox doctor` on the CLI path and calls
 `mcp__vox__doctor` on the MCP path; allow `Bash(vox doctor:*)` or `mcp__vox__doctor` the same
 way as the rule for `say`.
 
@@ -159,20 +160,29 @@ file loaded.
 
 **With Claude Code's sandbox on (CLI path).** The sandbox refuses the loopback connection `vox say`
 makes, so every spoken reply fails even though the bridge is running. Before that happens, add the
-exclusion to `~/.claude/settings.json` or a project's `.claude/settings.json`, or choose the MCP
-tool, which the sandbox does not confine:
+exclusion and the allow rule together to your user settings, `~/.claude/settings.json` (the
+exclusion also ends the sandbox's auto-approval, so without the rule every reply asks for
+approval), or choose the MCP tool, which the sandbox does not confine:
 
 ```json
 {
   "sandbox": {
-    "excludedCommands": ["vox *"]
+    "excludedCommands": ["vox say *", "vox doctor"]
+  },
+  "permissions": {
+    "allow": ["Bash(vox say:*)"]
   }
 }
 ```
 
-If `vox say` runs inside the sandbox without it, it says the sandbox is the likely cause and
-repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and organization-managed
-sandbox settings are untested.
+The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
+with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
+stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's `.claude/settings.json`
+works only when neither your user settings nor an organization's managed settings set
+`allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
+is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
+likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and
+organization-managed sandbox settings are untested.
 
 ### Check the setup
 
