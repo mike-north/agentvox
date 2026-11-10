@@ -1,6 +1,6 @@
 // Browser check that the call follows the system's default microphone, in a real headless Chrome.
 //
-// Usage: pnpm --filter agentvox browser:device-follow   (macOS Chrome; VOX_E2E_CHROME overrides)
+// Usage: pnpm --filter agentvox browser:device-follow   (macOS Chrome; the shared launcher says how to point it elsewhere)
 //
 // It bundles `device-follow-page.ts` (the real VoiceClient and device line), serves it on an
 // ephemeral loopback port, opens it in a throwaway Chrome with fake media devices, runs the check

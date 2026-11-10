@@ -34,8 +34,15 @@ export const MUTE_AUDIO = "--mute-audio";
 /** How long Chrome may take to open its DevTools port. */
 const LAUNCH_TIMEOUT_MS = 20_000;
 
-/** Flags the launcher owns; a caller passing one is a mistake, not a customisation. */
+/** Flags the launcher owns, by name; a caller passing one in any form is a mistake, not a customisation. */
 const LAUNCHER_OWNED_FLAGS = ["--mute-audio", "--user-data-dir", "--remote-debugging-port", "--headless"];
+
+/**
+ * The only shape of caller flag accepted: `--name` or `--name=value`. A bare `--` ends Chrome's
+ * switch parsing (turning later flags, the mute included, into positional arguments), and Chrome
+ * also reads single-dash forms (`-user-data-dir=…`) as switches, so neither is allowed.
+ */
+const CALLER_FLAG = /^--[A-Za-z0-9][A-Za-z0-9-]*(?:=.*)?$/s;
 
 /** What a caller supplies; everything else about the command line is the launcher's. */
 export interface ChromeLaunchOptions {
@@ -58,16 +65,22 @@ export interface LaunchedChrome {
 }
 
 /**
- * The command line for one Chrome: headless, the scratch profile, fake media devices that need no
- * permission prompt, playback that needs no gesture, the caller's extra flags, and
- * {@link MUTE_AUDIO}, last and unconditional. Throws if a caller tries to set a launcher-owned flag.
+ * The command line for one Chrome: the caller's extra flags first, then the launcher's own, so a
+ * caller's duplicate can never override them: headless, the scratch profile, fake media devices
+ * that need no permission prompt, playback that needs no gesture, and {@link MUTE_AUDIO}; the
+ * first page last. Throws on a caller flag that is not `--name[=value]`, that is launcher-owned,
+ * or on a `url` that could be read as a flag.
  */
 export function chromeArgs(opts: Pick<ChromeLaunchOptions, "profileDir" | "args" | "url">): string[] {
   for (const arg of opts.args ?? []) {
-    const owned = LAUNCHER_OWNED_FLAGS.find((flag) => arg === flag || arg.startsWith(`${flag}=`));
-    if (owned !== undefined) throw new Error(`headless-chrome: ${owned} belongs to the launcher and cannot be passed`);
+    if (!CALLER_FLAG.test(arg)) throw new Error(`headless-chrome: ${JSON.stringify(arg)} is not a --name or --name=value flag`);
+    const name = arg.split("=", 1)[0];
+    if (LAUNCHER_OWNED_FLAGS.includes(name ?? "")) throw new Error(`headless-chrome: ${name ?? arg} belongs to the launcher and cannot be passed`);
   }
+  const url = opts.url ?? "about:blank";
+  if (url.startsWith("-")) throw new Error("headless-chrome: the url must not start with '-'");
   return [
+    ...(opts.args ?? []),
     "--headless=new",
     "--remote-debugging-port=0",
     `--user-data-dir=${opts.profileDir}`,
@@ -76,9 +89,8 @@ export function chromeArgs(opts: Pick<ChromeLaunchOptions, "profileDir" | "args"
     "--use-fake-ui-for-media-stream",
     "--use-fake-device-for-media-stream",
     "--autoplay-policy=no-user-gesture-required",
-    ...(opts.args ?? []),
     MUTE_AUDIO,
-    opts.url ?? "about:blank",
+    url,
   ];
 }
 

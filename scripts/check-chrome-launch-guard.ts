@@ -3,14 +3,27 @@
  *
  * Every Chrome that automation starts must come from the shared launcher
  * ({@link LAUNCHER}), which always passes `--mute-audio`: a Chrome started any other way can play a
- * stand-in voice through the person's speakers. The guard fails on any tracked code file other than
- * the launcher that names the Chrome binary's path, or that carries the flags only an automation
- * launch uses (`--headless`, `--remote-debugging-port`, `--use-fake-device-for-media-stream`), or
- * that spawns a Chrome-named command.
+ * stand-in voice through the person's speakers. The guard fails on any tracked code, config or
+ * workflow file other than the launcher that:
+ * - names a Chromium-family browser's binary path (Chrome, Canary, Chrome for Testing, Chromium,
+ *   Edge, Brave), including the shell-escaped `Google\ Chrome` form;
+ * - carries a flag only an automation launch uses (`--headless`, `--remote-debugging-port`,
+ *   `--use-fake-device-for-media-stream`);
+ * - spawns a browser-named command (`spawn`, `exec*`, `execa*`, `fork`, `subprocess.*`) or runs
+ *   one as a shell command word;
+ * - starts one with `open -a <browser>` or `open -b <bundle id>`;
+ * - imports a browser-driving library (`puppeteer`, `playwright`, `chrome-launcher`,
+ *   `chrome-remote-interface`, ...), which locates and starts Chrome itself;
+ * - reads `VOX_E2E_CHROME`, the override only the launcher honours.
  *
- * It keys on starting the binary, not on the app's name: product code that merely addresses the
- * user's own Chrome by name (AppleScript naming "Google Chrome") is not a launch and is not flagged.
- * The scan is line-based. This file, its test and the launcher's test hold the patterns as fixtures and are skipped.
+ * It keys on starting the browser, not on its name: product code that merely addresses the user's
+ * own Chrome by name (AppleScript naming "Google Chrome") is not a launch and is not flagged.
+ *
+ * **Limit.** The scan is line-based and uses regular expressions, so it cannot follow data flow:
+ * a path computed from pieces, read from a file or an environment variable other than
+ * `VOX_E2E_CHROME`, or a command split across lines, can still start Chrome unseen. The guard
+ * catches the common and accidental bypasses; it is not a proof. This file, its test and the
+ * launcher's test hold the patterns as fixtures and are skipped.
  *
  * Run it with Node's native type stripping: `node scripts/check-chrome-launch-guard.ts [rootDir]`.
  */
@@ -34,19 +47,42 @@ export interface ChromeLaunchBypass {
   readonly text: string;
 }
 
-const CODE_FILE = /\.(?:[cm]?[jt]s|sh|bash|zsh)$/;
+/** Files that can start a process: code in any language, package scripts, workflows, Makefiles. */
+const CODE_FILE = /(?:\.(?:[cm]?[jt]sx?|sh|bash|zsh|py|json|ya?ml)|(?:^|\/)(?:GNUmakefile|[Mm]akefile))$/;
+const LOCKFILE = /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json)$/;
 const SELF = /^scripts\/check-chrome-launch-guard(?:\.test)?\.ts$/;
+
+/** App names of the Chromium-family browsers, in their plain and shell-escaped (`Google\ Chrome`) spellings. */
+const BROWSER_APP = String.raw`(?:Google[ \\]+Chrome(?:[ \\]+(?:Canary|for[ \\]+Testing|Beta|Dev))?|Chromium|Microsoft[ \\]+Edge(?:[ \\]+\w+)?|Brave[ \\]+Browser(?:[ \\]+\w+)?)`;
+/** Executable names of the same browsers on a PATH. */
+const BROWSER_COMMAND = String.raw`(?:google-chrome(?:-stable|-beta|-unstable)?|chromium(?:-browser)?|chrome|microsoft-edge(?:-stable|-beta|-dev)?|brave(?:-browser)?)`;
+const SPAWNERS = String.raw`(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|execa|execaSync|execaCommand|execaCommandSync)`;
+
 const BYPASS_PATTERNS: readonly RegExp[] = [
-  /Contents\/MacOS\/(?:Google Chrome|Chromium)/,
+  // The binary's path inside an app bundle.
+  new RegExp(String.raw`Contents\/MacOS\/${BROWSER_APP}`),
+  // The flags only an automation launch carries.
   /--headless\b/,
   /--remote-debugging-port\b/,
   /--use-fake-device-for-media-stream\b/,
-  /\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\(\s*["'`](?:[\w./-]*\/)?(?:google-chrome|chromium|chrome)\b/i,
+  // A browser-named command handed to a spawner (Node) or subprocess (Python).
+  new RegExp(String.raw`\b${SPAWNERS}\(\s*["'\x60](?:[\w./-]*\/)?${BROWSER_COMMAND}\b`, "i"),
+  new RegExp(String.raw`\bsubprocess\.\w+\(\s*\[?\s*["'](?:[\w./-]*\/)?${BROWSER_COMMAND}\b`, "i"),
+  // A browser-named command used as a shell command word.
+  new RegExp(String.raw`(?:^|[\s;&|(])${BROWSER_COMMAND}\s+(?:--?[a-z]|["'$/~.]|about:|https?:)`, "i"),
+  // macOS `open -a <app>` / `open -b <bundle id>`, which starts the browser too.
+  new RegExp(String.raw`\bopen\s+(?:-\w+\s+)*-\w*a\s+["']?${BROWSER_APP}`),
+  /\bopen\s+(?:-\w+\s+)*-\w*b\s+["']?(?:com\.google\.Chrome|org\.chromium\.Chromium|com\.microsoft\.edgemac|com\.brave\.Browser)/,
+  // Libraries that locate and start Chrome themselves, so their path is computed out of sight.
+  /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\(\s*)["'](?:puppeteer(?:-core|-extra)?|playwright(?:-core|-chromium)?|@playwright\/test|chrome-launcher|chrome-remote-interface)(?:\/[^"']*)?["']/,
+  /^\s*(?:from|import)\s+(?:playwright|pyppeteer|selenium)\b/,
+  // The launcher's own binary-path override.
+  /\bVOX_E2E_CHROME\b/,
 ];
 
 /** Finds every Chrome launch in one file's text; the launcher itself is never flagged. */
 export function findChromeLaunchBypasses(file: string, text: string): ChromeLaunchBypass[] {
-  if (file === LAUNCHER || file === LAUNCHER_TEST || SELF.test(file) || !CODE_FILE.test(file)) return [];
+  if (file === LAUNCHER || file === LAUNCHER_TEST || SELF.test(file) || LOCKFILE.test(file) || !CODE_FILE.test(file)) return [];
   const found: ChromeLaunchBypass[] = [];
   text.split("\n").forEach((raw, index) => {
     if (BYPASS_PATTERNS.some((p) => p.test(raw))) found.push({ file, line: index + 1, text: raw.trim() });
