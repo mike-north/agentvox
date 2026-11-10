@@ -136,7 +136,10 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   only by a permission prompt nobody answered. The guard reads the tool input's text, so what the
   input does not spell out is beyond it: a port computed from parts, loopback written as a number
   (`2130706433`, `0x7f000001`) or as `[::ffff:7f00:1]` or `localhost.`, a script written earlier
-  and run by name, base64 piped to a shell. Those are the kernel rule's (next). Each decision goes
+  and run by name, base64 piped to a shell. Those are the kernel rule's (next). A refusal tells the session to run `vox` as it is, naming
+  no port, and holds no guarded port and no word another rule refuses: the session quotes it back,
+  and an earlier wording ("may not name port N; its bridge is on M") had its quoted reply refused,
+  then a `VOX_PORT=M vox say` that no allow rule matched stall on a permission prompt. Each decision goes
   to `<run dir>/port-guard.jsonl`.
 - **The kernel rule** (`scripts/test-sandboxed.sh`, the same profile `pnpm test` runs under), the
   second layer and the one that holds whatever the session spells. Inside the hc terminal, `claude`
@@ -327,7 +330,7 @@ after teardown. SIGINT exits 130, SIGTERM 143, an uncaught error 1.
 
 **The bridge's home.** A bridge with a private socket puts it at `<home>/.agentvox/run/<port>.sock`,
 with `home` a server option (`vox start` passes the user's). The launcher passes each scenario a
-throwaway one, `/tmp/agentvox-e2e-home-<random>`, owner-only, so the socket and the state directory
+throwaway one, `/tmp/agentvox-e2e-home-<random>`, owner-only with its `.agentvox` at 0700, so the socket and the state directory
 never reach the user's `~/.agentvox`; a checkout whose bridge has no private socket ignores the
 option, and the loop runs against both. It is not in the run directory because a socket path must
 fit in 104 bytes on macOS, and a run directory under `$TMPDIR` is longer than that already; the

@@ -15,7 +15,7 @@
  *
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h (sun_path, 104 bytes on macOS)
  */
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 /** Where every run's bridge home is made: a fixed, short directory, whatever `TMPDIR` says. */
@@ -34,8 +34,9 @@ export function bridgeSocketPathIn(home: string, port: number): string {
 
 /**
  * Makes a run's bridge home: a fresh directory, owner-only (as `mkdtemp` makes it), named by its
- * real path so that what the bridge reports matches it. Fails if even the longest port's socket
- * would not fit there.
+ * real path so that what the bridge reports matches it, with its `.agentvox` made owner-only
+ * (0700, whatever the umask) as the bridge requires of the user's own. Fails if even the longest
+ * port's socket would not fit there.
  */
 export function makeBridgeHome(parent = BRIDGE_HOME_PARENT): string {
   const home = realpathSync(mkdtempSync(join(parent, BRIDGE_HOME_PREFIX)));
@@ -44,6 +45,9 @@ export function makeBridgeHome(parent = BRIDGE_HOME_PARENT): string {
     rmSync(home, { recursive: true, force: true });
     throw new Error(`bridge home ${home} is too long for a socket path (${longest})`);
   }
+  const state = join(home, ".agentvox");
+  mkdirSync(state, { mode: 0o700 });
+  chmodSync(state, 0o700);
   return home;
 }
 
@@ -79,10 +83,13 @@ export function removeBridgeHome(path: string, parent = BRIDGE_HOME_PARENT): boo
 /**
  * What the run's bridge left outside its run directory: its own home if it still exists, and a
  * socket for the run's port in the user's real `~/.agentvox`, which would mean the bridge used
- * the user's home after all.
+ * the user's home after all. A bridge that reported listening on a socket outside its home is
+ * named too.
  */
-export function bridgeHomeTraces(opts: { readonly bridgeHome: string; readonly userHome: string; readonly port: number | null }): string[] {
+export function bridgeHomeTraces(opts: { readonly bridgeHome: string; readonly userHome: string; readonly port: number | null; readonly socketPath?: string | null }): string[] {
   const traces: string[] = [];
+  const socket = opts.socketPath ?? null;
+  if (socket !== null && !socket.startsWith(`${opts.bridgeHome}/`)) traces.push(`the bridge listened outside its home: ${socket}`);
   if (existsSync(opts.bridgeHome)) traces.push(`left behind: the run's bridge home ${opts.bridgeHome}`);
   if (opts.port !== null) {
     const real = bridgeSocketPathIn(opts.userHome, opts.port);

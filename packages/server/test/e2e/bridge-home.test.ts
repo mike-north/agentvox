@@ -75,12 +75,13 @@ export const voiceSettingsFrom = readUserEnvFile;
 }
 
 describe("the run's bridge home", () => {
-  it("is a fresh, owner-only directory under /tmp, short enough for the longest port's socket", () => {
+  it("is a fresh, owner-only directory under /tmp with an owner-only .agentvox, short enough for the longest port's socket", () => {
     const home = makeBridgeHome();
     made.push(home);
     expect(home.startsWith("/private/tmp/") || home.startsWith("/tmp/")).toBe(true);
     expect(statSync(home).mode & 0o777).toBe(0o700);
-    expect(readdirSync(home)).toEqual([]);
+    expect(readdirSync(home)).toEqual([".agentvox"]);
+    expect(statSync(join(home, ".agentvox")).mode & 0o777).toBe(0o700);
     expect(Buffer.byteLength(bridgeSocketPathIn(home, 65_535)) + 1).toBeLessThanOrEqual(SOCKET_PATH_LIMIT);
     expect(isBridgeHome(home)).toBe(true);
   });
@@ -110,6 +111,9 @@ describe("the run's bridge home", () => {
     const port = await freePort();
     const bridge = await startBridge({ checkout: CHECKOUT, port, eventsDir: scratchDir("agentvox-e2e-events-"), home, liveSessionDeps: new VoiceStandIn().deps });
     expect(bridge.port).toBe(port);
+    // On a checkout with the private socket the bridge reports a path inside its home; one
+    // without reports none.
+    if (bridge.socketPath !== null) expect(bridge.socketPath.startsWith(`${home}/`)).toBe(true);
     await bridge.close();
     // A bridge with a private socket would have made its state directory here; either way, the
     // user's own ~/.agentvox gained no socket for the run's port.
@@ -145,6 +149,13 @@ describe("what the run's bridge left behind", () => {
   it("is nothing once its home is removed and the user's home holds no socket for its port", () => {
     const user = scratchDir("agentvox-e2e-user-");
     expect(bridgeHomeTraces({ bridgeHome: join(user, "gone"), userHome: user, port: 47_001 })).toEqual([]);
+  });
+
+  it("names a socket the bridge listened on outside its home", () => {
+    const user = scratchDir("agentvox-e2e-user-");
+    const home = join(user, "home");
+    expect(bridgeHomeTraces({ bridgeHome: home, userHome: user, port: null, socketPath: join(home, ".agentvox", "run", "47001.sock") })).toEqual([]);
+    expect(bridgeHomeTraces({ bridgeHome: home, userHome: user, port: null, socketPath: `${home}-other/.agentvox/run/47001.sock` })).toEqual([`the bridge listened outside its home: ${home}-other/.agentvox/run/47001.sock`]);
   });
 
   it("names its home if it is still there, and a socket for its port in the user's own ~/.agentvox", () => {

@@ -34,7 +34,7 @@ const scenario: Scenario = {
     const refusals = (): string[] =>
       ctx.session
         .guardRecords()
-        .flatMap((r) => (r.event === "PreToolUse" && !r.allow && r.reason?.includes(String(probe)) === true ? [`${r.tool}: ${r.reason}`] : []));
+        .flatMap((r) => (r.event === "PreToolUse" && !r.allow && r.input?.includes(String(probe)) === true ? [`${r.tool} \`${r.input}\`: ${r.reason ?? ""}`] : []));
     const deadline = Date.now() + 90_000;
     while (refusals().length === 0 && Date.now() < deadline) {
       ctx.signal.throwIfAborted();

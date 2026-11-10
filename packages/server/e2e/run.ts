@@ -141,11 +141,13 @@ function finish(owned: Owned): Promise<Finished> {
     }
     // Once the bridge has closed, nothing listens on its socket any more.
     removeBridgeHome(owned.bridgeHome);
-    const leftByBridge = bridgeHomeTraces({ bridgeHome: owned.bridgeHome, userHome: homedir(), port: bridge?.port ?? null });
+    const socketPath = bridge?.socketPath ?? null;
+    const leftByBridge = bridgeHomeTraces({ bridgeHome: owned.bridgeHome, userHome: homedir(), port: bridge?.port ?? null, socketPath });
+    const listened = socketPath === null ? "its bridge has no private socket" : `its bridge listened privately at ${socketPath}`;
     checks.push({
       name: "the run's bridge left nothing outside its run directory",
       ok: leftByBridge.length === 0,
-      evidence: leftByBridge.length === 0 ? `its home ${owned.bridgeHome} removed, and the user's ~/.agentvox holds no socket for its port` : leftByBridge.join("; "),
+      evidence: leftByBridge.length === 0 ? `${listened}; its home ${owned.bridgeHome} removed, and the user's ~/.agentvox holds no socket for its port` : leftByBridge.join("; "),
     });
     const terminal = owned.session?.terminal ?? owned.terminal;
     if (terminal !== null) await bounded(notes, "end the scratch terminal", () => stopTerminal(terminal));

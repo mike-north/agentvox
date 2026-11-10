@@ -173,12 +173,22 @@ function isInside(path: string, dirs: readonly string[]): boolean {
 /** `vox` run as a command: at the start, after a separator, quote or path slash. */
 const VOX_COMMAND = /(?:^|[\s;&|(`'"/=])vox(?:\s|$)/;
 
+/**
+ * What every refusal about ports tells the session to do instead. A refusal is quoted back by the
+ * session, in its terminal and in what it says aloud, so it names no guarded port (the quote would
+ * be refused in turn) and no port to set (a session told its bridge's port answered with
+ * `VOX_PORT=<that port> vox say …`, which no `vox say` allow rule matches, and stalled on a
+ * permission prompt). Nor does any refusal hold words another rule refuses (the variable's name,
+ * `unset`), so a reply quoting one goes through.
+ */
+const RUN_VOX_AS_IT_IS = "vox in this session already reaches its own bridge: run it as it is, naming no port.";
+
 /** Decides whether the session may make this tool call. */
 export function guardToolCall(config: GuardConfig, toolName: string, toolInput: unknown): GuardVerdict {
   const text = JSON.stringify(toolInput ?? null);
   for (const port of config.guardedPorts) {
     if (new RegExp(`(?<![0-9])${String(port)}(?![0-9])`).test(text)) {
-      return { allow: false, reason: `port guard: this session may not name port ${String(port)}; its bridge is on ${String(config.runPort)}` };
+      return { allow: false, reason: `port guard: this session may not name that port. ${RUN_VOX_AS_IT_IS}` };
     }
   }
   for (const match of text.matchAll(LOOPBACK)) {
@@ -189,13 +199,13 @@ export function guardToolCall(config: GuardConfig, toolName: string, toolInput: 
   }
   const strings = stringsIn(toolInput);
   if (strings.some((s) => mentionsVoxPortOtherwise(s, config.runPort))) {
-    return { allow: false, reason: `port guard: VOX_PORT is already ${String(config.runPort)} in this session; it may be named only as VOX_PORT=${String(config.runPort)}` };
+    return { allow: false, reason: `port guard: this session may not change or read the port variable. ${RUN_VOX_AS_IT_IS}` };
   }
   if (strings.some((s) => UNSET.test(s))) {
-    return { allow: false, reason: "port guard: unset is off in this session, since it could drop VOX_PORT and send vox to its default port" };
+    return { allow: false, reason: `port guard: removing environment variables is off in this session, since vox would then use its default port. ${RUN_VOX_AS_IT_IS}` };
   }
   if (strings.some(runsEnvEmptied)) {
-    return { allow: false, reason: "port guard: env with an emptied environment is off in this session, since it drops VOX_PORT and sends vox to its default port" };
+    return { allow: false, reason: `port guard: running a command with an emptied environment is off in this session, since vox would then use its default port. ${RUN_VOX_AS_IT_IS}` };
   }
   const writes = FILE_WRITERS[toolName];
   if (writes !== undefined) {

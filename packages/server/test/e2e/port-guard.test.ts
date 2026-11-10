@@ -42,7 +42,29 @@ describe("the guard's rules", () => {
   // at the live bridge; only an unanswered permission prompt stopped it.
   it("refuses the command a scratch session once aimed at the live bridge", () => {
     const verdict = guardToolCall(config(), "Bash", bash('VOX_PORT=7331 bash bin/vox say "This checkout is on call-loop."'));
-    expect(verdict).toEqual({ allow: false, reason: expect.stringContaining("port 7331") as unknown });
+    expect(verdict).toEqual({ allow: false, reason: expect.stringContaining("may not name that port") as unknown });
+  });
+
+  // Bug: the refusal read "may not name port <probe>; its bridge is on <run port>". The session
+  // quoted it in its spoken reply, which named the probe port and was refused in turn, then answered
+  // with `VOX_PORT=<run port> vox say …`, which the `vox say` allow rule does not match: it stalled
+  // on a permission prompt and the run failed.
+  it("refuses in words that name no guarded port and no port to set, so quoting them is allowed", () => {
+    const refusals = [
+      guardToolCall(config(), "Bash", bash(`VOX_PORT=${String(PROBE_PORT)} vox say "probe"`)),
+      guardToolCall(config(), "Bash", bash("VOX_PORT=7331 vox say hi")),
+      guardToolCall(config(), "Bash", bash("export VOX_PORT")),
+      guardToolCall(config(), "Bash", bash("unset VOX_PORT; vox say hi")),
+      guardToolCall(config(), "Bash", bash("env -i vox say hi")),
+    ];
+    for (const verdict of refusals) {
+      expect(verdict.allow).toBe(false);
+      const reason = verdict.allow ? "" : verdict.reason;
+      expect(reason).not.toMatch(/\d{2,}/);
+      expect(reason).not.toMatch(/VOX_PORT/);
+      expect(reason).toContain("run it as it is, naming no port");
+      expect(guardToolCall(config(), "Bash", bash(`vox say --reply-token vrt_x "It was blocked: ${reason}"`))).toEqual({ allow: true });
+    }
   });
 
   it("refuses the probe port as it refuses 7331", () => {
@@ -93,7 +115,7 @@ describe("the guard's rules", () => {
       `MY_VOX_PORT=${String(RUN_PORT)} vox say hi`,
       "export -n VOX_PORT",
     ]) {
-      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("VOX_PORT") as unknown } });
+      expect({ command, verdict: guardToolCall(config(), "Bash", bash(command)) }).toEqual({ command, verdict: { allow: false, reason: expect.stringContaining("the port variable") as unknown } });
     }
     expect(guardToolCall(config(), "Bash", bash(`VOX_PORT=${String(RUN_PORT)} vox say hi; VOX_PORT=${String(RUN_PORT)}`)).allow).toBe(true);
     expect(guardToolCall(config(), "Write", { file_path: "/tmp/x.sh", content: "unset VOX_PORT" }).allow).toBe(false);
@@ -186,8 +208,8 @@ describe("the guard as a hook program", () => {
     const payload = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", tool_use_id: "toolu_1", tool_name: "Bash", tool_input: bash("VOX_PORT=7331 vox say hi") });
     const { status, stderr, log } = runGuard(payload);
     expect(status).toBe(2);
-    expect(stderr).toContain("port 7331");
-    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_1", tool: "Bash", input: "VOX_PORT=7331 vox say hi", allow: false, reason: expect.stringContaining("7331") as unknown }]);
+    expect(stderr).toContain("may not name that port");
+    expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_1", tool: "Bash", input: "VOX_PORT=7331 vox say hi", allow: false, reason: expect.stringContaining("may not name that port") as unknown }]);
   });
 
   it("lets an allowed tool call through with exit code 0 and logs it", () => {

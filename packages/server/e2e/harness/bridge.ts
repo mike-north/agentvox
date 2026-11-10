@@ -31,6 +31,11 @@ export const LIVE_BRIDGE_PORT = 7331;
 /** A bridge the loop started, and how to stop it. */
 export interface RunningBridge {
   readonly port: number;
+  /**
+   * Where the bridge listens privately, read from its `socketPath` once it listens: null for a
+   * bridge with no private socket (a checkout from before it, or a platform without one).
+   */
+  readonly socketPath: string | null;
   readonly server: AgentVoxServer;
   readonly run: string;
   /** Every event the bridge recorded so far, in order, as its log file holds them. */
@@ -100,8 +105,10 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
   const server = new Server(options);
   const port = await server.listen();
   events.emit({ level: "info", src: "cli", kind: "bridge.started", msg: `call-loop bridge on ${String(port)}`, data: { version: "e2e", port, pid: process.pid } });
+  const reported = (server as unknown as { readonly socketPath?: unknown }).socketPath;
   return {
     port,
+    socketPath: typeof reported === "string" ? reported : null,
     server,
     run,
     events: recorded,
