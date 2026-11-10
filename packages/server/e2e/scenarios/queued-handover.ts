@@ -38,7 +38,7 @@ function notesFor(ctx: ScenarioContext, request: string): RecordedCommand[] {
   return (ctx.standIn?.record.commands ?? []).filter((c) => c.type === THINKING && c.delegationId === request);
 }
 
-/** Whether a note holds a phrase; a missing phrase table matches nothing, so the note checks fail. */
+/** Whether a note holds a phrase; a missing phrase table matches nothing (checks of absence also require the table). */
 function has(note: RecordedCommand, phrase: string | undefined): boolean {
   return phrase !== undefined && note.content?.includes(phrase) === true;
 }
@@ -78,14 +78,14 @@ const queuedHandover: Scenario = {
     const idle = standIn.delegate();
     const idleNote = await standIn.waitFor("a hand-over note for the idle request", () => notesFor(ctx, idle)[0]);
     ctx.check("control: the idle request's note says it is being worked on", has(idleNote, phrases?.working), JSON.stringify(idleNote.content));
-    ctx.check("control: the idle request's note does not say it is queued", !has(idleNote, phrases?.queued), `phrase: ${phrases?.queued ?? "(unknown)"}`);
+    ctx.check("control: the idle request's note does not say it is queued", phrases !== null && !has(idleNote, phrases.queued), `phrase: ${phrases?.queued ?? "(unknown)"}`);
     const idleAck = acknowledgementFor(idleNote, phrases);
     ctx.check("control: the line the model would speak is not the queued line", phrases !== null && idleAck !== phrases.queuedAcknowledgement, JSON.stringify(idleAck));
     standIn.voiceSays(idleAck);
     const idleReply = await standIn.waitForCommand("the idle request's reply", (c) => c.type === "session.commentary.append" && c.delegationId === idle);
     standIn.voiceSays(idleReply.content ?? "");
     await ctx.waitForEvent("the idle request's turn to end", (e) => e.kind === "request.answered" && e.request === idle);
-    ctx.check("control: no started note followed the idle request", !notesFor(ctx, idle).some((n) => has(n, phrases?.started)), `${String(notesFor(ctx, idle).length)} notes`);
+    ctx.check("control: no started note followed the idle request", phrases !== null && !notesFor(ctx, idle).some((n) => has(n, phrases.started)), `${String(notesFor(ctx, idle).length)} notes`);
 
     // The session is idle now; give it a turn of the user's own, and hand a request over inside it.
     await ctx.session.type(TYPED_TURN);
@@ -96,7 +96,7 @@ const queuedHandover: Scenario = {
     const queued = standIn.delegate();
     const queuedNote = await standIn.waitFor("a hand-over note for the queued request", () => notesFor(ctx, queued)[0]);
     ctx.check("the queued request's note says it is queued", has(queuedNote, phrases?.queued), JSON.stringify(queuedNote.content));
-    ctx.check("no \"working on it\" note was sent for the queued request", !notesFor(ctx, queued).some((n) => has(n, phrases?.working)), `phrase: ${phrases?.working ?? "(unknown)"}`);
+    ctx.check("no \"working on it\" note was sent for the queued request", phrases !== null && !notesFor(ctx, queued).some((n) => has(n, phrases.working)), `phrase: ${phrases?.working ?? "(unknown)"}`);
     const queuedAck = acknowledgementFor(queuedNote, phrases);
     ctx.check("the line the model would speak is the queued line", phrases !== null && queuedAck === phrases.queuedAcknowledgement, JSON.stringify(queuedAck));
     standIn.voiceSays(queuedAck);
