@@ -156,6 +156,23 @@ strict JSON, so no comments and no trailing commas. Allow lists from different s
 add up, so the rule needs to be in only one of them. Run `/status` in Claude Code to confirm the
 file loaded.
 
+**With Claude Code's sandbox on (CLI path).** The sandbox refuses the loopback connection `vox say`
+makes, so every spoken reply fails even though the bridge is running. Before that happens, add the
+exclusion to `~/.claude/settings.json` or a project's `.claude/settings.json`, or choose the MCP
+tool, which the sandbox does not confine:
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["vox *"]
+  }
+}
+```
+
+If `vox say` runs inside the sandbox without it, it says the sandbox is the likely cause and
+repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and organization-managed
+sandbox settings are untested.
+
 ### Check the setup
 
 These need no OpenAI key and no microphone:

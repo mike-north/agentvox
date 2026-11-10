@@ -545,7 +545,16 @@ describe("vox say", () => {
     await server.close();
     const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: "1" } });
 
+    // Leads with the exclusion that keeps the CLI path, then the MCP tool; says the bridge may be
+    // running; never offers the broader local-binding grant; and still ends the command with status 0.
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
     expect(res.stdout).toMatch(/sandbox/i);
+    expect(res.stdout).toContain('"sandbox": {"excludedCommands": ["vox *"]}');
+    expect(res.stdout).toMatch(/may well be running/);
+    expect(res.stdout.indexOf("excludedCommands")).toBeLessThan(res.stdout.indexOf("MCP"));
+    expect(res.stdout).toMatch(/MCP/);
+    expect(res.stdout).not.toMatch(/allowLocalBinding/);
     server = await listen(new Router()); // afterEach closes something
   });
 

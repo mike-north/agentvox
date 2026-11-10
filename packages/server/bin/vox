@@ -50,6 +50,11 @@ BASE="http://127.0.0.1:${PORT}/api/tools"
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 # Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
 NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /vox:voice"
+# What a refused connection means inside Claude Code's sandbox, which sets SANDBOX_RUNTIME=1 for the
+# commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
+# from a closed port (same exit status 7, same error text), so the bridge may well be running and the
+# message must not say it is not. Led by the fix that keeps the CLI path; the MCP tool is not sandboxed.
+SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add \"sandbox\": {\"excludedCommands\": [\"vox *\"]} to your Claude Code user or project settings, or speak with the vox MCP tool instead (see the README). If Agent Vox really is not running, start it with /vox:voice."
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
@@ -193,7 +198,7 @@ post() {
   rc=$?
   case ${rc} in
     0) ;;
-    7) echo "${NOT_RUNNING}"; exit 0 ;;
+    7) if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi; exit 0 ;;
     28) echo "Agent Vox did not respond in time" >&2; exit 1 ;;
     *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit 1 ;;
   esac
