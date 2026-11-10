@@ -35,6 +35,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `public/`                              | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                                                                                                                                                                                                                                                              |
 | `bin/vox`                              | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                                                                                                                                                                                                                                                                  |
 | `test/`                                | Vitest suites mirroring `src/`; `test/cli/vox.test.ts` is the UAT for `bin/vox`.                                                                                                                                                                                                                                                                                      |
+| `e2e/`                                 | The call test loop (`pnpm e2e:call`): a real bridge, page, plugin and scratch Claude session with a scripted voice model (Tier A), or the real one (Tier B, local only); never packed.                                                                                                                                                                                |
 | contracts package, `@agtvox/contracts` | Private: the types and zod schemas every boundary shares; bundled into `agentvox`, imports only zod.                                                                                                                                                                                                                                                                  |
 | `src/`                                 | `tools.ts` (`say`), `surface-state.ts` and `ui-event.ts` (what the page is sent), `agent.ts`, `voice.ts`, `call.ts`, `correlation.ts` (event ids); one entry, `index.ts`.                                                                                                                                                                                             |
 | plugin directory, Claude Code `vox`    | `/vox:voice` command, the hooks (command hooks that run `scripts/bridge-hook.sh`), the status-bar hooks module, the `voice-etiquette` skill.                                                                                                                                                                                                                          |
@@ -44,17 +45,24 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 
 Run from the repository root (Node 24, pnpm via `packageManager`).
 
-| Command          | Does                                                                            |
-| ---------------- | ------------------------------------------------------------------------------- |
-| `pnpm install`   | Install the workspace.                                                          |
-| `pnpm build`     | Build every package (server `dist/`, the page bundle, the remote page).         |
-| `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml), release guards.  |
-| `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI), then `scripts/`'s. |
-| `pnpm fix`       | Apply eslint and prettier fixes.                                                |
-| `pnpm changeset` | Record a user-visible change to a released package (see RELEASING.md).          |
+| Command          | Does                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `pnpm install`   | Install the workspace.                                                                         |
+| `pnpm build`     | Build every package (server `dist/`, the page bundle, the remote page).                        |
+| `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml), release guards.                 |
+| `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI), then `scripts/`'s.                |
+| `pnpm fix`       | Apply eslint and prettier fixes.                                                               |
+| `pnpm changeset` | Record a user-visible change to a released package (see RELEASING.md).                         |
+| `pnpm e2e:call`  | Run whole calls end to end with nobody at the keyboard (local: macOS, Chrome, `hc`, `claude`). |
 
 Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
 `pnpm install --frozen-lockfile`.
+
+A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A; add
+`-- --tier B` for a question about the voice model itself, which costs money). The loop picks its
+own free port and never touches 7331; `-- --checkout <dir>` runs it against another built
+checkout. A new scenario is one file in `packages/server/e2e/scenarios/`. See
+`docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
 

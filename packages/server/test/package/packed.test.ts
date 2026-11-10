@@ -124,6 +124,11 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       DEPENDENCY_EXPECTATIONS[mode](dependencies);
     });
 
+    it("ships none of the call test loop: no e2e/ files and no werift dependency", () => {
+      expect(filesUnder(full).filter((path) => path.includes("/e2e/"))).toEqual([]);
+      expect(dependencies).not.toContain("werift");
+    });
+
     it("carries no reference to a workspace package in its built output", () => {
       const referencing = filesUnder(join(full, "dist")).filter((file) => readFileSync(file, "utf8").includes("@agtvox/contracts"));
       expect(referencing).toEqual([]);

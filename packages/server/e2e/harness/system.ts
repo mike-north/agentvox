@@ -1,0 +1,63 @@
+/**
+ * The loop's small dealings with the machine: a free test port, the request audio, and running a
+ * command to completion. Each keeps to what the run itself owns.
+ */
+import { execFile } from "node:child_process";
+import { createServer, connect } from "node:net";
+import { promisify } from "node:util";
+import { LIVE_BRIDGE_PORT } from "./bridge.js";
+
+const run = promisify(execFile);
+
+/** Runs `file` with `args` and returns its stdout; rejects with its stderr on a non-zero exit. */
+export async function exec(file: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+  const { stdout } = await run(file, [...args], { ...opts, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
+}
+
+/** Whether something accepts connections on `127.0.0.1:port`. */
+export function portAnswers(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => {
+      resolve(false);
+    });
+  });
+}
+
+/**
+ * A loopback port nothing listens on: one the OS hands out for port 0, released, and checked
+ * again with a connect that must be refused. Never the live bridge's port.
+ */
+export async function freePort(): Promise<number> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const port = await new Promise<number>((resolve, reject) => {
+      const server = createServer();
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        const chosen = typeof address === "object" && address !== null ? address.port : 0;
+        server.close(() => {
+          resolve(chosen);
+        });
+      });
+    });
+    if (port !== 0 && port !== LIVE_BRIDGE_PORT && !(await portAnswers(port))) return port;
+  }
+  throw new Error("no free test port found");
+}
+
+/**
+ * Writes `text` as speech to `wav` (48 kHz 16-bit mono PCM, what Chrome's fake capture reads),
+ * with macOS `say` and `afconvert`. The words start after a pause long enough for the voice
+ * model's own greeting, and a long silence follows: Chrome loops the file, and a real model must
+ * hear the request once per call, not again every few seconds.
+ */
+export async function synthesizeSpeech(text: string, aiff: string, wav: string): Promise<void> {
+  await exec("say", ["-o", aiff, `[[slnc 12000]] ${text} [[slnc 120000]]`]);
+  await exec("afconvert", ["-f", "WAVE", "-d", "LEI16@48000", "-c", "1", aiff, wav]);
+}

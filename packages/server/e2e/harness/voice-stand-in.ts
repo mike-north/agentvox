@@ -1,0 +1,336 @@
+/**
+ * A scripted stand-in for GPT-Live, for the call test loop's Tier A.
+ *
+ * It plays both halves of what OpenAI does for one call:
+ *  - **The media leg.** `createSession` answers the page's WebRTC offer with a real peer
+ *    connection (werift, in this process), so the page's microphone track, its `oai-events` data
+ *    channel and its wait for `session.started` all run as they do against OpenAI. Audio from the
+ *    page's (fake) microphone is counted, never recognized.
+ *  - **The sideband.** `connect` returns a {@link SidebandLike} the bridge drives exactly as it
+ *    drives OpenAI's: the stand-in emits the events a scenario scripts (transcripts, delegations,
+ *    the close) and records every command the bridge sends (commentary, thinking, instructions).
+ *
+ * What the model would decide (to delegate, what to say, when to speak a trigger phrase) is the
+ * scenario's script; that is the line between Tier A and Tier B. Nothing here is reachable from
+ * the shipped `vox`: the bridge only meets it through the `liveSessionDeps` seam the launcher
+ * passes in.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-delegation
+ * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
+ */
+import type { LiveCreateParams, LiveCreateResponse } from "openai/resources/live/live";
+import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import { createPeer, type WeriftDataChannel, type WeriftPeerConnection } from "./werift.js";
+
+/** One command the bridge sent the "model" on the sideband, as the stand-in recorded it. */
+export interface RecordedCommand {
+  /** Milliseconds since the stand-in was created. */
+  readonly atMs: number;
+  /** The wire type, e.g. `session.commentary.append`. */
+  readonly type: string;
+  /** The delegation the command was keyed to, when it had one. */
+  readonly delegationId: string | null;
+  /** The append's text, when the command carried one. */
+  readonly content: string | null;
+}
+
+/** What the stand-in saw and did during one run; the scenario's evidence about the "model". */
+export interface StandInRecord {
+  /** Calls the bridge created, in order, by stand-in session id. */
+  readonly sessions: string[];
+  /** Every sideband command the bridge sent, in order. */
+  readonly commands: RecordedCommand[];
+  /**
+   * RTP audio packets received from the page's microphone and their payload bytes, and how many
+   * were voiced: Opus spends a few dozen bytes on a 20 ms frame of silence and well over
+   * {@link VOICED_PAYLOAD_BYTES} on one of speech, so voiced packets show the request audio arrived.
+   */
+  readonly audio: { packets: number; bytes: number; voiced: number };
+  /** Event types the stand-in sent, in order (on the sideband, the data channel, or both). */
+  readonly sent: string[];
+}
+
+type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
+
+/** The fake sideband: a {@link SidebandLike} whose server events the stand-in emits on cue. */
+class StandInSideband implements SidebandLike {
+  readonly #listeners: { [K in keyof SidebandEvents]: Listener<SidebandEvents[K]>[] } = {
+    event: [],
+    error: [],
+    close: [],
+  };
+  readonly #onSend: (event: ConnectClientEvent) => void;
+  isOpen = true;
+
+  constructor(onSend: (event: ConnectClientEvent) => void) {
+    this.#onSend = onSend;
+  }
+
+  on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
+    this.#listeners[event].push(listener);
+  }
+
+  send(event: ConnectClientEvent): void {
+    if (!this.isOpen) return;
+    this.#onSend(event);
+  }
+
+  close(): void {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    for (const listener of this.#listeners.close) listener();
+  }
+
+  /** Delivers one server event to the bridge, as OpenAI's socket would. */
+  emit(event: ConnectServerEvent): void {
+    if (!this.isOpen) return;
+    for (const listener of this.#listeners.event) listener(event);
+  }
+}
+
+/** One call the bridge created through the stand-in: its peer, channel and sideband. */
+interface StandInCall {
+  readonly id: string;
+  readonly peer: WeriftPeerConnection;
+  readonly sideband: StandInSideband;
+  channel: WeriftDataChannel | null;
+  /** Resolves when the page's data channel is open. */
+  readonly channelOpen: Promise<void>;
+  /** Milliseconds into the call, as GPT-Live's offsets count them. */
+  readonly startedAt: number;
+}
+
+/** Payload size above which an Opus packet carries sound rather than silence (see {@link StandInRecord.audio}). */
+export const VOICED_PAYLOAD_BYTES = 60;
+
+/** How long a stand-in wait lasts before it fails the scenario, unless the scenario says otherwise. */
+export const DEFAULT_WAIT_MS = 60_000;
+
+/** The scripted voice model. One per run; it serves every call the bridge creates in that run. */
+export class VoiceStandIn {
+  readonly record: StandInRecord = { sessions: [], commands: [], audio: { packets: 0, bytes: 0, voiced: 0 }, sent: [] };
+  readonly #createdAt = Date.now();
+  readonly #calls = new Map<string, StandInCall>();
+  #current: StandInCall | null = null;
+  #eventCounter = 0;
+  #delegationCounter = 0;
+  readonly #waiters = new Set<() => void>();
+
+  /** The seam the bridge is composed with in place of OpenAI's API. */
+  readonly deps: LiveSessionDeps = {
+    createSession: (params) => this.#create(params),
+    connect: (sessionId) => {
+      const call = this.#calls.get(sessionId);
+      if (call === undefined) throw new Error(`stand-in: no session ${sessionId}`);
+      return call.sideband;
+    },
+  };
+
+  async #create(params: LiveCreateParams): Promise<LiveCreateResponse> {
+    const offer = params.transport.sdp;
+    const id = `standin_${String(this.#calls.size + 1)}`;
+    const peer = await createPeer();
+    peer.onTrack.subscribe((track) => {
+      track.onReceiveRtp.subscribe((rtp) => {
+        this.record.audio.packets += 1;
+        this.record.audio.bytes += rtp.payload.length;
+        if (rtp.payload.length > VOICED_PAYLOAD_BYTES) this.record.audio.voiced += 1;
+        this.#wake();
+      });
+    });
+    let markOpen: () => void = () => undefined;
+    const channelOpen = new Promise<void>((resolve) => {
+      markOpen = resolve;
+    });
+    const sideband = new StandInSideband((event) => {
+      this.#recordCommand(event);
+      if (event.type === "session.close") this.#closeCall(call, "close_requested");
+    });
+    const call: StandInCall = { id, peer, sideband, channel: null, channelOpen, startedAt: Date.now() };
+    peer.onDataChannel.subscribe((channel) => {
+      call.channel = channel;
+      const opened = (): void => {
+        markOpen();
+        this.#wake();
+      };
+      if (channel.readyState === "open") opened();
+      channel.stateChanged.subscribe((state) => {
+        if (state === "open") opened();
+      });
+      channel.onMessage.subscribe((data) => {
+        this.#fromPage(call, typeof data === "string" ? data : new TextDecoder().decode(data));
+      });
+    });
+    await peer.setRemoteDescription({ type: "offer", sdp: offer });
+    await peer.setLocalDescription(await peer.createAnswer());
+    const answer = peer.localDescription?.sdp;
+    if (answer === undefined) throw new Error("stand-in: no SDP answer");
+    this.#calls.set(id, call);
+    this.#current = call;
+    this.record.sessions.push(id);
+    // The model is up once the page's channel opens: announce it on both legs, as GPT-Live does.
+    void channelOpen.then(() => {
+      this.#both(call, { type: "session.started", event_id: this.#eventId(), session: { id } } as unknown as ConnectServerEvent);
+    });
+    return { session: { id }, transport: { type: "webrtc", sdp: answer } };
+  }
+
+  /** The page's own commands on the data channel: only ending and muting are allowed there. */
+  #fromPage(call: StandInCall, raw: string): void {
+    let type: unknown;
+    try {
+      type = (JSON.parse(raw) as { type?: unknown }).type;
+    } catch {
+      return;
+    }
+    if (type === "session.close") this.#closeCall(call, "close_requested");
+  }
+
+  #recordCommand(event: ConnectClientEvent): void {
+    const fields = event as { delegation_id?: unknown; content?: unknown };
+    this.record.commands.push({
+      atMs: Date.now() - this.#createdAt,
+      type: event.type,
+      delegationId: typeof fields.delegation_id === "string" ? fields.delegation_id : null,
+      content: typeof fields.content === "string" ? fields.content : null,
+    });
+    this.#wake();
+  }
+
+  #closeCall(call: StandInCall, reason: "close_requested" | "remote_hangup"): void {
+    if (!call.sideband.isOpen) return;
+    this.#both(call, {
+      type: "session.closed",
+      event_id: this.#eventId(),
+      reason,
+      session: { id: call.id },
+      usage: {},
+    } as unknown as ConnectServerEvent);
+    call.sideband.close();
+    void call.peer.close();
+    if (this.#current === call) this.#current = null;
+  }
+
+  #eventId(): string {
+    this.#eventCounter += 1;
+    return `standin_ev_${String(this.#eventCounter)}`;
+  }
+
+  /** Sends one event to the bridge (sideband) and, when it is browser-visible, to the page. */
+  #both(call: StandInCall, event: ConnectServerEvent, page = true): void {
+    this.record.sent.push(event.type);
+    call.sideband.emit(event);
+    if (page && call.channel?.readyState === "open") call.channel.send(JSON.stringify(event));
+  }
+
+  #wake(): void {
+    for (const waiter of [...this.#waiters]) waiter();
+  }
+
+  /**
+   * Resolves once `check` returns a value other than undefined, re-checking whenever the stand-in
+   * records something; rejects with `what` after `timeoutMs`.
+   */
+  waitFor<T>(what: string, check: () => T | undefined, timeoutMs = DEFAULT_WAIT_MS): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const attempt = (): void => {
+        const value = check();
+        if (value === undefined) return;
+        this.#waiters.delete(attempt);
+        clearInterval(poll);
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        this.#waiters.delete(attempt);
+        clearInterval(poll);
+        reject(new Error(`stand-in: timed out after ${String(timeoutMs)} ms waiting for ${what}`));
+      }, timeoutMs);
+      // Some conditions (a call opening) change without a recorded event; poll them too.
+      const poll = setInterval(attempt, 100);
+      this.#waiters.add(attempt);
+      attempt();
+    });
+  }
+
+  /** The call currently up, or a failure naming what the scenario expected. */
+  #live(): StandInCall {
+    if (this.#current === null) throw new Error("stand-in: no call is up");
+    return this.#current;
+  }
+
+  /** Waits for a call whose page channel is open and which has sent `session.started`. */
+  async waitForCall(timeoutMs = DEFAULT_WAIT_MS): Promise<string> {
+    const call = await this.waitFor("a call to start", () => (this.#current?.channel?.readyState === "open" ? this.#current : undefined), timeoutMs);
+    await call.channelOpen;
+    return call.id;
+  }
+
+  /** Waits until at least `packets` voiced audio packets (the request's speech) have arrived. */
+  waitForSpeech(packets: number, timeoutMs = DEFAULT_WAIT_MS): Promise<number> {
+    return this.waitFor(`${String(packets)} voiced microphone packets`, () => (this.record.audio.voiced >= packets ? this.record.audio.voiced : undefined), timeoutMs);
+  }
+
+  /** The user's words, as GPT-Live transcribes them: one input transcript delta. */
+  userSays(text: string): void {
+    const call = this.#live();
+    const at = Date.now() - call.startedAt;
+    this.#both(call, {
+      type: "session.input_transcript.delta",
+      event_id: this.#eventId(),
+      delta: text,
+      start_ms: Math.max(0, at - 2000),
+      end_ms: at,
+    });
+  }
+
+  /** The voice model's own words, as an output transcript delta (it sends no audio). */
+  voiceSays(text: string): void {
+    const call = this.#live();
+    const at = Date.now() - call.startedAt;
+    this.#both(call, {
+      type: "session.output_transcript.delta",
+      event_id: this.#eventId(),
+      delta: text,
+      start_ms: at,
+      end_ms: at + 1000,
+    });
+  }
+
+  /** The model hands the request to the client (Claude), returning the delegation id. */
+  delegate(): string {
+    const call = this.#live();
+    this.#delegationCounter += 1;
+    const id = `standin_dlg_${String(this.#delegationCounter)}`;
+    this.#both(
+      call,
+      {
+        type: "session.delegation.created",
+        event_id: this.#eventId(),
+        offset_ms: Date.now() - call.startedAt,
+        delegation: { id, target: "client" },
+      } as ConnectServerEvent,
+      false,
+    );
+    return id;
+  }
+
+  /** Waits for a command matching `match`, returning it. */
+  waitForCommand(what: string, match: (command: RecordedCommand) => boolean, timeoutMs = DEFAULT_WAIT_MS): Promise<RecordedCommand> {
+    return this.waitFor(what, () => this.record.commands.find(match), timeoutMs);
+  }
+
+  /** Ends the current call from the model's side, as a remote hang-up. */
+  hangUp(): void {
+    if (this.#current !== null) this.#closeCall(this.#current, "remote_hangup");
+  }
+
+  /** Closes every peer connection the stand-in opened. */
+  async close(): Promise<void> {
+    for (const call of this.#calls.values()) {
+      call.sideband.close();
+      await call.peer.close().catch(() => undefined);
+    }
+  }
+}

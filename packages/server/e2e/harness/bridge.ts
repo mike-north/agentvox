@@ -1,0 +1,105 @@
+/**
+ * Composes a real Agent Vox bridge for one loop run, on a test port, from a chosen checkout.
+ *
+ * It mirrors `runServer` in `src/cli.ts` (event log, settings, listen, bind) with two differences
+ * that keep it a test launcher: the event log goes to the run's own directory, and in Tier A the
+ * GPT-Live session is the voice stand-in, passed through the bridge's `liveSessionDeps` seam. The
+ * shipped `vox` has no such seam and always reaches OpenAI's own API.
+ *
+ * The bridge's code is loaded from `checkout` (by default this one), so the loop on one branch can
+ * exercise another branch's bridge without stacking on it. Types come from this checkout; the
+ * seam's shape is shared by every branch that has the `liveSessionDeps` option.
+ *
+ * Invariants: it never listens on the default port (7331), and in Tier A it never reads
+ * `~/.agentvox/.env`, so no key is loaded.
+ */
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
+import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
+import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
+import type { resolveSession as ResolveSession } from "../../src/claude/sessions.js";
+import type { readUserEnvFile as ReadUserEnvFile, resolveSettings as ResolveSettings, rereadVoiceSettings as RereadVoiceSettings, voiceSettingsFrom as VoiceSettingsFrom } from "../../src/env-file.js";
+import type { LiveSessionDeps } from "../../src/openai/live-session.js";
+import type { LoggedEvent } from "../../src/observability/events.js";
+
+/** The port every user's bridge listens on, and the one the loop must never use. */
+export const LIVE_BRIDGE_PORT = 7331;
+
+/** A bridge the loop started, and how to stop it. */
+export interface RunningBridge {
+  readonly port: number;
+  readonly server: AgentVoxServer;
+  readonly run: string;
+  /** Every event the bridge recorded so far, in order, as its log file holds them. */
+  readonly events: readonly LoggedEvent[];
+  /** Binds the bridge to the Claude Code session with this id (looked up as `vox start` does). */
+  bind(sessionId: string): Promise<void>;
+  /** Closes the bridge and flushes its event log. */
+  close(): Promise<void>;
+}
+
+/** Imports one module of the checkout's server source. */
+async function load<T>(checkout: string, path: string): Promise<T> {
+  return (await import(pathToFileURL(join(checkout, "packages/server/src", path)).href)) as T;
+}
+
+/** Options for {@link startBridge}. */
+export interface StartBridgeOptions {
+  /** Repository root whose bridge runs. */
+  readonly checkout: string;
+  readonly port: number;
+  /** Where the bridge's JSONL event log goes. */
+  readonly eventsDir: string;
+  /** The voice stand-in's seam (Tier A), or null for OpenAI's real API (Tier B). */
+  readonly liveSessionDeps: LiveSessionDeps | null;
+}
+
+export async function startBridge(opts: StartBridgeOptions): Promise<RunningBridge> {
+  if (opts.port === LIVE_BRIDGE_PORT) throw new Error(`refusing port ${String(LIVE_BRIDGE_PORT)}: the live bridge lives there`);
+  const [{ AgentVoxServer: Server }, { DEFAULT_CONFIG }, { EventLog, newRunId }, { resolveSession }, env] = await Promise.all([
+    load<{ AgentVoxServer: new (o: AgentVoxServerOptions) => AgentVoxServer }>(opts.checkout, "server.ts"),
+    load<{ DEFAULT_CONFIG: typeof DefaultConfig }>(opts.checkout, "config.ts"),
+    load<{ EventLog: typeof EventLogClass; newRunId: () => string }>(opts.checkout, "observability/event-log.ts"),
+    load<{ resolveSession: typeof ResolveSession }>(opts.checkout, "claude/sessions.ts"),
+    load<{
+      readUserEnvFile: typeof ReadUserEnvFile;
+      resolveSettings: typeof ResolveSettings;
+      rereadVoiceSettings: typeof RereadVoiceSettings;
+      voiceSettingsFrom: typeof VoiceSettingsFrom;
+    }>(opts.checkout, "env-file.ts"),
+  ]);
+  const run = newRunId();
+  const recorded: LoggedEvent[] = [];
+  const events = new EventLog({ dir: opts.eventsDir, run, sinks: [(e) => recorded.push(e)] });
+  // Tier A carries an obviously fake key so the bridge treats voice as configured; Tier B reads
+  // the user's settings the way `vox start` does, and they never leave the bridge.
+  const voice =
+    opts.liveSessionDeps === null
+      ? env.voiceSettingsFrom(env.resolveSettings(process.env, env.readUserEnvFile().values))
+      : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
+  const server = new Server({
+    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: null, logTranscript: true, ...voice },
+    publicDir: join(opts.checkout, "packages/server/public"),
+    emit: events.emit,
+    run,
+    ...(opts.liveSessionDeps === null
+      ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) }
+      : { liveSessionDeps: opts.liveSessionDeps }),
+  });
+  const port = await server.listen();
+  events.emit({ level: "info", src: "cli", kind: "bridge.started", msg: `call-loop bridge on ${String(port)}`, data: { version: "e2e", port, pid: process.pid } });
+  return {
+    port,
+    server,
+    run,
+    events: recorded,
+    bind: async (sessionId) => {
+      server.bindSession(await resolveSession(sessionId, { cwd: opts.checkout }));
+    },
+    close: async () => {
+      await server.close();
+      await events.close();
+    },
+  };
+}

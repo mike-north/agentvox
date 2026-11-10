@@ -1,0 +1,83 @@
+/**
+ * The call loop's report: per scenario, pass or fail, each assertion with its evidence, duration,
+ * log excerpts, and in Tier B the call minutes used. Rendered as Markdown (for a PR body) and JSON.
+ *
+ * Excerpts come from the bridge's event log, which is already redacted at its sink; nothing here
+ * adds a key, a token or any text the log did not hold.
+ */
+import type { LoggedEvent } from "../../src/observability/events.js";
+import type { Check, Tier } from "./scenario.js";
+
+/** Everything the runner learned about one scenario. */
+export interface ScenarioResult {
+  readonly name: string;
+  readonly summary: string;
+  readonly tier: Tier;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly checks: readonly Check[];
+  /** Why the scenario stopped early, when it did. */
+  readonly error: string | null;
+  readonly notes: readonly string[];
+  readonly events: readonly LoggedEvent[];
+  /** The last lines of the scratch session's terminal. */
+  readonly screenTail: string;
+  /** Microphone packets the stand-in received (Tier A only). */
+  readonly audio: { readonly packets: number; readonly bytes: number; readonly voiced: number } | null;
+}
+
+/** Event kinds worth quoting in a report: the call's and the request's milestones. */
+const EXCERPT_KINDS = /^(session\.bound|voice\.(started|ready|ended|closed|said|trigger|start-failed|error)|request\.|tool\.say\.|call\.(ended|replaced)|hooks\.received)/;
+
+/** Milliseconds of live call: from the voice session starting to its end, or the last event. */
+export function callMs(events: readonly LoggedEvent[]): number {
+  const start = events.find((e) => e.kind === "voice.started");
+  if (start === undefined) return 0;
+  const end = events.find((e) => e.kind === "voice.ended" || e.kind === "voice.closed") ?? events[events.length - 1];
+  return end === undefined ? 0 : Date.parse(end.ts) - Date.parse(start.ts);
+}
+
+function excerpt(events: readonly LoggedEvent[]): string[] {
+  const t0 = events[0] === undefined ? 0 : Date.parse(events[0].ts);
+  return events
+    .filter((e) => EXCERPT_KINDS.test(e.kind))
+    .slice(0, 40)
+    .map((e) => `+${((Date.parse(e.ts) - t0) / 1000).toFixed(1)}s ${e.kind}${e.request === undefined ? "" : ` [${e.request}]`}: ${e.msg}`);
+}
+
+/** Renders the run's results. `ratePerMinute`, when known, prices Tier B call time. */
+export function renderReport(run: { tier: Tier; checkout: string; results: readonly ScenarioResult[]; ratePerMinute?: number }): { markdown: string; json: string } {
+  const lines: string[] = [`# Call loop report: Tier ${run.tier}`, "", `Checkout: \`${run.checkout}\``, ""];
+  let totalCallMs = 0;
+  for (const r of run.results) {
+    const minutes = callMs(r.events) / 60_000;
+    totalCallMs += callMs(r.events);
+    lines.push(`## ${r.name}  ${r.ok ? "PASS" : "FAIL"}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
+    for (const c of r.checks) lines.push(`- [${c.ok ? "pass" : "FAIL"}] ${c.name}: ${c.evidence}`);
+    if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
+    if (r.audio !== null) lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
+    if (run.tier === "B") lines.push(`- call time: ${minutes.toFixed(2)} min`);
+    lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes, "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", r.screenTail, "```", "", "</details>", "");
+  }
+  if (run.tier === "B") {
+    const minutes = totalCallMs / 60_000;
+    lines.push(
+      `**Call minutes used:** ${minutes.toFixed(2)}` +
+        (run.ratePerMinute === undefined ? " (no rate given: set VOX_E2E_USD_PER_MINUTE to price it)" : `, about $${(minutes * run.ratePerMinute).toFixed(2)}`),
+      "",
+    );
+  }
+  const passed = run.results.filter((r) => r.ok).length;
+  lines.push(`**${String(passed)} of ${String(run.results.length)} scenarios passed.**`, "");
+  const json = JSON.stringify(
+    {
+      tier: run.tier,
+      checkout: run.checkout,
+      callMinutes: totalCallMs / 60_000,
+      results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
+    },
+    null,
+    2,
+  );
+  return { markdown: lines.join("\n"), json };
+}
