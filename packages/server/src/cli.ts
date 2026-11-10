@@ -328,10 +328,10 @@ async function runServer(cli: ParsedCli): Promise<void> {
   });
   // Installed before anything is awaited, so a stop that arrives during start-up still records
   // the bridge stopping and flushes the log.
-  let stopping = false;
+  const lifecycle = { stopping: false };
   const shutdown = () => {
-    if (stopping) return;
-    stopping = true;
+    if (lifecycle.stopping) return;
+    lifecycle.stopping = true;
     events.emit({ level: "info", src: "cli", kind: "bridge.stopped", msg: "shutting down", data: {} });
     void server
       .close()
@@ -347,7 +347,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     session = await resolveBoundSession(cli, commands.run);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
-    if (stopping) return;
+    if (lifecycle.stopping) return;
     throw err;
   }
   let port: number;
