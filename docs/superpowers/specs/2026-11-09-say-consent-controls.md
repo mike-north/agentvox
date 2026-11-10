@@ -1,0 +1,96 @@
+# What `say` may carry while consent is at stake
+
+Status: accepted for the say-hold and trigger-phrase refusal. Main-agent-only `say` (the reply
+token) is described under [Open](#open) and is not built.
+
+## Why
+
+The bridge approves a permission, stops Claude or ends the call when the voice model speaks the
+phrase for it. Whatever reaches the voice model can try to talk it into that phrase, and Claude's
+`say` text reaches it verbatim. Since the related consent change, a phrase counts only after the
+user has spoken since the question (or the call's start). Two holes stay open:
+
+- A reply that contains the phrase only has to be read aloud.
+- A reply that arrives while a permission waits for the user's answer sits in the model's
+  context right beside the question.
+
+## The rules
+
+1. **No trigger phrase in `say`.** The bridge refuses `say` text that contains "Stopping Claude now",
+   "Hanging up", or the pending permission's codeword, anywhere, in any case or punctuation, as
+   whole words (`containsTriggerPhrase` in `core/triggers.ts`). The reply is not spoken and not
+   held. "Stopped", "hung" or "stopping the server" pass. A sentence such as "I'm hanging up the old
+   config" is refused, and Claude is told to rephrase it.
+2. **Replies wait while a permission waits.** While a permission is held for the user's spoken
+   answer, an accepted reply is held, not spoken, at most four of them. They play in order, keyed
+   to the request they were attributed to when they play, once the permission is settled:
+   - **answered by voice:** after the router's "Permission granted/denied" note;
+   - **expired:** when the hold runs out to the terminal, at most 60 seconds after the question;
+   - **withdrawn:** when Claude Code stops waiting (answered in the terminal, the hook timed out);
+   - **session gone:** when the bound session is no longer reachable.
+3. **Held replies never outlive their audience.** They are dropped unspoken when:
+   - the call ends: hang-up, a dropped call, or the bridge shutting down, which ends the call
+     first;
+   - the bridge is re-bound: the replies were the previous session's;
+   - the voice transport refuses one when it is due.
+
+   They are never replayed into a later call.
+
+4. **A fifth reply is refused.** Claude waits on the permission itself, so a held reply is rare: a
+   subagent, a background process or another local caller. The cap keeps such a flood from piling
+   up behind the question.
+
+## What Claude is told
+
+Each case is a `say` outcome, shared by the MCP tool and `vox say` (`tools.ts`). Names describe
+the situation, like `no-live-call` and `not-bound-session`.
+
+| Outcome                   | Result text                                                                                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held-for-permission`     | Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it. |
+| `hold-full`               | Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.                                                                                      |
+| `contains-trigger-phrase` | Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer). Rephrase it without that phrase.                                                                 |
+
+A held reply is never reported as spoken unless it was handed to the voice model. Its single
+notice in the calling session comes at its final fate:
+
+- the usual sent line when it plays;
+- a not-spoken line with the reason when it is dropped.
+
+`held-for-permission` itself shows no notice.
+
+## Threat model
+
+- **In scope:** text that reaches the voice model and was steered by injected content. That covers
+  Claude after a prompt injection, a subagent, and any local caller of `/api/tools/say`. The rules
+  above stop such text from carrying a trigger phrase, or from sitting beside a pending question.
+- **Skills are out of scope for `say` controls, by design.** A skill runs as the main agent, with
+  its full powers, inside the same trust boundary as everything else the main agent does. The
+  defense is choosing which skills to install. What still holds against a hostile skill: `say` can
+  never carry consent, because the bridge enforces it (the phrases are refused in `say`, and a
+  verdict needs the user's speech after the question). Do not add skill-specific filtering to
+  `say`.
+- **Not a wall against code already running as the user.** Such code can call the bridge
+  directly. Local caller authentication is a separate design.
+
+## Open
+
+**Main-agent-only `say`** is decided: a `say` without the call's reply token is refused.
+
+- **Lifecycle:** one token per call. The bridge mints it when the call starts and retires it at
+  hang-up, when the call is replaced, and on re-bind. Any number of replies may use it.
+- **Delivery:** Claude receives the token silently at call start, and every request envelope
+  carries it again. The voice model still greets on its own as soon as the call connects.
+- **Refusal:** a reply with no token, a wrong token or a retired token gets one refusal on both
+  surfaces, telling the user to update or restart the session.
+
+The handoff mechanism has its own design document. The token proves possession, not identity: a
+subagent the main agent hands it to, or one that reads the session transcript, can still speak.
+Until the token lands, the voice-etiquette skill tells subagents not to call `say`.
+
+Evidence that origin cannot be told apart otherwise, from Claude Code 2.1.322:
+
+- **MCP calls:** `_meta` carries `claudecode/toolUseId` to every server, but `claudecode/agentId`
+  only to Anthropic's remote server.
+- **Bash children:** they see the session id but no agent or tool-use id.
+- **Hooks:** `agent_id` appears in hook input only for subagents.

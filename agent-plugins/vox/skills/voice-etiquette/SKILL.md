@@ -59,6 +59,17 @@ started, not a repeat of what the user said.
 7. **If `say` reports `no-live-call` ("Not spoken: no live call could accept this reply") or
    that the voice bridge is not running**, give your reply in the terminal. Do not retry `say`
    or investigate it as a bug: nobody heard the reply, and a later call must not replay it.
+8. **Only the main agent speaks.** If you are a subagent (you were started by the Task or Agent
+   tool), never call `say` or run `vox say`. Put what you found in your result for the main agent,
+   which decides what the user hears. When you, the main agent, hand work to a subagent, do not
+   ask it to speak to the user.
+9. **Read what `say` reports, and do not fight it.**
+   - `held-for-permission`: a permission question is waiting for the user's spoken answer. Your
+     reply plays once the question is settled. Do not send it again or rephrase it.
+   - `contains-trigger-phrase`: the text has a phrase the voice agent acts on, such as "hanging
+     up". Say the same thing in other words.
+   - `hold-full`: several replies are already waiting behind a permission question. Give this
+     one in the terminal.
 
 ## Examples
 
