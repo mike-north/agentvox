@@ -174,7 +174,11 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
 
 - While a permission is pending we `instructions.append` (scoped to that delegation): "Ask Mike.
   If he clearly consents say exactly 'Approving <word>'; if he declines say exactly 'Denying
-  <word>'; otherwise keep asking." `<word>` is a fresh short codeword per request.
+  <word>'; otherwise keep asking." `<word>` is a fresh codeword per request: two words, one
+  from each of two 64-word lists, so 4,096 in all, too many to list in one 900-character `say`.
+  The question (the tool and what it would do, bounded and on one line) and the phrases that
+  answer it travel in two separate appends, so text from the tool call never shares an append
+  with the codeword.
 - Session-wide: "If Mike wants Claude to stop and you decide to stop it, say exactly 'Stopping
   Claude now'." On that phrase the router cancels: if the bound session runs under tmux or
   agterm (detected via `TMUX` / `AGTERM_*` env captured by the `/voice` command, or by matching
@@ -192,6 +196,15 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
   700 ms quiet flush that completes other unterminated sentences.
 - Phrase matching is exact-ish (case/punctuation-insensitive) on completed sentences; anything
   else is ignored and the terminal prompt remains the source of truth.
+- A phrase counts only when the user has spoken since the model could last have been steered
+  without them: since the pending permission's question was put to the model (for every phrase
+  while one is pending), else since the call began. Text that reaches the model (a `say`, a tool
+  name, a command) could prompt the phrase, so the model's words alone are not enough. "Spoken" means
+  a non-blank fragment of the user's speech was transcribed; its words are never read. A
+  transcript can land after the model has already answered it, so a phrase with no such speech
+  waits 1.5 s for a fragment whose audio began before the phrase ended. Speech that began after
+  the phrase (the user reacting to it) does not count, and when nothing arrives the phrase is
+  ignored: a permission stays pending, and its hold runs out to the terminal as usual.
 
 ### Permissions: hook hold-open vs. terminal prompt (my call, verified by Spike 3)
 

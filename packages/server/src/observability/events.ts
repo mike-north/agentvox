@@ -234,6 +234,16 @@ export interface EventCatalogue {
   "voice.said": SpokenText;
   /** A sentence the voice model spoke was a trigger phrase, which the bridge acts on. */
   "voice.trigger": { readonly trigger: Trigger["kind"] };
+  /**
+   * The voice model spoke a trigger phrase with no user speech transcribed since it could last
+   * have been steered (the pending question, or the call's start); it waits briefly for a late transcript.
+   */
+  "voice.trigger-unheard": { readonly trigger: Trigger["kind"] };
+  /** A trigger phrase was not acted on, and why. */
+  "voice.trigger-ignored": {
+    readonly trigger: Trigger["kind"];
+    readonly why: "no-speech" | "spoke-after" | "settled" | "call-ended";
+  };
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
