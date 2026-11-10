@@ -71,7 +71,7 @@ import {
   permissionQuestionInstructions,
   untrustedText,
 } from "../openai/prompt.js";
-import { addressee, type Addressee } from "./user-name.js";
+import { addressee, voiceAddressee, type Addressee } from "./user-name.js";
 import type {
   AgentEvent,
   DeliveryState,
@@ -83,7 +83,7 @@ import type {
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import type { CorrelationIds } from "@agtvox/contracts";
-import type { EmitInput, EntrySource, EventKind, EventSink, UndeliveredReason } from "../observability/events.js";
+import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
 export interface DelegationRouterDeps {
@@ -138,7 +138,7 @@ export interface DelegationRouterDeps {
   readonly now?: () => number;
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
   /** Codeword source, injectable so tests can predict the approval phrase. */
-  readonly pickCodeword?: (avoid: string | null) => string;
+  readonly pickCodeword?: (avoid: ReadonlySet<string>) => string;
 }
 
 /**
@@ -162,18 +162,41 @@ export interface HeldPermission {
  */
 interface UnheardTrigger {
   readonly trigger: Trigger;
+  /** The sentence that carried the phrase, re-read against the permission pending when it settles. */
+  readonly sentence: string;
   /** The permission an approval or denial was spoken for; null for stop and hang-up. */
   readonly permissionId: string | null;
   /** Absolute end of the model's audio when the phrase was recognised. */
   readonly phraseEndMs: number;
+  /** Speech that began before this (absolute ms) answers nothing the phrase could answer. */
+  readonly floorMs: number;
   readonly cancel: () => void;
 }
+
+/**
+ * Where user speech that can back a trigger phrase begins: fragments that arrived after `mark`
+ * fragments of this call had been transcribed, and whose audio started at `floorMs` or later
+ * (absolute ms).
+ */
+interface SpeechAnchor {
+  readonly mark: number;
+  readonly floorMs: number;
+}
+
+/** A fragment counts as the user speaking only if it holds a letter or a digit; its words are not read. */
+const SPOKEN_CHARS = /[\p{L}\p{N}]/u;
 
 interface PendingPermission {
   readonly requestId: string;
   readonly codeword: string;
-  /** How many fragments of user speech had been transcribed when the question was put. */
+  /** How many fragments of this call's user speech had been transcribed when the question was put. */
   readonly speechMark: number;
+  /**
+   * Absolute time the question was put, less {@link UNHEARD_TRIGGER_GRACE_MS}: speech that began
+   * earlier, whenever its transcript lands, was not an answer to it. The tolerance absorbs the
+   * gap between the bridge's clock and the voice session's timeline.
+   */
+  readonly speechFloorMs: number;
   readonly toolName: string;
   readonly description: string;
   readonly delegationId: string | null;
@@ -330,11 +353,14 @@ export class DelegationRouter {
    */
   readonly #spokenSays: string[] = [];
   #pending: PendingPermission | null = null;
-  #lastCodeword: string | null = null;
-  /** How many non-blank fragments of the user's speech have been transcribed, across calls. */
-  #userSpeech = 0;
-  /** {@link #userSpeech} when the current call began: speech before it answers nothing now. */
-  #callSpeechMark = 0;
+  /** Codewords given out in this call, so none is offered twice in one conversation. */
+  readonly #usedCodewords = new Set<string>();
+  /**
+   * Absolute start of each fragment of the user's speech transcribed in this call, in arrival
+   * order (only fragments holding a letter or digit). Speech from an earlier call answers nothing
+   * now, so the list starts empty with each call.
+   */
+  #callSpeech: number[] = [];
   /** Trigger phrases waiting for a late transcript of the user's speech, oldest first. */
   #unheard: UnheardTrigger[] = [];
 
@@ -421,16 +447,17 @@ export class DelegationRouter {
   // ---------------------------------------------------------------- voice → router
 
   /**
-   * A fragment of the user's speech was transcribed. Besides feeding the request assembler, a
-   * non-blank one is the evidence that the user spoke, which a trigger phrase needs; its words
-   * are never read for that.
+   * A fragment of the user's speech was transcribed. Besides feeding the request assembler, one
+   * holding a letter or digit is the evidence that the user spoke, which a trigger phrase needs;
+   * its words are never read for that, and punctuation or invisible characters alone are not speech.
    */
   onInputTranscript(delta: InputTranscriptDeltaEvent): void {
     this.#assembler.feedInput(delta);
     this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
-    if (delta.delta.trim() === "") return;
-    this.#userSpeech += 1;
-    this.#settleUnheard(this.#assembler.absoluteMs(delta.start_ms));
+    if (!SPOKEN_CHARS.test(delta.delta)) return;
+    const startMs = this.#assembler.absoluteMs(delta.start_ms);
+    this.#callSpeech.push(startMs);
+    this.#settleUnheard(startMs);
   }
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
@@ -555,7 +582,8 @@ export class DelegationRouter {
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
-    this.#callSpeechMark = this.#userSpeech;
+    this.#callSpeech = [];
+    this.#usedCodewords.clear();
     this.#dropUnheard("call-ended");
     this.#recapActive = true;
     this.#recapSent = false;
@@ -654,6 +682,8 @@ export class DelegationRouter {
         tell: `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${this.#user().name} and offer to send it again.`,
       });
     }
+    // A phrase still waiting for a transcript was spoken for the previous binding.
+    this.#dropUnheard("re-bound");
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
     if (released !== null) this.#permissionNowInTerminal(released.delegationId);
   }
@@ -1152,8 +1182,8 @@ export class DelegationRouter {
       });
       return;
     }
-    const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#lastCodeword);
-    this.#lastCodeword = codeword;
+    const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#usedCodewords);
+    this.#usedCodewords.add(codeword);
     const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
     // stops offering the phrases.
@@ -1176,7 +1206,8 @@ export class DelegationRouter {
       toolName: event.toolName,
       description: event.description,
       codeword,
-      speechMark: this.#userSpeech,
+      speechMark: this.#callSpeech.length,
+      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
       delegationId,
       cancelTimer,
     };
@@ -1300,17 +1331,25 @@ export class DelegationRouter {
       this.#pending ? { codeword: this.#pending.codeword } : null,
     );
     if (trigger === null) return;
-    if (this.#userSpeech > this.#speechAnchor()) {
-      this.#act(trigger);
+    const anchor = this.#speechAnchor();
+    const phraseEndMs = this.#lastOutputEndMs;
+    const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? (this.#pending?.requestId ?? null) : null;
+    // The first fragment since the anchor decides, as it does for a transcript that lands late:
+    // speech that began before the phrase ended answers it, speech that began after does not.
+    const firstHeard = this.#callSpeech.slice(anchor.mark).find((startMs) => startMs >= anchor.floorMs);
+    if (firstHeard !== undefined) {
+      if (firstHeard < phraseEndMs) this.#act(trigger);
+      else this.#triggerIgnored(trigger, permissionId, "spoke-after");
       return;
     }
     // No user speech since the model could last have been steered: wait briefly for a late
     // transcript, else ignore the phrase. A pending permission stays pending.
-    const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? (this.#pending?.requestId ?? null) : null;
     const entry: UnheardTrigger = {
       trigger,
+      sentence,
       permissionId,
-      phraseEndMs: this.#lastOutputEndMs,
+      phraseEndMs,
+      floorMs: anchor.floorMs,
       cancel: this.#setTimer(() => {
         this.#unheard = this.#unheard.filter((e) => e !== entry);
         this.#triggerIgnored(trigger, permissionId, "no-speech");
@@ -1327,48 +1366,64 @@ export class DelegationRouter {
   }
 
   /**
-   * How many fragments of user speech had been transcribed when the voice model could last have
-   * been steered without the user: when the pending permission's question was put, or when the
-   * call began. A trigger phrase needs speech after that.
+   * Where speech that can back a trigger phrase begins: after the pending permission's question
+   * was put (by arrival, and by audio start less a tolerance), or else anywhere in this call.
    */
-  #speechAnchor(): number {
-    return Math.max(this.#callSpeechMark, this.#pending?.speechMark ?? 0);
+  #speechAnchor(): SpeechAnchor {
+    const pending = this.#pending;
+    return pending === null
+      ? { mark: 0, floorMs: Number.NEGATIVE_INFINITY }
+      : { mark: pending.speechMark, floorMs: pending.speechFloorMs };
   }
 
   /**
    * User speech beginning at `speechStartMs` was transcribed: each trigger phrase waiting for it
-   * acts if that speech began before the phrase ended, and is ignored otherwise (the user spoke
-   * after it, perhaps to object, so it answered nothing they said).
+   * acts if that speech began before the phrase ended, and is ignored if it began after (the user
+   * spoke after it, perhaps to object, so it answered nothing they said). Speech from before the
+   * phrase's floor leaves it waiting. An approval or denial acts only on the permission it was
+   * spoken for, and only if its sentence still names that permission's codeword.
    */
   #settleUnheard(speechStartMs: number): void {
-    for (const entry of this.#unheard.splice(0)) {
+    const waiting: UnheardTrigger[] = [];
+    for (const entry of this.#unheard) {
+      if (speechStartMs < entry.floorMs) {
+        waiting.push(entry);
+        continue;
+      }
       entry.cancel();
-      if (speechStartMs < entry.phraseEndMs) {
-        if (entry.permissionId !== null && this.#pending?.requestId !== entry.permissionId) {
-          this.#triggerIgnored(entry.trigger, entry.permissionId, "settled");
-        } else {
-          this.#act(entry.trigger);
-        }
-      } else {
+      if (speechStartMs >= entry.phraseEndMs) {
         this.#triggerIgnored(entry.trigger, entry.permissionId, "spoke-after");
+      } else if (entry.permissionId !== null && !this.#stillAnswers(entry)) {
+        this.#triggerIgnored(entry.trigger, entry.permissionId, "settled");
+      } else {
+        this.#act(entry.trigger);
       }
     }
+    this.#unheard = waiting;
+  }
+
+  /** Whether a waiting approval or denial still answers the permission pending now. */
+  #stillAnswers(entry: UnheardTrigger): boolean {
+    const pending = this.#pending;
+    if (pending?.requestId !== entry.permissionId) return false;
+    return detectTrigger(entry.sentence, { codeword: pending.codeword })?.kind === entry.trigger.kind;
   }
 
   /** Forgets every trigger phrase waiting for a transcript. */
-  #dropUnheard(why: "call-ended"): void {
+  #dropUnheard(why: "call-ended" | "re-bound"): void {
     for (const entry of this.#unheard.splice(0)) {
       entry.cancel();
       this.#triggerIgnored(entry.trigger, entry.permissionId, why);
     }
   }
 
-  #triggerIgnored(trigger: Trigger, permissionId: string | null, why: "no-speech" | "spoke-after" | "settled" | "call-ended"): void {
+  #triggerIgnored(trigger: Trigger, permissionId: string | null, why: TriggerIgnoredWhy): void {
     const reason = {
       "no-speech": "no user speech was transcribed",
       "spoke-after": "the user's next speech began after it",
       settled: "its permission was settled meanwhile",
       "call-ended": "the call ended",
+      "re-bound": "the bridge was re-bound",
     }[why];
     this.#emit({
       level: "warn",
@@ -1397,7 +1452,7 @@ export class DelegationRouter {
         this.#resolvePending({ behavior: "allow" });
         return;
       case "deny":
-        this.#resolvePending({ behavior: "deny", message: `${this.#user().nameAtStart} declined this action by voice.` });
+        this.#resolvePending({ behavior: "deny", message: `${addressee(this.#userName).nameAtStart} declined this action by voice.` });
         return;
       case "stop":
         void this.#stopClaude();
@@ -1528,8 +1583,9 @@ export class DelegationRouter {
   }
 
   /** How the router's texts refer to the current call's user. */
+  /** The user as texts for the voice model name them (quoted; see {@link voiceAddressee}). */
   #user(): Addressee {
-    return addressee(this.#userName);
+    return voiceAddressee(this.#userName);
   }
 
   /**

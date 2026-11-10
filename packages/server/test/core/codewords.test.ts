@@ -47,10 +47,16 @@ describe("permission codewords", () => {
     expect(detectTrigger(`Approving ${String(adjective)}.`, { codeword })).toBeNull();
   });
 
-  it("never repeats the codeword it was asked to avoid", () => {
-    for (let i = 0; i < 200; i++) {
-      const avoid = pickCodeword();
-      expect(pickCodeword(avoid)).not.toBe(avoid);
-    }
+  it("never repeats a codeword already used in the call", () => {
+    // Regression: only the previous codeword was avoided, so one call could offer a codeword twice.
+    const all = CODEWORD_ADJECTIVES.flatMap((a) => CODEWORD_NOUNS.map((n) => `${a} ${n}`));
+    const left = all[1234] ?? "";
+    const used = new Set(all.filter((c) => c !== left));
+    expect(pickCodeword(used)).toBe(left);
+  });
+
+  it("still picks one when a call has used the whole space", () => {
+    const all = new Set(CODEWORD_ADJECTIVES.flatMap((a) => CODEWORD_NOUNS.map((n) => `${a} ${n}`)));
+    expect(all.has(pickCodeword(all))).toBe(true);
   });
 });

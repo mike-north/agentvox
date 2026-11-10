@@ -37,7 +37,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-import { addressee } from "../core/user-name.js";
+import { voiceAddressee } from "../core/user-name.js";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -83,18 +83,35 @@ export const MAX_ACTION_DESCRIPTION_CHARS = 200;
 /** Control, format (bidirectional overrides, zero-width) and line or paragraph separator characters. */
 const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
-/** Characters that open or close a quotation or code span in the bridge's own texts. */
-const QUOTE_CHARS = /["“”„«»`]/gu;
+/**
+ * Characters that open or close a quotation or code span, or look like one: every initial and
+ * final quotation mark (Pi, Pf: “ ” ‘ ’ « » ‹ › ‟), the low and fullwidth quotes Unicode files
+ * elsewhere („ ‚ ＂ 〝 〞 〟), primes and modifier quotes that pass for them (″ ʺ), the double
+ * quote and the backtick.
+ */
+const QUOTE_CHARS = /[\p{Pi}\p{Pf}"＂„‚〝〞〟″ʺ`]/gu;
+
+/**
+ * The ASCII characters the voice model's control tokens are spelled with (`<|…|>`), each turned
+ * into its fullwidth look-alike, which reads the same to a person and spells no token.
+ */
+const TOKEN_CHARS: Readonly<Record<string, string>> = { "<": "＜", ">": "＞", "|": "｜" };
 
 /**
  * Text from outside the bridge (a tool name, a command, a path) made fit to stand inside an
- * append to the voice model: one line, without control or format characters, without double
- * quotes or backticks (so it cannot close a quotation the bridge opened, or open one of its
- * own), and at most `max` code points, cut with an ellipsis. It stays a description: nothing in
+ * append to the voice model: one line, without control or format characters, without any
+ * quotation mark or backtick (so it cannot close a quotation the bridge opened, or open one of
+ * its own), without the characters control tokens are spelled with, and at most `max` code
+ * points, cut with an ellipsis. It stays a description: nothing in
  * it is given the weight of the bridge's own words.
  */
 export function untrustedText(raw: string, max: number): string {
-  const flat = raw.replace(UNSAFE_CHARS, " ").replace(QUOTE_CHARS, "'").replace(/\s+/gu, " ").trim();
+  const flat = raw
+    .replace(UNSAFE_CHARS, " ")
+    .replace(QUOTE_CHARS, "'")
+    .replace(/[<>|]/gu, (c) => TOKEN_CHARS[c] ?? " ")
+    .replace(/\s+/gu, " ")
+    .trim();
   const points = Array.from(flat);
   return points.length <= max ? flat : `${points.slice(0, max - 1).join("")}…`;
 }
@@ -119,7 +136,7 @@ export interface InstructionContext {
  */
 export function buildInstructions(ctx: InstructionContext): string {
   const where = ctx.cwd === null ? "" : ` at ${ctx.cwd}`;
-  const user = addressee(ctx.userName);
+  const user = voiceAddressee(ctx.userName);
   const claude = `Claude Code, a coding agent working in the project ${ctx.sessionLabel}${where}`;
 
   return md`

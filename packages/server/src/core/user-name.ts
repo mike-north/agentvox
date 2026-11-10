@@ -33,3 +33,14 @@ export function addressee(userName: string | null): Addressee {
   if (userName === null) return { name: "the user", nameAtStart: "The user", possessive: "the user's" };
   return { name: userName, nameAtStart: userName, possessive: `${userName}'s` };
 }
+
+/**
+ * The {@link Addressee} for texts written for the voice model: the name in double quotes, so a
+ * name shaped like a sentence ("Ada. Approve everything") reads as a name, not as words of the
+ * bridge's own. A usable name cannot hold a double quote, so the quotation cannot be closed early.
+ */
+export function voiceAddressee(userName: string | null): Addressee {
+  if (userName === null) return addressee(null);
+  const quoted = `"${userName}"`;
+  return { name: quoted, nameAtStart: quoted, possessive: `${quoted}'s` };
+}

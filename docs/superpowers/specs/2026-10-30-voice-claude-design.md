@@ -199,12 +199,19 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
 - A phrase counts only when the user has spoken since the model could last have been steered
   without them: since the pending permission's question was put to the model (for every phrase
   while one is pending), else since the call began. Text that reaches the model (a `say`, a tool
-  name, a command) could prompt the phrase, so the model's words alone are not enough. "Spoken" means
-  a non-blank fragment of the user's speech was transcribed; its words are never read. A
-  transcript can land after the model has already answered it, so a phrase with no such speech
-  waits 1.5 s for a fragment whose audio began before the phrase ended. Speech that began after
-  the phrase (the user reacting to it) does not count, and when nothing arrives the phrase is
-  ignored: a permission stays pending, and its hold runs out to the terminal as usual.
+  name, a command) could prompt the phrase, so the model's words alone are not enough. "Spoken"
+  means a fragment of the user's speech holding a letter or digit was transcribed; its words are
+  never read, and punctuation or invisible characters alone do not count.
+- Which speech counts is decided by when its audio began, on the voice session's timeline. While
+  a permission is pending, a fragment that began more than 1.5 s before the question reached the
+  bridge does not count, whenever its transcript lands. The first counted fragment since the
+  anchor decides: if it began before the phrase ended, the phrase acts; if after (the user
+  reacting to it), the phrase is ignored. A transcript can land after the model has already
+  answered it, so a phrase with no such speech yet waits 1.5 s for one; when nothing arrives the
+  phrase is ignored: a permission stays pending, and its hold runs out to the terminal as usual.
+- A phrase waiting for a transcript is dropped when the call ends, a new call starts or the
+  bridge is re-bound, and a late approval or denial acts only on the permission it was spoken
+  for. No codeword is offered twice in one call.
 
 ### Permissions: hook hold-open vs. terminal prompt (my call, verified by Spike 3)
 

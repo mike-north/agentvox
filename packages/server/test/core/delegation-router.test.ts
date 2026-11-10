@@ -126,7 +126,9 @@ function inFlightIds(h: Harness): string[] {
   return h.router.requestsInFlight().map((r) => r.id);
 }
 
-function harness(opts: { logTranscript?: boolean; sink?: EventSink } = {}): Harness {
+function harness(
+  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+): Harness {
   heldDecisions.clear();
   const h: Harness = {
     posted: [],
@@ -209,11 +211,14 @@ function harness(opts: { logTranscript?: boolean; sink?: EventSink } = {}): Harn
         entry.cancelled = true;
       };
     },
-    pickCodeword: () => "maple",
+    pickCodeword: opts.pickCodeword ?? (() => "maple"),
     toolProgressThrottleMs: 5_000,
     permissionHoldMs: 20_000,
     ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
   });
+  // The voice is up from the start, so its session timeline starts now too: offsets in these
+  // tests are milliseconds after the harness clock's start.
+  h.router.onVoiceStarted(h.nowMs, null);
   return h;
 }
 
@@ -1075,7 +1080,7 @@ describe("DelegationRouter", () => {
     });
 
     it("asks the voice model to tell the named user, or the user, when the request cannot reach Claude", async () => {
-      for (const [userName, expected] of [["Ada", "Tell Ada."], [null, "Tell the user."]] as const) {
+      for (const [userName, expected] of [["Ada", 'Tell "Ada".'], [null, "Tell the user."]] as const) {
         const h = harness();
         h.router.onVoiceStarted(h.nowMs, userName);
         h.postShouldFail = true;
@@ -1099,7 +1104,7 @@ describe("DelegationRouter", () => {
       h.router.onVoiceStarted(h.nowMs, "Ada");
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      expect(h.voice[0]?.content).toBe("Claude wants to run 'pnpm test'. Ask Ada whether to allow it.");
+      expect(h.voice[0]?.content).toBe('Claude wants to run \'pnpm test\'. Ask "Ada" whether to allow it.');
       userSpeaks(h, 1000, "no");
       h.router.onOutputTranscript(outputDelta("Denying maple. ", 1000, 1500));
       expect(decisions).toEqual([{ behavior: "deny", message: "Ada declined this action by voice." }]);
@@ -2965,14 +2970,111 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
-    it("ignores blank transcript fragments as speech", () => {
+    it("ignores blank, punctuation-only and invisible transcript fragments as speech", () => {
+      // Regression: a lone "." or a zero-width space counted as the user speaking.
+      for (const fragment of ["  ", ".", ",", "…", "\u200b", "?!"]) {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onInputTranscript(inputDelta(fragment, 4000, 4100));
+        h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+        for (const t of graceTimers(h)) t.fn();
+        expect(decisions, JSON.stringify(fragment)).toEqual([]);
+      }
+    });
+
+    it("counts a fragment with a digit or a non-Latin letter as speech", () => {
+      for (const fragment of ["2", "はい", "ja."]) {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onInputTranscript(inputDelta(fragment, 4000, 4100));
+        h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+        expect(decisions, fragment).toEqual([{ behavior: "allow" }]);
+      }
+    });
+
+    it("does not count speech that began after the phrase when the phrase waits for the quiet flush", () => {
+      // Regression: a phrase with nothing after it waits for the quiet flush, and a fragment that
+      // arrived meanwhile counted by arrival alone, even when its audio began after the phrase.
       const h = harness();
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      h.router.onInputTranscript(inputDelta("  ", 4000, 4100));
-      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}.`, 5000, 5600));
+      h.router.onInputTranscript(inputDelta("no wait", 6000, 6400));
+      for (const t of h.timers.filter((x) => !x.cancelled && x.ms !== UNHEARD_TRIGGER_GRACE_MS && x.ms < 1000)) t.fn();
       for (const t of graceTimers(h)) t.fn();
       expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "approve", why: "spoke-after" },
+      ]);
+    });
+
+    it("does not count speech whose audio began well before the question, whenever it arrives", () => {
+      // Regression: the anchor was by arrival only, so a fragment from 50 s before the question
+      // that was transcribed after it counted as the answer.
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs - 60_000, null);
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onInputTranscript(inputDelta("run the tests", 10_000, 10_600));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 61_000, 61_600));
+      h.router.onInputTranscript(inputDelta("and the linter", 11_000, 11_600));
+      for (const t of graceTimers(h)) t.fn();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
+    });
+
+    it("still counts an answer that began just before the question reached the bridge's clock", () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs - 60_000, null);
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onInputTranscript(inputDelta("yes", 59_000, 60_400));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 61_000, 61_600));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+    });
+
+    it("never lets a late approval for one permission answer the next one", () => {
+      // Regression guard: the approval waiting for permission A's transcript must not resolve B,
+      // which was held while it waited, even with the same codeword.
+      const h = harness();
+      const a: PermissionDecision[] = [];
+      const b: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("perm-a", a));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "perm-a" });
+      h.router.onAgentEvent(permissionEvent("perm-b", b));
+      h.router.onInputTranscript(inputDelta("yes", 4000, 4600));
+      expect(a).toEqual([]);
+      expect(b).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("perm-b");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "approve", why: "settled" },
+      ]);
+    });
+
+    it("offers a codeword only once in a call", () => {
+      // Regression: only the previous codeword was avoided.
+      const avoided: string[][] = [];
+      let n = 0;
+      const h = harness({
+        pickCodeword: (avoid) => {
+          avoided.push([...avoid]);
+          n += 1;
+          return `word${String(n)}`;
+        },
+      });
+      for (const id of ["p1", "p2", "p3"]) {
+        h.router.onAgentEvent(permissionEvent(id, []));
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id });
+      }
+      expect(avoided).toEqual([[], ["word1"], ["word1", "word2"]]);
+      h.router.onVoiceEnded();
+      h.router.onVoiceStarted(h.nowMs, null);
+      h.router.onAgentEvent(permissionEvent("p4", []));
+      expect(avoided.at(-1)).toEqual([]);
     });
 
     it("drops a verdict waiting for a late transcript once the permission is settled otherwise", () => {
@@ -3028,6 +3130,33 @@ describe("spoken consent the bridge enforces itself", () => {
       await flushMicrotasks();
       expect(h.hangUps).toBe(0);
       expect(h.events.map((e) => e.kind)).not.toContain("hangup.scheduled");
+    });
+
+    it("drops a stop phrase waiting for a transcript when the bridge is re-bound", async () => {
+      // Regression: the waiting phrase survived a re-bind and stopped the newly bound session.
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
+      h.router.onSessionBound();
+      h.router.onInputTranscript(inputDelta("stop", 1000, 1500));
+      await flushMicrotasks();
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "stop", why: "re-bound" },
+      ]);
+    });
+
+    it("drops a stop phrase waiting for a transcript when a new call starts", async () => {
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2000, 2500));
+      h.router.onVoiceStarted(h.nowMs, null);
+      h.router.onInputTranscript(inputDelta("stop", 1000, 1500));
+      await flushMicrotasks();
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "stop", why: "call-ended" },
+      ]);
     });
 
     it("does not carry speech from an earlier call into a new one", () => {

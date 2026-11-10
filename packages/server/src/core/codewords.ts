@@ -7,8 +7,8 @@
  * 64 × 64 = 4,096 codewords. That size is chosen against text that merely has to be read out:
  * an approval phrase is at least 20 characters, so one 900-character `say` can list at most about
  * 40 of them, under 1% of the space, where a single list of two dozen words fit in one reply.
- * The bridge also refuses `say` text that contains the pending codeword, and holds `say` while a
- * permission is pending, so a listing never reaches the model while it could match.
+ * That bound is per reply; what keeps a listing from approving anything is the bridge's rule that
+ * a verdict needs the user's own speech after the question.
  *
  * Words are common, two or three syllables, and phonetically distinct within each list. Short
  * words a transcriber might split or hear as other words ("icy" as "I see") are left out, as are
@@ -50,10 +50,14 @@ function randomCodeword(): string {
   return `${adjective} ${noun}`;
 }
 
-/** Picks a random codeword different from `avoid` (the previous request's codeword). */
-export function pickCodeword(avoid: string | null = null): string {
+/**
+ * Picks a random codeword not in `avoid` (those already given out in this call), uniformly over
+ * the rest. Should a call ever use the whole space, any codeword may come again rather than none.
+ */
+export function pickCodeword(avoid: ReadonlySet<string> = new Set()): string {
+  const exhausted = avoid.size >= CODEWORD_SPACE_SIZE;
   for (;;) {
     const codeword = randomCodeword();
-    if (codeword !== avoid) return codeword;
+    if (exhausted || !avoid.has(codeword)) return codeword;
   }
 }
