@@ -651,7 +651,7 @@ it("regression: reopening the companion page after a silent drop still offers St
 });
 
 /**
- * D120 regression: the laptop page used to mark itself "ended" when it saw its own call drop, so
+ * Regression: the laptop page used to mark itself "ended" when it saw its own call drop, so
  * it showed a notice telling the user to press a Call control the page never mentions, with an
  * icon that looked pressable. The laptop page offers Start call in place instead.
  */

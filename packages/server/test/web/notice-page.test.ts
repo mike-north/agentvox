@@ -1,6 +1,6 @@
 /**
  * Structure of the companion page's full-page notice (call ended, link used up, another tab holds
- * the call), read straight from `public/`. Mike's decision (D120): nothing on a notice screen may
+ * the call), read straight from `public/`. The rule: nothing on a notice screen may
  * look pressable unless it does something. The notice icon is decoration, so it carries no
  * button styling (no bordered circle, fill, pointer cursor, button role or hover state), while the
  * one real control a notice can hold ("Go to that tab") stays a button.
@@ -40,11 +40,13 @@ describe("the notice screen's icon is decoration", () => {
     expect(noticeHtml.replace(/<button[\s\S]*?<\/button>/g, "")).not.toMatch(/role="button"|tabindex/);
   });
 
-  it("has no border, fill or shadow that draws it as a control", () => {
+  it("has no border, outline, fill, shadow or filter that draws it as a control", () => {
     for (const body of iconBodies()) {
       expect(body).not.toMatch(/(^|[ ;])border(-[a-z]+)*:/);
+      expect(body).not.toMatch(/(^|[ ;])outline(-[a-z]+)*:/);
       expect(body).not.toMatch(/background/);
       expect(body).not.toMatch(/box-shadow/);
+      expect(body).not.toMatch(/(^|[ ;])(backdrop-)?filter:/);
     }
   });
 
