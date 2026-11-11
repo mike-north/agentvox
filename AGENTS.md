@@ -66,15 +66,19 @@ Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same
 A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A). For a question
 about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real model: it costs
 money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-minutes` says
-otherwise. Runs go one at a time: a second run waits for the first. The loop picks its own free
+otherwise. Each scenario ends with a line naming its outcome: PASS, FAIL, NOT EXERCISED or
+CONFOUNDED. The run exits 0 when every scenario passed and 1 when one failed. It exits 3 when none
+failed but one gave no verdict (not exercised, confounded, or skipped for the budget): nothing is
+shown broken and nothing is proven, so a caller must not read it as a pass. An abandoned run exits 2. Runs go one at a time: a second run waits for the first. The loop picks its own free
 port, and a guard in the scratch session refuses any tool call naming 7331. `--checkout <dir>`
 runs the loop against another built checkout. The scenarios are `what-branch` (`-mcp` and `-cli`),
 `port-guard`, `kernel-guard`, `queued-handover` (a request handed over while a turn typed in the
 terminal runs is told to the voice model as queued, then as started), `lost-microphone` and
 `lost-microphone-at-start` (the call's microphone is lost mid-call, or before it is live, with no
 other input: one report, one note to the voice model, the shared spoken line), `quoted-phrase`
-(`-stale` and `-dropped`: the user's words quoted back with a trigger phrase named, not spoken;
-Tier B runs `-dropped`, whose second call follows one the run ends as a lost page would), and
+(`-stale`, `-dropped` and `-dropped-asked`: the user's words quoted back with a trigger phrase
+named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
+as a lost page would, and in `-dropped-asked` the user then asks what their question was), and
 `phone-link`,
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
