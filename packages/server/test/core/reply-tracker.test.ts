@@ -244,11 +244,11 @@ describe("what counts as the model saying a reply", () => {
 
     it("counts the user's words since the offer as theirs too", () => {
       const { tracker, verdicts, say, userSays } = rig();
-      tracker.offer({ ...offer, text: "Done, it shipped.", askedWith: "" });
+      tracker.offer({ ...offer, text: "Done, it shipped to staging.", askedWith: "" });
       userSays("has it shipped yet");
       say("Has it shipped yet?");
       expect(verdicts).toEqual([]);
-      say("It's done, it shipped.");
+      say("It's done, it shipped to staging.");
       expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
     });
   });
@@ -289,6 +289,14 @@ describe("what counts as the model saying a reply", () => {
       expect(judged(PARSER, "fix the parser bug", "Yes, the tests pass now.")).toEqual(["voiced"]);
       expect(judged("Deployed to staging; the site is live now.", "deploy to staging", "It's on staging, and the site is live.")).toEqual(["voiced"]);
       expect(judged("Merged, and CI is green.", "merge the PR", "Done, and CI is green.")).toEqual(["voiced"]);
+    });
+
+    // Bug: "CI passed on the branch." has no content word the user did not say ("push the branch",
+    // "did CI pass too?"), yet the function word "on" let a restatement voice it.
+    it("never voices a reply whose content words are all the user's, on its function words", () => {
+      const asked = "push the branch, did CI pass too?";
+      expect(judged("CI passed on the branch.", asked, "You want to know if CI passed on the branch.")).toEqual(["unheard"]);
+      expect(judged("CI passed on the branch.", asked, "Yes, it is on the branch.")).toEqual(["unheard"]);
     });
 
     it("lets a question carry a reply that asks one", () => {
