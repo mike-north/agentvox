@@ -82,7 +82,11 @@ clean-up. The root is removed when the run ends, including when it is interrupte
 the run lock; `--keep` keeps it (in `/tmp`, marked so a later run never sweeps it). `pnpm
 e2e:temp-leaks` takes the run lock, runs a scenario with an empty root parent and `TMPDIR` and fails if either holds
 anything afterwards, or if an `agentvox-e2e-*` or `vox-e2e-*` entry that was not in `/tmp` before is
-still there; a directory made elsewhere under another name is not seen. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
+still there; a directory made elsewhere under another name is not seen.
+Two overrides exist for tests of the loop and for that proof only, never for a real run:
+`VOX_E2E_RUN_LOCK_PATH` names a lock file to use instead of the per-user one, and
+`VOX_E2E_RUN_ROOT_PARENT` names a directory (short enough for the bridge's socket path) to make the
+run's root in instead of `/tmp`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
 

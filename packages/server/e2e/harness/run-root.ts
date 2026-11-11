@@ -44,6 +44,11 @@ const OWNER_FILE = "owner.json";
 /** The file whose presence marks a root the owner deliberately kept (`--keep`): a sweep never removes it. */
 const KEPT_FILE = "kept";
 
+/** Whether `root` was marked kept by a `--keep` run: no sweep and no takeover clean-up removes it. */
+export function isRunRootKept(root: string): boolean {
+  return existsSync(join(root, KEPT_FILE));
+}
+
 /** Marks `root` as kept on purpose, so no later run sweeps it however old it is. */
 export function markRunRootKept(root: string): void {
   writeFileSync(join(root, KEPT_FILE), "", { mode: 0o600 });
@@ -102,7 +107,7 @@ export function sweepStaleRunRoots(deps: SweepDeps): string[] {
   for (const name of readdirSync(parent)) {
     if (!name.startsWith(RUN_ROOT_PREFIX)) continue;
     const root = join(parent, name);
-    if (deps.keep.includes(root) || existsSync(join(root, KEPT_FILE))) continue;
+    if (deps.keep.includes(root) || isRunRootKept(root)) continue;
     const info = lstatSync(root, { throwIfNoEntry: false });
     if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) continue;
     if (deps.now - info.mtimeMs < deps.minAgeMs) continue;

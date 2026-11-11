@@ -54,7 +54,7 @@ import {
   type ClaudeHome,
 } from "./harness/claude-traces.js";
 import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
-import { makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
+import { isRunRootKept, makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
@@ -405,7 +405,7 @@ function cleanupDeps(home: ClaudeHome, bridgeHomeParent?: string): CleanupDeps {
 
 /**
  * Cleans up after a run whose stale lock this run took over, from the manifests in its runs
- * directory, then removes that directory. Returns what it did, for the person running the loop.
+ * directory, then removes that directory unless it was kept (`--keep`). Returns what it did, for the person running the loop.
  */
 async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
   if (stale === null) return ["took over an unreadable stale run lock; nothing in it names a run to clean up after"];
@@ -417,7 +417,9 @@ async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
     lines.push(`its run of ${manifest.scenario} (${manifest.runDir}):`);
     for (const line of await cleanUpDeadRun(manifest, cleanupDeps(userClaudeHome(), stale.runsDir))) lines.push(`  ${line}`);
   }
-  if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
+  if (isRunRootKept(stale.runsDir)) {
+    lines.push(`left its runs directory ${stale.runsDir} in place: it was run with --keep`);
+  } else if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
     rmSync(stale.runsDir, { recursive: true, force: true });
     lines.push(`removed its runs directory ${stale.runsDir}`);
   }
