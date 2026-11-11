@@ -1,8 +1,8 @@
 /**
  * The page's mute control. The device holding the mic is authoritative for its own mic: a press
  * mutes or unmutes the mic at once, in both directions, and syncs the new value to the bridge in
- * the background, retried until the bridge has recorded it. The bridge records the change and
- * never rejects or reverts it; a mute set from another surface (the band) reaches this mic through
+ * the background, retried until the bridge has recorded it. The bridge records a mute from the
+ * surface holding the call and never reverts it; a mute set from another surface (the band) reaches this mic through
  * the bridge's confirmed state. A bridge that refuses the mute outright ends the sync instead: the
  * button then shows the mute the bridge holds, and a later press tries again.
  *
@@ -21,6 +21,8 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Decided": mute)
  */
 
+import type { RejectReason } from "@agtvox/contracts";
+
 /** How long to wait before each retry of a failed sync; the last delay repeats. */
 export const DEFAULT_MUTE_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 5000];
 
@@ -33,6 +35,30 @@ export const DEFAULT_MUTE_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000,
 export type MuteSyncResult =
   | { readonly ok: true; readonly rev: number }
   | { readonly ok: false; readonly kind: "refused" | "undelivered" };
+
+/** Why a mute command came back unanswered: the bridge's reason, or a restart that outdated it. */
+export type MuteFailureReason = RejectReason | "bridge-restarted";
+
+/**
+ * Whether a failed mute command is worth asking again, by the reason it failed. Written as a
+ * table over every reason so that a new one fails to compile until its kind is decided.
+ * `failed` (an upstream fault) and `bridge-restarted` (the command belonged to a run that is
+ * gone) say nothing about the next attempt; every other reason is the bridge's standing answer.
+ */
+const MUTE_FAILURE_KINDS: Record<MuteFailureReason, "refused" | "undelivered"> = {
+  "unknown-command": "refused",
+  "invalid-args": "refused",
+  "not-allowed": "refused",
+  "not-allowed-now": "refused",
+  unavailable: "refused",
+  failed: "undelivered",
+  "bridge-restarted": "undelivered",
+};
+
+/** The kind of failure a mute command that came back with `reason` is. */
+export function muteSyncFailureKind(reason: MuteFailureReason): "refused" | "undelivered" {
+  return MUTE_FAILURE_KINDS[reason];
+}
 
 export interface MuteControlDeps {
   /** Mutes or unmutes the device's mic track. */

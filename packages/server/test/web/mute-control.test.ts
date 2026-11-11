@@ -11,7 +11,14 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 15; review focus 3)
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MUTE_RETRY_DELAYS_MS, MuteControl, type MuteSyncResult } from "../../src/web/mute-control.js";
+import { REJECT_REASONS } from "@agtvox/contracts";
+import {
+  DEFAULT_MUTE_RETRY_DELAYS_MS,
+  MuteControl,
+  muteSyncFailureKind,
+  type MuteFailureReason,
+  type MuteSyncResult,
+} from "../../src/web/mute-control.js";
 
 /** A sync the test settles by hand. */
 interface PendingSync {
@@ -86,6 +93,28 @@ function lastSync(h: Harness): PendingSync {
   if (sync === undefined) throw new Error("no sync was sent");
   return sync;
 }
+
+describe("muteSyncFailureKind", () => {
+  // Hand-written from the reason docs in contracts `surface-commands.ts`: a fault upstream of the
+  // bridge, or a restart, says nothing about the next attempt; the rest are the bridge's answer.
+  const expected: Record<MuteFailureReason, "refused" | "undelivered"> = {
+    "unknown-command": "refused",
+    "invalid-args": "refused",
+    "not-allowed": "refused",
+    "not-allowed-now": "refused",
+    unavailable: "refused",
+    failed: "undelivered",
+    "bridge-restarted": "undelivered",
+  };
+  for (const [reason, kind] of Object.entries(expected)) {
+    it(`${reason} is ${kind}`, () => {
+      expect(muteSyncFailureKind(reason as MuteFailureReason)).toBe(kind);
+    });
+  }
+  it("covers every reason the contract defines", () => {
+    expect(Object.keys(expected).sort()).toEqual([...REJECT_REASONS, "bridge-restarted"].sort());
+  });
+});
 
 describe("MuteControl", () => {
   it("retries after 500, 1000, 2000 and 5000 ms by default, the last repeating", () => {

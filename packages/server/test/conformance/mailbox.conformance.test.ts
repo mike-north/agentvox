@@ -19,7 +19,7 @@ import { openOnPhone } from "../mailbox/fake-phone.js";
 import { makeMailboxHarness, PHONE, PHONE_CLIENT_ID, type MailboxHarness } from "./mailbox-harness.js";
 import { describeSurfaceTransport } from "./surface-transport-suite.js";
 
-describeSurfaceTransport("mailbox", makeMailboxHarness, { callOwner: PHONE, ownerCommandIds: false });
+describeSurfaceTransport("mailbox", makeMailboxHarness, { callOwner: PHONE, ownerCommandIds: false, leftoverPhoneAnswered: false });
 
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
 
