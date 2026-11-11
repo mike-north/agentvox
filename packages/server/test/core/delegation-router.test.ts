@@ -4502,7 +4502,7 @@ describe("a lost microphone", () => {
     expect(lossNotes(h)).toHaveLength(2);
   });
 
-  // Regression (PR #77 review): a loss reported before the voice session could take appends (the
+  // Regression: a loss reported before the voice session could take appends (the
   // page goes live on its data channel, the sideband may open later) was never spoken, since the
   // page reports each loss once.
   it("is told once the voice session is ready", () => {

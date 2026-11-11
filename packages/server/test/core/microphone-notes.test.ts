@@ -16,7 +16,7 @@ describe("MICROPHONE_NOTE_PHRASES", () => {
     expect(MICROPHONE_NOTE_PHRASES.spokenLine).not.toMatch(/Claude/u);
   });
 
-  // Product decision D119: the voice finishes the sentence it is saying, then says the mic is lost.
+  // The voice finishes the sentence it is saying, then says the mic is lost, so the line never cuts a reply off.
   it("waits for the end of the sentence in progress, then says it", () => {
     expect(MICROPHONE_NOTE_PHRASES.finishSentence).toBe(
       "If you are in the middle of a sentence, finish that sentence first, then say it.",
@@ -38,7 +38,7 @@ describe("MICROPHONE_LOST_NOTE", () => {
     expect(MICROPHONE_LOST_NOTE).toContain(`"${MICROPHONE_NOTE_PHRASES.spokenLine}"`);
   });
 
-  it("asks the voice to finish the sentence it is saying before the line (D119)", () => {
+  it("asks the voice to finish the sentence it is saying before the line", () => {
     expect(MICROPHONE_LOST_NOTE).toContain(`"${MICROPHONE_NOTE_PHRASES.spokenLine}" ${MICROPHONE_NOTE_PHRASES.finishSentence}`);
   });
 

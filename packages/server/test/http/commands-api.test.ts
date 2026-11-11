@@ -1133,7 +1133,7 @@ describe("call.reportMicrophone", () => {
     expect(lossNotes(sidebands[0])).toHaveLength(1);
   });
 
-  // Regression (PR #77 review): the page goes live on its own data channel, which can happen before
+  // Regression: the page goes live on its own data channel, which can happen before
   // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
   it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
