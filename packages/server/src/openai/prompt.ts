@@ -37,6 +37,11 @@
  * only through {@link untrustedText}, bounded and on one line, marked as reported text; and a
  * pending permission's codeword travels in an append of its own, never beside that text.
  *
+ * A lost microphone is the one note about the call itself rather than the terminal: the bridge
+ * sends it as commentary once per loss (`core/microphone-notes.ts`), and the instructions describe
+ * it by the same phrases, so the model says the one line plainly and nothing more, after finishing
+ * any sentence it is in the middle of.
+ *
  * Progress notes are silent background: GPT-Live's `session.thinking.append` "does not directly
  * request speech, but can influence later speech", so the instructions, not the API, keep the model
  * from voicing them unprompted or repeating a stock status.
@@ -46,6 +51,7 @@
  */
 
 import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
+import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
 
@@ -150,6 +156,7 @@ export function buildInstructions(ctx: InstructionContext): string {
   const user = voiceAddressee(ctx.userName);
   const claude = `Claude Code, a coding agent working in the project ${ctx.sessionLabel}${where}`;
   const note = HANDOVER_NOTE_PHRASES;
+  const microphone = MICROPHONE_NOTE_PHRASES;
 
   return md`
 You are Claude Code, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in a terminal session ${user.name} can also see and type into, run by ${claude}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have Claude look". ${user.nameAtStart} is talking to one assistant.
@@ -231,6 +238,9 @@ While Claude works, notes arrive as thinking about the step it just took. They t
 - If ${user.name} asked to be told only when it is done, or to be left alone, stay silent until Claude's result arrives, whatever notes come in.
 - If ${user.name} asks how it is going, answer with the latest step actually named in the notes, in your own words, as a step and not an outcome. With no step named, say you have no detail yet. If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done.
 - Never use a stock status phrase, and never repeat a status you already gave unless the step has changed.
+
+# A lost microphone
+Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. ${microphone.finishSentence} Never say it again unless another such note arrives, and never at any other time.
 
 # Stop rule
 If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.

@@ -83,9 +83,11 @@ describe("MAILBOX_STATE_SCHEMA", () => {
 });
 
 describe("DESIRED_STATE_SCHEMA", () => {
-  it("accepts the phone's seq, mute and whether it still wants its call", () => {
-    const up: DesiredState = { seq: 1, muted: true, call: "up" };
-    const ended: DesiredState = { seq: 2, muted: true, call: "ended" };
+  it("accepts the phone's seq, mute, whether it still wants its call and whether its microphone is lost", () => {
+    const lost: DesiredState = { seq: 3, muted: false, call: "up", microphoneLost: true };
+    expect(DESIRED_STATE_SCHEMA.parse(lost)).toEqual(lost);
+    const up: DesiredState = { seq: 1, muted: true, call: "up", microphoneLost: false };
+    const ended: DesiredState = { seq: 2, muted: true, call: "ended", microphoneLost: false };
     expect(DESIRED_STATE_SCHEMA.parse(up)).toEqual(up);
     expect(DESIRED_STATE_SCHEMA.parse(ended)).toEqual(ended);
   });
@@ -93,14 +95,19 @@ describe("DESIRED_STATE_SCHEMA", () => {
   it("refuses anything shaped like a command: the bridge never reads instructions from the bucket", () => {
     const command = { type: "command", id: "x", name: "remoteLink.mint", args: {} };
     expect(DESIRED_STATE_SCHEMA.safeParse(command).success).toBe(false);
-    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "up", name: "remoteLink.mint" }).success).toBe(false);
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "up", microphoneLost: false, name: "remoteLink.mint" }).success).toBe(false);
   });
 
   it("refuses a seq that is not a positive whole number and a call that is neither up nor ended", () => {
-    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 0, muted: false, call: "up" }).success).toBe(false);
-    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1.5, muted: false, call: "up" }).success).toBe(false);
-    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "live" }).success).toBe(false);
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 0, muted: false, call: "up", microphoneLost: false }).success).toBe(false);
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1.5, muted: false, call: "up", microphoneLost: false }).success).toBe(false);
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "live", microphoneLost: false }).success).toBe(false);
     expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false }).success).toBe(false);
+  });
+
+  it("refuses an object that leaves out the microphone, or states it as anything but a boolean", () => {
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "up" }).success).toBe(false);
+    expect(DESIRED_STATE_SCHEMA.safeParse({ seq: 1, muted: false, call: "up", microphoneLost: "lost" }).success).toBe(false);
   });
 });
 
@@ -112,7 +119,7 @@ describe("sealing", () => {
   });
 
   it("seals the phone's object under the link key with AAD <id>/control", async () => {
-    const desired: DesiredState = { seq: 4, muted: false, call: "ended" };
+    const desired: DesiredState = { seq: 4, muted: false, call: "ended", microphoneLost: false };
     const body = await sealDesiredState(KEY, ID, desired);
     expect(JSON.parse(await open(KEY, controlAad(ID), body))).toEqual(desired);
     expect(await openDesiredState(KEY, ID, body)).toEqual(desired);
@@ -120,7 +127,7 @@ describe("sealing", () => {
 
   it("does not open one as the other, or for another mailbox", async () => {
     const status = await sealMailboxState(KEY, ID, OBJECT);
-    const control = await sealDesiredState(KEY, ID, { seq: 1, muted: false, call: "up" });
+    const control = await sealDesiredState(KEY, ID, { seq: 1, muted: false, call: "up", microphoneLost: false });
     await expect(openDesiredState(KEY, ID, status)).rejects.toThrow();
     await expect(openMailboxState(KEY, ID, control)).rejects.toThrow();
     await expect(openMailboxState(KEY, "mailbox-2", status)).rejects.toThrow();

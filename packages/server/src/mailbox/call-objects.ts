@@ -8,8 +8,9 @@
  *   ack answers one `seq` of the phone's object: the state at its `rev` reflects everything the
  *   phone stated up to that `seq`, and `outcomes` holds, by command name, the shared ack or
  *   rejection of each command the bridge derived from it (none when the object changed nothing).
- * - The phone writes `{ seq, muted, call }` (AAD role `control`): a statement of facts (its mic's
- *   mute, and whether it still wants its call), never a command. The bridge compares it with the
+ * - The phone writes `{ seq, muted, call, microphoneLost }` (AAD role `control`): a statement of
+ *   facts (its mic's mute, whether it still wants its call, and whether its microphone is lost),
+ *   never a command. The bridge compares it with the
  *   last one it applied and turns the difference into commands from the phone's own surface
  *   identity, so the laptop never takes instructions from the bucket. `seq` is the phone's own
  *   counter, not the bridge's `rev`.
@@ -33,9 +34,10 @@ import { controlAad, statusAad } from "./link.js";
 
 /**
  * The commands a desired-state object can give rise to, in the order the bridge applies them: a
- * mute change first, then a hang-up, so "mute, then hang up" between two polls applies both.
+ * mute change first, then a lost or recovered microphone, then a hang-up, so "mute, then hang up"
+ * between two polls applies both, and a loss stated just before a hang-up still reaches the call.
  */
-export const DESIRED_STATE_COMMANDS = ["call.setMuted", "call.hangUp"] as const;
+export const DESIRED_STATE_COMMANDS = ["call.setMuted", "call.reportMicrophone", "call.hangUp"] as const;
 
 /** A command the bridge can derive from the phone's desired state. */
 export type DesiredStateCommand = (typeof DESIRED_STATE_COMMANDS)[number];
@@ -65,13 +67,15 @@ export type MailboxState = z.infer<typeof MAILBOX_STATE_SCHEMA>;
 
 /**
  * Plaintext of the phone's sealed desired-state object. `call` is `up` while the phone wants its
- * call and `ended` once its user hung up. Strict, so nothing else, a command least of all, rides
- * along.
+ * call and `ended` once its user hung up; `microphoneLost` is true while the phone's microphone is
+ * gone and no other could be opened (see `call.reportMicrophone`). Strict, so nothing else, a
+ * command least of all, rides along.
  */
 export const DESIRED_STATE_SCHEMA = z.strictObject({
   seq: z.number().int().positive(),
   muted: z.boolean(),
   call: z.enum(["up", "ended"]),
+  microphoneLost: z.boolean(),
 });
 
 /** The phone's statement of what it wants, as both ends handle it. */

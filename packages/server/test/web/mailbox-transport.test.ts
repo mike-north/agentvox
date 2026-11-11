@@ -610,7 +610,7 @@ describe("mailboxTransport", () => {
     });
     expect(calls[2]?.url).toBe(CALL.controlPutUrl);
     const put = new Uint8Array(calls[2]?.init?.body as ArrayBuffer);
-    expect(await openDesiredState(CALL.callKey, CALL.id, put)).toEqual({ seq: 1, muted: true, call: "up" });
+    expect(await openDesiredState(CALL.callKey, CALL.id, put)).toEqual({ seq: 1, muted: true, call: "up", microphoneLost: false });
     await expect(openDesiredState(LINK.key, LINK.id, put)).rejects.toThrow();
   });
 

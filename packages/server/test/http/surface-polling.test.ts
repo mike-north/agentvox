@@ -331,6 +331,7 @@ describe("the answer queue's bound", () => {
     const handlers: CommandHandlers = {
       "call.start": () => Promise.resolve({ sdpAnswer: "x" }),
       "call.setMuted": none,
+      "call.reportMicrophone": none,
       "call.hangUp": none,
       "conversation.end": none,
       "remoteLink.cancel": () => Promise.resolve(undefined),

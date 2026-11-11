@@ -253,7 +253,7 @@ describe("stating what the phone wants", () => {
     h.connection.start();
     const outcome = h.connection.send("call.setMuted", { muted: true });
     await vi.waitFor(async () => {
-      expect(await h.mailbox.desired()).toEqual({ seq: 1, muted: true, call: "up" });
+      expect(await h.mailbox.desired()).toEqual({ seq: 1, muted: true, call: "up", microphoneLost: false });
     });
     expect(h.mailbox.requests.find((r) => r.method === "PUT")?.url).toBe(CALL.controlPutUrl);
     let settled = false;
@@ -266,13 +266,34 @@ describe("stating what the phone wants", () => {
     await expect(outcome).resolves.toEqual({ ok: true, rev: 4, result: undefined });
   });
 
+  it("writes call.reportMicrophone as microphoneLost in the desired state, keeping the mute", async () => {
+    const h = connected();
+    h.connection.start();
+    void h.connection.send("call.setMuted", { muted: true });
+    const lost = h.connection.send("call.reportMicrophone", { lost: true });
+    await vi.waitFor(async () => {
+      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: true, call: "up", microphoneLost: true });
+    });
+    await h.mailbox.writeState(
+      object(6, [
+        { seq: 2, rev: 6, outcomes: [{ name: "call.reportMicrophone", answer: { type: "ack", commandId: "phone-2-microphone", rev: 6 } }] },
+      ]),
+    );
+    await h.poll();
+    await expect(lost).resolves.toEqual({ ok: true, rev: 6, result: undefined });
+    void h.connection.send("call.reportMicrophone", { lost: false });
+    await vi.waitFor(async () => {
+      expect(await h.mailbox.desired()).toEqual({ seq: 3, muted: true, call: "up", microphoneLost: false });
+    });
+  });
+
   it("settles an earlier statement from the ack of a later one that superseded it", async () => {
     const h = connected();
     h.connection.start();
     const mute = h.connection.send("call.setMuted", { muted: true });
     const unmute = h.connection.send("call.setMuted", { muted: false });
     await vi.waitFor(async () => {
-      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: false, call: "up" });
+      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: false, call: "up", microphoneLost: false });
     });
     // The bridge read only the second object: it changed nothing, so it derived no command.
     await h.mailbox.writeState(object(6, [{ seq: 2, rev: 6, outcomes: [] }]));
@@ -287,7 +308,7 @@ describe("stating what the phone wants", () => {
     void h.connection.send("call.setMuted", { muted: true });
     void h.connection.send("call.hangUp", {});
     await vi.waitFor(async () => {
-      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: true, call: "ended" });
+      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: true, call: "ended", microphoneLost: false });
     });
   });
 
@@ -366,7 +387,7 @@ describe("stating what the phone wants", () => {
     h.mailbox.failPuts(null);
     void h.connection.send("call.setMuted", { muted: true });
     await vi.waitFor(async () => {
-      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: true, call: "up" });
+      expect(await h.mailbox.desired()).toEqual({ seq: 2, muted: true, call: "up", microphoneLost: false });
     });
   });
 });

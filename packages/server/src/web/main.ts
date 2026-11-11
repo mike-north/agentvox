@@ -49,6 +49,7 @@ import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
+import { MicrophoneLossReport } from "./microphone-report.js";
 import { MuteControl } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
@@ -554,6 +555,26 @@ function newMuteControl(link: BridgeLink): MuteControl {
   });
 }
 
+// ---------- A lost microphone ----------
+
+/**
+ * Tells the bridge when the live call's microphone is lost or back (see `microphone-report.ts`):
+ * one per call, made when the call goes live from the problem already known. Null outside a live call.
+ */
+let microphoneReport: MicrophoneLossReport | null = null;
+
+/** A microphone report for a call on `link`, starting from the problem the page already shows. */
+function newMicrophoneReport(link: BridgeLink): MicrophoneLossReport {
+  const report = new MicrophoneLossReport({
+    send: async (lost) => {
+      const outcome = await link.send("call.reportMicrophone", { lost });
+      return outcome.ok ? { ok: true } : { ok: false, reason: outcome.reason };
+    },
+  });
+  report.observe(facts.microphoneProblem);
+  return report;
+}
+
 /** Shows the syncing cue exactly while the mute control has a press the bridge has not recorded. */
 function followMuteControl(): void {
   const syncing = muteControl?.view().syncing ?? false;
@@ -927,8 +948,13 @@ function onVoiceState(state: VoiceState): void {
     muteControl = null;
     patch.muteSyncing = false;
   }
+  if (state !== "live") {
+    microphoneReport?.stop();
+    microphoneReport = null;
+  }
   const commands = bridge ?? callLink;
   if (state === "live" && commands !== null) muteControl ??= newMuteControl(commands);
+  if (state === "live" && commands !== null) microphoneReport ??= newMicrophoneReport(commands);
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
     patch.linkSpent = true;
@@ -968,6 +994,7 @@ const voice = new VoiceClient(
     },
     onMicrophoneProblem: (microphoneProblem) => {
       update({ microphoneProblem });
+      microphoneReport?.observe(microphoneProblem);
     },
     onPeer: (peer) => {
       update({ peer });

@@ -165,12 +165,12 @@ browser, S3, OpenAI.
      restarted. It judges freshness by the object changing on its own clock, so the two clocks
      need not agree: no object yet reads as connecting, and no change for 15 seconds reads as the
      bridge lost.
-   - The phone PUTs its desired state `{ seq, muted, call }` sealed under AAD `"<id>/control"` to
+   - The phone PUTs its desired state `{ seq, muted, call, microphoneLost }` sealed under AAD `"<id>/control"` to
      `calls/<id>/control`, rewritten whole with a rising `seq` on every change. It is a statement
-     of facts (its mic's mute, and `call: "ended"` once its user hung up), never a command. The
-     bridge reads it every `CONTROL_POLL_MS` (2 seconds); for a newer `seq` it compares it with
-     the last object it applied and dispatches the difference, `call.setMuted` and then
-     `call.hangUp`, as the phone's own surface `{ host: "phone", role: "remote-media", id:
+     of facts (its mic's mute, `call: "ended"` once its user hung up, and `microphoneLost` while
+     its microphone is gone), never a command. The bridge reads it every `CONTROL_POLL_MS`
+     (2 seconds); for a newer `seq` it compares it with the last object it applied and dispatches
+     the difference, `call.setMuted`, then `call.reportMicrophone`, then `call.hangUp`, as the phone's own surface `{ host: "phone", role: "remote-media", id:
 <mailbox id> }`, so a mute and a hang-up written between two polls are both applied. A
      command the bridge rejects stays unapplied, so stating it again retries it. An object that
      does not open under the call key as a desired state (one sealed under the link key, or a

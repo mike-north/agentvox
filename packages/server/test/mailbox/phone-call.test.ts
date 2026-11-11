@@ -12,6 +12,7 @@
  */
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
 import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -66,6 +67,11 @@ async function mint(commandId = "mint-1"): Promise<string> {
   const body = (await res.json()) as { type: string; result: { link: string } };
   if (body.type !== "ack") throw new Error(`mint refused: ${JSON.stringify(body)}`);
   return body.result.link;
+}
+
+/** How many lost-microphone notes the bridge handed the voice model, per its event log. */
+function lossNotesSent(): number {
+  return events.filter((e) => e.kind === "voice.command.sent" && e.msg.includes(MICROPHONE_NOTE_PHRASES.lost)).length;
 }
 
 /** What the phone's call connection has reported. */
@@ -192,6 +198,32 @@ describe("a phone's call through the mailbox", () => {
     const applied = events.filter((e) => e.kind === "surface.command").map((e) => (e.data as { name: string }).name);
     expect(applied.slice(-2)).toEqual(["call.setMuted", "call.hangUp"]);
     expect(server.stateStore.state.call.phase).toBe("idle");
+  });
+
+  it("speaks a microphone the phone lost, once, through its desired state", async () => {
+    const { conn, phone } = await phoneOnCall();
+    expect((await conn.send("call.reportMicrophone", { lost: true })).ok).toBe(true);
+    expect(lossNotesSent()).toBe(1);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: "surface.command",
+        msg: "remote-media phone sent call.reportMicrophone",
+        ids: expect.objectContaining({ surface: phone.link.id }) as unknown,
+      }),
+    );
+  });
+
+  // Only the live mailbox's own surface is the phone: a local process can claim the role.
+  it("ignores a loopback client that claims remote-media under another surface id", async () => {
+    await phoneOnCall();
+    const impostor: SurfaceIdentity = { host: "phone", role: "remote-media", id: "not-the-mailbox" };
+    const res = await fetch(`${baseUrl}/api/surface/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface: impostor, command: { type: "command", id: "mic-1", name: "call.reportMicrophone", args: { lost: true } } }),
+    });
+    expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(lossNotesSent()).toBe(0);
   });
 
   it("never puts the SDP, the link key, the reply key or the link in an event", async () => {

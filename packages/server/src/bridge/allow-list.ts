@@ -25,8 +25,9 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
  * The commands each role may send:
  *  - `media` (holds the mic on this machine) may send every command but `call.place` and `remoteLink.cancel`: a page
  *    starts the call a session placed, it does not place one;
- *  - `remote-media` (holds the mic through the mailbox) may mute, hang up and end the
- *    conversation, but not mint links, focus the laptop's page or choose the session;
+ *  - `remote-media` (holds the mic through the mailbox) may mute, report its microphone lost,
+ *    hang up and end the conversation, but not mint links, focus the laptop's page or choose the
+ *    session;
  *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, cancel an unconsumed link by ID, and place a call
  *    from its session (`call.place`, the band's Call); it keeps `session.bind` only for bands
  *    older than `call.place`;
@@ -35,19 +36,22 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
  *    back on the same request, so the link reaches only that caller.
  *
  * The band (`control`) and the phone (`remote-media`) may not mint: a link's fragment is its key,
- * and neither is where a person asks for a new link.
+ * and neither is where a person asks for a new link. Only the two roles that hold a microphone
+ * (`media`, `remote-media`) may report it lost; the bridge further takes the report only from the
+ * one holding the call.
  */
 export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandName[]>> = {
   media: [
     "call.start",
     "call.setMuted",
+    "call.reportMicrophone",
     "call.hangUp",
     "conversation.end",
     "remoteLink.mint",
     "page.focus",
     "session.bind",
   ],
-  "remote-media": ["call.setMuted", "call.hangUp", "conversation.end"],
+  "remote-media": ["call.setMuted", "call.reportMicrophone", "call.hangUp", "conversation.end"],
   control: ["remoteLink.cancel", "call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
   launcher: ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"],
 };

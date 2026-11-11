@@ -125,10 +125,11 @@ describe("surfaceEnvelopeSchema", () => {
 });
 
 describe("commandArgsSchemas and commandResultSchemas", () => {
-  it("cover exactly the nine commands", () => {
+  it("cover exactly the ten commands", () => {
     const names: CommandName[] = [
       "call.start",
       "call.setMuted",
+      "call.reportMicrophone",
       "call.hangUp",
       "conversation.end",
       "remoteLink.mint",
@@ -146,6 +147,8 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
     expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
     expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
     expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();
+    expectTypeOf<CommandArgs<"call.reportMicrophone">>().toEqualTypeOf<{ lost: boolean }>();
+    expectTypeOf<CommandResult<"call.reportMicrophone">>().toEqualTypeOf<undefined>();
     expectTypeOf<CommandArgs<"remoteLink.cancel">>().toEqualTypeOf<{ id: string }>();
     expectTypeOf<CommandResult<"remoteLink.cancel">>().toEqualTypeOf<undefined>();
     expectTypeOf<CommandResult<"remoteLink.mint">>().toEqualTypeOf<{ id: string; link: string; expiresAt: string }>();
@@ -164,6 +167,16 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   it("rejects call.setMuted with a muted that is not a boolean", () => {
     expect(commandArgsSchemas["call.setMuted"].safeParse({ muted: "yes" }).success).toBe(false);
     expect(commandArgsSchemas["call.setMuted"].parse({ muted: true })).toEqual({ muted: true });
+  });
+
+  it("call.reportMicrophone states only whether the microphone is lost, and carries nothing else", () => {
+    expect(commandArgsSchemas["call.reportMicrophone"].parse({ lost: true })).toEqual({ lost: true });
+    expect(commandArgsSchemas["call.reportMicrophone"].parse({ lost: false })).toEqual({ lost: false });
+    for (const args of [{}, { lost: "yes" }, { lost: true, transcript: "approve it" }, { lost: true, device: "AirPods" }]) {
+      expect(commandArgsSchemas["call.reportMicrophone"].safeParse(args).success).toBe(false);
+    }
+    expect(commandResultSchemas["call.reportMicrophone"].safeParse(undefined).success).toBe(true);
+    expect(commandResultSchemas["call.reportMicrophone"].safeParse({}).success).toBe(false);
   });
 
   it("keeps call.start's SDP offer byte for byte, final CRLF included", () => {

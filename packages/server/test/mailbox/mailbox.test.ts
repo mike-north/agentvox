@@ -959,7 +959,7 @@ describe("MailboxService desired state from the phone", () => {
   it("turns a mute in the phone's object into call.setMuted from the phone, over the stored transport", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
     const object = await ackedThrough(h, link, 1);
     expect(h.dispatch).toHaveBeenCalledOnce();
     expect(h.dispatch).toHaveBeenCalledWith(
@@ -977,8 +977,8 @@ describe("MailboxService desired state from the phone", () => {
   it("applies both a mute and a hang-up written between two polls, mute first", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
-    await putDesired(h, link, { seq: 2, muted: true, call: "ended" });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
+    await putDesired(h, link, { seq: 2, muted: true, call: "ended", microphoneLost: false });
     const object = await ackedThrough(h, link, 2);
     expect(h.dispatch.mock.calls.map(([surface, command, transport]) => [surface, command.name, command.args, transport])).toEqual([
       [phoneSurface(link), "call.setMuted", { muted: true }, "stored"],
@@ -996,10 +996,65 @@ describe("MailboxService desired state from the phone", () => {
     ]);
   });
 
+  it("turns a lost microphone in the phone's object into call.reportMicrophone from the phone, once", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 1, muted: false, call: "up", microphoneLost: true });
+    const object = await ackedThrough(h, link, 1);
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    expect(h.dispatch).toHaveBeenCalledWith(
+      phoneSurface(link),
+      { id: "phone-1-microphone", name: "call.reportMicrophone", args: { lost: true } },
+      "stored",
+    );
+    expect(object.acks).toEqual([
+      {
+        seq: 1,
+        rev: 5,
+        outcomes: [{ name: "call.reportMicrophone", answer: { type: "ack", commandId: "phone-1-microphone", rev: 5 } }],
+      },
+    ]);
+    // The phone states the same loss again (a mute rides along): the loss is not reported twice.
+    await putDesired(h, link, { seq: 2, muted: true, call: "up", microphoneLost: true });
+    await ackedThrough(h, link, 2);
+    expect(h.dispatch.mock.calls.map(([, command]) => command.name)).toEqual(["call.reportMicrophone", "call.setMuted"]);
+  });
+
+  it("reports a recovered microphone, and a loss stated just before a hang-up ahead of it", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    await putDesired(h, link, { seq: 1, muted: false, call: "up", microphoneLost: true });
+    await ackedThrough(h, link, 1);
+    await putDesired(h, link, { seq: 2, muted: false, call: "up", microphoneLost: false });
+    await ackedThrough(h, link, 2);
+    await putDesired(h, link, { seq: 3, muted: true, call: "ended", microphoneLost: true });
+    await ackedThrough(h, link, 3);
+    expect(h.dispatch.mock.calls.map(([, command]) => [command.name, command.args])).toEqual([
+      ["call.reportMicrophone", { lost: true }],
+      ["call.reportMicrophone", { lost: false }],
+      ["call.setMuted", { muted: true }],
+      ["call.reportMicrophone", { lost: true }],
+      ["call.hangUp", {}],
+    ]);
+  });
+
+  it("states a refused microphone report again on the phone's next object", async () => {
+    const h = harness();
+    const link = await answeredCall(h);
+    h.dispatch.mockImplementationOnce((_surface, command) =>
+      Promise.resolve({ type: "rejected", commandId: command.id, reason: "not-allowed-now", message: "not yet" }),
+    );
+    await putDesired(h, link, { seq: 1, muted: false, call: "up", microphoneLost: true });
+    await ackedThrough(h, link, 1);
+    await putDesired(h, link, { seq: 2, muted: false, call: "up", microphoneLost: true });
+    await ackedThrough(h, link, 2);
+    expect(h.dispatch.mock.calls.map(([, command]) => command.name)).toEqual(["call.reportMicrophone", "call.reportMicrophone"]);
+  });
+
   it("acks an object that changed nothing, with no outcomes: a mute and unmute between polls", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 2, muted: false, call: "up" });
+    await putDesired(h, link, { seq: 2, muted: false, call: "up", microphoneLost: false });
     const object = await ackedThrough(h, link, 2);
     expect(h.dispatch).not.toHaveBeenCalled();
     expect(object.acks).toEqual([{ seq: 2, rev: 5, outcomes: [] }]);
@@ -1012,7 +1067,7 @@ describe("MailboxService desired state from the phone", () => {
     h.bridge.change = { run: "r_test", rev: 6, state: { ...PHONE_STATE, muted: true } };
     h.service.noteStateChanged();
     // The phone hangs up before it saw that mute, still stating its own unmuted mic.
-    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended", microphoneLost: false });
     await ackedThrough(h, link, 1);
     expect(h.dispatch.mock.calls.map(([, command]) => command.name)).toEqual(["call.hangUp"]);
   });
@@ -1020,12 +1075,12 @@ describe("MailboxService desired state from the phone", () => {
   it("dispatches nothing for an object whose seq is not newer, and keeps its ack", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 2, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 2, muted: true, call: "up", microphoneLost: false });
     await ackedThrough(h, link, 2);
-    await putDesired(h, link, { seq: 1, muted: false, call: "up" });
+    await putDesired(h, link, { seq: 1, muted: false, call: "up", microphoneLost: false });
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     // The identical object read again (a repeat) changes nothing either.
-    await putDesired(h, link, { seq: 2, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 2, muted: true, call: "up", microphoneLost: false });
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     expect(h.dispatch).toHaveBeenCalledOnce();
     expect((await stateIn(h, link)).acks.map((a) => a.seq)).toEqual([2]);
@@ -1034,9 +1089,9 @@ describe("MailboxService desired state from the phone", () => {
   it("drops an ack once the phone's object shows a later seq", async () => {
     const h = harness();
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
     await ackedThrough(h, link, 1);
-    await putDesired(h, link, { seq: 2, muted: false, call: "up" });
+    await putDesired(h, link, { seq: 2, muted: false, call: "up", microphoneLost: false });
     const object = await ackedThrough(h, link, 2);
     expect(object.acks.map((a) => a.seq)).toEqual([2]);
   });
@@ -1047,7 +1102,7 @@ describe("MailboxService desired state from the phone", () => {
       Promise.resolve({ type: "rejected", commandId: command.id, reason: "failed", message: "The session would not close." }),
     );
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended", microphoneLost: false });
     const object = await ackedThrough(h, link, 1);
     expect(object.acks[0]?.outcomes).toEqual([
       {
@@ -1063,10 +1118,10 @@ describe("MailboxService desired state from the phone", () => {
       Promise.resolve({ type: "rejected", commandId: command.id, reason: "failed", message: "Not now." }),
     );
     const link = await answeredCall(h);
-    await putDesired(h, link, { seq: 1, muted: false, call: "ended" });
+    await putDesired(h, link, { seq: 1, muted: false, call: "ended", microphoneLost: false });
     await ackedThrough(h, link, 1);
     // The phone's retry restates the same facts under a new seq.
-    await putDesired(h, link, { seq: 2, muted: false, call: "ended" });
+    await putDesired(h, link, { seq: 2, muted: false, call: "ended", microphoneLost: false });
     const object = await ackedThrough(h, link, 2);
     expect(h.dispatch.mock.calls.map(([, command]) => command.id)).toEqual(["phone-1-hang-up", "phone-2-hang-up"]);
     expect(object.acks[0]?.outcomes).toEqual([
@@ -1097,12 +1152,12 @@ describe("MailboxService desired state from the phone", () => {
     // An object sealed under the status role must not be accepted either.
     h.fake.objects.set(
       `calls/${link.call.id}/control`,
-      await seal(link.call.callKey, statusAad(link.call.id), JSON.stringify({ seq: 1, muted: true, call: "up" })),
+      await seal(link.call.callKey, statusAad(link.call.id), JSON.stringify({ seq: 1, muted: true, call: "up", microphoneLost: false })),
     );
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
     expect(h.dispatch).not.toHaveBeenCalled();
     expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored").length).toBe(1);
-    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
     await ackedThrough(h, link, 1);
     expect(h.dispatch).toHaveBeenCalledOnce();
   });
@@ -1111,7 +1166,7 @@ describe("MailboxService desired state from the phone", () => {
     const h = harness();
     const link = await answeredCall(h);
     h.service.noteCallEnded();
-    await putDesired(h, link, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
     expect(h.dispatch).not.toHaveBeenCalled();
   });
@@ -1126,7 +1181,7 @@ describe("MailboxService desired state from the phone", () => {
       expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
     });
     const call = callRoutesOf(link.id, await acceptedInner(h.fake, link));
-    await putDesired(h, { link, call }, { seq: 1, muted: true, call: "ended" });
+    await putDesired(h, { link, call }, { seq: 1, muted: true, call: "ended", microphoneLost: false });
     await ackedThrough(h, { link, call }, 1);
     const logged = JSON.stringify(h.events);
     const channel = [toBase64Url(call.callKey), call.statusGetUrl, call.controlPutUrl];
@@ -1174,7 +1229,7 @@ describe("MailboxService against another holder of the link, once a phone joined
     const answered = await answeredCall(h);
     const { link } = answered;
     // What another holder of the link could write, had it a way to reach the control object.
-    const forged: DesiredState = { seq: 7, muted: true, call: "ended" };
+    const forged: DesiredState = { seq: 7, muted: true, call: "ended", microphoneLost: false };
     h.fake.objects.set(`calls/${link.id}/control`, await sealDesiredState(link.key, link.id, forged));
     await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 3);
     await vi.waitFor(() => {
@@ -1184,7 +1239,7 @@ describe("MailboxService against another holder of the link, once a phone joined
     const logged = JSON.stringify(h.events.filter((l) => l.kind === "mailbox.controls-ignored"));
     for (const content of ["muted", "ended", "seq", toBase64Url(link.key)]) expect(logged).not.toContain(content);
     // The phone that joined is still heard, from its own next statement.
-    await putDesired(h, answered, { seq: 1, muted: true, call: "up" });
+    await putDesired(h, answered, { seq: 1, muted: true, call: "up", microphoneLost: false });
     await ackedThrough(h, answered, 1);
     expect(h.dispatch).toHaveBeenCalledOnce();
     expect(h.dispatch).toHaveBeenCalledWith(phoneSurface(answered), expect.objectContaining({ name: "call.setMuted" }), "stored");
@@ -1194,10 +1249,10 @@ describe("MailboxService against another holder of the link, once a phone joined
     const h = harness();
     const answered = await answeredCall(h);
     const { call } = answered;
-    const first = await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up" });
+    const first = await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up", microphoneLost: false });
     h.fake.objects.set(`calls/${call.id}/control`, first);
     await ackedThrough(h, answered, 1);
-    await putDesired(h, answered, { seq: 2, muted: false, call: "up" });
+    await putDesired(h, answered, { seq: 2, muted: false, call: "up", microphoneLost: false });
     await ackedThrough(h, answered, 2);
     expect(h.dispatch).toHaveBeenCalledTimes(2);
     // Whoever replays the phone's first object (the storage layer, or anyone who kept its bytes).

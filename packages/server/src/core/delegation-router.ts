@@ -89,6 +89,9 @@
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and Claude name the user only by the name the current call
  *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
+ *  - A lost microphone is told to the voice model once per loss, as one spoken line
+ *    (`core/microphone-notes.ts`): never again while it stays lost, again only after the call's
+ *    microphone holder reports one back, and afresh in each call. Mute changes none of this.
  */
 import type {
   DelegationCreatedEvent,
@@ -102,6 +105,7 @@ import { pickCodeword } from "./codewords.js";
 import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type StampedSentence, type Trigger } from "./triggers.js";
 import { TranscriptAssembler, type RequestCut } from "./turns.js";
 import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
+import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
@@ -585,6 +589,13 @@ export class DelegationRouter {
   #gap: { -readonly [K in keyof GapFacts]: GapFacts[K] } | null = null;
   /** Each voice session is briefed once; only a failed nonempty handoff leaves facts unconsumed. */
   #recapSent = false;
+  /** Whether the call's microphone holder last reported its microphone lost. */
+  #microphoneLost = false;
+  /**
+   * Whether the voice model has been told of the current loss: the one note per loss is sent only
+   * while the microphone is lost and this is false.
+   */
+  #microphoneLossTold = false;
   /** Whether Claude spoke (`say`) for one of the open turn's requests. */
   #saidInTurn = false;
   /**
@@ -1030,15 +1041,20 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     this.#recapActive = true;
     this.#recapSent = false;
+    this.#microphoneLost = false;
+    this.#microphoneLossTold = false;
   }
 
   /**
-   * The voice session is accepting appends (`session.started` arrived). If the bridge still
+   * The voice session is accepting appends (`session.started` arrived). A lost microphone
+   * reported before now, and not yet told, is told first. If the bridge still
    * holds conversation state, hand it to the session as silent background so the user is not
    * greeted by a blank slate. Nothing is spoken about it: the voice just greets and carries
    * the context into whatever the user says next.
    */
   onVoiceReady(): void {
+    // A loss reported before the session could take appends is told now.
+    this.#tellMicrophoneLoss();
     const moved = this.#movedFrom;
     if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, moved.status, this.#user().name) })) {
       moved.told = true;
@@ -1098,6 +1114,8 @@ export class DelegationRouter {
       });
     }
     this.#dropUnheard("call-ended");
+    this.#microphoneLost = false;
+    this.#microphoneLossTold = false;
     this.#replies.callEnded();
     this.#releasePermissionToTerminal("the call ended");
     this.#dropHeldSays("call-ended");
@@ -1108,6 +1126,30 @@ export class DelegationRouter {
   }
 
   // ---------------------------------------------------------------- server → router
+
+  /**
+   * The device holding the call's microphone reported it lost (`lost`) or back. The first report
+   * of a loss tells the voice model, which says so aloud once, since the user may not be looking at
+   * the screen; further reports of the same loss say nothing. A microphone back says nothing, and
+   * lets the next loss be told. Mute is not consulted: a muted user still learns the mic is gone.
+   * A note the voice session did not take (its sideband not yet accepting appends) is not counted
+   * as told: the loss is kept, and told when the session reports ready ({@link onVoiceReady}),
+   * still once in all.
+   */
+  onMicrophoneReport(lost: boolean): void {
+    this.#microphoneLost = lost;
+    if (!lost) {
+      this.#microphoneLossTold = false;
+      return;
+    }
+    this.#tellMicrophoneLoss();
+  }
+
+  /** Sends the one note for the current loss, if the microphone is lost and it is not yet told. */
+  #tellMicrophoneLoss(): void {
+    if (!this.#microphoneLost || this.#microphoneLossTold) return;
+    this.#microphoneLossTold = this.#voice({ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE });
+  }
 
   /**
    * The bridge was bound to a session: another one, or the same one again (`sameSession`).

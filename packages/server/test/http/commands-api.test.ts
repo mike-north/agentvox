@@ -23,6 +23,7 @@ import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
@@ -54,6 +55,11 @@ class FakeSideband implements SidebandLike {
     if (this.failMute && event.type === "session.input_audio.mute") throw new Error("sideband is not open");
     this.sent.push(event);
     if (event.type === "session.close") this.close();
+  }
+
+  /** Delivers `session.started` from the service, as the sideband does once the session is up. */
+  start(): void {
+    for (const listener of this.#messages) listener({ type: "session.started", session: { id: "live_started" } });
   }
 
   /** Delivers a service closure without a person asking to hang up. */
@@ -1101,5 +1107,89 @@ describe("a start OpenAI refused over the key or project reads .env again on the
     expect(await callFrom("s-a")).toMatchObject({ type: "ack" });
     expect(createdWith.map((c) => c.apiKey)).toEqual([RIGHT_KEY, RIGHT_KEY]);
     expect(rereads()).toEqual([]);
+  });
+});
+
+// The device holding the call's microphone reports it lost so the user, who may not be looking at
+// the screen, hears it once. Expected appends follow the decision: one commentary per loss, also
+// on a muted call, and only from the call's own microphone holder.
+describe("call.reportMicrophone", () => {
+  /** The spoken notes about a lost microphone that reached the voice model. */
+  function lossNotes(sideband: FakeSideband | undefined): unknown[] {
+    return (sideband?.sent ?? []).filter(
+      (e) => e.type === "session.commentary.append" && (e as { content?: unknown }).content === MICROPHONE_LOST_NOTE,
+    );
+  }
+
+  it("speaks a lost microphone once, even while the call is muted", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await send(P1, "call.setMuted", { muted: true });
+    const res = await send(P1, "call.reportMicrophone", { lost: true });
+    expect(res.body).toMatchObject({ type: "ack" });
+    expect(state().muted).toBe(true);
+    expect(lossNotes(sidebands[0])).toHaveLength(1);
+    expect(lossNotes(sidebands[0])[0]).toMatchObject({ type: "session.commentary.append", delegation_id: null });
+    await send(P1, "call.reportMicrophone", { lost: true });
+    expect(lossNotes(sidebands[0])).toHaveLength(1);
+  });
+
+  // Regression: the page goes live on its own data channel, which can happen before
+  // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
+  it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const sideband = sidebands[0];
+    if (sideband === undefined) throw new Error("no sideband");
+    sideband.isOpen = false;
+    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
+    expect(lossNotes(sideband)).toHaveLength(0);
+    sideband.isOpen = true;
+    sideband.start();
+    expect(lossNotes(sideband)).toHaveLength(1);
+    sideband.start();
+    expect(lossNotes(sideband)).toHaveLength(1);
+  });
+
+  it("speaks a second loss after the microphone came back", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await send(P1, "call.reportMicrophone", { lost: true });
+    expect((await send(P1, "call.reportMicrophone", { lost: false })).body).toMatchObject({ type: "ack" });
+    expect(lossNotes(sidebands[0])).toHaveLength(1);
+    await send(P1, "call.reportMicrophone", { lost: true });
+    expect(lossNotes(sidebands[0])).toHaveLength(2);
+  });
+
+  it("refuses a report from a page that does not hold the call, and says nothing", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const res = await send(P2, "call.reportMicrophone", { lost: true });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(lossNotes(sidebands[0])).toHaveLength(0);
+  });
+
+  it("refuses the band, which holds no microphone", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const res = await send(BAND, "call.reportMicrophone", { lost: true });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(lossNotes(sidebands[0])).toHaveLength(0);
+  });
+
+  it("refuses a phone surface while the call is on the laptop", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const res = await send(PHONE, "call.reportMicrophone", { lost: true });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(lossNotes(sidebands[0])).toHaveLength(0);
+  });
+
+  it("acks a report with no call up, changing nothing", async () => {
+    const revBefore = server.stateStore.rev;
+    const res = await send(P1, "call.reportMicrophone", { lost: true });
+    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: revBefore });
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("rejects arguments other than { lost: boolean }", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const res = await send(P1, "call.reportMicrophone", { lost: "yes" });
+    expect(res.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+    expect(lossNotes(sidebands[0])).toHaveLength(0);
   });
 });
