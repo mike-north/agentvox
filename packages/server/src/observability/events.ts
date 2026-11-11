@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
+import type { CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
@@ -120,6 +120,22 @@ export interface EventCatalogue {
   "page.socket.opened": NoData;
   /** A surface id lost its last open surface socket; `holdsCall` says whether it holds the call. */
   "page.socket.closed": { readonly holdsCall: boolean };
+  /**
+   * The page's WebRTC connection to GPT-Live changed state, as the page reports it (`ids.surface`
+   * names the page; `ids.call` the call that page holds, and is absent when it holds none, even
+   * if another page's call is up). `connection` and `ice` are the browser's own state names. A
+   * report identical to the page's previous one is not logged, and neither is any beyond the
+   * per-call cap (see `page.peer-reports-limited`).
+   */
+  "page.peer-state": {
+    readonly connection: PeerConnectionState;
+    readonly ice: IceConnectionState;
+  };
+  /**
+   * A page's peer reports for one call passed the cap on logged ones; logged once per call, and
+   * the reports after it are dropped. `limit` is the cap.
+   */
+  "page.peer-reports-limited": { readonly limit: number };
 
   // ------------------------------------------------------------ the bound session
   /**
@@ -318,7 +334,22 @@ export interface EventCatalogue {
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
-  "voice.ended": { readonly reason: string };
+  "voice.ended": {
+    readonly reason: string;
+    /**
+     * Present only when the sideband socket closed without GPT-Live finishing the session
+     * (`reason` is then "disconnected"): the WebSocket close code and reason the socket gave, and
+     * how many client events were still unsent (the reason is cut to the protocol's 123 bytes).
+     * Absent when GPT-Live ended the session itself.
+     */
+    readonly sideband?: { readonly code: number; readonly closeReason: string; readonly unsent: number };
+    /**
+     * Present with `sideband`: milliseconds from the last speech in the call (the user's or the
+     * voice model's) to the close, null when nobody had spoken. Short means the connection was
+     * lost mid-conversation; long means it had been quiet, as an idle teardown would be.
+     */
+    readonly msSinceLastVoiceActivity?: number | null;
+  };
   /**
    * GPT-Live finalized the session (`session.closed`) and said why, e.g. `close_requested`,
    * `expired` or `connection_lost`. Recorded even when the bridge had already moved to another call.

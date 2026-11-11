@@ -120,6 +120,8 @@ export {
 } from "./surface-state.js";
 export {
   COMMAND_NAMES,
+  ICE_CONNECTION_STATES,
+  PEER_CONNECTION_STATES,
   REJECT_REASONS,
   commandArgsSchemas,
   commandResultSchemas,
@@ -128,6 +130,8 @@ export {
   type CommandArgs,
   type CommandName,
   type CommandResult,
+  type IceConnectionState,
+  type PeerConnectionState,
   type RejectReason,
 } from "./surface-commands.js";
 export {

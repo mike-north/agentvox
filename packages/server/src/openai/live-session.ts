@@ -122,7 +122,20 @@ export interface SidebandEvents {
   /** Transport-level failure (socket error, undecodable frame); not an API `error` event. */
   readonly error: [Error];
   /** The socket closed; no further events will arrive. */
-  readonly close: [];
+  readonly close: [SidebandClose];
+}
+
+/**
+ * What a sideband WebSocket said when it closed: the close code and reason from the closing
+ * handshake (code 1006 means the connection was lost with no handshake), and how many client
+ * events were still unsent. Only the count of unsent events is kept, never their contents.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc6455#section-7.4
+ */
+export interface SidebandClose {
+  readonly code: number;
+  readonly reason: string;
+  readonly unsent: number;
 }
 
 /** The slice of a sideband WebSocket the session needs; implemented by {@link connectSideband} and test fakes. */
@@ -150,6 +163,23 @@ export type LiveSessionError =
       readonly error: Error;
     };
 
+/**
+ * The most bytes of a WebSocket close reason the log keeps. The protocol already limits a close
+ * frame's reason to 123 bytes (a control frame carries at most 125, two of them the code); the
+ * log states the bound itself instead of relying on the socket library to enforce it.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc6455#section-5.5
+ */
+export const CLOSE_REASON_MAX_BYTES = 123;
+
+/** `reason` cut to at most {@link CLOSE_REASON_MAX_BYTES} UTF-8 bytes, never mid-character. */
+export function boundCloseReason(reason: string): string {
+  const bytes = Buffer.from(reason, "utf8");
+  if (bytes.length <= CLOSE_REASON_MAX_BYTES) return reason;
+  // A cut inside a multi-byte character decodes to U+FFFD at the end; drop it.
+  return bytes.subarray(0, CLOSE_REASON_MAX_BYTES).toString("utf8").replace(/\uFFFD+$/u, "");
+}
+
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
   readonly started: [SessionStartedEvent];
@@ -164,7 +194,7 @@ export interface LiveSessionEvents {
   /** The session finished finalizing (any reason, including our own close request). */
   readonly closed: [SessionClosedEvent];
   /** The sideband socket went away. The Live session may still be running without control. */
-  readonly disconnected: [];
+  readonly disconnected: [SidebandClose];
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
@@ -250,9 +280,9 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       this.#transportErrors += 1;
       this.emit("error", { source: "transport", error });
     });
-    this.#sideband.on("close", () => {
+    this.#sideband.on("close", (close) => {
       this.#finish();
-      this.emit("disconnected");
+      this.emit("disconnected", close);
     });
   }
 
@@ -442,8 +472,8 @@ class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLi
       // wrapped with the original attached. Forward only genuine transport failures.
       if (error.error === undefined) this.emit("error", error);
     });
-    ws.on("close", () => {
-      this.emit("close");
+    ws.on("close", (code, reason, unsent) => {
+      this.emit("close", { code, reason, unsent: unsent.length });
     });
   }
 

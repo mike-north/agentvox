@@ -29,6 +29,12 @@
  * screen. It never carries what the user said, and nothing about it can answer a permission, stop
  * Claude or hang up.
  *
+ * `call.reportPeer` is the laptop page telling the bridge how its WebRTC connection to GPT-Live
+ * stands when that changes. It is a report, not an intent: it changes no state and exists so the
+ * bridge's event log can show the page's side of a call that dropped. The bridge bounds what it
+ * logs, and its answer says what became of the report: `logged`, `repeat` (the same states as the
+ * surface's last report, not logged) or `limit` (this call's cap on logged reports is spent).
+ *
  * `replacing` is a person's yes, pressed on the band. Only the `control` role may send `call.place`
  * (the bridge's allow list), so nothing on the voice side (the voice model's tools and trigger
  * phrases, the page, the phone, a spoken request) can answer that question.
@@ -55,6 +61,26 @@ const sessionIdSchema = z.string().trim().min(1).max(128);
  */
 const callIdSchema = z.string().min(1).max(128);
 
+/**
+ * The states of a page's `RTCPeerConnection`, and of its ICE transport, as the browser names them.
+ *
+ * @see https://www.w3.org/TR/webrtc/#rtcpeerconnectionstate-enum
+ * @see https://www.w3.org/TR/webrtc/#rtciceconnectionstate-enum
+ */
+export const PEER_CONNECTION_STATES = ["new", "connecting", "connected", "disconnected", "failed", "closed"] as const;
+export const ICE_CONNECTION_STATES = [
+  "new",
+  "checking",
+  "connected",
+  "completed",
+  "failed",
+  "disconnected",
+  "closed",
+] as const;
+
+export type PeerConnectionState = (typeof PEER_CONNECTION_STATES)[number];
+export type IceConnectionState = (typeof ICE_CONNECTION_STATES)[number];
+
 /** Each command's argument schema, by name. Strict, so a command cannot carry unknown fields. */
 export const commandArgsSchemas = {
   "call.start": z.strictObject({ sdpOffer: sdpOfferSchema, user: userNameSchema.exactOptional() }),
@@ -66,6 +92,10 @@ export const commandArgsSchemas = {
   "remoteLink.cancel": z.strictObject({ id: z.string().min(1).max(128) }),
   "remoteLink.mint": z.strictObject({ user: userNameSchema.exactOptional() }),
   "page.focus": z.strictObject({}),
+  "call.reportPeer": z.strictObject({
+    connection: z.enum(PEER_CONNECTION_STATES),
+    ice: z.enum(ICE_CONNECTION_STATES),
+  }),
   "session.bind": z.strictObject({ sessionId: sessionIdSchema }),
   "call.place": z.strictObject({ sessionId: sessionIdSchema, replacing: callIdSchema.exactOptional() }),
 } as const;
@@ -80,6 +110,7 @@ export const commandResultSchemas = {
   "remoteLink.cancel": z.undefined(),
   "remoteLink.mint": z.strictObject({ id: z.string(), link: z.string(), expiresAt: z.string() }),
   "page.focus": z.strictObject({ focused: z.boolean() }),
+  "call.reportPeer": z.strictObject({ outcome: z.enum(["logged", "repeat", "limit"]) }),
   "session.bind": z.undefined(),
   "call.place": z.discriminatedUnion("outcome", [
     z.strictObject({ outcome: z.literal("placing"), call: callIdSchema }),

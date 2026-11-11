@@ -135,6 +135,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
       "remoteLink.mint",
       "remoteLink.cancel",
       "page.focus",
+      "call.reportPeer",
       "session.bind",
       "call.place",
     ];
@@ -270,6 +271,10 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
     expect(commandResultSchemas["call.setMuted"].safeParse(undefined).success).toBe(true);
     expect(commandResultSchemas["call.setMuted"].safeParse({}).success).toBe(false);
     expect(commandResultSchemas["page.focus"].parse({ focused: false })).toEqual({ focused: false });
+    for (const outcome of ["logged", "repeat", "limit"]) {
+      expect(commandResultSchemas["call.reportPeer"].parse({ outcome })).toEqual({ outcome });
+    }
+    expect(commandResultSchemas["call.reportPeer"].safeParse({ outcome: "dropped" }).success).toBe(false);
   });
 });
 

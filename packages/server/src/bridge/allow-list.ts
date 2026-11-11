@@ -49,6 +49,7 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
     "conversation.end",
     "remoteLink.mint",
     "page.focus",
+    "call.reportPeer",
     "session.bind",
   ],
   "remote-media": ["call.setMuted", "call.reportMicrophone", "call.hangUp", "conversation.end"],
@@ -62,6 +63,14 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
  * on, never into a store that keeps acks for a later pickup.
  */
 export const SECRET_RESULT_COMMANDS: readonly CommandName[] = ["call.start", "remoteLink.mint"];
+
+/**
+ * Commands whose accepted runs the dispatcher leaves out of the event log (no `surface.command`
+ * or `surface.ack` line), because their handler writes its own, bounded record. A page can send
+ * them as fast as it likes; logging every run would make the log's size the page's choice.
+ * Rejections are logged like any command's.
+ */
+export const SELF_RECORDING_COMMANDS: readonly CommandName[] = ["call.reportPeer"];
 
 /**
  * How a transport answers a command: `connection` answers on the connection the command came in

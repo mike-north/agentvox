@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { BridgeState, CallDropReason } from "@agtvox/contracts";
 import { PageSession } from "../../../src/web/page-session.js";
 import type { VoiceState } from "../../../src/web/voice-client.js";
-import { VoiceClient } from "../../../src/web/voice-client.js";
+import { VoiceClient, type VoiceClientEvents } from "../../../src/web/voice-client.js";
 
 /** The data channel's observable contract, with service messages driven by each test. */
 class Channel extends EventTarget {
@@ -29,6 +29,8 @@ class Peer extends EventTarget {
   readonly iceGatheringState = "complete";
   readonly localDescription = { sdp: "v=0 offer" };
   closed = false;
+  connectionState = "new";
+  iceConnectionState = "new";
   constructor() { super(); Peer.current = this; }
   addTrack(): void { return; }
   createDataChannel(): Channel { return this.channel; }
@@ -44,6 +46,7 @@ afterEach(() => vi.unstubAllGlobals());
 async function start(
   onState: (state: VoiceState) => void = () => undefined,
   onDropped: (reason: CallDropReason) => void = () => undefined,
+  onPeerTransition?: VoiceClientEvents["onPeerTransition"],
 ): Promise<{
   voice: VoiceClient; channel: Channel; observed: string[];
   stopTrack: ReturnType<typeof vi.fn>; audio: HTMLAudioElement;
@@ -57,7 +60,7 @@ async function start(
   const voice = new VoiceClient(audio, {
     onState: (state) => { observed.push(state); onState(state); }, onDropped: (reason) => { observed.push(`drop:${reason}`); onDropped(reason); },
     onTranscript: () => undefined, onMuteChanged: () => undefined, onError: () => undefined, onMicrophone: () => undefined,
-    onPeer: () => undefined, onStreams: () => undefined, onAudioBlocked: () => undefined,
+    onPeer: () => undefined, ...(onPeerTransition === undefined ? {} : { onPeerTransition }), onStreams: () => undefined, onAudioBlocked: () => undefined,
   }, () => Promise.resolve({ sdp: "v=0 answer" }), "phone-test");
   await voice.start();
   const channel = Peer.current.channel;
@@ -252,4 +255,25 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     voice?.release();
     await server.close();
   }
+});
+
+// The bridge's log can only show the page's side of a drop if the page reports each change of the
+// peer connection and of its ICE transport, in the browser's own state names.
+// @see https://www.w3.org/TR/webrtc/#rtcpeerconnectionstate-enum
+it("reports peer-connection and ICE state changes, with both states, as they happen", async () => {
+  const seen: { connection: string; ice: string }[] = [];
+  await start(undefined, undefined, (states) => seen.push(states));
+  const peer = Peer.current;
+  peer.iceConnectionState = "disconnected";
+  peer.dispatchEvent(new Event("iceconnectionstatechange"));
+  peer.connectionState = "disconnected";
+  peer.dispatchEvent(new Event("connectionstatechange"));
+  peer.iceConnectionState = "failed";
+  peer.connectionState = "failed";
+  peer.dispatchEvent(new Event("connectionstatechange"));
+  expect(seen).toEqual([
+    { connection: "new", ice: "disconnected" },
+    { connection: "disconnected", ice: "disconnected" },
+    { connection: "failed", ice: "failed" },
+  ]);
 });

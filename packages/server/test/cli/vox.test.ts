@@ -178,6 +178,7 @@ function fakeCommandHandlers(): CommandHandlers {
     "call.hangUp": none,
     "conversation.end": none,
     "remoteLink.cancel": () => Promise.resolve(undefined),
+    "call.reportPeer": () => Promise.resolve({ outcome: "logged" as const }),
     "remoteLink.mint": (surface, args) => {
       mints.push({ surface, args });
       return mintHandler();

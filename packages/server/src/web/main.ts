@@ -47,6 +47,7 @@ import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
+import { peerTransitionReporter } from "./peer-report.js";
 import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MicrophoneLossReport } from "./microphone-report.js";
@@ -1002,6 +1003,8 @@ const voice = new VoiceClient(
     onPeer: (peer) => {
       update({ peer });
     },
+    // Diagnostic only: it changes no page or bridge state, and a failed report is not worth a retry.
+    onPeerTransition: peerTransitionReporter(bridge),
     onStreams: (microphone, output) => {
       meter.attach(microphone, output);
       audioDevices.attach(microphone);

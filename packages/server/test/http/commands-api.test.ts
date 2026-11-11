@@ -26,7 +26,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
-import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
@@ -37,7 +37,7 @@ import { privateHome } from "../support/private-home.js";
 class FakeSideband implements SidebandLike {
   /** The fake transport accepts appends immediately unless a test holds it connecting. */
   isOpen = true;
-  readonly #onClose: (() => void)[] = [];
+  readonly #onClose: ((close: SidebandClose) => void)[] = [];
   readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
@@ -47,7 +47,7 @@ class FakeSideband implements SidebandLike {
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
     const l: unknown = listener;
-    if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "close") this.#onClose.push(l as (close: SidebandClose) => void);
     if (event === "event") this.#messages.push(l as (event: unknown) => void);
   }
 
@@ -67,9 +67,19 @@ class FakeSideband implements SidebandLike {
     for (const listener of this.#messages) listener({ type: "session.closed", reason });
   }
 
-  close(): void {
+  /** Delivers a server event, as the SDK's event channel would. */
+  receive(event: unknown): void {
+    for (const listener of this.#messages) listener(event);
+  }
+
+  /** Loses the socket the way a network failure does: closed, with no `session.closed` before it. */
+  lose(close: SidebandClose): void {
     this.open = false;
-    for (const l of this.#onClose.splice(0)) l();
+    for (const l of this.#onClose.splice(0)) l(close);
+  }
+
+  close(): void {
+    this.lose({ code: 1000, reason: "", unsent: 0 });
   }
 }
 
@@ -206,6 +216,149 @@ describe("POST /api/surface/commands", () => {
     expect(events.filter((event) => event.kind === "voice.ended")).toHaveLength(1);
     await send(BAND, "call.hangUp");
     expect(state().call.dropped).toBeUndefined();
+  });
+
+  // Bug (a call dropped as "disconnected" and the log could not say why): voice.ended recorded only
+  // the word "disconnected", dropping the sideband's close code, reason and unsent count.
+  it("regression: a sideband lost without session.closed records its close code, reason and unsent count", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.lose({ code: 1006, reason: "", unsent: 2 });
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "connection-lost" });
+    const ended = events.filter((event) => event.kind === "voice.ended");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]?.data).toEqual({
+      reason: "disconnected",
+      sideband: { code: 1006, closeReason: "", unsent: 2 },
+      msSinceLastVoiceActivity: null,
+    });
+    expect(ended[0]?.msg).toBe("voice session ended (disconnected; sideband closed with code 1006)");
+  });
+
+  it("records no sideband detail when GPT-Live ended the session itself", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.drop("connection_lost");
+    expect(events.find((event) => event.kind === "voice.ended")?.data).toEqual({ reason: "connection_lost" });
+  });
+
+  describe("call.reportPeer", () => {
+    const peerLogs = () => events.filter((event) => event.kind === "page.peer-state");
+    const report = (surface: SurfaceIdentity, connection: string, ice: string) =>
+      send(surface, "call.reportPeer", { connection, ice });
+
+    it("logs the page's peer and ICE state with the page and the call it holds, and changes no state", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      const before = state();
+      const answer = await report(P1, "disconnected", "checking");
+      expect(answer.body).toMatchObject({ type: "ack", result: { outcome: "logged" } });
+      expect(peerLogs()).toHaveLength(1);
+      expect(peerLogs()[0]?.data).toEqual({ connection: "disconnected", ice: "checking" });
+      expect(peerLogs()[0]?.ids).toEqual({ surface: "p1", call: "live_1" });
+      expect(state()).toEqual(before);
+    });
+
+    // Bug (a flapping peer could write log entries without limit): the bridge bounds them itself.
+    it("regression: a report identical to the surface's previous one is answered repeat and not logged", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      await report(P1, "connected", "connected");
+      const again = await report(P1, "connected", "connected");
+      expect(again.body).toMatchObject({ type: "ack", result: { outcome: "repeat" } });
+      expect(peerLogs()).toHaveLength(1);
+      expect((await report(P1, "disconnected", "connected")).body).toMatchObject({ result: { outcome: "logged" } });
+      expect(peerLogs()).toHaveLength(2);
+    });
+
+    it("regression: at most 100 reports are logged per call, the cap is logged once, and the rest are answered limit", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      let last: { body: unknown } | undefined;
+      // Alternating states never repeat the previous report, so only the cap can stop them.
+      for (let i = 0; i < 130; i += 1) last = await report(P1, i % 2 === 0 ? "connected" : "disconnected", "connected");
+      expect(peerLogs()).toHaveLength(100);
+      expect(last?.body).toMatchObject({ type: "ack", result: { outcome: "limit" } });
+      const capped = events.filter((event) => event.kind === "page.peer-reports-limited");
+      expect(capped).toHaveLength(1);
+      expect(capped[0]?.data).toEqual({ limit: 100 });
+      // The page's reports add no dispatcher lines either: the log's growth is bounded as a whole.
+      expect(events.filter((event) => event.kind === "surface.command" && event.msg.includes("call.reportPeer"))).toEqual([]);
+      expect(events.filter((event) => event.kind === "surface.ack" && event.msg.includes("call.reportPeer"))).toEqual([]);
+    });
+
+    // Bug (the cap could be bypassed): a page holding the call and another holding none, reporting
+    // alternately, kept resetting the limiter, so every report was logged.
+    it("regression: two pages reporting alternately cannot get past the cap", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      for (let i = 0; i < 150; i += 1) {
+        const states = i % 2 === 0 ? "connected" : "disconnected";
+        await report(P1, states, "connected");
+        await report(P2, states, "connected");
+      }
+      expect(peerLogs().filter((event) => event.ids?.surface === "p1")).toHaveLength(100);
+      expect(peerLogs().filter((event) => event.ids?.surface === "p2")).toHaveLength(100);
+      expect(events.filter((event) => event.kind === "page.peer-reports-limited")).toHaveLength(2);
+    });
+
+    it("counts afresh for the next call", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 first\r\n" });
+      for (let i = 0; i < 120; i += 1) await report(P1, i % 2 === 0 ? "connected" : "disconnected", "new");
+      await send(P1, "call.start", { sdpOffer: "v=0 second\r\n" });
+      expect((await report(P1, "connected", "new")).body).toMatchObject({ result: { outcome: "logged" } });
+    });
+
+    // Bug (ids.call named the live call for any page): a page that does not hold the call is not
+    // given its id.
+    it("regression: a page that holds no call is logged without the other page's call id", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      await report(P2, "failed", "failed");
+      const second = peerLogs().find((event) => event.ids?.surface === "p2");
+      expect(second?.ids).toEqual({ surface: "p2" });
+      expect(second?.ids?.call).toBeUndefined();
+    });
+
+    it("rejects a state the browser has no name for", async () => {
+      const answer = await report(P1, "melting", "checking");
+      expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+      expect(peerLogs()).toHaveLength(0);
+    });
+
+    it("is for the laptop page only: the band and the phone are refused", async () => {
+      for (const surface of [BAND, PHONE]) {
+        const answer = await report(surface, "failed", "failed");
+        expect(answer.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+      }
+      expect(peerLogs()).toHaveLength(0);
+    });
+  });
+
+  describe("voice.ended sideband detail", () => {
+    it("records how long the call had been quiet when the sideband was lost", async () => {
+      const now = vi.spyOn(Date, "now");
+      try {
+        await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+        now.mockReturnValue(1_000_000);
+        sidebands[0]?.receive({ type: "session.output_transcript.delta", event_id: "o1", delta: "ok. ", start_ms: 0, end_ms: 100 });
+        now.mockReturnValue(1_004_200);
+        sidebands[0]?.lose({ code: 1006, reason: "", unsent: 0 });
+        expect(events.find((event) => event.kind === "voice.ended")?.data).toMatchObject({
+          reason: "disconnected",
+          msSinceLastVoiceActivity: 4200,
+        });
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("records null when nobody had spoken", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.lose({ code: 1006, reason: "", unsent: 0 });
+      expect(events.find((event) => event.kind === "voice.ended")?.data).toMatchObject({ msSinceLastVoiceActivity: null });
+    });
+
+    it("keeps no more than the protocol's 123 bytes of the close reason", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.lose({ code: 4000, reason: "é".repeat(200), unsent: 0 });
+      const data = events.find((event) => event.kind === "voice.ended")?.data as { sideband: { closeReason: string } };
+      expect(Buffer.byteLength(data.sideband.closeReason)).toBeLessThanOrEqual(123);
+      expect(data.sideband.closeReason.length).toBeGreaterThan(0);
+    });
   });
 
   for (const [reason, expected] of [["expired", "expired"], ["future_reason", "unknown"], ["close_requested", null]] as const) {

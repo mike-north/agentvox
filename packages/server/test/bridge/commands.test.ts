@@ -12,7 +12,7 @@
  */
 import type { CommandName, SurfaceIdentity } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
-import { SECRET_RESULT_COMMANDS, SURFACE_ALLOW_LIST } from "../../src/bridge/allow-list.js";
+import { SECRET_RESULT_COMMANDS, SELF_RECORDING_COMMANDS, SURFACE_ALLOW_LIST } from "../../src/bridge/allow-list.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "../../src/bridge/commands.js";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 
@@ -44,6 +44,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": 0,
     "remoteLink.cancel": 0,
     "page.focus": 0,
+    "call.reportPeer": 0,
     "session.bind": 0,
     "call.place": 0,
   };
@@ -57,6 +58,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": () =>
       Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
     "page.focus": () => Promise.resolve({ focused: true }),
+    "call.reportPeer": () => Promise.resolve({ outcome: "logged" as const }),
     "session.bind": () => Promise.resolve(undefined),
     "call.place": () => Promise.resolve({ outcome: "here" }),
   };
@@ -94,6 +96,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
       calls["page.focus"] += 1;
       return merged["page.focus"](s, a);
     },
+    "call.reportPeer": (s, a) => {
+      calls["call.reportPeer"] += 1;
+      return merged["call.reportPeer"](s, a);
+    },
     "session.bind": (s, a) => {
       calls["session.bind"] += 1;
       return merged["session.bind"](s, a);
@@ -124,6 +130,7 @@ describe("SURFACE_ALLOW_LIST", () => {
         "call.setMuted",
         "call.start",
         "conversation.end",
+        "call.reportPeer",
         "page.focus",
         "remoteLink.mint",
         "session.bind",
@@ -506,5 +513,41 @@ describe("remoteLink.cancel", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
     expect(await dispatcher.dispatch(BAND, { id: "c", name: "remoteLink.cancel", args }, "connection"))
       .toMatchObject({ type: "rejected", reason: "invalid-args" });
+  });
+});
+
+describe("SELF_RECORDING_COMMANDS", () => {
+  // These commands' handlers write their own bounded record, so the dispatcher adds no
+  // `surface.command` / `surface.ack` line for an applied run, but still logs a refusal.
+  const REPORT_ARGS = { connection: "connected", ice: "connected" };
+
+  it("lists call.reportPeer", () => {
+    expect(SELF_RECORDING_COMMANDS).toEqual(["call.reportPeer"]);
+  });
+
+  it("logs no command or ack line for an applied call.reportPeer", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    const answer = await dispatcher.dispatch(PAGE, { id: "r1", name: "call.reportPeer", args: REPORT_ARGS }, "connection");
+    expect(answer.type).toBe("ack");
+    expect(events).toEqual([]);
+  });
+
+  it("still logs a refused call.reportPeer", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    await dispatcher.dispatch(BAND, { id: "r2", name: "call.reportPeer", args: REPORT_ARGS }, "connection");
+    await dispatcher.dispatch(PAGE, { id: "r3", name: "call.reportPeer", args: { connection: "melting", ice: "connected" } }, "connection");
+    expect(events.map((event) => event.kind)).toEqual(["surface.rejected", "surface.rejected"]);
+  });
+
+  it("logs a command and an ack line for every other command", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    await dispatcher.dispatch(PAGE, { id: "h1", name: "call.hangUp", args: {} }, "connection");
+    expect(events.map((event) => event.kind)).toEqual(["surface.command", "surface.ack"]);
   });
 });

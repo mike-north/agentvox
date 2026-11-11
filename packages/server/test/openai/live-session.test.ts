@@ -24,8 +24,11 @@ import {
   BROWSER_VISIBLE_SERVER_EVENTS,
   CLOSE_TIMEOUT_MS,
   LiveVoiceSession,
+  CLOSE_REASON_MAX_BYTES,
+  boundCloseReason,
   buildSessionConfig,
   type LiveSessionError,
+  type SidebandClose,
   type SidebandEvents,
   type SidebandLike,
 } from "../../src/openai/live-session.js";
@@ -40,7 +43,7 @@ class FakeSideband implements SidebandLike {
   readonly #listeners: {
     event: ((e: ConnectServerEvent) => void)[];
     error: ((e: Error) => void)[];
-    close: (() => void)[];
+    close: ((close: SidebandClose) => void)[];
   } = { event: [], error: [], close: [] };
 
   on<K extends keyof SidebandEvents>(
@@ -51,7 +54,7 @@ class FakeSideband implements SidebandLike {
     const l: unknown = listener;
     if (event === "event") this.#listeners.event.push(l as (e: ConnectServerEvent) => void);
     else if (event === "error") this.#listeners.error.push(l as (e: Error) => void);
-    else this.#listeners.close.push(l as () => void);
+    else this.#listeners.close.push(l as (close: SidebandClose) => void);
   }
 
   send(event: ConnectClientEvent): void {
@@ -76,8 +79,8 @@ class FakeSideband implements SidebandLike {
     for (const l of this.#listeners.error) l(error);
   }
 
-  drop(): void {
-    for (const l of this.#listeners.close) l();
+  drop(close: SidebandClose = { code: 1006, reason: "", unsent: 0 }): void {
+    for (const l of this.#listeners.close) l(close);
   }
 }
 
@@ -233,6 +236,16 @@ describe("event fan-out", () => {
     session.on("disconnected", onDisconnected);
     sideband.drop();
     expect(onDisconnected).toHaveBeenCalledOnce();
+  });
+
+  // Bug: a sideband close reached `disconnected` with no arguments, so a dropped call's log could
+  // not say whether the socket was lost (1006) or closed on purpose with a reason.
+  it("regression: disconnected carries the close code, reason and unsent count the sideband gave", () => {
+    const { session, sideband } = setup();
+    const onDisconnected = vi.fn();
+    session.on("disconnected", onDisconnected);
+    sideband.drop({ code: 4001, reason: "idle timeout", unsent: 2 });
+    expect(onDisconnected).toHaveBeenCalledExactlyOnceWith({ code: 4001, reason: "idle timeout", unsent: 2 });
   });
 
   it("ignores server events it does not model", () => {
@@ -461,5 +474,23 @@ describe("LiveVoiceSession.create", () => {
       ),
     ).rejects.toThrow("400 invalid sdp");
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("boundCloseReason", () => {
+  // @see https://www.rfc-editor.org/rfc/rfc6455#section-5.5 (a close frame's reason is at most 123 bytes)
+  it("leaves a reason within 123 bytes unchanged", () => {
+    expect(CLOSE_REASON_MAX_BYTES).toBe(123);
+    expect(boundCloseReason("idle timeout")).toBe("idle timeout");
+    expect(boundCloseReason("a".repeat(123))).toBe("a".repeat(123));
+  });
+
+  it("cuts a longer reason to 123 bytes", () => {
+    expect(boundCloseReason("a".repeat(500))).toBe("a".repeat(123));
+  });
+
+  it("never cuts inside a multi-byte character", () => {
+    // 'é' is 2 bytes: 61 of them are 122 bytes; the 62nd would straddle the 123-byte limit.
+    expect(boundCloseReason("é".repeat(200))).toBe("é".repeat(61));
   });
 });
