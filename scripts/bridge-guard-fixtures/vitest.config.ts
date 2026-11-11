@@ -10,6 +10,9 @@ export default defineConfig({
     root: import.meta.dirname,
     include: ["*.fixture.ts"],
     environment: "node",
-    setupFiles: [fileURLToPath(new URL("../bridge-guard/vitest-setup.ts", import.meta.url))],
+    setupFiles: [
+      fileURLToPath(new URL("../test-temp/vitest-setup.ts", import.meta.url)),
+      fileURLToPath(new URL("../bridge-guard/vitest-setup.ts", import.meta.url)),
+    ],
   },
 });
