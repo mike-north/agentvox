@@ -61,6 +61,7 @@ const scenario: Scenario = {
   tiers: ["A", "B"],
   utterance: REQUEST,
   say: "mcp",
+  caller: "companion-page",
   // `touch` is left out, so Claude Code asks for it while the reply is spoken. The `sleep` puts the
   // request about as far into the reply as on the call (4 s), past its first sentence.
   allowedTools: ["mcp__vox__say", "Bash(sleep:*)"],

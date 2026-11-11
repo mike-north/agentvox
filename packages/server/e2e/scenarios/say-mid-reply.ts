@@ -33,6 +33,7 @@ const scenario: Scenario = {
   tiers: ["B"],
   utterance: REQUEST,
   say: "mcp",
+  caller: "companion-page",
   // The `sleep` lands the second reply about as far into the first as the permission request was on the call.
   allowedTools: ["mcp__vox__say", "Bash(sleep:*)"],
   timeoutMs: 200_000,
