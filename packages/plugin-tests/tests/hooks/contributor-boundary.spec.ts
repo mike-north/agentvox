@@ -2,6 +2,8 @@
  * The user plugin never carries contributor tooling: its `skills/` holds only user skills, none of
  * them shares a name with a skill of the contributor plugin (`.claude/skills/vox-dev/`), and the
  * marketplace users install from never lists the contributor plugin or a source under `.claude/`.
+ * No file the plugin ships (skill, command, hook script, README) mentions the contributor plugin's
+ * namespace, since an install does not have it.
  *
  * `scripts/validate.mjs` (the check behind `pnpm check`) is the guard; each case plants one drift in
  * a throwaway copy of the repo's plugin, marketplace and contributor plugin and expects it refused.
@@ -105,6 +107,24 @@ Planted.
     const result = validate(plugin);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('"voice-etiquette" is also a contributor skill');
+  });
+
+  it("rejects a contributor skill reference planted in a user skill", () => {
+    const { plugin } = copyOfRepo();
+    const path = join(plugin, "skills", "voice-etiquette", "SKILL.md");
+    writeFileSync(path, `${readFileSync(path, "utf8")}\nTo ship, run vox-dev:release.\n`);
+    const result = validate(plugin);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/skills\/voice-etiquette\/SKILL\.md:\d+: mentions the contributor plugin "vox-dev"/);
+  });
+
+  it("rejects a contributor skill reference planted in a hook script", () => {
+    const { plugin } = copyOfRepo();
+    const path = join(plugin, "scripts", "bridge-hook.sh");
+    writeFileSync(path, `${readFileSync(path, "utf8")}\n# see vox-dev:release\n`);
+    const result = validate(plugin);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/scripts\/bridge-hook\.sh:\d+: mentions the contributor plugin "vox-dev"/);
   });
 
   it("rejects a marketplace that lists the contributor plugin", () => {

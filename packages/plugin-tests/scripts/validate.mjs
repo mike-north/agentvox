@@ -211,11 +211,39 @@ walkInstalled(pluginRoot);
 // --- user skills only ----------------------------------------------------------------------
 // The plugin's skills are the ones a user of Agent Vox needs. Skills for working on Agent Vox
 // itself belong to the contributor plugin, `vox-dev`, which loads from a checkout's
-// `.claude/skills/vox-dev/` and is never published; none of them may reach an install, and no
-// user skill may share a name with one (the name would then mean two things in a contributor's
-// session). `scripts/check-contributor-skills.ts` at the repo root guards the other direction.
+// `.claude/skills/vox-dev/` and is never published; none of them may reach an install, no file the
+// plugin ships may mention it, and no user skill may share a name with one (the name would then
+// mean two things in a contributor's session). `scripts/check-contributor-skills.ts` at the repo root guards the other direction.
 const USER_SKILLS = new Set(["voice-etiquette"]);
-const CONTRIBUTOR_PLUGIN = join(repoRoot, ".claude", "skills", "vox-dev");
+const CONTRIBUTOR_PLUGIN_NAME = "vox-dev";
+const CONTRIBUTOR_PLUGIN = join(repoRoot, ".claude", "skills", CONTRIBUTOR_PLUGIN_NAME);
+
+// No file the plugin ships mentions the contributor plugin's namespace (`vox-dev`, `vox-dev:<skill>`).
+// A user who reads such a reference, or a model that follows it, would look for a skill an install
+// does not have. Every text file is scanned, including hook scripts, commands and the README.
+function scanForContributorReferences(dir, relativeDir = "") {
+  for (const name of readdirSync(dir)) {
+    const relativePath = relativeDir === "" ? name : `${relativeDir}/${name}`;
+    if (name === "node_modules") continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) {
+      scanForContributorReferences(path, relativePath);
+      continue;
+    }
+    const bytes = readFileSync(path);
+    if (bytes.includes(0)) continue; // binary
+    bytes
+      .toString("utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        if (line.includes(CONTRIBUTOR_PLUGIN_NAME))
+          fail(
+            `${relativePath}:${index + 1}: mentions the contributor plugin "${CONTRIBUTOR_PLUGIN_NAME}", which an install does not have; the user plugin never refers to it`,
+          );
+      });
+  }
+}
+scanForContributorReferences(pluginRoot);
 
 /** Directory and frontmatter names of every skill under `skillsDir`. */
 function skillNames(skillsDir) {
