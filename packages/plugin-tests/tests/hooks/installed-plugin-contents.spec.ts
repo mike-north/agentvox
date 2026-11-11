@@ -60,6 +60,20 @@ describe("the installed plugin directory holds only user-facing material", () =>
     ["a vitest config", "vitest.config.ts", "a vitest config", "vitest.config.ts"],
     ["a testing fake", "hooks/testing/fake-bridge.ts", "testing fakes and fixtures", "hooks/testing/"],
     ["a fixtures directory", "fixtures/state.json", "testing fakes and fixtures", "fixtures/"],
+    ["a tests directory", "tests/band.ts", "tests, testing fakes and fixtures", "tests/"],
+    ["a test directory", "test/band.ts", "tests, testing fakes and fixtures", "test/"],
+    ["an e2e directory", "e2e/call.ts", "tests, testing fakes and fixtures", "e2e/"],
+    ["a snapshots directory", "hooks/__snapshots__/band.txt", "tests, testing fakes and fixtures", "hooks/__snapshots__/"],
+    ["a snapshot file", "hooks/band.snap", "a snapshot", "hooks/band.snap"],
+    ["a __fixtures__ directory", "hooks/__fixtures__/state.json", "tests, testing fakes and fixtures", "hooks/__fixtures__/"],
+    ["a tsconfig", "tsconfig.json", "a tsconfig", "tsconfig.json"],
+    ["a variant tsconfig", "tsconfig.build.json", "a tsconfig", "tsconfig.build.json"],
+    ["an eslint flat config", "eslint.config.js", "an eslint config", "eslint.config.js"],
+    ["a legacy eslint config", ".eslintrc.json", "an eslint config", ".eslintrc.json"],
+    ["a jest config", "jest.config.js", "a jest config", "jest.config.js"],
+    ["a vitest setup file", "vitest.setup.ts", "a vitest config", "vitest.setup.ts"],
+    ["the plugin validator", "scripts/validate.mjs", "the plugin validator", "scripts/validate.mjs"],
+    ["a shell test", "scripts/bridge-hook.test.sh", "a shell test", "scripts/bridge-hook.test.sh"],
   ])("refuses %s in the plugin directory", (_kind, relativePath, message, locator) => {
     const { plugin } = copyOfRepo();
     plant(plugin, relativePath);

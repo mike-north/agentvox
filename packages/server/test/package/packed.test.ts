@@ -130,6 +130,15 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       expect(dependencies).not.toContain("werift");
     });
 
+    it("ships no test, spec, snapshot, fixture, e2e or .claude file", () => {
+      const strays = filesUnder(full)
+        .map((path) => path.slice(full.length + 1))
+        // The dependencies the test links in are not part of the tarball.
+        .filter((path) => !path.startsWith("node_modules/"))
+        .filter((path) => /(?:^|\/)(?:e2e|tests?|__tests__|__snapshots__|__fixtures__|fixtures|\.claude)\//.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$|\.snap$/.test(path));
+      expect(strays).toEqual([]);
+    });
+
     it("carries no reference to a workspace package in its built output", () => {
       const referencing = filesUnder(join(full, "dist")).filter((file) => readFileSync(file, "utf8").includes("@agtvox/contracts"));
       expect(referencing).toEqual([]);

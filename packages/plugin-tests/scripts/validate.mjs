@@ -162,12 +162,31 @@ if (!existsSync(startBridgePath)) {
 // skills live in the repo's .claude/skills and the plugin's tests,
 // fixtures and test config in packages/plugin-tests; neither may drift back into this directory.
 const USER_SKILLS = new Set(["voice-etiquette"]);
+// Files that exist to build, lint or test the plugin, never to run it.
 const NOT_SHIPPED_FILE = [
   [/\.(?:test|spec)\.[cm]?[jt]sx?$/, "a test or spec file"],
-  [/^vitest\.(?:config|workspace)\./, "a vitest config"],
-  [/^vitest\..*\.[cm]?[jt]s$/, "a vitest config"],
+  [/\.test\.sh$/, "a shell test"],
+  [/\.snap$/, "a snapshot"],
+  [/^vitest\./, "a vitest config"],
+  [/^jest\./, "a jest config"],
+  [/^eslint\.config\./, "an eslint config"],
+  [/^\.eslintrc(?:\.|$)/, "an eslint config"],
+  [/^tsconfig(?:\.[\w-]+)?\.json$/, "a tsconfig"],
 ];
-const NOT_SHIPPED_DIRECTORY = new Set(["testing", "__tests__", "__mocks__", "fixtures", "fakes"]);
+/** Paths (relative to the plugin) of development tooling that has a fixed location. */
+const NOT_SHIPPED_PATH = new Map([["scripts/validate.mjs", "the plugin validator"]]);
+const NOT_SHIPPED_DIRECTORY = new Set([
+  "testing",
+  "test",
+  "tests",
+  "e2e",
+  "__tests__",
+  "__mocks__",
+  "__snapshots__",
+  "fixtures",
+  "__fixtures__",
+  "fakes",
+]);
 const SHIPPED_ROOTS_SKIPPED = new Set(["node_modules", ".claude-plugin/types"]);
 
 function walkInstalled(dir, relativeDir = "") {
@@ -177,10 +196,13 @@ function walkInstalled(dir, relativeDir = "") {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) {
       if (NOT_SHIPPED_DIRECTORY.has(name))
-        fail(`${relativePath}/: testing fakes and fixtures must not ship in the installed plugin (they belong in packages/plugin-tests)`);
+        fail(`${relativePath}/: tests, testing fakes and fixtures must not ship in the installed plugin (they belong in packages/plugin-tests)`);
       else walkInstalled(path, relativePath);
       continue;
     }
+    const tool = NOT_SHIPPED_PATH.get(relativePath);
+    if (tool !== undefined)
+      fail(`${relativePath}: ${tool} must not ship in the installed plugin (it belongs in packages/plugin-tests)`);
     for (const [pattern, what] of NOT_SHIPPED_FILE) {
       if (pattern.test(name))
         fail(`${relativePath}: ${what} must not ship in the installed plugin (it belongs in packages/plugin-tests)`);
