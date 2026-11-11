@@ -211,11 +211,49 @@ walkInstalled(pluginRoot);
 // --- user skills only ----------------------------------------------------------------------
 // The plugin's skills are the ones a user of Agent Vox needs. Skills for working on Agent Vox
 // itself belong to the contributor plugin, `vox-dev`, which loads from a checkout's
-// `.claude/skills/vox-dev/` and is never published; none of them may reach an install, and no
-// user skill may share a name with one (the name would then mean two things in a contributor's
-// session). `scripts/check-contributor-skills.ts` at the repo root guards the other direction.
+// `.claude/skills/vox-dev/` and is never published; none of them may reach an install, no file the
+// plugin ships may mention it, and no user skill may share a name with one (the name would then
+// mean two things in a contributor's session). `scripts/check-contributor-skills.ts` at the repo
+// root guards the other direction.
 const USER_SKILLS = new Set(["voice-etiquette"]);
-const CONTRIBUTOR_PLUGIN = join(repoRoot, ".claude", "skills", "vox-dev");
+
+// The contributor plugin is the one plugin under `.claude/skills/` (the root guard holds it to a
+// single entry named like its manifest), so its name is read from its own manifest, not repeated.
+// A tree without it (a plugin staged alone) has nothing to refuse.
+const CONTRIBUTOR_SKILLS_ROOT = join(repoRoot, ".claude", "skills");
+const contributorDir = (existsSync(CONTRIBUTOR_SKILLS_ROOT) ? readdirSync(CONTRIBUTOR_SKILLS_ROOT) : []).find(
+  (dir) => existsSync(join(CONTRIBUTOR_SKILLS_ROOT, dir, ".claude-plugin", "plugin.json")),
+);
+const CONTRIBUTOR_PLUGIN = join(CONTRIBUTOR_SKILLS_ROOT, contributorDir ?? "vox-dev");
+const CONTRIBUTOR_PLUGIN_NAME =
+  contributorDir === undefined ? "" : (readJson(join(CONTRIBUTOR_PLUGIN, ".claude-plugin", "plugin.json"))?.name ?? "");
+
+// No file the plugin ships mentions the contributor plugin's namespace (`vox-dev`, `vox-dev:<skill>`).
+// A user who reads such a reference, or a model that follows it, would look for a skill an install
+// does not have. Every text file is scanned, including hook scripts, commands and the README.
+function scanForContributorReferences(dir, relativeDir = "") {
+  for (const name of readdirSync(dir)) {
+    const relativePath = relativeDir === "" ? name : `${relativeDir}/${name}`;
+    if (name === "node_modules") continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) {
+      scanForContributorReferences(path, relativePath);
+      continue;
+    }
+    const bytes = readFileSync(path);
+    if (bytes.includes(0)) continue; // binary
+    bytes
+      .toString("utf8")
+      .split("\n")
+      .forEach((line, index) => {
+        if (CONTRIBUTOR_PLUGIN_NAME !== "" && line.includes(CONTRIBUTOR_PLUGIN_NAME))
+          fail(
+            `${relativePath}:${index + 1}: mentions the contributor plugin "${CONTRIBUTOR_PLUGIN_NAME}", which an install does not have; the user plugin never refers to it`,
+          );
+      });
+  }
+}
+if (CONTRIBUTOR_PLUGIN_NAME !== "") scanForContributorReferences(pluginRoot);
 
 /** Directory and frontmatter names of every skill under `skillsDir`. */
 function skillNames(skillsDir) {
@@ -252,7 +290,7 @@ if (marketplace) {
   // The marketplace is what users install from, so it never offers the contributor plugin.
   for (const plugin of marketplace.plugins ?? []) {
     const source = typeof plugin.source === "string" ? plugin.source : JSON.stringify(plugin.source);
-    if (plugin.name === "vox-dev")
+    if (CONTRIBUTOR_PLUGIN_NAME !== "" && plugin.name === CONTRIBUTOR_PLUGIN_NAME)
       fail("marketplace.json: lists vox-dev, the contributor plugin, which is never published");
     if (/(^|[/"])\.claude\//.test(String(source)))
       fail(`marketplace.json: ${plugin.name} has a source under .claude/ (${source}); contributor tooling is never published`);
