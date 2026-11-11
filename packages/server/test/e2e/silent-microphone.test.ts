@@ -1,16 +1,18 @@
 /**
  * The page script that makes a page's microphone silent at its source, run against stand-in
  * browser objects: a request for audio is answered with the stream of a generated source at zero
- * gain, never the real device; any other request still reaches the real device. The call-loop
- * scenario `quoted-phrase-dropped` checks the same in Chrome, counting the second call's voiced
- * microphone packets at the voice stand-in.
+ * gain, never the real device; any other request still reaches the real device; and a clip the
+ * harness plays goes into the newest such microphone and nowhere else. The call-loop scenarios
+ * `quoted-phrase-dropped` and `quoted-phrase-dropped-asked` check the same in Chrome, counting the
+ * second call's voiced microphone packets at the voice stand-in.
  *
  * @see https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia
  * @see https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/createMediaStreamDestination
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData
  */
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { SILENT_MICROPHONE_SCRIPT } from "../../e2e/harness/silent-microphone.js";
+import { PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "../../e2e/harness/silent-microphone.js";
 
 /** A fake browser: what the script may call, recording what it did. */
 function browser() {
@@ -18,7 +20,20 @@ function browser() {
   const gains: { gain: { value: number } }[] = [];
   const generated = { id: "generated", tracks: [] as string[], addTrack: (t: string) => generated.tracks.push(t) };
   const node = (name: string) => ({ connect: (to: { name: string }) => did.push(`${name}->${to.name}`), name });
+  let contexts = 0;
   class AudioContext {
+    readonly n = ++contexts;
+    resume() {
+      did.push(`resume ${String(this.n)}`);
+      return Promise.resolve();
+    }
+    decodeAudioData(buffer: ArrayBuffer) {
+      did.push(`decode ${String(this.n)} ${new TextDecoder().decode(buffer)}`);
+      return Promise.resolve({ duration: 2.5 });
+    }
+    createBufferSource() {
+      return { ...node(`clip ${String(this.n)}`), buffer: null as unknown, start: () => did.push(`play ${String(this.n)}`) };
+    }
     createGain() {
       const gain = { ...node("gain"), gain: { value: 1 } };
       did.push("gain");
@@ -37,7 +52,7 @@ function browser() {
     return Promise.resolve({ id: "real", getVideoTracks: () => ["camera"] });
   };
   const mediaDevices = { getUserMedia: real };
-  return { did, gains, generated, context: { navigator: { mediaDevices }, AudioContext }, mediaDevices };
+  return { did, gains, generated, context: { navigator: { mediaDevices }, AudioContext, atob } as Record<string, unknown>, mediaDevices };
 }
 
 describe("the silent microphone script", () => {
@@ -76,5 +91,35 @@ describe("the silent microphone script", () => {
     expect(() => {
       runInNewContext(SILENT_MICROPHONE_SCRIPT, { navigator: {} });
     }).not.toThrow();
+  });
+});
+
+describe("playing a clip into the silent microphone", () => {
+  const play = (b: ReturnType<typeof browser>, base64: string) => (b.context[PLAY_INTO_MICROPHONE] as (clip: string) => Promise<number>)(base64);
+
+  it("plays the clip into the microphone's own stream and answers its length", async () => {
+    const b = browser();
+    runInNewContext(SILENT_MICROPHONE_SCRIPT, b.context);
+    await b.mediaDevices.getUserMedia({ audio: true });
+    b.did.length = 0;
+    expect(await play(b, btoa("clip-bytes"))).toBe(2.5);
+    expect(b.did).toEqual(["resume 1", "decode 1 clip-bytes", "clip 1->destination", "play 1"]);
+  });
+
+  it("plays into the newest microphone when the page opened more than one", async () => {
+    const b = browser();
+    runInNewContext(SILENT_MICROPHONE_SCRIPT, b.context);
+    await b.mediaDevices.getUserMedia({ audio: true });
+    await b.mediaDevices.getUserMedia({ audio: true });
+    b.did.length = 0;
+    await play(b, btoa("x"));
+    expect(b.did.filter((d) => d.startsWith("play"))).toEqual(["play 2"]);
+  });
+
+  it("plays nothing and answers 0 before the page has opened a microphone", async () => {
+    const b = browser();
+    runInNewContext(SILENT_MICROPHONE_SCRIPT, b.context);
+    expect(await play(b, btoa("x"))).toBe(0);
+    expect(b.did).toEqual([]);
   });
 });

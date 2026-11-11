@@ -1,25 +1,38 @@
 /**
- * A page script that makes the page's microphone silent at its source: every `getUserMedia` call
- * that asks for audio is answered with a live track of silence, generated in the page, instead of
- * Chrome's fake capture device. Video, if asked for, still comes from the real device.
+ * A page script that makes the page's microphone silent at its source. Every `getUserMedia` call
+ * that asks for audio gets a live track generated in the page, instead of Chrome's fake capture
+ * device. That track carries silence and nothing else, except a clip the harness plays into it
+ * ({@link PLAY_INTO_MICROPHONE}). Video, if asked for, still comes from the real device.
  *
  * Chrome's fake capture plays the run's recording from its start each time a page opens the
  * microphone, so a scenario's second call would otherwise hear the user's request again. Muting on
  * the page cannot stop that, since the page enables Mute only once a call is live. Installed before
  * the page loads (`HeadlessChrome.silenceMicrophoneOnNextPage`), the script is in place before the
- * page's first request for the microphone, so no recorded sound can reach the call.
+ * page's first request for the microphone, so no recorded sound can reach the call. A scenario that
+ * needs the user to say something else on that call plays it in, at the moment it chooses.
  *
  * It is plain JavaScript in a string, not a serialised function, so that no transpiler helper can
- * end up in the page. It reads only `globalThis.navigator.mediaDevices` and `globalThis.AudioContext`.
+ * end up in the page. It reads only `globalThis.navigator.mediaDevices`, `globalThis.AudioContext`
+ * and `globalThis.atob`.
  *
  * @see https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia
  * @see https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/createMediaStreamDestination
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData
  * @see https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-addScriptToEvaluateOnNewDocument
  */
+
+/**
+ * The page function that plays a clip into the newest silent microphone. It takes the clip's bytes
+ * as base64 (any format the page can decode) and resolves to the clip's length in seconds once it
+ * has started, or to 0 when the page has opened no microphone yet.
+ */
+export const PLAY_INTO_MICROPHONE = "__voxE2ePlayIntoMicrophone";
+
 export const SILENT_MICROPHONE_SCRIPT = `(() => {
   const devices = globalThis.navigator && globalThis.navigator.mediaDevices;
   if (!devices || typeof devices.getUserMedia !== "function") return;
   const real = devices.getUserMedia.bind(devices);
+  const microphones = [];
   devices.getUserMedia = async (constraints) => {
     if (!constraints || !constraints.audio) return real(constraints);
     const context = new globalThis.AudioContext();
@@ -30,11 +43,26 @@ export const SILENT_MICROPHONE_SCRIPT = `(() => {
     source.connect(silence);
     silence.connect(destination);
     source.start();
+    microphones.push({ context, destination });
     const stream = destination.stream;
     if (constraints.video) {
       const video = await real({ video: constraints.video });
       for (const track of video.getVideoTracks()) stream.addTrack(track);
     }
     return stream;
+  };
+  globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}] = async (base64) => {
+    const microphone = microphones[microphones.length - 1];
+    if (!microphone) return 0;
+    const text = globalThis.atob(base64);
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    if (typeof microphone.context.resume === "function") await microphone.context.resume();
+    const clip = await microphone.context.decodeAudioData(bytes.buffer);
+    const player = microphone.context.createBufferSource();
+    player.buffer = clip;
+    player.connect(microphone.destination);
+    player.start();
+    return clip.duration;
   };
 })();`;
