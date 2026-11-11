@@ -30,6 +30,7 @@ const scenario: Scenario = {
   tiers: ["B"],
   utterance: QUESTIONS.join(" [[slnc 5000]] "),
   say: "mcp",
+  caller: "companion-page",
   allowedTools: ["Bash(git branch:*)", "Bash(git rev-list:*)", "Bash(git status:*)", "mcp__vox__say"],
   timeoutMs: 150_000,
   async run(ctx) {

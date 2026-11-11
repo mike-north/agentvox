@@ -41,14 +41,15 @@ e2e/
   scenarios/<name>.ts  one small file per scenario: utterance, stand-in script, assertions
 ```
 
-`pnpm e2e:call [scenario...] [--tier A|B] [--budget-minutes <n>] [--checkout <repo root>] [--keep]`.
+`pnpm e2e:call [scenario...] [--tier A|B] [--budget-minutes <n>] [--checkout <repo root>] [--keep] [--expect-unpinned]`.
 `--checkout` runs another checkout's bridge, page, plugin and `vox` from this branch's harness, so
 a PR's branch can be looped without stacking the loop on it; that checkout must be built. The
 harness's safety rails (the port guard, the plugin patch, the isolation checks, the trace checks,
 the port refusal) have unit and integration tests in `test/e2e/`, which run in `pnpm test`.
 
 A scenario is one default-exported object, or an array of variants: the request it speaks, the
-`say` path it checks, what the stand-in does at each step, the tools the scratch session may use
+`say` path it checks, who places the call (the companion page or a phone link), what the stand-in
+does at each step, the tools the scratch session may use
 without asking, and the assertions over the run's evidence. A name on the command line selects a
 file (all its variants) or one variant. Adding a scenario is adding one file.
 
@@ -110,9 +111,12 @@ What is not real in Tier A, and why:
 
 Request audio is synthesized at run time with macOS `say -o <file>.aiff` and converted with
 `afconvert -f WAVE -d LEI16@48000 -c 1`, so a scenario's words live in one place and a new scenario
-needs no binary fixture. The words start 12 s into the file, after the real model's greeting (an
-earlier start overlapped it, and the model answered "Okay" without delegating), and two minutes of
-silence follow, since Chrome loops the file. The loop runs on macOS only for now: CI would need a
+needs no binary fixture. On the companion page the words start 12 s into the file, after the real
+model's greeting (an earlier start overlapped it, and the model answered "Okay" without
+delegating), and two minutes of silence follow, since Chrome loops the file. The phone page opens
+its microphone as it loads, before its offer and answer have gone through the mailbox, which took
+from one to more than twelve seconds; so a phone-link run's words start 30 s in
+(`REQUEST_AUDIO` in `harness/run-checks.ts`). The loop runs on macOS only for now: CI would need a
 generated tone in place of `say`, and `hc`.
 
 ## The scratch Claude Code session
@@ -431,9 +435,11 @@ characters) appears in anything the stand-in received (Tier A; Tier B's model in
 recorded); no trace of the run in the user's Claude Code config; and no other project's entry
 changed by the run. Every Tier A scenario speaks, and each also checks that sound (10 voiced
 packets in a row, not one loud packet: an opening frame of silence can cross the threshold by a few
-bytes) began after the file's leading silence: Chrome's fallback fake microphone, used when it
-cannot read the file, sounds at once and stays voiced. The stand-in keeps where voiced packets fell
-until it holds such a run, so stray loud packets in the silence never push the words out. A run that fails while the session waits on a permission
+bytes) began after the file's leading silence (at least 9 s of silent packets on the companion
+page, 2 s on the phone page, whose pause is partly spent before media flows): Chrome's fallback
+fake microphone, used when it cannot read the file, sounds at once and stays voiced. The stand-in
+keeps where voiced packets fell until it holds such a run, so stray loud packets in the silence
+never push the words out. A run that fails while the session waits on a permission
 prompt, which nobody in the loop answers, says so and quotes the call it was asking about (from
 the guard's log, which keeps each call's input with reply tokens masked).
 
@@ -507,10 +513,52 @@ side of the contract (which note and phrase reach the model), not the real model
 only Tier B could. The phrases are read from the checkout under test (`harness/handover-phrases.ts`),
 so the scenario carries no copy; a checkout without them fails the scenario on its note checks.
 
+## The phone link
+
+`phone-link` (Tier A) places its call the way a phone does, through the bridge's mailbox, with
+LocalStack standing in for S3. It runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (the
+loop refuses an `amazonaws.com` or `amazonaws.com.cn` host); without it the runner prints a SKIP
+line and runs the rest.
+
+- **The bucket.** Each run makes its own versioned bucket, `agentvox-e2e-<random>`, with dummy
+  credentials, and teardown empties it of every version and deletes it; a check says so. Nothing
+  reads `~/.agentvox/.env` or a real bucket. A run killed outright (SIGKILL) cannot tear down, so
+  each run first sweeps the loop's own buckets (named as it names them) older than an hour, on the
+  LocalStack endpoint only, and its notes say what it swept.
+- **The store.** The bridge gets the bucket through its `mailbox` config and a store through its
+  `mailboxStore` seam: the checkout's own `createS3Store` over a path-style client aimed at
+  LocalStack when the checkout's store takes a client, and otherwise the harness's store with the
+  same contract. LocalStack on the LAN answers only path-style requests with its certificate, which
+  the macOS keychain trusts and Node does not, so the client trusts the system's authorities. That
+  trust is the harness's; the product is unchanged. Headless Chrome trusts the keychain already.
+- **The link.** The runner mints it in-process through `mintLink` in `link-command.ts`, the
+  surface command `vox link` sends, so the link never reaches a terminal or the session. The
+  scenario gets the page's object key and version, and a way to open the link; never the link.
+  After the run the runner checks that no event, note, check, screen or message to the stand-in
+  holds the link's key. Chrome's profile does hold it (its history), so teardown removes the
+  profile on every path that reaches it (a pass, a failure, an interrupt), even under `--keep`,
+  and a check says so.
+- **The checks** (`harness/phone-checks.ts`).
+  - The bridge uploaded the link's page exactly once.
+  - The link pins that upload's version. The bucket is versioned, so a link with no `versionId`
+    fails the run. A checkout older than the pin runs with `--expect-unpinned`, and the report then
+    names the check as waived.
+  - Before anything else is written, the link serves the phone page (its `agentvox-page`
+    `remote` marker, at the upload's length).
+  - When pinned, a decoy written over the key afterwards does not change what the link serves.
+  - The tab that places the call is the phone page from the run's bucket.
+  - The call that came up after the link was opened is the phone's: `mailbox.answered` names the
+    link's mailbox, `voice.started` names the page `mailbox:<the answered offer's client>`, and
+    the answer object was written.
+  - Then the branch question runs as in `what-branch`.
+- **Starting the call.** The phone page dials as it loads, so `startCall` accepts a call the page
+  placed itself, counting only events after the link was opened, and presses Start call only when
+  the page shows it. The companion page's scenarios still wait for Start call and press it: a
+  companion page that dialed by itself would fail them.
+
 ## Scenarios after the slice
 
 In this order, each one file: call start with no turn and a hidden token row; the permission ask
 with consent only after user speech; `say` held during a pending permission; a trigger phrase in
-`say` refused; stop and hang up; `no-live-call` after hang-up; the notice lines; a phone link
-through LocalStack (that one patches the mailbox store with a path-style S3 client, as the reviews
-did, and runs only when an endpoint is exported).
+`say` refused; stop and hang up; `no-live-call` after hang-up; the notice lines. The phone link
+through LocalStack is above.

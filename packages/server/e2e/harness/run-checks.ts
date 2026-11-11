@@ -7,7 +7,7 @@
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { GuardRecord } from "./port-guard.js";
-import type { Check } from "./scenario.js";
+import type { Caller, Check } from "./scenario.js";
 import type { SayPath } from "./scratch-session.js";
 
 /**
@@ -24,8 +24,29 @@ export function replyTokensIn(received: readonly string[]): string[] {
   return received.flatMap((text, index) => [...text.matchAll(REPLY_TOKEN)].map((m) => `message ${String(index)}: vrt_… (${String(m[0].length)} chars)`));
 }
 
-/** The pause before the request's words in the fake microphone file; see `synthesizeSpeech`. */
-export const LEADING_SILENCE_MS = 12_000;
+/**
+ * When the request's words play in the fake microphone file, and how much silence must come
+ * before them in the packets the voice model receives.
+ */
+export interface RequestAudioTiming {
+  /** The pause before the words, from when the page opens the microphone; see `synthesizeSpeech`. */
+  readonly leadMs: number;
+  /** The least run of silent packets before sound that tells the file from Chrome's fallback tone. */
+  readonly minSilentMs: number;
+}
+
+/**
+ * The request audio's timing for each caller. The companion page opens the microphone when Start
+ * call is pressed, a moment before media flows, so nearly all of the pause reaches the model.
+ * The phone page opens it as it loads, and media flows only once its offer has gone through the
+ * mailbox and been answered, which took from one second to more than twelve under load. So the
+ * phone's pause is longer, and less of it is required in the packets: Chrome's fallback tone is
+ * voiced from the first packet, so two seconds of silence before sound still tell them apart.
+ */
+export const REQUEST_AUDIO: Readonly<Record<Caller, RequestAudioTiming>> = {
+  "companion-page": { leadMs: 12_000, minSilentMs: 9_000 },
+  "phone-link": { leadMs: 30_000, minSilentMs: 2_000 },
+};
 
 /**
  * How many voiced packets in a row (200 ms of 20 ms frames) count as the start of sound. Silence
@@ -55,26 +76,33 @@ export function sustainedVoiceStart(voicedAt: readonly VoicedPacket[]): VoicedPa
 }
 
 /**
- * Whether sound began after the file's leading silence. Chrome falls back to its own beeping fake
- * microphone when it cannot read the capture file, and that sounds at once; the request's words
- * start only after the pause. Sound means a sustained run of voiced packets, not one loud packet.
- * Allows a quarter of the pause for start-up jitter.
+ * Whether sound began after at least `minSilentMs` of silent packets. Chrome falls back to its own
+ * beeping fake microphone when it cannot read the capture file, and that sounds at once; the
+ * request's words start only after the file's pause. Sound means a sustained run of voiced
+ * packets, not one loud packet. The default is the companion page's ({@link REQUEST_AUDIO}).
  */
-export function speechFollowedSilence(audio: { readonly firstPacketMs: number | null; readonly voicedAt: readonly VoicedPacket[] }): boolean {
+export function speechFollowedSilence(
+  audio: { readonly firstPacketMs: number | null; readonly voicedAt: readonly VoicedPacket[] },
+  minSilentMs = REQUEST_AUDIO["companion-page"].minSilentMs,
+): boolean {
   const start = sustainedVoiceStart(audio.voicedAt);
   if (audio.firstPacketMs === null || start === null) return false;
-  return start.ms - audio.firstPacketMs >= LEADING_SILENCE_MS * 0.75;
+  return start.ms - audio.firstPacketMs >= minSilentMs;
 }
 
 /**
  * The check every scenario that speaks makes once its request's speech has arrived: that the sound
- * is the request's file, not Chrome's own fake tone (see {@link speechFollowedSilence}).
+ * is the request's file, not Chrome's own fake tone (see {@link speechFollowedSilence}), judged by
+ * the timing of the page that placed the call. The default is the companion page's.
  */
-export function requestAudioCheck(audio: { readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null; readonly voicedAt: readonly VoicedPacket[] }): Check {
+export function requestAudioCheck(
+  audio: { readonly firstPacketMs: number | null; readonly firstVoicedMs: number | null; readonly voicedAt: readonly VoicedPacket[] },
+  timing: RequestAudioTiming = REQUEST_AUDIO["companion-page"],
+): Check {
   return {
     name: "the voiced audio is the request's file, not Chrome's own fake tone",
-    ok: speechFollowedSilence(audio),
-    evidence: `first packet at ${String(audio.firstPacketMs)} ms, sound (${String(SUSTAINED_VOICED_PACKETS)} voiced packets in a row) from ${String(sustainedVoiceStart(audio.voicedAt)?.ms ?? "never")} ms, first single voiced packet at ${String(audio.firstVoicedMs)} ms (the file's words start ${String(LEADING_SILENCE_MS / 1000)} s in)`,
+    ok: speechFollowedSilence(audio, timing.minSilentMs),
+    evidence: `first packet at ${String(audio.firstPacketMs)} ms, sound (${String(SUSTAINED_VOICED_PACKETS)} voiced packets in a row) from ${String(sustainedVoiceStart(audio.voicedAt)?.ms ?? "never")} ms, first single voiced packet at ${String(audio.firstVoicedMs)} ms (the file's words start ${String(timing.leadMs / 1000)} s in; at least ${String(timing.minSilentMs / 1000)} s of silent packets must come first)`,
   };
 }
 

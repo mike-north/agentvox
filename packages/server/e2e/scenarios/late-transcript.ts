@@ -40,6 +40,7 @@ const scenario: Scenario = {
   tiers: ["A"],
   utterance: REQUEST_A,
   say: "mcp",
+  caller: "companion-page",
   allowedTools: ["Bash(sleep:*)", "Bash(git branch:*)", "mcp__vox__say"],
   timeoutMs: 180_000,
   async run(ctx) {

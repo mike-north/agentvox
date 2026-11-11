@@ -57,6 +57,7 @@ const queuedHandover: Scenario = {
   tiers: ["A"],
   utterance: FIRST_UTTERANCE,
   say: "cli",
+  caller: "companion-page",
   allowedTools: ["Bash(git branch:*)", "Bash(git rev-parse:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(vox say:*)"],
   timeoutMs: 300_000,
   async run(ctx) {

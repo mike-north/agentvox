@@ -7,15 +7,53 @@
  * records assertions through {@link ScenarioContext.check}. The runner owns everything else: the
  * port, the bridge, the browser, the scratch session, the isolation proof, the checks every run
  * makes, teardown and the report. A scenario never starts or stops a process itself.
+ *
+ * A scenario also says who places the call: the companion page the bridge serves, or a phone that
+ * opened a link minted through the bridge's mailbox. A phone-link run gets a LocalStack bucket of
+ * its own (`localstack.ts`), which the runner creates, hands the bridge and deletes.
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { RunningBridge } from "./bridge.js";
 import type { HeadlessChrome } from "./chrome.js";
+import type { LocalstackMailbox, PhoneLink } from "./localstack.js";
+import type { RequestAudioTiming } from "./run-checks.js";
 import type { SayPath, ScratchSession } from "./scratch-session.js";
 import type { VoiceStandIn } from "./voice-stand-in.js";
 
 /** Tier A simulates the voice model; Tier B uses the real GPT-Live (local only, costs money). */
 export type Tier = "A" | "B";
+
+/**
+ * Who places the call. `companion-page`: the browser opens the bridge's own page, as a user at the
+ * laptop does. `phone-link`: the browser opens a link minted through the bridge's mailbox, as a
+ * phone does; it runs only when a LocalStack endpoint is exported (`localstack.ts`).
+ */
+export type Caller = "companion-page" | "phone-link";
+
+/** A link minted for the run: what it names, and how to open it in the run's browser. */
+export interface MintedPhoneLink extends PhoneLink {
+  /**
+   * Opens the whole link, key fragment and all, in the run's browser tab, as the phone would.
+   * The link itself is never handed to the scenario: its fragment is the call's key.
+   */
+  open(): Promise<void>;
+}
+
+/** What a phone-link run adds to its context. */
+export interface PhoneContext {
+  /** The run's LocalStack bucket, and everything the bridge wrote to it. */
+  readonly mailbox: LocalstackMailbox;
+  /**
+   * Whether the run was told the checkout mints unpinned links (`--expect-unpinned`): the pin
+   * check is then waived, and says so, instead of failing.
+   */
+  readonly expectUnpinned: boolean;
+  /**
+   * Mints a link through the bridge's own mint path (the surface command `vox link` sends),
+   * in-process, so the link never reaches a terminal, a transcript or the report.
+   */
+  mint(): Promise<MintedPhoneLink>;
+}
 
 /** One recorded assertion: what was checked, whether it held, and the evidence either way. */
 export interface Check {
@@ -32,6 +70,10 @@ export interface ScenarioContext {
   readonly bridge: RunningBridge;
   readonly chrome: HeadlessChrome;
   readonly session: ScratchSession;
+  /** The phone link's parts in a `phone-link` run; null when the companion page places the call. */
+  readonly phone: PhoneContext | null;
+  /** When the request's words play in the fake microphone, for this run's caller. */
+  readonly requestAudio: RequestAudioTiming;
   /** The checkout whose bridge, page, plugin and `vox mcp` run. */
   readonly checkout: string;
   /** The scratch session's working directory: the run's own git repository, on the checkout's branch. */
@@ -50,8 +92,14 @@ export interface ScenarioContext {
   readonly probeSocket: { readonly path: string; connections(): number };
   /** Aborted when the scenario's time is up; long waits give up with it. */
   readonly signal: AbortSignal;
-  /** Presses Start call on the page and waits until the bridge reports the voice session ready. */
-  startCall(): Promise<void>;
+  /**
+   * Starts the call from the page in the tab and waits until the bridge reports the voice session
+   * ready. On the companion page it always waits for Start call and presses it. On a phone page,
+   * which dials as it loads, it presses Start call only when the browser wants a gesture first, and
+   * otherwise accepts the call the page placed. Only events after `sinceSeq` count (by default,
+   * the last event when it is called), so an earlier call is never taken for this one.
+   */
+  startCall(sinceSeq?: number): Promise<void>;
   /** Presses End on the page and waits until the bridge reports the call over; returns at once if it already is (its end logged, or Tier B's cap hung it up). */
   hangUp(): Promise<void>;
   /** Waits for the first bridge event (from this run) matching `match`. */
@@ -80,6 +128,8 @@ export interface Scenario {
    * line; `cli` loads no MCP server, so only `vox say` through Bash can answer.
    */
   readonly say: SayPath;
+  /** Who places the call. */
+  readonly caller: Caller;
   /** Longest the scenario may run, call set-up included. Tier B also caps call time at 90 s. */
   readonly timeoutMs: number;
   run(ctx: ScenarioContext): Promise<void>;

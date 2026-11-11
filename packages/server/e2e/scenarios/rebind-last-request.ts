@@ -77,6 +77,7 @@ function moveScenario(inA: InA): Scenario {
     tiers: ["A"],
     utterance: REQUEST,
     say: "mcp",
+    caller: "companion-page",
     allowedTools: [],
     timeoutMs: 180_000,
     async run(ctx) {
