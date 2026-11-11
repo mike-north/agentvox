@@ -1,0 +1,7 @@
+{
+  "name": "vox-dev",
+  "description": "Contributor tooling for working on Agent Vox in this repository: running the bridge locally, previewing the companion page, adding a changeset and releasing. Not part of the product; never published.",
+  "author": {
+    "name": "Mike North"
+  }
+}

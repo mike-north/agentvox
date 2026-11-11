@@ -18,6 +18,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 - **Server package:** `packages/server`
 - **Contracts package:** `packages/contracts`
 - **Plugin tests package:** `packages/plugin-tests`
+- **Contributor plugin directory:** `.claude/skills/vox-dev`
 
 | Where                                        | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -42,6 +43,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `src/`                                       | `tools.ts` (`say`), `surface-state.ts` and `ui-event.ts` (what the page is sent), `agent.ts`, `voice.ts`, `call.ts`, `correlation.ts` (event ids); one entry, `index.ts`.                                                                                                                                                                                                                                                                                                   |
 | plugin directory, Claude Code `vox`          | `/vox:voice` command, the hooks (command hooks that run `scripts/bridge-hook.sh`), the status-bar hooks module, the `voice-etiquette` skill.                                                                                                                                                                                                                                                                                                                                |
 | plugin tests package, `@agtvox/plugin-tests` | Private: the plugin's tests, fixtures, vitest config and checks, kept out of the plugin directory because an install copies that whole directory. Its `scripts/stage.ts` lays the tests over a copy of the plugin (the engine loads a hooks module only from inside the directory it tests); `scripts/validate.mjs` is also the guard that fails when the plugin directory gains a test or spec file, a test directory, a snapshot, a testing fake or a development config. |
+| contributor plugin directory, `vox-dev`      | Private: contributor skills (`vox-dev:run-agentvox-locally`, `vox-dev:preview-companion-page`, `vox-dev:add-changeset`, `vox-dev:release`), loaded from the checkout as the skills-directory plugin `vox-dev@skills-dir`. Never published; `.claude/skills/` holds nothing else, and the user plugin never holds these skills.                                                                                                                                              |
 | `docs/superpowers/specs/`                    | Design docs. Read the relevant one before changing a subsystem's behavior.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ## Commands
@@ -88,8 +90,12 @@ the ones that match your task before starting:
 - `product-ramifications.md`: every PR states its user-facing ramifications and trade-offs, and product
   decisions go to the person directing the work.
 
-Task skills live in [`.claude/skills/`](.claude/skills): running the bridge locally, previewing
-the companion page, adding a changeset, and releasing.
+Task skills are the contributor plugin `vox-dev`, in the contributor plugin directory:
+`vox-dev:run-agentvox-locally`, `vox-dev:preview-companion-page`, `vox-dev:add-changeset` and
+`vox-dev:release`. Claude Code loads it from the checkout once you accept the folder's trust dialog.
+Start Claude Code at the repository or worktree root, because a session started in a subdirectory
+does not load it. To turn it off for yourself, set `"vox-dev@skills-dir": false` under
+`enabledPlugins` in `.claude/settings.local.json`.
 
 ## Invariants
 

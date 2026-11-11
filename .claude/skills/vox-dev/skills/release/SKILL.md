@@ -20,7 +20,7 @@ pnpm changeset status --verbose
 Every pending entry should be `patch` or `minor` for `agentvox` or `@agtvox/plugin`. A `major`
 would take the project
 to 1.0; the zero-major CI check blocks it, and the fix is to change that changeset to `minor`
-(see the `add-changeset` skill).
+(see the `vox-dev:add-changeset` skill).
 
 ## 2. Review the Version Packages pull request
 
