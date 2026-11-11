@@ -9,10 +9,29 @@ import { LIVE_BRIDGE_PORT } from "./bridge.js";
 
 const run = promisify(execFile);
 
-/** Runs `file` with `args` and returns its stdout; rejects with its stderr on a non-zero exit. */
-export async function exec(file: string, args: readonly string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
-  const { stdout } = await run(file, [...args], { ...opts, maxBuffer: 16 * 1024 * 1024 });
-  return stdout;
+/** How long a command the loop runs may take before it is killed; none of them runs near this long. */
+export const EXEC_TIMEOUT_MS = 60_000;
+
+/**
+ * Runs `file` with `args` and returns its stdout; rejects with its stderr on a non-zero exit.
+ * A command still running after `timeoutMs` is killed and the rejection names it, so a hung
+ * child fails the step that awaits it.
+ */
+export async function exec(
+  file: string,
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): Promise<string> {
+  const { timeoutMs = EXEC_TIMEOUT_MS, ...rest } = opts;
+  try {
+    const { stdout } = await run(file, [...args], { ...rest, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+    return stdout;
+  } catch (err) {
+    if ((err as { killed?: boolean }).killed === true) {
+      throw new Error(`${file} ${args.slice(0, 2).join(" ")} timed out after ${String(timeoutMs)} ms and was killed`);
+    }
+    throw err;
+  }
 }
 
 /**

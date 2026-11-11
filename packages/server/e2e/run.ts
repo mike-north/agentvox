@@ -56,6 +56,7 @@ import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
+import { bounded as boundedRun, RunStage } from "./harness/run-deadline.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
@@ -81,6 +82,14 @@ const SESSION_READY_MS = 60_000;
 const TEARDOWN_STEP_MS = 15_000;
 /** How long a run waits for another run's lock before refusing; a long run of scenarios fits. */
 const RUN_LOCK_WAIT_MS = 15 * 60_000;
+
+/**
+ * Longest a run may hold the run lock per scenario: the scenario's own cap, setup and the checks
+ * after it, and teardown, with room to spare. The whole run's deadline is this times its scenarios.
+ */
+const RUN_DEADLINE_PER_SCENARIO_MS = 10 * 60_000;
+/** Where the run is, for the message of a run that passes its deadline. */
+const runStage = new RunStage();
 
 /** What the runner started for one scenario, recorded the moment each thing exists. */
 interface Owned {
@@ -406,6 +415,7 @@ interface RunOptions {
 async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string): Promise<ScenarioResult> {
   const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
   const sessionCwd = join(runDir, "session");
+  runStage.set(`${scenario.name}: setup`);
   // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
   const bridgeHome = makeBridgeHome();
   const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
@@ -619,6 +629,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
           }, callCap.limitMs)
         : undefined;
     try {
+      runStage.set(`${scenario.name}: scenario`);
       await within(scenario.name, cap, controller, scenario.run(ctx));
     } finally {
       clearTimeout(capTimer);
@@ -629,8 +640,10 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   }
   controller.abort(new Error("the scenario is over"));
   // Every path reaches here (the catch above takes any failure), so teardown always runs.
+  runStage.set(`${scenario.name}: reading the session's screen after the scenario`);
   screen = owned.session === null ? "" : await owned.session.read().catch(() => "");
   // The page's captions are what the voice model heard and said, as the user would read them.
+  runStage.set(`${scenario.name}: reading the page's captions after the scenario`);
   const captions = owned.chrome === null ? "" : await owned.chrome.page.evaluate("document.getElementById('transcript')?.innerText ?? ''").catch(() => "");
   if (typeof captions === "string" && captions.trim() !== "") notes.push(`page captions: ${captions.replace(/\s+/g, " ").slice(0, 600)}`);
 
@@ -646,6 +659,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       });
     }
   }
+  runStage.set(`${scenario.name}: proving the session after the run`);
   if (owned.session !== null) {
     const name = "every tool call passed the port guard, and the session's Bash runs the checkout's vox on the run's port";
     try {
@@ -667,6 +681,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   // A call that fell away is a failure, whenever it happened; teardown's own hang-up comes after this.
   const dropped = dropCheck(events);
   if (dropped !== null) checks.push(dropped);
+  runStage.set(`${scenario.name}: teardown`);
   const finished = await finish(owned);
   pending.delete(owned);
   notes.push(...finished.notes);
@@ -785,18 +800,29 @@ async function main(): Promise<void> {
   }
 
   const results: ScenarioResult[] = [];
-  let usedMinutes = 0;
-  const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
-  for (const scenario of scenarios) {
-    if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
-      process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
-      continue;
+  const runAll = async (): Promise<void> => {
+    let usedMinutes = 0;
+    const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
+    for (const scenario of scenarios) {
+      if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
+        process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
+        continue;
+      }
+      process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
+      const result = await runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir);
+      usedMinutes += callMs(result.events) / 60_000;
+      process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
+      results.push(result);
     }
-    process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
-    const result = await runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir);
-    usedMinutes += callMs(result.events) / 60_000;
-    process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
-    results.push(result);
+  };
+  try {
+    await boundedRun(RUN_DEADLINE_PER_SCENARIO_MS * scenarios.length, "the run", runStage, runAll);
+  } catch (err) {
+    // Whatever the stalled step still holds is stopped by the pids and terminals the run recorded.
+    await Promise.all([...pending].map(finish));
+    throw err;
+  } finally {
+    acquired?.lock.release();
   }
   if (results.length === 0) throw new Error("no scenario ran");
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
