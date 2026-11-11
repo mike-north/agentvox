@@ -16,14 +16,20 @@ no mark claims it. Whether a reply was voiced, offered again, replaced by a newe
 heard is recorded in the event log, at debug level so the bridge terminal does not show it
 (`request.reply-voiced`, `request.reply-reoffered`, `request.reply-superseded`,
 `request.reply-cut-by-user`, `request.reply-unheard`), not drawn. A reply of several sentences is
-voiced only once the model reaches its last words, which may come after a backchannel from the user
-or a pause, since the model is still telling the same reply: a reply the model began and stopped before its end
-is unheard for the rest (`why: "cut"`) and offered again whole, once, unless the user spoke over it
-while the model was still saying it, which is their choice (`request.reply-cut-by-user`) and
-offers nothing again. Speech after the model moved on (answering the question that cut the reply)
-is not that choice. A newer reply for the same request replaces one the model never began or is
-saying at that moment, but not one it began and stopped: that one is offered again first, so the
-user hears the rest of it before Claude's follow-up.
+followed to its last words, which may come after a backchannel from the user or a pause, since the
+model is still telling the same reply. That tells the bridge when the model has finished it; it
+does not decide whether the reply was heard. A reply the model began is voiced once its end is
+heard, and also when it settles without it (quiet, or replaced after the model stopped), because
+the model condenses a long reply in its own words and often leaves out its last ones: in the live
+bridge's logged calls, two in five replies never had their last words said. The one exception is
+the bridge cutting into a reply itself: when a permission question held back for a reply is sent
+(at the wait's cap, or at a pause in the reply) while the model is still telling a begun reply
+short of its end, that reply is judged then. It is unheard for the rest (`why: "cut"`) and offered
+again whole, once, unless the user had spoken over it while the model was saying it, which is
+their choice (`request.reply-cut-by-user`) and offers nothing again. Being judged when the question
+is sent, it cannot be affected by the user answering the question. A newer reply for the same
+request replaces one the model never began or is saying at that moment. A cut reply's re-offer is
+never replaced, so the user hears the rest of the cut reply before Claude's follow-up.
 The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result

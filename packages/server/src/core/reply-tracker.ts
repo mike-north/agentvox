@@ -38,21 +38,24 @@
  * verdict leads to (the router re-offers or records it) or for wording anything the
  * model is sent.
  *
- * A reply of several sentences must also be heard to its end: its last words. The model can be
- * cut off mid-reply (a permission question taking the floor does it), and the opening sentences
- * alone carry enough of a reply's words to pass the match. Once the match has been met in some
- * stretch, the reply is begun, and its end may come in a later stretch: after a backchannel from
- * the user or a pause before a short last sentence, the model is still telling the same reply. A
- * reply begun and never finished is unheard for the rest (`cut`), unless the user spoke over it
- * while the model was still saying it: then stopping was their choice (`cut-by-user`), and it is
- * not offered again. Speech after the model moved on (answering the question that cut the reply,
- * say) was not that choice. A reply whose end the model paraphrases away is judged cut too, and
- * heard twice at worst.
+ * Once the match has been met in some stretch, the reply is begun. A reply of several sentences
+ * is followed further, to its end (its last words), so the bridge knows when the model has
+ * finished telling it; the end may come in a later stretch, after a backchannel from the user or a
+ * pause before a short last sentence. A begun reply is voiced when its end is heard, and also when
+ * it settles without it (the window runs out, or a newer reply replaces it after the model
+ * stopped): the model condenses a long reply in its own words and often drops its last ones, so a
+ * missing end alone says nothing.
+ *
+ * The one exception is the bridge itself cutting into a reply: it sent the model something that
+ * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the model
+ * was still telling a begun reply, short of its end. That reply is judged then: unheard for the
+ * rest (`cut`), so it is offered again; or `cut-by-user` when the user had already spoken over it
+ * while the model was saying it, since stopping was their choice. Speech after the floor was taken
+ * (answering the question, say) cannot count as speaking over the reply: it is judged by then.
  *
  * A newer reply for the same request replaces one the model has not begun, or one it is saying
- * at that moment. It does not replace one the model began and stopped: that reply was cut, not
- * replaced, and is judged so at once, so its re-offer can go before the newer reply. A cut reply's
- * re-offer is never replaced either; it is the last chance the user has to hear it.
+ * at that moment; one the model began and stopped is voiced instead. A cut reply's re-offer is
+ * never replaced; it is the last chance the user has to hear it.
  *
  * Invariants: every offered reply gets exactly one verdict, unless forgotten by {@link clear};
  * at most one reply per request is pending, besides a cut reply's re-offer; the window always
@@ -146,11 +149,12 @@ export interface TrackedReply {
 export type ReplyVerdict =
   | { readonly kind: "voiced"; readonly reply: TrackedReply; readonly afterMs: number }
   | { readonly kind: "superseded"; readonly reply: TrackedReply }
-  /** The model began the reply and the user spoke over it before its end: heard as far as they wanted. */
+  /** The model began the reply, the user spoke over it, and then the bridge cut into it: heard as far as they wanted. */
   | { readonly kind: "cut-by-user"; readonly reply: TrackedReply }
   /**
-   * Not heard: never begun before the conversation went quiet (`quiet`), begun and stopped before
-   * its end with nobody speaking over it (`cut`), or the call ended first (`call-ended`).
+   * Not heard: never begun before the conversation went quiet (`quiet`), begun and cut into by the
+   * bridge before its end with nobody speaking over it (`cut`), or the call ended first
+   * (`call-ended`).
    */
   | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "cut" | "call-ended" };
 
@@ -239,7 +243,7 @@ interface Pending {
   readonly heard: Set<string>;
   /** Whether the match was met, in some stretch: the model began saying the reply. */
   begun: boolean;
-  /** Whether the user spoke (not a backchannel) while the model was saying the reply. */
+  /** Whether the user spoke (not a backchannel) while the model was saying the reply, before the floor was taken. */
   userSpokeOver: boolean;
   /**
    * The model's latest speech carrying the reply (a fragment or sentence sharing its words): where
@@ -314,7 +318,7 @@ export class ReplyTracker {
         entry.said = null;
       }
       if (this.#voiced(counts, entry)) {
-        this.#settle(entry, { kind: "voiced", reply: entry.reply, afterMs: this.#deps.now() - entry.reply.offeredAt });
+        this.#settle(entry, this.#voicedVerdict(entry));
       } else {
         this.#arm(entry);
       }
@@ -324,7 +328,7 @@ export class ReplyTracker {
   /**
    * Claude has a newer reply for `requestId` (null: none is meant), sent now: the reply pending
    * for it is superseded if the model has not begun it or is saying it now; one it began and
-   * stopped is judged cut at once. A cut reply's re-offer stays pending.
+   * stopped is voiced, told as far as the model chose to. A cut reply's re-offer stays pending.
    */
   supersede(requestId: string | null): void {
     if (requestId === null) return;
@@ -381,6 +385,25 @@ export class ReplyTracker {
     }
   }
 
+  /**
+   * The bridge just sent the voice model something it says at once, ahead of the reply it was
+   * telling (a permission question held back while a reply was spoken, sent at the cap or a pause
+   * in it): every pending reply the model began, has not finished, and
+   * was still telling (no sentence since has moved on from it) was cut into, and is judged now:
+   * `cut`, or `cut-by-user` when the user had spoken over it first. A begun reply the model had
+   * moved on from is voiced; one not begun stays pending, since the model may still tell it.
+   */
+  floorTaken(): void {
+    for (const entry of [...this.#pending]) {
+      if (!entry.begun) continue;
+      if (entry.said === null) {
+        this.#settle(entry, this.#voicedVerdict(entry));
+        continue;
+      }
+      this.#settle(entry, entry.userSpokeOver ? { kind: "cut-by-user", reply: entry.reply } : { kind: "unheard", reply: entry.reply, why: "cut" });
+    }
+  }
+
   /** The call ended: nothing pending can be heard now. */
   callEnded(): void {
     this.#lastVoiceEndMs = null;
@@ -429,11 +452,16 @@ export class ReplyTracker {
     return end === null || heardOf(end.words, entry.heard) >= end.needed;
   }
 
-  /** The verdict for a reply the window ran out on: never begun, cut off, or cut off by the user. */
+  /**
+   * The verdict for a reply that settles with no end heard and no cut by the bridge: never begun
+   * (unheard), or begun and told as far as the model chose to (voiced).
+   */
   #quietVerdict(entry: Pending): ReplyVerdict {
-    if (!entry.begun) return { kind: "unheard", reply: entry.reply, why: "quiet" };
-    if (entry.userSpokeOver) return { kind: "cut-by-user", reply: entry.reply };
-    return { kind: "unheard", reply: entry.reply, why: "cut" };
+    return entry.begun ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "quiet" };
+  }
+
+  #voicedVerdict(entry: Pending): ReplyVerdict {
+    return { kind: "voiced", reply: entry.reply, afterMs: this.#deps.now() - entry.reply.offeredAt };
   }
 
   #arm(entry: Pending): void {

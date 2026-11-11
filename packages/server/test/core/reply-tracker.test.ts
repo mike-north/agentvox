@@ -414,7 +414,7 @@ describe("ReplyTracker", () => {
 });
 
 /**
- * Mike's reply on the 21:05 call of 2026-11-10: an explanation, then a count. The voice model spoke
+ * A reply from a real call: an explanation, then a count. The voice model spoke
  * "Okay, testing live." and "I'm speaking first, because the permission prompt appears", then a
  * permission question took the floor and the count never came.
  */
@@ -425,15 +425,13 @@ const CUT_OFFER = { ...offer, text: CUT_REPLY } as const;
 describe("a reply spoken only in part", () => {
   // Bug: a permission request landing mid-reply cut it off; its opening sentences carried
   // enough of its words to count as heard, so the rest was never offered again.
-  it("is not voiced by its opening sentences alone, and is unheard for the rest once quiet (bug: a reply cut mid-way counted as heard)", () => {
-    const { tracker, verdicts, advance, say } = rig();
+  it("is cut when the floor is taken before its end, while the model is still telling it (bug: a reply cut mid-way counted as heard)", () => {
+    const { tracker, verdicts, say } = rig();
     tracker.offer(CUT_OFFER);
     say("Okay, testing live.");
     say("I'm speaking first, because the permission prompt appears");
     expect(verdicts).toEqual([]);
-    // The model asks the permission question: speech, but not the reply's end.
-    say("May I run a command to check the latest bridge events file?");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts).toEqual([{ kind: "unheard", reply: { ...CUT_OFFER, offeredAt: 0 }, why: "cut" }]);
   });
 
@@ -448,14 +446,42 @@ describe("a reply spoken only in part", () => {
 
   // The call loop's run of this: the model was cut three numbers into the count, and those
   // numbers, words of the last sentence, were taken for its end.
-  it("is not voiced by the start of a long last sentence (bug: the start of a count was taken for the reply's end)", () => {
-    const { tracker, verdicts, advance, say } = rig();
+  it("is not finished by the start of a long last sentence (bug: the start of a count was taken for the reply's end)", () => {
+    const { tracker, verdicts, say } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.");
     say("Here's the count: one, two, three,");
     expect(verdicts).toEqual([]);
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+  });
+
+  // The live bridge's logged calls: the model condenses most long replies in its own words and
+  // drops their last ones. Judging those cut repeated two in five replies on ordinary calls.
+  it("is voiced when it goes quiet short of its end with nothing cut into it (bug: a reply the model condensed was offered again)", () => {
+    const { tracker, verdicts, advance, say } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.");
+    expect(verdicts).toEqual([]);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  it("is voiced, not cut, when the floor is taken after the model moved on from it", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.");
+    say("Anything else you want to look at?");
+    tracker.floorTaken();
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  it("stays followed when the floor is taken before it was begun", () => {
+    const { tracker, verdicts } = rig();
+    tracker.offer(CUT_OFFER);
+    tracker.floorTaken();
+    expect(verdicts).toEqual([]);
+    expect(tracker.pending()).toHaveLength(1);
   });
 
   it("is still never begun, not cut, when nothing of it was said", () => {
@@ -466,39 +492,44 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["quiet"]);
   });
 
-  it("is the user's own choice when they spoke over it after it began: cut by the user, not unheard", () => {
-    const { tracker, verdicts, advance, say, userSays } = rig();
+  it("is the user's own choice when they spoke over it after it began, before the floor was taken: cut by the user, not unheard", () => {
+    const { tracker, verdicts, say, userSays } = rig();
     tracker.offer(CUT_OFFER);
     say("Okay, testing live.");
     say("I'm speaking first, because the permission prompt appears");
     userSays("got it, you can skip the count ");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts).toEqual([{ kind: "cut-by-user", reply: { ...CUT_OFFER, offeredAt: 0 } }]);
   });
 
   it("does not take a backchannel from the user for cutting it off", () => {
-    const { tracker, verdicts, advance, say, userSays } = rig();
+    const { tracker, verdicts, say, userSays } = rig();
     tracker.offer(CUT_OFFER);
     say("I'm speaking first, because the permission prompt appears");
     userSays("mm-hmm");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
   it("does not count the user speaking before it began as cutting it off", () => {
-    const { tracker, verdicts, advance, say, userSays } = rig();
+    const { tracker, verdicts, say, userSays } = rig();
     tracker.offer(CUT_OFFER);
     userSays("and one more thing ");
     say("I'm speaking first, because the permission prompt appears");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
-  it("does not take the user's speech after the model moved on for cutting it off", () => {
-    const { tracker, verdicts, advance, say, userSays } = rig();
+  // The question that takes the floor often shares the reply's words (both name the action), and
+  // the user answers it within a turn gap of its fragments.
+  it("never takes the user's answer to what took the floor for cutting it off (bug: answering the question counted as cutting the reply short)", () => {
+    const { tracker, verdicts, advance, say, speaking, userSays } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
-    say("Claude wants to create a file. May I go ahead?", 2_000);
+    tracker.floorTaken();
+    advance(1_000);
+    speaking("May I run that command ", 1_000);
+    advance(300);
     userSays("yes, go ahead ");
     advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
@@ -510,7 +541,7 @@ describe("a reply spoken only in part", () => {
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
     advance(4_000);
     userSays("hello? are you there ");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
@@ -521,18 +552,29 @@ describe("a reply spoken only in part", () => {
     advance(3_000);
     speaking("Here's the count: one, two, three, four, ", 3_000);
     userSays("okay, skip the count ");
-    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    tracker.floorTaken();
     expect(verdicts.map((v) => v.kind)).toEqual(["cut-by-user"]);
   });
 
-  it("is judged cut, not replaced, when a newer reply for its request comes after the model stopped saying it", () => {
+  it("is voiced, told as far as the model chose, when a newer reply for its request comes after the model stopped saying it", () => {
     const { tracker, verdicts, advance, say } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
     advance(3_000);
     tracker.offer({ ...offer, text: "All done, the file is created." });
-    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
     expect(tracker.pending().map((r) => r.text)).toEqual(["All done, the file is created."]);
+  });
+
+  it("is not finished by the user's own words said back at its end", () => {
+    const { tracker, verdicts, say } = rig();
+    // The last sentence ends in the user's words; only the words before them can show its end.
+    tracker.offer({ ...offer, text: "The pipeline checked out and the build is green. Next step, I could deploy the staging branch.", askedWith: "deploy the staging branch" });
+    say("The pipeline checked out, and the build is green.", 2_000);
+    say("Then deploy the staging branch.", 1_000);
+    expect(verdicts).toEqual([]);
+    say("Next step is up to you.", 1_000);
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
   it("is replaced by a newer reply that comes while the model is still saying it", () => {

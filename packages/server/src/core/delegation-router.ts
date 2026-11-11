@@ -84,11 +84,12 @@
  *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
  *  - A `say` is never taken as heard on the voice model's acceptance alone. A reply Claude wrote
  *    while a newer spoken request waited is sent framed with the user's words since; every reply
- *    is followed until the model speaks it to its end (`core/reply-tracker.ts`), and one never
- *    spoken, or cut off before its end with nobody speaking over it, while the call is up is
- *    offered once more, framed as it was first sent (as possibly out of date,
- *    or with what the user said since), held like any reply while a permission waits. A reply
- *    replaced by a newer one for the same request is never offered again. The verdicts are
+ *    is followed until the model speaks it (`core/reply-tracker.ts`), and one never spoken while
+ *    the call is up is offered once more, framed as it was first sent (as possibly out of date,
+ *    or with what the user said since), held like any reply while a permission waits. One the
+ *    permission question cut into, sent while the model was still telling it short of its end,
+ *    is offered once more framed as cut, unless the user had spoken over it. A reply replaced by
+ *    a newer one for the same request is never offered again. The verdicts are
  *    recorded at debug level, never shown or spoken.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and Claude name the user only by the name the current call
@@ -278,7 +279,7 @@ interface HeldSay {
 /** An unheard reply due to be offered again once the pending permission is settled. */
 interface HeldReoffer {
   readonly reply: TrackedReply;
-  /** Whether the model began it and was cut off before its end, rather than never beginning it. */
+  /** Whether the permission question cut into it before its end, rather than it never being begun. */
   readonly cut: boolean;
 }
 
@@ -1963,12 +1964,14 @@ export class DelegationRouter {
       .filter((t) => t.startMs >= reply.offeredAt)
       .map((t) => t.text);
     const stale = reply.staleSince !== null;
-    const content =
-      reply.staleSince !== null
-        ? staleReplyCommentary(reply.text, staleQuote(reply.staleSince, sinceTurns), this.#user())
-        : cut
-          ? cutReplyCommentary(reply.text, sinceTurns.join(" "), this.#user())
-          : reofferedReplyCommentary(reply.text, sinceTurns.join(" "), this.#user());
+    // What the user said that the reply may not account for: before it was written, when stale.
+    const saidSince = reply.staleSince !== null ? staleQuote(reply.staleSince, sinceTurns) : sinceTurns.join(" ");
+    // A cut reply is told as cut even when stale: as stale alone, the model takes it as said.
+    const content = cut
+      ? cutReplyCommentary(reply.text, saidSince, this.#user())
+      : stale
+        ? staleReplyCommentary(reply.text, saidSince, this.#user())
+        : reofferedReplyCommentary(reply.text, saidSince, this.#user());
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
       this.#replyUnheard(reply, "quiet");
       return;
@@ -1978,7 +1981,7 @@ export class DelegationRouter {
     this.#emit({
       level: "debug",
       kind: "request.reply-reoffered",
-      msg: `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${stale ? "as possibly out of date" : "with what the user said since"}`,
+      msg: `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${cut ? "as cut off" : stale ? "as possibly out of date" : "with what the user said since"}`,
       ids,
       data: { stale, cut },
     });
@@ -2215,6 +2218,9 @@ export class DelegationRouter {
       speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
     };
     this.#pending = asked;
+    // The question cuts into the reply it waited for, if the model was still telling it; that
+    // reply is judged now, so the user's answer cannot count as speaking over it.
+    this.#replies.floorTaken();
     this.#emit({
       level: "info",
       kind: "permission.question-asked",

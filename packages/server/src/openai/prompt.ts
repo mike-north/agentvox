@@ -325,7 +325,7 @@ export function staleReplyCommentary(reply: string, saidSince: string, user: Add
 
 /**
  * The commentary that offers a reply again after the model began it and was cut off before its end
- * with nobody speaking over it (something else took the floor). It says only the start was heard,
+ * with nobody speaking over it (a permission question took the floor). It says only the start was heard,
  * so the model gives the whole of it again rather than treating it as given, and names what the user
  * said since, as {@link reofferedReplyCommentary} does.
  */
