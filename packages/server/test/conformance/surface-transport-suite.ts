@@ -61,7 +61,8 @@ export interface TransportTraits {
   /**
    * Whether a phone that does not hold the call can send over this transport and be answered
    * (true by default). The mailbox reads desired state only from the live phone, so a leftover
-   * phone's write there is never answered; its refusal is covered by the mailbox's own tests.
+   * phone's write there is answered only once the object shows the call over; that refusal is
+   * covered by the mailbox connection's own tests.
    */
   readonly leftoverPhoneAnswered?: boolean;
 }

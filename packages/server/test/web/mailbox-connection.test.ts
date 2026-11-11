@@ -17,6 +17,7 @@ import { openDesiredState, sealMailboxState, type DesiredState, type MailboxStat
 import { seal } from "../../src/mailbox/crypto.js";
 import { statusAad, type CallRoutes } from "../../src/mailbox/link.js";
 import type { LinkState } from "../../src/web/bridge-connection.js";
+import { MuteControl, muteSyncFailureKind } from "../../src/web/mute-control.js";
 import { MailboxConnection, STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
 
 /** The accepted call's channel, as the claimant answer delivers it. */
@@ -335,6 +336,168 @@ describe("stating what the phone wants", () => {
     );
     await h.poll();
     await expect(hangUp).resolves.toEqual({ ok: false, reason: "failed", message: "The session would not close." });
+  });
+
+  describe("bug: a phone whose call is over has a mute press that no ack will ever answer", () => {
+    const OVER: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
+
+    it("settles an unanswered mute not-allowed-now once this run shows the call idle", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const muted = h.connection.send("call.setMuted", { muted: true });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1, muted: true });
+      });
+      await h.mailbox.writeState(object(2, [], "r_1", OVER));
+      await h.poll();
+      await expect(muted).resolves.toMatchObject({ ok: false, reason: "not-allowed-now" });
+    });
+
+    it("applies an unanswered hang-up at the final revision, and refuses a microphone report", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const hangUp = h.connection.send("call.hangUp", {});
+      const report = h.connection.send("call.reportMicrophone", { lost: true });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 2 });
+      });
+      await h.mailbox.writeState(object(5, [], "r_1", OVER));
+      await h.poll();
+      await expect(hangUp).resolves.toMatchObject({ ok: true, rev: 5 });
+      await expect(report).resolves.toMatchObject({ ok: false, reason: "not-allowed-now" });
+    });
+
+    it("a statement pending while the call is ending is not settled locally: the bridge still answers it", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      let outcome: unknown = null;
+      void h.connection.send("call.setMuted", { muted: true }).then((o) => {
+        outcome = o;
+      });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1 });
+      });
+      await h.mailbox.writeState(object(2, [], "r_1", { ...OVER, call: { ...OVER.call, phase: "ending" } }));
+      await h.poll();
+      expect(outcome).toBeNull();
+      // The ack the bridge writes while ending settles it; so does the final idle object after.
+      await h.mailbox.writeState(object(3, [{ seq: 1, rev: 3, outcomes: [] }], "r_1", { ...OVER, call: { ...OVER.call, phase: "ending" } }));
+      await h.poll();
+      expect(outcome).toMatchObject({ ok: true, rev: 3 });
+    });
+
+    it("a statement pending while ending settles once the final idle object arrives", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const muted = h.connection.send("call.setMuted", { muted: true });
+      await h.mailbox.writeState(object(2, [], "r_1", { ...OVER, call: { ...OVER.call, phase: "ending" } }));
+      await h.poll();
+      await h.mailbox.writeState(object(3, [], "r_1", OVER));
+      await h.poll();
+      await expect(muted).resolves.toMatchObject({ ok: false, reason: "not-allowed-now" });
+    });
+
+    it("a press made after the final idle object ends at once, without a write", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      await h.mailbox.writeState(object(2, [], "r_1", OVER));
+      await h.poll();
+      const puts = (): number => h.mailbox.requests.filter((r) => r.method === "PUT").length;
+      await expect(h.connection.send("call.setMuted", { muted: true })).resolves.toMatchObject({ ok: false, reason: "not-allowed-now" });
+      await expect(h.connection.send("call.hangUp", {})).resolves.toMatchObject({ ok: true, rev: 2 });
+      expect(puts()).toBe(0);
+    });
+
+    it("leaves a statement an ack covers to that ack, even in the final object", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const muted = h.connection.send("call.setMuted", { muted: true });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1 });
+      });
+      await h.mailbox.writeState(object(2, [{ seq: 1, rev: 2, outcomes: [] }], "r_1", OVER));
+      await h.poll();
+      await expect(muted).resolves.toMatchObject({ ok: true, rev: 2 });
+    });
+
+    it("does not settle a statement while the call is live and unanswered", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      let settled = false;
+      void h.connection.send("call.setMuted", { muted: true }).then(() => {
+        settled = true;
+      });
+      await h.mailbox.writeState(object(2));
+      await h.poll();
+      expect(settled).toBe(false);
+    });
+
+    it("an idle object before the call was ever up is a setup window: a press stays pending, is written, and settles once live arrives", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1, [], "r_1", OVER));
+      h.connection.start();
+      await h.connection.settled();
+      let outcome: unknown = null;
+      void h.connection.send("call.setMuted", { muted: true }).then((o) => {
+        outcome = o;
+      });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1, muted: true });
+      });
+      expect(outcome).toBeNull();
+      await h.mailbox.writeState(object(2, [{ seq: 1, rev: 2, outcomes: [] }]));
+      await h.poll();
+      expect(outcome).toMatchObject({ ok: true, rev: 2 });
+    });
+
+    it("ends a mute control's sync after one write, with no retry timer and the cue off", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const timers: number[] = [];
+      const mic: boolean[] = [];
+      const control = new MuteControl({
+        applyToMic: (muted) => mic.push(muted),
+        setTimer: (_fn, ms) => {
+          timers.push(ms);
+          return () => undefined;
+        },
+        sendCommand: async (muted) => {
+          const outcome = await h.connection.send("call.setMuted", { muted });
+          return outcome.ok ? { ok: true, rev: outcome.rev } : { ok: false, kind: muteSyncFailureKind(outcome.reason) };
+        },
+      });
+      control.onConfirmedState(false, 1);
+      control.press();
+      expect(control.view()).toEqual({ muted: true, syncing: true });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1, muted: true });
+      });
+      await h.mailbox.writeState(object(2, [], "r_1", OVER));
+      await h.poll();
+      await vi.waitFor(() => {
+        expect(control.view().syncing).toBe(false);
+      });
+      expect(timers).toEqual([]);
+      expect(h.mailbox.requests.filter((r) => r.method === "PUT")).toHaveLength(1);
+      expect(control.view()).toEqual({ muted: false, syncing: false });
+      expect(mic).toEqual([true, false]);
+    });
   });
 
   it("does not settle from an ack for an earlier seq", async () => {

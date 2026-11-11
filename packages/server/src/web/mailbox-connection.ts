@@ -20,8 +20,11 @@
  * settles from the first ack whose `seq` covers the write that carried it: rejected when that ack
  * holds a rejection of the command, applied at the ack's `rev` otherwise (the object may have
  * changed nothing). A write the mailbox refused settles what only it carried as `failed`; the
- * caller (`MuteControl`) retries. Commands the object cannot say (`remoteLink.mint`,
- * `conversation.end`, …) settle `not-allowed` at once, without touching the network.
+ * caller (`MuteControl`) retries. Once the object shows the run's call `idle`, the bridge reads no
+ * more of the phone's desired state, so a statement no ack covers, and any made after, ends at
+ * once: a hang-up applies, anything else settles `not-allowed-now` (see `#endForOverCall`).
+ * Commands the object cannot say (`remoteLink.mint`, `conversation.end`, …) settle `not-allowed`
+ * at once, without touching the network.
  *
  * When media closes before the next poll, `finish` keeps a read-only follower long enough to
  * reconcile the independent media-plane observation with the bridge's final ending. It stops
@@ -125,6 +128,8 @@ export class MailboxConnection {
   #run: string | null = null;
   #rev = -1;
   #greeted = false;
+  /** Whether an accepted object of the current run has shown the call up (not `idle`). */
+  #callWasUp = false;
   #link: LinkState | null = null;
   /** The last sealed body read that opened, and when a different one was last read. */
   #lastBody: Uint8Array | null = null;
@@ -200,6 +205,24 @@ export class MailboxConnection {
     else if (name === "call.reportMicrophone") {
       this.#desired = { ...this.#desired, microphoneLost: (args as CommandArgs<"call.reportMicrophone">).lost };
     } else this.#desired = { ...this.#desired, call: "ended" };
+    if (this.#callIsOver() && this.#latest !== null) {
+      // The call is already over and its final object read: no ack can come, and nothing reads a write.
+      const rev = this.#latest.rev;
+      return new Promise<CommandOutcome<N>>((resolve) => {
+        this.#endForOverCall(
+          {
+            name,
+            applied: (r) => {
+              resolve({ ok: true, rev: r, result: undefined as CommandResult<N> });
+            },
+            failed: (reason, message) => {
+              resolve({ ok: false, reason, message });
+            },
+          },
+          rev,
+        );
+      });
+    }
     this.#seq += 1;
     const seq = this.#seq;
     const written: DesiredState = { seq, ...this.#desired };
@@ -297,12 +320,15 @@ export class MailboxConnection {
     if (newRun) this.#dropStatementsNotFor(object.run);
     if (!this.#greeted || newRun || object.rev > this.#rev) {
       this.#greeted = true;
+      if (newRun) this.#callWasUp = false;
+      if (object.state.call.phase !== "idle") this.#callWasUp = true;
       this.#run = object.run;
       this.#rev = object.rev;
       this.#latest = object;
       this.#opts.onState(object.state, object.rev, object.run);
     }
     this.#settleFrom(object);
+    this.#endUnansweredForOverCall();
     this.#finishFromLatest();
   }
 
@@ -345,6 +371,41 @@ export class MailboxConnection {
       else p.applied(ack.rev);
     }
     this.#pending = still;
+  }
+
+  /**
+   * Whether the newest accepted object shows this run's call over for good: an earlier accepted
+   * object of the run showed it up, and now it reads `idle`. An `idle` object before the call was
+   * ever up is a setup window, not an ending. `idle` is the final state: the service writes it from
+   * the same synchronous turn in which `noteCallEnded` stops its read of the phone's desired state,
+   * so nothing it says can be read after that. `ending` is not final, since the bridge still reads
+   * and answers the phone's statements while a hang-up waits for the session to close.
+   */
+  #callIsOver(): boolean {
+    const latest = this.#latest;
+    return this.#callWasUp && latest !== null && latest.run === this.#run && latest.state.call.phase === "idle";
+  }
+
+  /**
+   * How a statement ends when the call is over and no ack will cover it. A hang-up has what it
+   * asked for, so it applies at the final revision. A mute or a microphone report has nothing left
+   * to act on; it is refused `not-allowed-now`, which `REJECT_REASONS` defines as allowed but not
+   * in the bridge's current state. It is the phone's own conclusion from the final state, not an
+   * answer the bridge gave. The mute control stops on it and shows the bridge's mute; the
+   * microphone report stops (it retries only after `failed`); a hang-up's outcome is not read.
+   */
+  #endForOverCall(p: Pick<PendingStatement, "name" | "applied" | "failed">, rev: number): void {
+    if (p.name === "call.hangUp") p.applied(rev);
+    else p.failed("not-allowed-now", "The call is over, so it can no longer take this.");
+  }
+
+  /** Ends every statement of this run that no ack covers, once the call is over. */
+  #endUnansweredForOverCall(): void {
+    if (!this.#callIsOver() || this.#latest === null) return;
+    const { rev, run } = this.#latest;
+    const unanswerable = this.#pending.filter((p) => p.run === run);
+    this.#pending = this.#pending.filter((p) => p.run !== run);
+    for (const p of unanswerable) this.#endForOverCall(p, rev);
   }
 
   /** Settles every command issued under a run other than `run`; the new bridge never saw it. */
