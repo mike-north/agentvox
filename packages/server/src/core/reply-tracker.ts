@@ -26,9 +26,11 @@
  * it?") is restating the question, not saying the reply. A reply is compared on its own content
  * words, the ones the user did not supply, needing three of them or all it has when it has fewer;
  * function words ("is", "and", "the") never decide a match, since any restatement is full of them.
- * Only a reply with no content words of its own ("Yes, it is.") is compared on its function words.
- * A reply made only of the user's words ("Merged." for "merge it") therefore cannot be recognised,
- * and is judged unheard: re-offered, so heard twice at worst.
+ * Only a reply with no content words at all ("Yes, it is.") is compared on its function words. A
+ * reply whose content words are all the user's ("Merged." for "merge it", or "CI passed on the
+ * branch." after "push the branch" and "did CI pass too?") has no words to match, whatever
+ * function words it carries: it cannot be recognised, and is judged unheard: re-offered, so heard
+ * twice at worst.
  *
  * A backchannel ("Mm-hmm.") never counts, and neither does a question unless the reply asks one:
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
@@ -211,13 +213,14 @@ function replyWords(reply: string): ReplyWords {
 /**
  * The words that recognise `reply`, given the words the user supplied, and how many must be heard:
  * its content words the user did not supply, three of them or all when fewer; only when it has no
- * such content word, its other words the user did not supply. Null when none is left: the reply
- * cannot be told from the user's words back.
+ * such content word, its other words the user did not supply. Null when none is left, or when the
+ * reply has content words and every one is the user's: it cannot be told from the user's words back.
  */
 export function replyMatch(reply: ReplyWords, userWords: ReadonlySet<string>): { readonly words: ReadonlySet<string>; readonly needed: number } | null {
   const own = (words: ReadonlySet<string>): Set<string> => new Set([...words].filter((w) => !userWords.has(w)));
   const content = own(reply.content);
   if (content.size > 0) return { words: content, needed: Math.min(REPLY_MATCH_MIN_WORDS, content.size) };
+  if (reply.content.size > 0) return null;
   const all = own(reply.all);
   return all.size === 0 ? null : { words: all, needed: Math.min(REPLY_MATCH_MIN_WORDS, all.size) };
 }
@@ -234,7 +237,8 @@ function asks(text: string): boolean {
  */
 export function replyEnd(reply: ReplyWords, userWords: ReadonlySet<string>): { readonly words: ReadonlySet<string>; readonly needed: number } | null {
   if (reply.ending === null) return null;
-  const onContent = [...reply.content].some((w) => !userWords.has(w));
+  if (reply.content.size > 0 && ![...reply.content].some((w) => !userWords.has(w))) return null;
+  const onContent = reply.content.size > 0;
   const stemsOf = onContent ? contentStems : wordStems;
   const earlier = stemsOf(reply.ending.earlier);
   const words = new Set<string>();
