@@ -27,8 +27,16 @@ import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
 import { isRunning } from "./system.js";
 
+/**
+ * Names a lock file to use instead of the per-user one. Set only by tests of the runner itself,
+ * which need a lock they hold without touching a real run's.
+ */
+export const RUN_LOCK_PATH_ENV = "VOX_E2E_RUN_LOCK_PATH";
+
 /** Where the lock lives: one fixed path per user, shared by every checkout's runs and every shell. */
 export function defaultRunLockPath(uid: number = userInfo().uid): string {
+  const named = process.env[RUN_LOCK_PATH_ENV];
+  if (named !== undefined && named !== "") return named;
   return `/tmp/agentvox-e2e-call-${String(uid)}.lock`;
 }
 
