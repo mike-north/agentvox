@@ -81,7 +81,9 @@ started, not a repeat of what the user said.
    subagent, do not ask it to speak to the user or pass it the token.
 9. **Read what `say` reports, and do not fight it.**
    - `held-for-permission`: a permission question is waiting for the user's spoken answer. Your
-     reply plays once the question is settled. Do not send it again or rephrase it.
+     reply plays once the question is settled; if the call drops first, it may be offered on the
+     user's next call. Do not send it again or rephrase it, and do not repeat it in the terminal
+     for that reason alone.
    - `contains-trigger-phrase`: the text has a phrase the voice agent acts on, such as "hanging
      up". Say the same thing in other words.
    - `hold-full`: several replies are already waiting behind a permission question. Give this

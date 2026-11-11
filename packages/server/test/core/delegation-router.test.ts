@@ -26,6 +26,7 @@ import {
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
+  type HeldSayFate,
   MAX_HELD_SAYS,
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
@@ -4311,6 +4312,85 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         expect(commentary(h).filter((c) => c.startsWith("Before the call dropped"))).toEqual([]);
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentary(h).filter((c) => c.startsWith("Before the call dropped"))).toEqual([dropFramed(REPLY)]);
+      });
+
+      describe("a reply still held behind a permission question when the call dropped (bug: it was dropped with the call)", () => {
+        /** A permission question is waiting and Claude's reply is held behind it. */
+        async function heldBehindPermission(h: Harness, reply = REPLY): Promise<HeldSayFate[]> {
+          await aTakenUp(h);
+          h.router.onAgentEvent(permissionEvent("abcde", []));
+          const fates: HeldSayFate[] = [];
+          expect(h.router.acceptSay(reply, (fate) => fates.push(fate))).toBe("held-for-permission");
+          return fates;
+        }
+
+        it("is offered once on the next call, framed as left by the drop, and the drop is still told as dropped to its notice", async () => {
+          const h = harness();
+          const fates = await heldBehindPermission(h);
+          dropThenCallAgain(h);
+          expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+          expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }]);
+          expect(kinds(h, "request.reply-kept").map((e) => e.ids?.request)).toEqual(["d_a"]);
+          h.voice.length = 0;
+          h.router.onVoiceReady();
+          expect(commentary(h)).toEqual([]);
+        });
+
+        it("is not kept when the call was ended on request", async () => {
+          const h = harness();
+          await heldBehindPermission(h);
+          dropThenCallAgain(h, { dropped: false });
+          expect(commentary(h)).toEqual([]);
+          expect(kinds(h, "request.reply-kept")).toEqual([]);
+        });
+
+        it("is replaced by a newer reply sent before the next call: only the newer one counts", async () => {
+          const h = harness();
+          await heldBehindPermission(h);
+          h.router.onVoiceEnded({ dropped: true });
+          h.router.onSayWithoutCall();
+          callAgain(h);
+          expect(commentary(h)).toEqual([]);
+          expect(kinds(h, "request.reply-released").map((e) => e.data)).toEqual([{ why: "newer-reply" }]);
+        });
+
+        it("offers only the latest of several replies held behind the question", async () => {
+          const h = harness();
+          await heldBehindPermission(h, "First held reply.");
+          expect(h.router.acceptSay("Second held reply.")).toBe("held-for-permission");
+          dropThenCallAgain(h);
+          const said = commentary(h);
+          expect(said).toHaveLength(1);
+          expect(said[0]?.endsWith("Claude's result: Second held reply.")).toBe(true);
+        });
+
+        it("is not offered once the bridge is bound to another session", async () => {
+          const h = harness();
+          await heldBehindPermission(h);
+          h.router.onVoiceEnded({ dropped: true });
+          h.router.onSessionBound(anotherSession(h));
+          callAgain(h);
+          expect(commentary(h)).toEqual([]);
+          expect(kinds(h, "request.reply-released").map((e) => e.data)).toEqual([{ why: "re-bound" }]);
+        });
+
+        it("is not offered after the user ends the conversation", async () => {
+          const h = harness();
+          await heldBehindPermission(h);
+          h.router.onVoiceEnded({ dropped: true });
+          h.router.endConversation();
+          callAgain(h);
+          expect(commentary(h)).toEqual([]);
+        });
+
+        it("is offered no more when the next call drops before it is said: two offers at most", async () => {
+          const h = harness();
+          await heldBehindPermission(h);
+          dropThenCallAgain(h);
+          expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+          dropThenCallAgain(h);
+          expect(commentary(h)).toEqual([]);
+        });
       });
     });
   });

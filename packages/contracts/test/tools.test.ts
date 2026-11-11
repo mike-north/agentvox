@@ -139,9 +139,10 @@ describe("say result", () => {
 
   it("never tells Claude a held or refused reply was spoken", () => {
     // A held reply may still be dropped, so its result promises nothing beyond the wait and says
-    // what happens if the call ends first.
+    // what becomes of it if the call ends first: offered next call after a drop, never heard after a hang-up.
     expect(SAY_RESULT_TEXT["held-for-permission"]).toMatch(/^Held: /u);
-    expect(SAY_RESULT_TEXT["held-for-permission"]).toContain("if the call ends first, it is dropped and nobody hears it");
+    expect(SAY_RESULT_TEXT["held-for-permission"]).toContain("If the call drops first, it may be offered on the user's next call");
+    expect(SAY_RESULT_TEXT["held-for-permission"]).toContain("if the user ends the call first, nobody hears it");
     expect(SAY_RESULT_TEXT["held-for-permission"]).not.toContain(SAY_RESULT_TEXT.sent);
     for (const refused of ["hold-full", "contains-trigger-phrase"] as const) {
       expect(SAY_RESULT_TEXT[refused]).toMatch(/^Not spoken: /u);
