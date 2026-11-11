@@ -525,6 +525,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         runDir,
         allowedTools: scenario.allowedTools,
         say: scenario.say,
+        holdSay: scenario.holdSay === true,
         onTerminal: (terminal, sessionId) => {
           owned.terminal = terminal.id ?? terminal.name;
           manifest.update({ terminal, session: { id: sessionId, pid: null } });

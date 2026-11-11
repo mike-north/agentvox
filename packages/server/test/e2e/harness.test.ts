@@ -170,6 +170,14 @@ describe("the scratch session's own settings", () => {
     expect(settings["hooks"]).toEqual({ SessionStart: [{ hooks: guard }], PreToolUse: [{ matcher: "*", hooks: guard }] });
   });
 
+  it("hold only the say tool at a gate, after the guard, when the scenario asks for the hold", () => {
+    const held = scratchSettings({ guardCommand: "g", allow: [], sayGateCommand: "gate" });
+    const guard = [{ type: "command", command: "g", timeout: 30 }];
+    expect(held["hooks"]).toMatchObject({
+      PreToolUse: [{ matcher: "*", hooks: guard }, { matcher: "mcp__vox__say", hooks: [{ type: "command", command: "gate", timeout: 120 }] }],
+    });
+  });
+
   // Bug: with auto memory on, the session's model wrote memory files into the user's config.
   it("turn auto memory off", () => {
     expect(settings["autoMemoryEnabled"]).toBe(false);
