@@ -1,6 +1,6 @@
 /**
- * Unit tests for the page's remote-link control. Expected behavior is Mike's request (2026-11-03,
- * by voice): opening the phone card assumes a link is wanted, so the QR code appears with no
+ * Unit tests for the page's remote-link control. Expected behavior is the request made on 2026-11-03,
+ * by voice: opening the phone card assumes a link is wanted, so the QR code appears with no
  * second click; reopening reuses this page's pending link; a link pending from before the page
  * loaded counts as none; a refused mint sends nothing; a double click mints once; a failure
  * shows today's note and is not retried.

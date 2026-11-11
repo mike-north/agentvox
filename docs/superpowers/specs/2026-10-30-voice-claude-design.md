@@ -2,9 +2,9 @@
 
 ## Context
 
-Mike wants to talk to Claude Code the way the Codex desktop voice session works: a full-duplex,
+the user wants to talk to Claude Code the way the Codex desktop voice session works: a full-duplex,
 interruptible voice agent (OpenAI `gpt-live-1`) carries the conversation, and hands real work to
-Claude Code (Fable 5.1) running in a session Mike can also see and type into as a normal Claude Code
+Claude Code (Fable 5.1) running in a session the user can also see and type into as a normal Claude Code
 session. Two user stories drove the design:
 
 1. **Delegated work.** "Refactor this module" is spoken; the voice agent hands it to Claude; Claude
@@ -13,7 +13,7 @@ session. Two user stories drove the design:
 2. **Shared whiteboard.** Discussing an architecture by voice while Claude presents a Mermaid
    diagram both parties can look at and talk about.
 
-Decisions Mike made in the brainstorm:
+Decisions made in the brainstorm:
 
 - Voice model: OpenAI GPT-Live-1 (full duplex, interruption, interjection). Covered by his
   ChatGPT Pro API credit (~$0.05/min).
@@ -85,7 +85,7 @@ Key facts established during research (links at bottom):
  └───────────────────────────────────────────────────────────┘
 ```
 
-### Components (all in this repo, `/Users/mnorth/Development/voice-claude`)
+### Components (all in this repo)
 
 Language: **TypeScript**, strict (per `typescript-compiler-configuration` skill). Runtime Node 24,
 pnpm, vitest. Monorepo-lite with pnpm workspaces:
@@ -160,7 +160,7 @@ mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is
      when discussing structure.
 3. Prompt envelope posted to Claude (plain text, user role):
    ```
-   [voice-claude · delegation d_123] Spoken request from Mike:
+   [voice-claude · delegation d_123] Spoken request from the user:
    "<transcript>"
    Reply for voice with the `say` tool (≤2 sentences); anything long or visual goes in the terminal.
    ```
@@ -169,24 +169,24 @@ mermaid?})` (replaces the whiteboard). Both POST to the server; if the server is
 
 In client delegation mode the only model-authored signal our app receives is the assistant's own
 speech (`session.output_transcript.delta`) plus `session.delegation.created`. We never parse
-Mike's raw speech for consent or cancellation; we let the voice model interpret him and then
+the user's raw speech for consent or cancellation; we let the voice model interpret him and then
 emit a **structured spoken trigger phrase** that we parse from the output transcript:
 
-- While a permission is pending we `instructions.append` (scoped to that delegation): "Ask Mike.
+- While a permission is pending we `instructions.append` (scoped to that delegation): "Ask the user.
   If he clearly consents say exactly 'Approving <word>'; if he declines say exactly 'Denying
   <word>'; otherwise keep asking." `<word>` is a fresh codeword per request: two words, one
   from each of two 64-word lists, so 4,096 in all, too many to list in one 900-character `say`.
   The question (the tool and what it would do, bounded and on one line) and the phrases that
   answer it travel in two separate appends, so text from the tool call never shares an append
   with the codeword.
-- Session-wide: "If Mike wants Claude to stop and you decide to stop it, say exactly 'Stopping
+- Session-wide: "If the user wants Claude to stop and you decide to stop it, say exactly 'Stopping
   Claude now'." On that phrase the router cancels: if the bound session runs under tmux or
   agterm (detected via `TMUX` / `AGTERM_*` env captured by the `/voice` command, or by matching
   the session pid to a tmux pane / agterm session), send Escape to that pane; otherwise post a
   "stop what you're doing and wait" message to the inbox and tell the voice model it was queued,
   not forced. `Spike 1` also verifies the Escape path.
-- Session-wide: "If Mike clearly asks you to hang up or end the call, say exactly 'Hanging up.'
-  and nothing else; if it is unclear, ask." The phrase is a signal, not a farewell: Mike wants
+- Session-wide: "If the user clearly asks you to hang up or end the call, say exactly 'Hanging up.'
+  and nothing else; if it is unclear, ask." The phrase is a signal, not a farewell: the user wants
   the call to simply end, so no goodbye is spoken. On that phrase the router ends the call the
   same way the terminal's Disconnect does (laptop page or phone), leaving Claude's work running.
   It waits for the phrase to finish playing first: GPT-Live has no output-done event, so the wait
@@ -338,12 +338,12 @@ Port choice, exact throttling numbers, voice choice, CSS, mermaid theme, how `--
 disambiguates duplicate names (ask the user), codeword generation, tmux/agterm pane detection
 details.
 
-### Calls I made (for Mike to check while reading)
+### Calls I made (for review while reading)
 
 - Approvals, denials, stop and hang-up are parsed from the voice model's spoken trigger phrases, never
-  from Mike's raw speech.
+  from the user's raw speech.
 - Stop uses Escape via tmux/agterm when available, else a queued message; the voice agent decides
-  when to stop, Mike only tells the voice agent.
+  when to stop, the user only tells the voice agent.
 - `present` carries a required spoken-size summary so the voice model can discuss the board.
 - Plugin installed user-wide from a local marketplace; one bound session at a time, `/voice`
   re-binds.

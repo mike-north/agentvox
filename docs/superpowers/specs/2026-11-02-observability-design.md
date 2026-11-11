@@ -9,7 +9,7 @@ When a spoken request stalls, the person on the call sees only silence. Today th
 record is `~/.agentvox/server.log`, which says little, and the only live view is `/api/state`,
 which is a snapshot with no history.
 
-Mike's direction: keep using the system, report failures, and make sure every report carries all
+Direction: keep using the system, report failures, and make sure every report carries all
 the data needed to say exactly what happened and why. This document inventories what is
 observable today, walks each hop of a spoken request through its failure modes, and proposes the
 data, the paths that carry it, and a "report a problem" flow that bundles it into one file an
@@ -176,8 +176,7 @@ carelessly.
 **Transcripts.** Spoken text is the single most useful thing for "what did it think I said".
 Default: user turns and assistant sentences are logged in full to the local file (it is the
 user's own laptop and their own speech). A `VOX_LOG_TRANSCRIPT=off` switch keeps only lengths.
-The report bundle (§3.6) leaves transcripts out unless `--with-transcript` is passed (Mike,
-2026-11-02: the log stays on the laptop, a report is made to be shared).
+The report bundle (§3.6) leaves transcripts out unless `--with-transcript` is passed (2026-11-02: the log stays on the laptop, a report is made to be shared).
 
 ### 3.3 Delegation ledger and per-hop timing
 
@@ -273,7 +272,7 @@ sealed `events` object through the mailbox next to `control`.
 
 ### 3.6 "Report a problem"
 
-One command, one file, redacted, that Mike can hand to an agent:
+One command, one file, redacted, that a user can hand to an agent:
 
 ```
 vox report [--since 15m] [--out ~/.agentvox/reports/vox-report-<ts>.json] [--with-transcript]

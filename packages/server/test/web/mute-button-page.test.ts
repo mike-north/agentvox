@@ -1,7 +1,7 @@
 /**
  * Structure of the companion page's mute button, read straight from `public/`: the button carries
  * a syncing cue while a press has not yet been recorded by the bridge, and the cue is its own
- * look, distinct from muted, so it never stands in for (or hides) what the button says. Mike's
+ * look, distinct from muted, so it never stands in for (or hides) what the button says. The
  * mute decision: "the button can have a visual cue for that state synchronization, but it always
  * responds immediately".
  *

@@ -4,7 +4,7 @@
  * background, retried until it lands; nothing that happens to the sync undoes the press, and a
  * mute set from another surface reaches the mic through the bridge's confirmed state.
  *
- * Expected values follow Mike's mute decision (the design's "Decided" mute item) and the plan's
+ * Expected values follow the mute decision (the design's "Decided" mute item) and the plan's
  * Task 15 rules and test list, including review focus 3, written by hand.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Decided": mute)

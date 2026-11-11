@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Node `>=24`; pnpm workspace; `pnpm check` (tsc for server and web, eslint strict-type-checked) and `pnpm test` must pass after every task.
-- Commits: `git commit --author "Mike North <michael.l.north@gmail.com>"`, no AI attribution trailers, never `git -C`. Never stage `packages/server/public/main.js` (gitignored).
+- Commits: `git commit --author "<maintainer name and email>"`, no AI attribution trailers, never `git -C`. Never stage `packages/server/public/main.js` (gitignored).
 - A PreToolUse hook rejects `find`; use `rg --files`.
 - Constants (spec): `MAILBOX_URL_TTL_MS = 15 * 60_000`, `OFFER_POLL_MS = 1000`, `ANSWER_POLL_MS = 1000`, `ANSWER_WAIT_MS = 60_000`; objects live under `calls/<id>/` with names `index.html`, `offer`, `answer`; fragment key `m`, version `1`; AAD `"<id>/offer"` and `"<id>/answer"`; body = 12-byte nonce ‖ ciphertext ‖ 16-byte tag; PUT `Content-Type: application/octet-stream` for blobs and `text/html; charset=utf-8` for the page.
 - Env: `VOICE_CLAUDE_MAILBOX_BUCKET`, `AWS_REGION`; credentials from the SDK default chain; never log or print them.

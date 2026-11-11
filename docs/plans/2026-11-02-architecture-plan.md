@@ -44,7 +44,7 @@ documents their task names.
 - Never touch, restart or rebind the bridge on port 7331. Manual checks run a second bridge
   (`vox start --port 7444 --no-open`), per `.claude/rules/live-bridge.md`.
 - Never print secrets. Fixtures use obviously fake values (`sk-test-not-real`).
-- Commits: `git commit --author "Mike North <michael.l.north@gmail.com>"`, no AI attribution
+- Commits: `git commit --author "<maintainer name and email>"`, no AI attribution
   trailers, never push.
 - `@agtvox/contracts` is consumed through its built `dist/`. Run
   `pnpm --filter @agtvox/contracts build` before running server tests on their own.
@@ -73,55 +73,55 @@ does not test. Each line's test is added to the task named.
 
 ---
 
-## Mike's answers (2026-11-02)
+## Answers (2026-11-02)
 
 The plan is approved with these answers. They are folded into the tasks below and into the
 architecture design.
 
-| Decision                              | Answer                                                                                                                                                                                                                                                                                                                                                                          | Where                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| The "log every hop" commit            | Merges before step 1, with the approval codeword removed from the permission log line.                                                                                                                                                                                                                                                                                          | "The 'log every hop' commit"; Tasks 5 and 6.                              |
-| Bundling internal packages            | Bundle into `agentvox` now. Publishing the surface-facing packages is expected once surfaces other than Claude Code mods are in scope, so boundaries stay publish-ready.                                                                                                                                                                                                        | Task 1 (module doc, boundary test), step 6.                               |
-| Spoken text in the event log          | Full text in the local log by default (`VOX_LOG_TRANSCRIPT=off` keeps lengths). `vox report` includes transcripts only with `--with-transcript`.                                                                                                                                                                                                                                | Task 6; whichever step builds `vox report`.                               |
-| A surface kind for start scripts      | A `cli` kind, allowed `session.bind`, `page.focus` and `call.hangUp`. With the review's roles it is `{ host: "cli", role: "launcher" }`. Q3 (later the same day): every band polls, and a band may also send `session.bind`, only on the user's explicit "bind here" action in it. After step 2: `launcher` also sends `remoteLink.mint`, for `vox link` ("Yes, add vox link"). | Tasks 7 and 9, step 3.                                                    |
-| Parity and `vox watch`                | Parity covers agent capabilities (today `say`), not surface infrastructure (`vox start`, `vox probe`, `vox watch`, and later `vox link`). AGENTS.md says so.                                                                                                                                                                                                                    | Task 1 (AGENTS.md), step 3.                                               |
-| The phone ends the conversation       | Required, as a fast follow after step 5.                                                                                                                                                                                                                                                                                                                                        | Follow-up 5a.                                                             |
-| Reconnecting a dropped phone          | Required, as a fast follow: re-establish a dropped phone connection. The problem is how disposable links are, not surviving a page reload.                                                                                                                                                                                                                                      | Step 5 (mailbox objects); follow-up 5b (design awaiting Mike's approval). |
-| Mute                                  | The device holding the mic is authoritative for its own mic. A press acts at once in both directions and syncs in the background, retried until it lands; the button may show a syncing cue; the bridge records it and never rejects or rolls it back. Another surface's mute goes through the bridge to the device.                                                            | Tasks 10, 13, 14, 15, 16, 17; step 5.                                     |
-| Mute conflicts (decided, "keep both") | (1) An unmute opens the mic on the device at once, and the voice model hears the user only once the bridge has recorded it (up to one poll late on the phone): the bridge keeps mirroring its record of the mute to GPT-Live. (2) A band mute that races a device press whose sync is outstanding is recorded but not applied; the device's later press wins.                   | Task 15 (`MuteControl`, `#mirrorMute`), step 5.                           |
-| Q1: step 3's order                    | Polling is the band's primary transport in every host and is built first. `vox watch` is a later upgrade, used only by the bound session's band, off the critical path.                                                                                                                                                                                                         | Step 3 (3a, 3b); "Dependencies".                                          |
-| Q2: two spoken requests in flight     | Queue them. Every request is tracked by id with its own confirmation window and ends `answered` or `undelivered`; none is superseded or forgotten. A deliberate behavior change (`minor`).                                                                                                                                                                                      | Task 3 (five delivery states), Tasks 5, 7, 10, 16; step 4.                |
-| Q4: reconnecting a dropped phone      | The first phone to use a link claims it and keeps a reconnect credential in its own storage (for example `localStorage`). The link is then dead to every other holder; the claimant may reconnect within the link's lifetime.                                                                                                                                                   | Step 5 (mailbox objects); follow-up 5b.                                   |
+| Decision                              | Answer                                                                                                                                                                                                                                                                                                                                                                          | Where                                                              |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| The "log every hop" commit            | Merges before step 1, with the approval codeword removed from the permission log line.                                                                                                                                                                                                                                                                                          | "The 'log every hop' commit"; Tasks 5 and 6.                       |
+| Bundling internal packages            | Bundle into `agentvox` now. Publishing the surface-facing packages is expected once surfaces other than Claude Code mods are in scope, so boundaries stay publish-ready.                                                                                                                                                                                                        | Task 1 (module doc, boundary test), step 6.                        |
+| Spoken text in the event log          | Full text in the local log by default (`VOX_LOG_TRANSCRIPT=off` keeps lengths). `vox report` includes transcripts only with `--with-transcript`.                                                                                                                                                                                                                                | Task 6; whichever step builds `vox report`.                        |
+| A surface kind for start scripts      | A `cli` kind, allowed `session.bind`, `page.focus` and `call.hangUp`. With the review's roles it is `{ host: "cli", role: "launcher" }`. Q3 (later the same day): every band polls, and a band may also send `session.bind`, only on the user's explicit "bind here" action in it. After step 2: `launcher` also sends `remoteLink.mint`, for `vox link` ("Yes, add vox link"). | Tasks 7 and 9, step 3.                                             |
+| Parity and `vox watch`                | Parity covers agent capabilities (today `say`), not surface infrastructure (`vox start`, `vox probe`, `vox watch`, and later `vox link`). AGENTS.md says so.                                                                                                                                                                                                                    | Task 1 (AGENTS.md), step 3.                                        |
+| The phone ends the conversation       | Required, as a fast follow after step 5.                                                                                                                                                                                                                                                                                                                                        | Follow-up 5a.                                                      |
+| Reconnecting a dropped phone          | Required, as a fast follow: re-establish a dropped phone connection. The problem is how disposable links are, not surviving a page reload.                                                                                                                                                                                                                                      | Step 5 (mailbox objects); follow-up 5b (design awaiting approval). |
+| Mute                                  | The device holding the mic is authoritative for its own mic. A press acts at once in both directions and syncs in the background, retried until it lands; the button may show a syncing cue; the bridge records it and never rejects or rolls it back. Another surface's mute goes through the bridge to the device.                                                            | Tasks 10, 13, 14, 15, 16, 17; step 5.                              |
+| Mute conflicts (decided, "keep both") | (1) An unmute opens the mic on the device at once, and the voice model hears the user only once the bridge has recorded it (up to one poll late on the phone): the bridge keeps mirroring its record of the mute to GPT-Live. (2) A band mute that races a device press whose sync is outstanding is recorded but not applied; the device's later press wins.                   | Task 15 (`MuteControl`, `#mirrorMute`), step 5.                    |
+| Q1: step 3's order                    | Polling is the band's primary transport in every host and is built first. `vox watch` is a later upgrade, used only by the bound session's band, off the critical path.                                                                                                                                                                                                         | Step 3 (3a, 3b); "Dependencies".                                   |
+| Q2: two spoken requests in flight     | Queue them. Every request is tracked by id with its own confirmation window and ends `answered` or `undelivered`; none is superseded or forgotten. A deliberate behavior change (`minor`).                                                                                                                                                                                      | Task 3 (five delivery states), Tasks 5, 7, 10, 16; step 4.         |
+| Q4: reconnecting a dropped phone      | The first phone to use a link claims it and keeps a reconnect credential in its own storage (for example `localStorage`). The link is then dead to every other holder; the claimant may reconnect within the link's lifetime.                                                                                                                                                   | Step 5 (mailbox objects); follow-up 5b.                            |
 
 ## The architecture review (2026-11-02)
 
 An independent review of the design and this plan found the architecture sound and asked for
 changes before the tasks they touch. Folded in:
 
-| Finding                                                                                      | Where                                                    |
-| -------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| B1: only data enters `contracts`; `ClaudeEvent` stays in `claude/`.                          | Task 3; step 4 (`AgentEvent`, `answerPermission`).       |
-| S1: allow list and field visibility keyed by role, `{ host, role, id }`.                     | Tasks 7, 9, 10, 12, 13, 17; steps 3, 5, 7.               |
-| S2: `hooksSeen` becomes `activitySeen`; `session.agent`.                                     | Tasks 7, 10, 16.                                         |
-| S4: the claim is the only hand-out; the stream nudges with `request.offered`.                | Step 4.                                                  |
-| S5: a DOM-free `page-session.ts`, unit-tested; a new run while live.                         | Tasks 14, 16, 17.                                        |
-| S6 (structure only): the phone's `seq`; `attempt` on offer and answer slots.                 | Step 5, follow-ups 5a and 5b.                            |
-| S7: one composition root and the dependency rule, checked by a test.                         | Task 1 (module doc, `scripts/boundary.test.ts`), step 6. |
-| S8: no rev-gap resync, `beforeSend` or `loseNextChange`.                                     | Tasks 12, 13, 14.                                        |
-| C1: surface routes under `/api/surface`.                                                     | Tasks 10, 17; step 3.                                    |
-| C2 (rule only): state is the contract, events enrich it.                                     | Task 7.                                                  |
-| C3: `call.setMuted` with no call is a no-op ack.                                             | Task 10.                                                 |
-| C4: one `state` envelope for snapshot and change.                                            | Tasks 7, 12, 13, 14.                                     |
-| C5: ack retention; secret-result commands only on connection transports.                     | Task 9; steps 3 and 5.                                   |
-| C6: one bounded idempotency map for all surfaces.                                            | Task 9.                                                  |
-| C7: `call.hangUp` while connecting cancels the set-up.                                       | Task 10.                                                 |
-| C8: `emit` optional, so the event log is off the critical path.                              | Tasks 9, 10, 12; "Dependencies".                         |
-| C9, decided after Q1: steps 3a, 4 and 5 run in parallel after step 2.                        | "Dependencies".                                          |
-| C10: the packed-install test is parameterised by packaging mode.                             | Task 1.                                                  |
-| C11: `/api/surface/snapshot` is the diagnostic read; `/api/state` retires.                   | Step 3.                                                  |
-| C12, reversed by Mike's answer to Q2: no request ends `superseded`, so the state is dropped. | Task 3, step 4.                                          |
+| Finding                                                                                   | Where                                                    |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| B1: only data enters `contracts`; `ClaudeEvent` stays in `claude/`.                       | Task 3; step 4 (`AgentEvent`, `answerPermission`).       |
+| S1: allow list and field visibility keyed by role, `{ host, role, id }`.                  | Tasks 7, 9, 10, 12, 13, 17; steps 3, 5, 7.               |
+| S2: `hooksSeen` becomes `activitySeen`; `session.agent`.                                  | Tasks 7, 10, 16.                                         |
+| S4: the claim is the only hand-out; the stream nudges with `request.offered`.             | Step 4.                                                  |
+| S5: a DOM-free `page-session.ts`, unit-tested; a new run while live.                      | Tasks 14, 16, 17.                                        |
+| S6 (structure only): the phone's `seq`; `attempt` on offer and answer slots.              | Step 5, follow-ups 5a and 5b.                            |
+| S7: one composition root and the dependency rule, checked by a test.                      | Task 1 (module doc, `scripts/boundary.test.ts`), step 6. |
+| S8: no rev-gap resync, `beforeSend` or `loseNextChange`.                                  | Tasks 12, 13, 14.                                        |
+| C1: surface routes under `/api/surface`.                                                  | Tasks 10, 17; step 3.                                    |
+| C2 (rule only): state is the contract, events enrich it.                                  | Task 7.                                                  |
+| C3: `call.setMuted` with no call is a no-op ack.                                          | Task 10.                                                 |
+| C4: one `state` envelope for snapshot and change.                                         | Tasks 7, 12, 13, 14.                                     |
+| C5: ack retention; secret-result commands only on connection transports.                  | Task 9; steps 3 and 5.                                   |
+| C6: one bounded idempotency map for all surfaces.                                         | Task 9.                                                  |
+| C7: `call.hangUp` while connecting cancels the set-up.                                    | Task 10.                                                 |
+| C8: `emit` optional, so the event log is off the critical path.                           | Tasks 9, 10, 12; "Dependencies".                         |
+| C9, decided after Q1: steps 3a, 4 and 5 run in parallel after step 2.                     | "Dependencies".                                          |
+| C10: the packed-install test is parameterised by packaging mode.                          | Task 1.                                                  |
+| C11: `/api/surface/snapshot` is the diagnostic read; `/api/state` retires.                | Step 3.                                                  |
+| C12, reversed by the answer to Q2: no request ends `superseded`, so the state is dropped. | Task 3, step 4.                                          |
 
-All four of the review's questions are answered (see "Mike's answers"): Q1 orders step 3 (polling
+All four of the review's questions are answered (see "Answers"): Q1 orders step 3 (polling
 first, `vox watch` later), Q2 makes step 4's ledger a queue, Q3 lets every band poll and bind only
 on the user's action, and Q4 shapes the reconnect (step 5's mailbox objects, follow-up 5b). C9 is
 decided under "Dependencies".
@@ -145,17 +145,17 @@ decided under "Dependencies".
 
 The design's "my calls", as this plan carries them:
 
-| Call                                                                               | Where                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The router's rules live in the bridge; the engine only translates GPT-Live.        | Task 10 puts command handling in the bridge. Step 6 removes the router's GPT-Live types.                                                                                                          |
-| Full state on every change; `run` plus `rev` for resync.                           | Tasks 7, 8, 12, 14.                                                                                                                                                                               |
-| Delivery states with the 10 s idle window that renews while busy.                  | Already on `main` (`DEFAULT_DELIVERY_CONFIRM_MS`); Task 3 names the five states; step 4's ledger tracks every request in flight by id, each with its own window (Mike's answer to Q2; review B2). |
-| `ack` results go only to the sender; the minted link never enters broadcast state. | Task 7 (state has no `link` field), Task 9 (results never logged), Task 12 (test), Task 18 (`/api/state` too).                                                                                    |
-| A per-surface-kind allow list.                                                     | Task 9.                                                                                                                                                                                           |
-| The plugin carries two roles with two contracts; the desktop band polls.           | Steps 3 and 4.                                                                                                                                                                                    |
-| The media endpoint reads GPT-Live's data channel and emits domain events.          | Unchanged in step 2 (the page still reads it); step 6 isolates it in `web-media`.                                                                                                                 |
-| Observability P0 inside steps 2 and 4.                                             | Tasks 4 to 6 (event log, correlation ids, silent hops); step 4 (request ledger).                                                                                                                  |
-| Package names, and `web-media` / `web-surface`.                                    | Task 1 names the first package; step 6 the rest.                                                                                                                                                  |
+| Call                                                                               | Where                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The router's rules live in the bridge; the engine only translates GPT-Live.        | Task 10 puts command handling in the bridge. Step 6 removes the router's GPT-Live types.                                                                                                       |
+| Full state on every change; `run` plus `rev` for resync.                           | Tasks 7, 8, 12, 14.                                                                                                                                                                            |
+| Delivery states with the 10 s idle window that renews while busy.                  | Already on `main` (`DEFAULT_DELIVERY_CONFIRM_MS`); Task 3 names the five states; step 4's ledger tracks every request in flight by id, each with its own window (the answer to Q2; review B2). |
+| `ack` results go only to the sender; the minted link never enters broadcast state. | Task 7 (state has no `link` field), Task 9 (results never logged), Task 12 (test), Task 18 (`/api/state` too).                                                                                 |
+| A per-surface-kind allow list.                                                     | Task 9.                                                                                                                                                                                        |
+| The plugin carries two roles with two contracts; the desktop band polls.           | Steps 3 and 4.                                                                                                                                                                                 |
+| The media endpoint reads GPT-Live's data channel and emits domain events.          | Unchanged in step 2 (the page still reads it); step 6 isolates it in `web-media`.                                                                                                              |
+| Observability P0 inside steps 2 and 4.                                             | Tasks 4 to 6 (event log, correlation ids, silent hops); step 4 (request ledger).                                                                                                               |
+| Package names, and `web-media` / `web-surface`.                                    | Task 1 names the first package; step 6 the rest.                                                                                                                                               |
 
 ## Invariants from `AGENTS.md`
 
@@ -263,7 +263,7 @@ orphaned delegations, voice start-up timing, the first hook from the bound sessi
 opening and closing, and the plugin's offer, claim and confirmation timings. It touches `cli.ts`,
 `server.ts`, `core/delegation-router.ts` and adds `test/server-log.test.ts`.
 
-Decided (Mike, 2026-11-02): it merges to `main` before step 1, with the approval codeword removed
+Decided (2026-11-02): it merges to `main` before step 1, with the approval codeword removed
 from the permission log line (logs get pasted into bug reports, and the permission id is enough to
 debug with). So:
 
@@ -305,7 +305,7 @@ T6 are in `server.ts` only, not in what they depend on.
 
 ### After step 2 (review C9, decided)
 
-With step 3 ordered polling-first (Mike's answer to Q1), steps 3a, 4 and 5 depend only on step 2
+With step 3 ordered polling-first (the answer to Q1), steps 3a, 4 and 5 depend only on step 2
 and run in parallel worktrees, which shortens how long the phone keeps `ServerStatus`. Tasks 19
 to 29 detail 3a and 4; 3b, 4b and 4c remain follow-up outlines. The real dependencies:
 
@@ -317,7 +317,7 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
         │                            └─ T29 (4) ─────────────┤
         │                 T21 + T27 ───── 4b ────────────────┤
         └─ 5 (phone on the mailbox) ─┬─ 5a (phone ends the conversation)
-                                     └─ 5b (reconnect; after Mike approves its design)
+                                     └─ 5b (reconnect; after the maintainer approves its design)
 3a, 3b, 4, 4b, 4c, 5, 5a, 5b ─┬─ step 6 (on hold) ─┐
                               └─ step 7 (Codex)────┴─ step 8
 ```
@@ -330,10 +330,10 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
 | 4b    | Tasks 21 and 27                     | The band must render surface state, and the ledger must publish real per-request delivery states.                                         |
 | 4c    | 3b and Task 27                      | The nudge goes only to a streaming bound band; until then the band claims on its one-second poll.                                         |
 | 5     | Step 2 (Tasks 9, 15, 16)            | The mailbox transport reuses the dispatcher, `MuteControl` and the follower; it does not touch the band or router.                        |
-| 5a/5b | 5                                   | Both change the objects step 5 defines. 5b also waits for Mike's approval of its design.                                                  |
+| 5a/5b | 5                                   | Both change the objects step 5 defines. 5b also waits for approval of its design.                                                         |
 | 6     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | On hold. Step 6 moves the files those pieces edit; splitting packages under in-flight work forces every one of them to rebase.            |
 | 7     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Codex retains its other prerequisites but no longer waits for step 6's package split.                                                     |
-| 8     | 6, 7                                | It publishes from step 6's boundaries, and step 7 is the second adapter. It also waits for Mike's approval of its design.                 |
+| 8     | 6, 7                                | It publishes from step 6's boundaries, and step 7 is the second adapter. It also waits for approval of its design.                        |
 
 | Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                    |
 | ---- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -456,7 +456,7 @@ whose nearest `package.json` has another name yields `null`.
 tarball, and assert:
 
 The test is parameterised by packaging mode, `describePackedInstall({ mode: "bundled" })`, so
-the day the surface-facing packages are published (Mike's answer 3) the `"published"` mode is one
+the day the surface-facing packages are published (answer 3) the `"published"` mode is one
 more call with its own assertion on `dependencies`. In `bundled` mode:
 
 - the packed `package.json` has no `@agtvox/*` key in `dependencies`;
@@ -511,7 +511,7 @@ change: same commands, same output).
 
 ```bash
 git add packages/contracts packages/server scripts AGENTS.md .claude/rules/interface-semantics.md .changeset pnpm-lock.yaml
-git commit --author "Mike North <michael.l.north@gmail.com>" -m "Add the contracts package with the say schema, bundled into agentvox"
+git commit --author "<maintainer name and email>" -m "Add the contracts package with the say schema, bundled into agentvox"
 ```
 
 ### Task 2: The surface contract as it stands (status and UI events)
@@ -597,7 +597,7 @@ stays in the server's `claude/` modules until step 4 defines a pure-data `AgentE
   `DELIVERY_STATES = ["queued", "delivered", "taken-up", "answered", "undelivered"] as const`,
   `type DeliveryState`, `deliveryStateSchema`. The names come from the design's agent contract.
   Every request ends `answered` or `undelivered`; there is no `superseded`, because a second
-  request queues behind the first rather than replacing it (Mike's answer to Q2, which reverses
+  request queues behind the first rather than replacing it (the answer to Q2, which reverses
   review C12). Task 7's `BridgeState.agent` uses them; step 4's ledger drives them.
 - Produces in the server: `claude/bound-session.ts`, `claude/envelope.ts` and `claude/events.ts`
   with today's signatures. `core/delegation-router.ts` imports `renderDelegationEnvelope` from
@@ -610,7 +610,7 @@ The moved `envelope.test.ts` imports from `../../src/claude/envelope.js` and kee
 `call.test.ts` pins the user-name contract from the companion-page brief: a 41-character name is
 rejected and a 40-character one accepted (`MAX_USER_NAME_CHARS = 40`), and `parseUserName("  ")` is
 `null`. `agent.test.ts` asserts `deliveryStateSchema` accepts each of the five names and rejects
-`"posted"` and `"stalled"` (the observability design's superseded states, "cannot follow" item 7) and `"superseded"` (no request ends that way, Mike's answer to Q2), and that a `SpokenRequest` fixture round-trips through `spokenRequestSchema`. The boundary test
+`"posted"` and `"stalled"` (the observability design's superseded states, "cannot follow" item 7) and `"superseded"` (no request ends that way, the answer to Q2), and that a `SpokenRequest` fixture round-trips through `spokenRequestSchema`. The boundary test
 from Task 1 now also covers the new files, and gains one assertion: no export of
 `@agtvox/contracts` is named `ClaudeEvent` (it is not a contract).
 
@@ -843,7 +843,7 @@ bound session, permission holds and the ignored `say`. This task adds what is le
   from Task 5, this adds `clientEventId`), `voice.closed { reason }`, `voice.said { text }`,
   `voice.trigger { trigger }`; `inbox.post.done` gains `connectMs`.
 - `voice.said` logs the sentence in full unless `VOX_LOG_TRANSCRIPT=off`, which logs
-  `{ chars }` only (observability §3.2 "Transcripts"; Mike, 2026-11-02). Whichever step builds
+  `{ chars }` only (observability §3.2 "Transcripts"; 2026-11-02). Whichever step builds
   `vox report` leaves transcripts out of the bundle unless `--with-transcript` is passed.
 
 - [ ] **Step 1: Write the failing tests**
@@ -900,7 +900,7 @@ SurfaceIdentity { readonly host: string; readonly role: SurfaceRole; readonly id
   `"native"`); `control` shows state and sends controls without a mic (the band,
   `host: "claude-code"`; later Herdr and MCP apps); `remote-media` holds the mic through the
   mailbox (`host: "phone"`); `launcher` is a one-shot command-line caller such as the start
-  script (`host: "cli"`; Mike's `cli` kind, 2026-11-02).
+  script (`host: "cli"`; the `cli` kind, 2026-11-02).
 - `interface BridgeState`:
 
   ```ts
@@ -923,7 +923,7 @@ SurfaceIdentity { readonly host: string; readonly role: SurfaceRole; readonly id
   `hooksSeen`. `agent.requests` lists every spoken request not yet in a terminal state, in
   hand-over order, each with its `DeliveryState` (Task 3); `agent.lastEnded` is the most recent one
   that reached `answered` or `undelivered`, so a surface can show "not received" after the fact.
-  The shape holds several requests from the start because they queue (Mike's answer to Q2): step
+  The shape holds several requests from the start because they queue (the answer to Q2): step
   2's router supplies at most one, and step 4's ledger fills it without a schema change. State is
   the contract: a surface must be able to render from state alone, since the polling transport
   carries no events; events only enrich it.
@@ -1039,9 +1039,9 @@ Expected: FAIL, module not found.
   role, never by host: `media`: every command in Task 7; `remote-media`: `call.setMuted`,
   `call.hangUp`, `conversation.end`; `control`: `call.setMuted`, `call.hangUp`, `page.focus`;
   `launcher`: `call.hangUp`, `page.focus`, `remoteLink.mint` (added after step 2 for `vox link`,
-  which mints a phone link from the terminal over `POST /api/surface/commands`; Mike: "Yes, add
+  which mints a phone link from the terminal over `POST /api/surface/commands`; the request: "Yes, add
   vox link"; `control` and `remote-media` still may not mint). `session.bind` joins `launcher` and `control` in step 3,
-  when the command exists (Mike, answers 5 and Q3: the start script binds, and a band binds only
+  when the command exists (answers 5 and Q3: the start script binds, and a band binds only
   on the user's explicit "bind here" action in it). `remote-media` keeps `conversation.end`
   as the design lists it, though the mailbox cannot express it until follow-up 5a.
 - Produces: `SECRET_RESULT_COMMANDS: readonly CommandName[]` = `call.start`, `remoteLink.mint`
@@ -1453,7 +1453,7 @@ sendCommand: (muted: boolean) => Promise<{ ok: true; rev: number } | { ok: false
 (fn: () => void, ms: number) => () => void; retryDelaysMs?: readonly number[] }); press(): void;
 onConfirmedState(muted: boolean, rev: number): void; view(): { muted: boolean; syncing: boolean
 }; reset(): void }`. Default `retryDelaysMs` `[500, 1000, 2000, 5000]`, the last repeating.
-- Rules (the design's "Decided" mute item, as Mike restated it on 2026-11-02). The device holding
+- Rules (the design's "Decided" mute item, as restated on 2026-11-02). The device holding
   the mic is authoritative for its own mic:
   - `press()` flips the local value and calls `applyToMic` synchronously, in both directions, then
     syncs the new value to the bridge in the background. Nothing that happens to the sync (slow,
@@ -1472,7 +1472,7 @@ onConfirmedState(muted: boolean, rev: number): void; view(): { muted: boolean; s
     but its state not yet seen). It drives the button's syncing cue.
   - `reset()` (the call ended or its media moved) cancels retries and forgets the outstanding sync.
 
-- [ ] **Step 1: Write the failing tests** (values from Mike's mute decision; fake timers)
+- [ ] **Step 1: Write the failing tests** (values from the mute decision; fake timers)
 
 - `press()` calls `applyToMic(true)` before `sendCommand` resolves; `view()` is
   `{ muted: true, syncing: true }`;
@@ -1616,7 +1616,7 @@ Expected: FAIL.
   | `pagehide` `POST /api/voice/end` with `keepalive` | On `PageSession`'s `send-hang-up`, posts `{ surface, command: { type: "command", id, name: "call.hangUp", args: {} } }` to `/api/surface/commands` with `keepalive`.                                                       |
 
 - The mute button carries `data-syncing="true" | "false"` from `view.muteSyncing`; `style.css`
-  gives `#mute[data-syncing="true"]` a syncing cue (Mike: "the button can have a visual cue for
+  gives `#mute[data-syncing="true"]` a syncing cue (the request: "the button can have a visual cue for
   that state synchronization, but it always responds immediately") that leaves the muted and
   unmuted looks readable underneath.
 
@@ -1715,9 +1715,9 @@ event stream and one-off routes".
 
 ## Step 3: the band on the surface contract (polling first, then `vox watch` for the bound session)
 
-Every band polls; only the bound session's band streams (Mike, Q3). Polling is the band's primary
+Every band polls; only the bound session's band streams (Q3). Polling is the band's primary
 transport in every host and is built first; `vox watch` is a later upgrade used only by the bound
-session's band, off the critical path (Mike's answer to Q1; review S3). The step is two pieces.
+session's band, off the critical path (the answer to Q1; review S3). The step is two pieces.
 
 ### 3a: polling, the band in both hosts, and the start script as a launcher
 
@@ -1943,7 +1943,7 @@ states.
   current fallback to `$.process.run(["open", PAGE_URL])`.
 - When no session is bound, or another session is bound, the band shows a `bind-here` button. Its
   `onPress` reads `$.session.id()` and sends `session.bind`; no timer, session start or state
-  transition sends that command. This is the testable enforcement of Mike's explicit-action
+  transition sends that command. This is the testable enforcement of the explicit-action
   rule. Once bound, the existing claim loop remains once per second and continues to use
   `/api/requests/*` until step 4 changes its data contract.
 - `BridgeState.features.remoteLinks`, `call.media`, `agent.requests`, `permission` and
@@ -2195,7 +2195,7 @@ and laptop-page display. My calls for step 4:
   `permission.requested`, `permission.withdrawn`, `agent.idle`, `agent.notice`, `agent.changed`,
   `say`, `request.taken-up`, `request.dropped`). Claude hook names stay inside `claude/`.
 - A `say` is never terminal: Claude may speak mid-turn (a question, a progress note) and keep
-  working. Only the turn's end (Stop) answers the requests assigned to that turn (Mike, 2026-11-03:
+  working. Only the turn's end (Stop) answers the requests assigned to that turn (2026-11-03:
   answer at Stop, not at the first `say`).
 - The page gets a secondary delivery line rather than replacing its audio-health status: it shows
   the oldest in-flight request and a count of later ones, and retains an `undelivered` warning
@@ -2505,7 +2505,7 @@ requests are handed over immediately, tracked by id and independently answered o
   remains a legacy internal projection for the phone until step 5: the most recently taken-up
   open request in the current turn, else the oldest in-flight request, else null.
 
-- [ ] **Step 1: Rewrite the single-slot assertions as failing queue tests** (cite Mike's Q2
+- [ ] **Step 1: Rewrite the single-slot assertions as failing queue tests** (cite the Q2
       answer beside every deliberately changed assertion)
 
 - A and B spoken before either confirms both appear in `requestsInFlight()` in order and both are
@@ -2694,7 +2694,7 @@ instructions from the bucket. The phone's counter is `seq`, not `rev`: it is the
 sequence (as today's `CONTROL_SCHEMA` already names it) and must not be confused with the bridge's
 revision. `acks` answer `seq`, and an ack is kept until the phone's object shows a later `seq`.
 
-The offer and answer slots are shaped for a link that its first phone claims (Mike's answer to
+The offer and answer slots are shaped for a link that its first phone claims (the answer to
 Q4); follow-up 5b builds the reconnect on them:
 
 - **Offer**, sealed under the link key (AAD role `offer`, unchanged): `{ attempt, sdp, clientId,
@@ -2735,7 +2735,7 @@ changeset.
 - **`conversation.end` from the phone** cannot be expressed in `{ seq, muted, call }` ("cannot
   follow" item 8); follow-up 5a adds it.
 - **The voice model hears an unmute only once it syncs.** The bridge mirrors mute to GPT-Live's
-  input; on the phone the sync waits for a poll, so speech in that gap is not heard. Mike decided
+  input; on the phone the sync waits for a poll, so speech in that gap is not heard. it was decided
   to keep this ("Mute conflicts" in his answers): the mic opens on the device at once, and the
   model follows the bridge's record.
 - **How acks batch** into `acks` (each answers a `seq`) must survive a lost write and an
@@ -2745,12 +2745,12 @@ changeset.
 - **Every holder of the link can write the desired-state object** for the call's life, since the
   page copy carries the control PUT URL and the link key seals it. With `call` added, a leaked link
   could hang up the phone's call, not only mute it, as it can mute it on `main` today. Follow-up 5b
-  closes this by sealing the call-time objects under keys derived from the claim; if Mike approves
+  closes this by sealing the call-time objects under keys derived from the claim; if the maintainer approves
   5b before step 5 starts, that sealing can move into step 5.
 
 ## Follow-up 5a: the phone can end the conversation
 
-**Scope.** Mike, 2026-11-02: required, as a fast follow after step 5. The phone's desired-state
+**Scope.** 2026-11-02: required, as a fast follow after step 5. The phone's desired-state
 object gains a monotonic counter, `endCount` (how many times the phone has asked to end the
 conversation), so it states a fact rather than carrying a command, and the mailbox posture holds.
 When the bridge reads an `endCount` higher than the last it applied, it issues `conversation.end`
@@ -2770,10 +2770,10 @@ nothing; the mailbox conformance suite has a case for it; `agentvox` `minor` cha
 
 ## Follow-up 5b: a dropped phone connection can reconnect (the claimed link)
 
-**Status: design awaiting Mike's approval. Nothing below is built until he approves it.**
+**Status: design awaiting approval. Nothing below is built until he approves it.**
 
-**Scope.** Mike, 2026-11-02: required, as a fast follow after step 5. The need is "lose a
-connection and re-establish it", not "survive a page reload". Mike's answer to Q4 sets the model:
+**Scope.** 2026-11-02: required, as a fast follow after step 5. The need is "lose a
+connection and re-establish it", not "survive a page reload". the answer to Q4 sets the model:
 the first phone to use a link claims it and keeps a reconnect credential in its own storage; the
 link is then dead to every other holder; the claimant may reconnect, with further attempts, within
 the link's lifetime. Step 5's offer and answer layout (`attempt`, `replyKey`, `claim`, the
@@ -2798,7 +2798,7 @@ step 5 names: today any holder of the link can read the status object and write 
 controls for as long as the call lasts.
 
 **Storage on the phone.** The page keeps `{ claim, attempt, expiresAt }` in `localStorage` under
-`agentvox.claim.<mailbox id>` (Mike's example), so a tab that was killed and reopened from the same
+`agentvox.claim.<mailbox id>` (the example), so a tab that was killed and reopened from the same
 link can reconnect. It does not store the link key: reopening the link brings the key back in its
 fragment. The page deletes the entry when it learns the link has ended (the state shows the call
 ended for good, or `expiresAt` passes).
@@ -2954,7 +2954,7 @@ It comes after Codex because the `AgentAdapter` port has one implementation unti
 second one shows what in it is still shaped around Claude Code. Step 6's publish-ready package
 boundaries are what the library would publish from.
 
-**This section is a scope, not a design.** Like 5b, it waits for a design Mike approves before
+**This section is a scope, not a design.** Like 5b, it waits for a design the maintainer approves before
 any tasks are written. That design answers:
 
 - **What is published:** which step 6 packages become public, and whether `@agtvox/contracts` is

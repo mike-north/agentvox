@@ -11,7 +11,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "build:plugins": "aipm build",
-    "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\"",
+    "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills,public-names --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\" \"pnpm check:public-names\"",
     "check:packages": "pnpm -r --parallel --aggregate-output check",
     "check:plugins": "tsc -p tsconfig.json && aipm validate",
     "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" .",
@@ -21,6 +21,7 @@
     "check:port-kill-guard": "node scripts/check-port-kill-guard.ts",
     "check:chrome-launch-guard": "node scripts/check-chrome-launch-guard.ts",
     "check:contributor-skills": "node scripts/check-contributor-skills.ts",
+    "check:public-names": "node scripts/check-public-names.ts",
     "check:plugin-versions": "node scripts/sync-plugin-versions.ts --check",
     "fix": "pnpm -r fix && pnpm fix:workspace",
     "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" --fix .",

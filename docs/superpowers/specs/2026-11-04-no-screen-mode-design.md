@@ -1,7 +1,7 @@
 # Calls without a screen
 
-Status: approved design direction. Mike accepted the eight settled choices on 2026-11-07 and
-approved the design on 2026-11-09. Design revisions require independent adversarial review;
+Status: approved design direction. The eight settled choices were accepted on 2026-11-07 and
+the design was approved on 2026-11-09. Design revisions require independent adversarial review;
 merge authority remains with the maintainer. Design approval authorizes no implementation. The
 Daily driver milestone comes first. No code changes accompany this document.
 
@@ -20,7 +20,7 @@ not about security, and the product works well in both modes.
 Today the product assumes a screen almost everywhere it has to choose. This document describes what
 a good call without one is like, how the system would know which situation it is in, what changes
 for Claude and for the voice model, how decisions by ear stay safe, what can ship first, and the
-eight choices Mike has settled.
+eight choices that are settled.
 
 ## How to read this
 
@@ -30,7 +30,7 @@ Proposals and accepted direction are distinguished by where they come from:
 - **[M2]**: follows from the Nothing to look at milestone.
 - **[Framing]**: from the maintainer's framing above.
 - **[Call]**: a design recommendation, still proposed unless a decision below explicitly accepts it.
-- **[Decided N]**: Mike's accepted choice on 2026-11-07, recorded in decision N at the end. These
+- **[Decided N]**: The accepted choice of 2026-11-07, recorded in decision N at the end. These
   choices retain their recorded scope; design approval does not settle mechanisms still marked
   proposed, empirical unknowns or implementation authority.
 - **[Unverified]**: reasoning about how a real call behaves. This was written without a bridge,
@@ -188,7 +188,7 @@ The two errors are not symmetrical. **[Call]**, from [P1] and [P3]:
   read, and permission asks are wordier. It is irritating, against [P3], but recoverable in one
   sentence ("I can see the screen").
 
-Describing aloud is the cheaper error in this analysis. Mike accepted path-based defaults
+Describing aloud is the cheaper error in this analysis. Path-based defaults were accepted
 **[Decided 1]**: phone-link calls start in no-screen mode, laptop-page calls in screen mode. The
 user corrects the guess by saying so; release 4 adds that switch and visible controls together.
 
@@ -209,7 +209,7 @@ sentence is itself the trigger, so it announces the new state as it changes. It 
 before acting. The spoken switch and both visible controls ship together in release 4. There is no automatic
 switching. C remains a rejected option: page visibility is wrong when the terminal is watched
 behind a hidden page, and a switch the user did not request may go unnoticed. The original
-recommendation to start with spoken-only switching is superseded by Mike's request for both
+recommendation to start with spoken-only switching is superseded by the request for both
 visible controls.
 
 For example, a phone call starts in no-screen mode. In release 4, "I can see the screen" switches
@@ -371,7 +371,7 @@ The alternatives considered for decision 3 were:
   which sits against "the bridge never blocks Claude Code". Whether Claude Code allows a much
   longer hook timeout is **[Unverified]**.
 
-**Accepted direction [Decided 3]: a in both modes.** Mike chose to leave the terminal dialog in
+**Accepted direction [Decided 3]: a in both modes.** The choice was to leave the terminal dialog in
 charge because denying could teach the terminal agent that it should not do the thing, rather
 than merely telling it that the user did not answer. The original recommendation was b in
 no-screen mode to keep the work moving; that recommendation is superseded. Its rationale and
@@ -537,10 +537,10 @@ All **[Unverified]**; each needs a real call to settle.
 
 ## Eight settled choices and the later change to read-backs
 
-Mike settled these choices on 2026-11-07. Their accepted scope and superseded recommendations are
+These choices were settled on 2026-11-07. Their accepted scope and superseded recommendations are
 recorded here so review does not depend on a private decision log. Options remain as rationale and
-history, not a new request to choose. On 2026-11-09 Mike approved the design, and later that day
-changed how the agents treat read-backs, recorded after these eight choices. Independent adversarial review is
+history, not a new request to choose. On 2026-11-09 the design was approved, and later that day
+how the agents treat read-backs changed, recorded after these eight choices. Independent adversarial review is
 required for design revisions; the maintainer retains merge authority. Approval starts no
 implementation and does not settle the empirical questions or ratify mechanisms still proposed
 above.
@@ -553,7 +553,7 @@ above.
    - c. Always start in screen mode. Today's experience at the desk; the phone stays broken until
      the user speaks up.
 
-   **Decided 1: a.** Mike accepted this as the right default. Phone-link calls start no-screen;
+   **Decided 1: a.** This was accepted as the right default. Phone-link calls start no-screen;
    laptop-page calls start screen. The user corrects it by saying so (with release 4's switching).
    It fits the common use of each path while retaining the wrong-guess costs described above.
 
@@ -563,7 +563,7 @@ above.
    - c. Also automatic signals (page visibility, terminal typing). Less to remember; wrong in the
      commonest desk case, and switches the user did not ask for.
 
-   **Decided 2: b, extended.** Mike requested a toggle on both the band (desktop app and terminal)
+   **Decided 2: b, extended.** A toggle was requested on both the band (desktop app and terminal)
    and the call's web page, showing the current mode as well as changing it. Spoken changes are
    confirmed aloud. The spoken switch and both visible controls ship together in release 4;
    automatic switching is excluded. This supersedes the recommendation for spoken-only switching
@@ -575,7 +575,7 @@ above.
      may route around the step.
    - c. Hold longer and keep asking. Fewer re-asks; blocks Claude longer and needs a plugin release.
 
-   **Decided 3: a in both modes.** Mike rejected the recommendation for b in no-screen mode:
+   **Decided 3: a in both modes.** The recommendation was rejected for b in no-screen mode:
    denying could teach the terminal agent not to do the thing, rather than communicating a timeout.
    Leave the terminal dialog in charge, accepting that work can wait until the user can reach it.
    This also preserves fallback for a second permission, no call, and a call ending.
@@ -587,7 +587,7 @@ above.
    - c. a, plus a read-back for actions the bridge knows cannot be undone.
 
    **Decided 4: a for now**, with a revisit tracked in
-   [issue #27](https://github.com/mike-north/agentvox/issues/27), as Mike requested. Keep today's
+   [issue #27](https://github.com/mike-north/agentvox/issues/27), as requested. Keep today's
    user answer and voice-model codeword phrase; stronger consent is deferred, not dismissed.
    Real outdoor calls are still needed to assess stray approvals.
 
@@ -597,7 +597,7 @@ above.
    - b. Spoken automatically in both modes. Simplest rule; desk users hear what they could read.
    - c. Only when the user asks. Quietest; a user who does not think to ask misses it.
 
-   **Decided 5: a, plus on demand in either mode.** Mike chose automatic catch-up away from
+   **Decided 5: a, plus on demand in either mode.** Automatic catch-up was chosen away from
    the screen and the ability to ask for it, including at the desk. Screen-mode rejoin stays quiet;
    asking for the catch-up draws on the known facts. This extends the original automatic-only
    recommendation without turning every desk rejoin into an announcement.
@@ -609,7 +609,7 @@ above.
    - c. Device pairing. Rejoin any time; a large security design.
 
    **Decided 6: b**, a single-use rejoin link with a minutes-long window after the drop, gated
-   on its own security review. Mike chose the short-window link for now. Trust currently belongs
+   on its own security review. The short-window link was chosen for now. Trust currently belongs
    to the link, not to the device; pairing is deferred to its own later design. The exact window
    and security mechanism are not settled by this choice.
 
@@ -618,7 +618,7 @@ above.
    - b. Write its design next to this one. Earlier glanceable output on the phone; competes with
      this milestone for attention.
 
-   **Decided 7: a.** Mike chose "Later": revisit after releases 1 to 3. No presenting surface,
+   **Decided 7: a.** "Later" was chosen: revisit after releases 1 to 3. No presenting surface,
    third mode or parallel presenting design is commissioned here.
 
 8. **Whether the small honesty fixes ride with Daily driver.** The truthful `say` outcome and
@@ -628,7 +628,7 @@ above.
    - b. Keep them in release 2 here (the original alternative, before gap 10 shipped). Cleaner
      milestone boundaries, but no longer a way to schedule the shipped outcome.
 
-   **Decided 8: a.** Mike chose to fix the honesty gaps with Daily driver. The shipped
+   **Decided 8: a.** The choice was to fix the honesty gaps with Daily driver. The shipped
    `no-live-call` outcome is removed from release 2's future work. Gap 11 must stop promising a
    result, state only known facts and "still working" only for an open turn, stay quiet at the
    desk unless asked, and include known completion facts. The proposed no-call record is not
@@ -636,8 +636,8 @@ above.
 
 ### Accepted change: no decision read-back, except on a suspected mistranscription (2026-11-09)
 
-Mike first asked for short, plain read-backs of consequential decisions before acting, then
-removed them: "I think I want it removed unless there is suspicion of a mistranscription." The voice
+Short, plain read-backs of consequential decisions before acting were first requested, then
+removed: "I think I want it removed unless there is suspicion of a mistranscription." The voice
 model and Claude no longer read a decision back before acting on it, whatever its consequence. They
 confirm what they heard only when the speech looks wrongly transcribed, as section 4 states.
 

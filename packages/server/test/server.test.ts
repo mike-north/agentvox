@@ -19,6 +19,7 @@ import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/opena
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
+import { FORMER_BUILT_IN_USER_NAME } from "./support/former-user-name.js";
 
 /**
  * A sideband that ignores appends and drops as soon as the session asks to close, the way the
@@ -136,7 +137,7 @@ describe("a call's user name, from the page to the voice model", () => {
     await startCall(baseUrl, { clientId: "tab-1" });
 
     expect(instructionsOf(0)).toContain("You are Claude Code, speaking with the user out loud");
-    expect(instructionsOf(0)).not.toContain("Mike");
+    expect(instructionsOf(0)).not.toContain(FORMER_BUILT_IN_USER_NAME);
   });
 
   it("names each call's user afresh: the bridge keeps no name between calls", async () => {
