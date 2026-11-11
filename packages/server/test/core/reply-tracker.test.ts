@@ -786,3 +786,16 @@ describe("the model's speech in progress", () => {
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 });
+
+// A frame quotes the user's words with each trigger phrase named ("[the hang-up phrase]"), so the
+// model reading the quote back says the name's words. They are the user's, not the reply's (bug: a
+// reply about the phrase was judged voiced by the model reading the quote).
+describe("the words of a phrase's name in a quote", () => {
+  it("never count as saying the reply when the model reads the named quote back", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "Yes, that phrase.", reoffer: true, askedWith: "", quotedSince: "Is it just this? Hanging up. Or is it longer?" });
+    say("You asked whether it is the hang-up phrase.");
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS + 1);
+    expect(verdicts.map((v) => v.kind)).not.toContain("voiced");
+  });
+});
