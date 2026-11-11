@@ -7,7 +7,7 @@ spike changed the plan, the section says so.
 ## Why
 
 Agent Vox puts a GPT-Live voice in front of a coding agent the user can see. Today that agent is
-always Claude Code. Mike wants the same voice front door for other harnesses, Codex first, with
+always Claude Code. the user wants the same voice front door for other harnesses, Codex first, with
 OpenCode as a likely later case. Codex desktop has its own voice chat, so the target is the
 Codex CLI and similar environments that have none.
 
@@ -35,11 +35,11 @@ Three edges are tied to Claude Code:
 Some names carry the assumption too: `BoundSession.socketPath`, `ClaudeEvent`, `postToClaude`,
 the `[agentvox · request <id>]` envelope, and the voice prompt, which names Claude.
 
-## Mike's direction
+## Direction
 
 - **Codex request path: app-server.** `codex app-server` reaches Codex sessions that are already
   open, the way the inbox socket reaches a running Claude Code session. The bridge drives the
-  session Mike already has open; it does not own a separate thread.
+  session the user already has open; it does not own a separate thread.
   _Spike: true only for a TUI started with `--remote` against a shared app-server. A plain
   `codex` runs its app-server in-process with no socket and cannot be attached to afterwards.
   See "Launching Codex" below._
@@ -53,9 +53,9 @@ the `[agentvox · request <id>]` envelope, and the voice prompt, which names Cla
   bridge's one event shape.
   _Spike: Codex needs no hooks at all, because app-server notifications carry every activity
   event (see below). The shared command stays the design for harnesses whose only activity
-  source is hooks: Claude Code today, possibly OpenCode. **Open question for Mike:** keep the
+  source is hooks: Claude Code today, possibly OpenCode. **Open question:** keep the
   shared command for Claude Code alone, or drop it until a second hooks-only harness appears._
-- **Harness detection from the environment**, using Mike's
+- **Harness detection from the environment**, using the
   [is-agentic-tui](https://github.com/mike-north/is-agentic-tui) package. The Codex environment
   variables go into is-agentic-tui rather than into this project.
 - **Status line instead of the band** where a harness has no mod system. Codex and OpenCode can

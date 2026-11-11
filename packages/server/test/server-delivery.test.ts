@@ -342,7 +342,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
   });
 });
 
-// Mike's Q2 answer (queue): a second spoken request queues behind the first instead of replacing
+// the Q2 answer (queue): a second spoken request queues behind the first instead of replacing
 // it, and each is followed to its own end (architecture plan, Task 27).
 describe("queued spoken requests through the assembled bridge", () => {
   /** The user speaks `words` at `start` ms into the call, then the voice model delegates them as `id`. */

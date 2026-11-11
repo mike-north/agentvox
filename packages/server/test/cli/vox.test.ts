@@ -86,6 +86,7 @@ import { guardedPath } from "../support/no-real-claude.js";
 import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
+import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
@@ -1655,7 +1656,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
       /--user <name>\s+name the voice agent calls you, added to the page address/,
     );
     expect(res.stdout).toContain("?user=<name>");
-    expect(res.stdout).not.toMatch(/default Mike|Mike/);
+    expect(res.stdout).not.toContain(FORMER_BUILT_IN_USER_NAME);
   });
 
   it("vox start passes its arguments to the bridge CLI, which rejects a stray one with the vox prefix", async () => {

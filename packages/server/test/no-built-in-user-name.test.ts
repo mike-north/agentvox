@@ -3,11 +3,17 @@
  * that starts it (`?user=`), and is "the user" otherwise. The name the project was first written
  * for must not creep back into anything the package ships: its sources, the workspace packages
  * bundled into it (`@agtvox/contracts`), its static page assets or its `vox` script.
+ *
+ * This is the product half of a rule with an editorial half: `scripts/check-public-names.ts` keeps
+ * the name out of the repository's prose, comments and tests. This test says why shipped code is
+ * clear of it (there is no built-in user) and holds even where that script's allowlist allows a
+ * byline; the script covers everything that is not shipped.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { FORMER_BUILT_IN_USER_NAME } from "./support/former-user-name.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 /** Source of `@agtvox/contracts`, which the build bundles into this package's `dist/`. */
@@ -29,7 +35,9 @@ function filesUnder(dir: string): string[] {
 describe("no built-in user name", () => {
   const shipped = [
     ...filesUnder(join(PACKAGE_ROOT, "src")),
-    ...filesUnder(join(PACKAGE_ROOT, "public")).filter((path) => !BUILD_OUTPUT.has(path.split("/").at(-1) ?? "")),
+    ...filesUnder(join(PACKAGE_ROOT, "public")).filter(
+      (path) => !BUILD_OUTPUT.has(path.split("/").at(-1) ?? ""),
+    ),
     ...filesUnder(join(PACKAGE_ROOT, "bin")),
     ...filesUnder(CONTRACTS_SRC),
   ];
@@ -39,7 +47,12 @@ describe("no built-in user name", () => {
     expect(shipped.some((path) => path.endsWith("/contracts/src/tools.ts"))).toBe(true);
   });
 
-  it.each(shipped.map((path) => [relative(PACKAGES_DIR, path), path]))("%s never names Mike", (_label, path) => {
-    expect(readFileSync(path, "utf8")).not.toMatch(/\bMike\b/);
-  });
+  it.each(shipped.map((path) => [relative(PACKAGES_DIR, path), path]))(
+    "%s never names the former built-in user",
+    (_label, path) => {
+      expect(readFileSync(path, "utf8")).not.toMatch(
+        new RegExp(`\\b${FORMER_BUILT_IN_USER_NAME}\\b`),
+      );
+    },
+  );
 });

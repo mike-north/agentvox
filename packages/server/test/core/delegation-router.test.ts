@@ -836,7 +836,7 @@ describe("DelegationRouter", () => {
       const h = harness();
       await delegate(h);
       h.router.onVoiceEnded();
-      // Mike's Q2 answer (queue): ending the call no longer forgets the request; it still ends.
+      // the Q2 answer (queue): ending the call no longer forgets the request; it still ends.
       expect(confirmTimer(h)).toBeDefined();
       h.router.onVoiceStarted(2_000_000, null);
       h.voice.length = 0;
@@ -952,7 +952,7 @@ describe("DelegationRouter", () => {
       await delegate(h, "d_1");
       const first = confirmTimer(h);
       await delegate(h, "d_2");
-      // Mike's Q2 answer (queue): the second request no longer replaces the first's window.
+      // the Q2 answer (queue): the second request no longer replaces the first's window.
       expect(first?.cancelled).toBe(false);
       expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(2);
       first?.fn();
@@ -1598,7 +1598,7 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_1", 700));
       h.router.onInputTranscript(inputDelta("second", 2000, 2500));
       await h.router.onDelegation(delegation("d_2", 2600));
-      // Mike's Q2 answer (queue): overlap is normal, so nothing records it.
+      // the Q2 answer (queue): overlap is normal, so nothing records it.
       expect(h.events.map((e) => e.kind)).not.toContain("request.overlapped");
       h.router.onVoiceEnded();
       expectEvent(h, "warn", "request.voice-ended", { request: "d_1" });
@@ -1709,7 +1709,7 @@ describe("DelegationRouter", () => {
       h.nowMs += 400;
       h.router.onSessionBound(anotherSession(h));
       expectEvent(h, "warn", "request.undelivered", { request: "d_1" }, { reason: "re-bound", sinceHandoverMs: 400 });
-      // Mike's Q2 answer (queue): the request ends undelivered; none is left "unfollowed".
+      // the Q2 answer (queue): the request ends undelivered; none is left "unfollowed".
       expect(h.events.map((e) => e.kind)).not.toContain("request.unfollowed");
 
       h.router.onInputTranscript(inputDelta("run the tests", 2000, 2500));
@@ -1734,7 +1734,7 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation("d_1", 700));
       h.nowMs += 250;
       h.router.onVoiceEnded();
-      // Mike's Q2 answer (queue): ending the call no longer forgets the request.
+      // the Q2 answer (queue): ending the call no longer forgets the request.
       expectEvent(h, "warn", "request.voice-ended", { request: "d_1" });
       expect(h.router.requestsInFlight()).toEqual([{ id: "d_1", delivery: "delivered" }]);
     });
@@ -2464,7 +2464,7 @@ describe("DelegationRouter", () => {
       await say(h, "run the tests", "d_1", 100);
       h.router.onVoiceEnded();
       expect(h.withdrawn).toEqual([]);
-      // Mike's Q2 answer (queue): the request stays tracked, so its window keeps running.
+      // the Q2 answer (queue): the request stays tracked, so its window keeps running.
       expect(confirmTimer(h)).toBeDefined();
     });
   });
@@ -2620,10 +2620,10 @@ describe("what the voice model said", () => {
 
 
 /**
- * Spoken requests queue (Mike's Q2 answer: queue). A request spoken while another is in flight is
+ * Spoken requests queue (the Q2 answer: queue). A request spoken while another is in flight is
  * handed over at once and tracked by id in the delivery ledger, with its own confirmation window,
  * until it ends `answered` (the Stop of the turn that took it up) or `undelivered`. Nothing is
- * superseded or forgotten. A `say` never ends a request (Mike's answer "Answer at Stop"); it belongs
+ * superseded or forgotten. A `say` never ends a request (the answer "Answer at Stop"); it belongs
  * to the current turn's most recently taken-up open request.
  *
  * Claude Code folds an inbox prompt posted mid-turn into the running turn: the second prompt's
@@ -2633,7 +2633,7 @@ describe("what the voice model said", () => {
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 27")
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
  */
-describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
+describe("queued spoken requests (the Q2 answer: queue)", () => {
   /** Request ids in hand-over order, with the transcript offsets each one's words were spoken at. */
   const SPOKEN: Record<string, { words: string; start: number }> = {
     d_a: { words: "fix the parser", start: 1_000 },

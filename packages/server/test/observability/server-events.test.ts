@@ -216,7 +216,7 @@ describe("the hops that were silent", () => {
   it("records a say heard before the request was taken up against no request: it is an earlier turn's", async () => {
     await handOverRequest();
     const url = await baseUrl();
-    // Mike's Q2 answer (queue): a request still waiting behind a turn is never a say's target.
+    // the Q2 answer (queue): a request still waiting behind a turn is never a say's target.
     expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Earlier work done.", sessionId: SESSION_ID })).toBe(200);
     const received = events.filter((e) => e.kind === "tool.say.received");
     expect(received).toHaveLength(1);

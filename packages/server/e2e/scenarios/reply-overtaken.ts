@@ -8,7 +8,7 @@
  * wording or completed audio playback", so the output transcript is the only evidence, and the
  * bridge follows each reply until a sentence the model speaks carries it.
  *
- * Tier A plays GPT-Live as Mike's log shows it (17:44:26 commentary, 17:44:27 "Mm-hmm.",
+ * Tier A plays GPT-Live as a logged call shows it (17:44:26 commentary, 17:44:27 "Mm-hmm.",
  * 17:44:44 the next delegation), and checks the bridge records the reply unheard and offers it
  * again once the user has stopped. Tier B plays the question, then a long remark that runs over
  * the reply's arrival, and checks the bridge reaches a verdict on the reply, re-offering it if no

@@ -1,6 +1,6 @@
 # Agent Vox: modular architecture and contracts
 
-Agreed with Mike in conversation on 2026-11-02. Plan from `main` as it stands, which already has
+Agreed in conversation on 2026-11-02. Plan from `main` as it stands, which already has
 confirmed delivery of spoken requests (`1a298cc`, `ca43d0e`). It frames the
 [agent adapters design](2026-11-01-agent-adapters-design.md) and the
 [observability design](2026-11-02-observability-design.md) as parts of one architecture; both stay
@@ -16,7 +16,7 @@ something fails, nothing says which hop failed. The idle-session bug (spoken req
 dropped by an idle desktop session while the bridge logged "posted") is the example: it took
 manual probes to find.
 
-Mike's direction: **well-defined contracts between all of these concerns, expressed as packages,
+Direction: **well-defined contracts between all of these concerns, expressed as packages,
 so each concern can be tested on its own.** Not a distributed system: one bridge process as today,
 with explicit seams inside it and at its edges.
 
@@ -149,7 +149,7 @@ Surface to bridge:
   mic on this machine: the laptop page, later a native app), `control` (shows state and sends
   controls without a mic: the band, a Herdr panel, an MCP app), `remote-media` (holds the mic
   through the mailbox: the phone) and `launcher` (a one-shot command-line caller such as the start
-  script or `vox link`, Mike's `cli` kind). `host` only names where it runs (`page`, `claude-code`, `phone`,
+  script or `vox link`, the `cli` kind). `host` only names where it runs (`page`, `claude-code`, `phone`,
   `cli`, `herdr`, …), so a new host needs no contract change (architecture review S1). The user's
   name rides on `call.start`, not `hello`.
 - `command { id, name, args }`: an intent. `id` is unique per surface; the bridge treats a repeated
@@ -211,7 +211,7 @@ Each surface role has an allow list of commands; anything else is `rejected` wit
 the person at the terminal asking for a phone link; its answer comes back on the same request). `control` may send
 `call.setMuted`, `call.hangUp`, `page.focus`, and `session.bind` only as the result of the user's
 explicit "bind here" action in that band, never automatically: every band polls the bridge, and a
-band rebinds the bridge only when the user asks it to there (Mike, Q3). Commands whose result
+band rebinds the bridge only when the user asks it to there (Q3). Commands whose result
 carries a secret (`call.start`, `remoteLink.mint`) are accepted only on transports that answer on
 the sender's own connection, never on one that stores acks for a later pickup (polling, the
 mailbox). The conformance suite covers a disallowed command.
@@ -238,7 +238,7 @@ mailbox). The conformance suite covers a disallowed command.
 
 **Every band polls; only the bound band streams.** The band runs in every session where the
 plugin is enabled, and each polls the bridge cheaply, since any of them may be where the user
-binds the bridge (Mike, Q3). Only the bound session's band opens a stream. `$.process` is
+binds the bridge (Q3). Only the bound session's band opens a stream. `$.process` is
 documented as CLI only, so `vox watch` serves the bound band in terminal Claude Code; in the
 desktop app it keeps polling. The mod finds `vox` the way the start script does (`$VOX_BIN`, then
 `vox` on PATH), and falls back to polling when it cannot. Polling is the band's transport in every
@@ -284,14 +284,14 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   (a turn-start hook whose prompt contains the envelope, a mod's claim, Codex `turn/started` for
   the turn the adapter started).
 - `answered`: the agent finished the turn. A `say` alone does not answer a request, since Claude
-  may speak mid-turn and keep working (Mike, 2026-11-03).
+  may speak mid-turn and keep working (2026-11-03).
 - `undelivered`: not taken up within 10 s of the session being idle (the window renews while the
   session is busy, so a request queued behind a running turn is not reported lost), or refused or
   lost on the way. The bridge tells the voice agent aloud and removes it from the requests in
   flight.
 - `unfinished`: the agent had taken the request up, then its session went away before the turn
   ended. Surfaces say it may not have finished, as the voice agent does; it is never reported as
-  not received (Mike, 2026-11-10).
+  not received (2026-11-10).
 - `stopped-following`: the bridge was re-bound to a session after the agent took the request up,
   or after the previous binding's adapter handed it over beyond recall (claimed by the plugin, or
   posted to the inbox), so the agent runs it after its current work. The agent has it and carries
@@ -299,7 +299,7 @@ A spoken request moves through `queued → delivered → taken-up → answered`,
   doing. A call that can still hear about it gets a silent note; a move to another session ends the
   call before the bind, so there is none. It is the bridge's own record, not a state any surface is
   shown, and it is never reported as `undelivered`, which means the agent did not receive the
-  request (Mike, 2026-11-10).
+  request (2026-11-10).
 
 At a re-bind the router ends the previous binding's requests through that binding's own adapter,
 still open: a request it can take back (an offer no plugin claimed) is withdrawn and ends
@@ -320,7 +320,7 @@ binding reports that once, by the previous session's label and with what the mov
   The first call that is ready shows it, and that call's voice agent is told silently, including
   that a handed-over request's result appears only in that session's terminal, never on this call.
   It clears when that call ends, when a request is made in the new session, or at the next bind; a
-  call that ends before it is ready leaves it for the next (Mike, 2026-11-10).
+  call that ends before it is ready leaves it for the next (2026-11-10).
   **Requests queue.** A request spoken while another is in flight is handed over too and waits its
   turn in the agent; it never replaces the earlier one. The bridge tracks every request in flight by
   id, each with its own confirmation window, and matches each delivery signal to its request by id.
@@ -406,13 +406,13 @@ behavior unless it says so.
    behavior change.
 5. **The phone on the mailbox transport.** Same envelopes; delete `MuteSync`. Two fast follows
    come right after it: the phone can end the conversation, and a dropped phone connection can
-   reconnect on its claimed link (the credential and lifetime design goes to Mike first). Steps 3,
+   reconnect on its claimed link (the credential and lifetime design goes to the maintainer first). Steps 3,
    4 and 5 depend only on step 2 and may run in parallel.
 6. **Split the remaining packages** (`bridge`, `voice-gpt-live`, `agent-claude-code`, `web-*`)
    along the seams the previous steps made explicit, leaving `agentvox` as the composition root.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
 8. **A library for agents hosted on an SDK**, so a program built on the Claude Agent SDK or Codex's
-   can put Agent Vox in front of its agent. It comes after Codex (Mike), and needs its own design
+   can put Agent Vox in front of its agent. It comes after Codex (decided), and needs its own design
    first.
 
 _My call:_ this plan implements the observability design's P0 where it touches these steps (the
@@ -422,53 +422,52 @@ before step 1 (Decided).
 
 ## Decided
 
-- Packages with explicit contracts, not separate services (Mike).
+- Packages with explicit contracts, not separate services (decided).
 - One domain model and data flow per boundary; transports chosen per surface, carrying the same
-  envelopes (Mike). JSONL over a child's stdout for the Claude Code mod (Mike).
+  envelopes (decided). JSONL over a child's stdout for the Claude Code mod (decided).
 - Surfaces render from acknowledged state; the mute click → command → ack → state cycle is the
-  model (Mike).
+  model (decided).
 - The phone moves onto the shared envelopes through the mailbox, after the laptop page and the
   band (agreed on my recommendation).
 - The mailbox keeps its security posture: the phone's controls are a sealed desired-state object
   with its own sequence number, which the bridge turns into commands, never command envelopes read from the
-  bucket (Mike). It survives "mute, then hang up" landing between two polls.
-- Mute always takes effect on the device that holds the microphone (Mike, restated 2026-11-02).
+  bucket (decided). It survives "mute, then hang up" landing between two polls.
+- Mute always takes effect on the device that holds the microphone (restated 2026-11-02).
   A press there mutes or unmutes the track at once, in both directions, and the button flips at
   once. The new state syncs to the bridge in the background, retried until it lands, and the
   button may show a syncing cue until then. The bridge records the device's state and never
   rejects or rolls it back; neither a slow or failed sync nor a rejection reverts the mic or the
   button. A mute from another surface (the band) goes through the bridge to the device, which
   applies it. This is the one deliberate exception to "surfaces decide nothing": the mic holder is
-  authoritative for its own mic. Two consequences follow, both decided (Mike): the voice model's
+  authoritative for its own mic. Two consequences follow, both decided (decided): the voice model's
   input follows the bridge's record of the mute, so after an unmute it hears the user only once
   that unmute has synced (up to one poll late on the phone); and a mute from another surface that
   arrives while the device's own press is still syncing is recorded but not applied, so the
   device's later press wins.
 - npm `agentvox` bundles the internal packages for now; publishing the surface-facing ones is
   expected once surfaces other than Claude Code mods are in scope, so boundaries stay
-  publish-ready (Mike, 2026-11-02).
+  publish-ready (2026-11-02).
 - One-shot command-line callers such as the start script are a `cli` surface kind (the `launcher`
-  role), allowed `session.bind` (Mike, 2026-11-02), and `remoteLink.mint` for `vox link` (Mike,
-  2026-11-02: "Yes, add vox link"). Every band, in every session where the plugin
+  role), allowed `session.bind` (2026-11-02), and `remoteLink.mint` for `vox link` (2026-11-02: "Yes, add vox link"). Every band, in every session where the plugin
   is enabled, polls the bridge cheaply, and a band may also send `session.bind`, but only from the
-  user's explicit "bind here" action in it; only the bound session's band opens a stream (Mike,
+  user's explicit "bind here" action in it; only the bound session's band opens a stream (
   Q3, 2026-11-02).
 - MCP/CLI parity covers agent capabilities (today `say`), not surface infrastructure such as
-  `vox start`, `vox probe` and `vox watch` (Mike, 2026-11-02).
+  `vox start`, `vox probe` and `vox watch` (2026-11-02).
 - Spoken text goes in the local event log in full by default (`VOX_LOG_TRANSCRIPT=off` keeps only
-  lengths); `vox report` includes it only with `--with-transcript` (Mike, 2026-11-02).
+  lengths); `vox report` includes it only with `--with-transcript` (2026-11-02).
 - The "log every hop" commit merges before step 1, without the approval codeword in its
-  permission log line (Mike, 2026-11-02).
+  permission log line (2026-11-02).
 - The phone must be able to end the conversation, and a dropped phone connection must be able to
   reconnect. Both are fast follows after step 5; reconnecting is about how disposable links are,
-  not about surviving a page reload (Mike, 2026-11-02).
+  not about surviving a page reload (2026-11-02).
 - Polling is the band's primary transport in every host and is built first; `vox watch` is a
-  later upgrade used only by the bound session's band (Mike, Q1, 2026-11-02).
+  later upgrade used only by the bound session's band (Q1, 2026-11-02).
 - Spoken requests queue: every request is tracked by id with its own confirmation window and ends
-  `answered` or `undelivered`; none is superseded or forgotten (Mike, Q2, 2026-11-02).
+  `answered` or `undelivered`; none is superseded or forgotten (Q2, 2026-11-02).
 - A phone link is claimed by the first phone that uses it, which keeps a reconnect credential in
   its own storage; the link is then dead to every other holder, and the claimant may reconnect
-  within the link's lifetime (Mike, Q4, 2026-11-02).
+  within the link's lifetime (Q4, 2026-11-02).
 
 ## My calls (check these)
 
