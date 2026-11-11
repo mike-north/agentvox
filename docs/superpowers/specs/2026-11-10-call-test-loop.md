@@ -18,7 +18,8 @@ checked. One command runs it: `pnpm e2e:call`.
   later, the scenario is stopped and teardown closes the bridge and Chrome, which ends it; a call is
   so bounded by the cap, that grace and teardown's own bounded steps. A scenario's own hang-up after
   the cap, or after the call has otherwise ended, returns at once. The report says the cap ended the
-  call (`[cap]`), and the scenario passes or fails on its own checks. The report prints the call minutes used, and a
+  call (`[cap]`), and the scenario passes or fails on its own checks. The cap covers every call a
+  scenario places, and the call minutes add up each call's own time. The report prints the call minutes used, and a
   cost when `VOX_E2E_USD_PER_MINUTE` gives the rate (the loop does not guess OpenAI's price). It
   reads the key and project id from `~/.agentvox/.env` through the bridge's own settings loader and
   never prints them.
@@ -522,6 +523,24 @@ stand-in picks its line from the note the way the real model is told to, so this
 side of the contract (which note and phrase reach the model), not the real model's wording, which
 only Tier B could. The phrases are read from the checkout under test (`harness/handover-phrases.ts`),
 so the scenario carries no copy; a checkout without them fails the scenario on its note checks.
+
+`quoted-phrase` covers the user's words quoted back to the voice model with a trigger phrase in
+them, which the bridge names (`[the hang-up phrase]`) rather than quotes. `quoted-phrase-stale`
+(Tier A) quotes them in a stale frame; `quoted-phrase-dropped` (Tiers A and B) mentions the phrase in
+the request, ends the call as a lost page would once the reply is sent (`ctx.endCallAsPageLost`,
+the bridge's own `page-lost` ending without its grace period, which leaves the reply for the next
+call), and places a second call, muted in Tier B, that opens with the recap and the dropped frame
+quoting the request. The stand-in reads every frame and recap back word for word; the real model
+restates the quote only if it chooses to. Checks are split at the frame's send: a trigger or a
+spoken phrase before it (or, on the second call, a new request) makes the run confounded; after
+it, no trigger, no spoken phrase and the call still up (not applicable once the cap ended it).
+In Tier B the run counts as exercised only if the model, after the frame, says the name's words
+or the phrase's first word.
+
+A check may give no verdict: `n/a` (what it asks about did not arise, for a reason the run
+accounts for) leaves the scenario's outcome alone, while `not exercised` and `confounded` make the
+scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. A scenario may place more
+than one call: the hang-up, the drop check and the cap's report line each read the latest call.
 
 ## The phone link
 
