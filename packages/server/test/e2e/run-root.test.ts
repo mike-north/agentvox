@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlin
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { makeRunRoot, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "../../e2e/harness/run-root.js";
+import { makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "../../e2e/harness/run-root.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
 afterAll(removeScratchDirs);
@@ -66,6 +66,16 @@ describe("sweepStaleRunRoots", () => {
     const young = rootOwnedBy(parent, "young", DEAD, MIN_AGE_MS - 1000);
     expect(sweepStaleRunRoots(deps(parent))).toEqual([]);
     expect(existsSync(young)).toBe(true);
+  });
+
+  it("keeps a root its owner marked kept (--keep), however old and with its owner gone", () => {
+    const parent = scratchDir("agentvox-e2e-roots-");
+    const kept = rootOwnedBy(parent, "kept", DEAD, 10 * MIN_AGE_MS);
+    markRunRootKept(kept);
+    const old = new Date(NOW - 10 * MIN_AGE_MS);
+    utimesSync(kept, old, old);
+    expect(sweepStaleRunRoots(deps(parent))).toEqual([]);
+    expect(existsSync(kept)).toBe(true);
   });
 
   it("keeps the roots it is told to keep", () => {

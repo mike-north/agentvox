@@ -16,7 +16,7 @@
  *
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h (sun_path, 104 bytes on macOS)
  */
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Where every run's root is made: a fixed, short directory, whatever `TMPDIR` says. */
@@ -40,6 +40,14 @@ export const RUN_ROOT_PREFIX = "agentvox-e2e-run-";
 
 /** The file in a root that names the run that made it. */
 const OWNER_FILE = "owner.json";
+
+/** The file whose presence marks a root the owner deliberately kept (`--keep`): a sweep never removes it. */
+const KEPT_FILE = "kept";
+
+/** Marks `root` as kept on purpose, so no later run sweeps it however old it is. */
+export function markRunRootKept(root: string): void {
+  writeFileSync(join(root, KEPT_FILE), "", { mode: 0o600 });
+}
 
 /** A run's root: where its directories go, and the `TMPDIR` its processes get. */
 export interface RunRoot {
@@ -85,7 +93,7 @@ function ownerOf(root: string): number | null {
 
 /**
  * Removes the roots no live run owns: a real directory (never a symlink) under the parent with the
- * prefix, older than `minAgeMs`, not in `keep`, and whose owner pid is not running. A root with no
+ * prefix, not marked kept, older than `minAgeMs`, not in `keep`, and whose owner pid is not running. A root with no
  * readable owner is removed on age alone. Returns the roots removed.
  */
 export function sweepStaleRunRoots(deps: SweepDeps): string[] {
@@ -94,7 +102,7 @@ export function sweepStaleRunRoots(deps: SweepDeps): string[] {
   for (const name of readdirSync(parent)) {
     if (!name.startsWith(RUN_ROOT_PREFIX)) continue;
     const root = join(parent, name);
-    if (deps.keep.includes(root)) continue;
+    if (deps.keep.includes(root) || existsSync(join(root, KEPT_FILE))) continue;
     const info = lstatSync(root, { throwIfNoEntry: false });
     if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) continue;
     if (deps.now - info.mtimeMs < deps.minAgeMs) continue;

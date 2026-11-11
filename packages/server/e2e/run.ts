@@ -8,7 +8,7 @@
  *   pnpm e2e:call --tier B what-branch-mcp     the real voice model: named scenarios only, local only, costs money
  *   pnpm e2e:call --tier B --budget-minutes 6 …  allow more than the default 3 call-minutes for the run
  *   pnpm e2e:call --checkout <repo root>       another checkout's bridge, page, plugin and `vox`
- *   pnpm e2e:call --keep                       keep each run directory (logs, plugin copy, audio)
+ *   pnpm e2e:call --keep                       keep the run's root, in /tmp (logs, plugin copy, audio); later runs never sweep it
  *   pnpm e2e:call --expect-unpinned phone-link  a checkout older than the pin: the pin check is waived, and says so
  *
  * For each scenario the runner owns, starts and tears down: a probe listener, a bridge on a fresh
@@ -54,14 +54,14 @@ import {
   type ClaudeHome,
 } from "./harness/claude-traces.js";
 import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
-import { makeRunRoot, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
+import { makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
-import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
+import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
@@ -816,34 +816,38 @@ async function main(): Promise<void> {
   const { root: runsDir, tmp: runTmp } = makeRunRoot();
   // Everything the run creates, scenarios' and Chrome's own temp directories included, lands in this one root.
   process.env["TMPDIR"] = runTmp;
-  const acquired = unlocked
-    ? null
-    : await acquireRunLockTakingOver({
-        checkout,
-        scenarios: scenarios.map((s) => s.name),
-        runsDir,
-        waitMs: RUN_LOCK_WAIT_MS,
-        onWait: (holder) => {
-          process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
-        },
-      });
-  // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
+  if (values.keep) markRunRootKept(runsDir);
+  // Registered before the lock wait, so an interrupt or a timeout while queued behind another run
+  // removes the root too. The lock is released only if this run took it.
+  let acquired: AcquiredRunLock | null = null;
   process.once("exit", () => {
     acquired?.lock.release();
     if (!values.keep) rmSync(runsDir, { recursive: true, force: true });
   });
+  if (!unlocked) {
+    acquired = await acquireRunLockTakingOver({
+      checkout,
+      scenarios: scenarios.map((s) => s.name),
+      runsDir,
+      waitMs: RUN_LOCK_WAIT_MS,
+      onWait: (holder) => {
+        process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
+      },
+    });
+  }
+  const held = acquired;
   // Bounds every stretch of the run from here on; past one, the run is torn down and unlocked, and
   // `main()`'s caller exits at once.
   const deadline = new RunDeadline({
     teardown: () => Promise.all([...pending].map(finish)),
     killCommands: (final) => killRunningCommands({ refuseNew: final }),
-    release: () => acquired?.lock.release(),
+    release: () => held?.lock.release(),
     settleMs: DEADLINE_SETTLE_MS,
     teardownMs: DEADLINE_TEARDOWN_MS,
   });
   const perScenarioMs = scenarioDeadlineMs(process.env, SCENARIO_DEADLINE_MS);
   if (perScenarioMs !== SCENARIO_DEADLINE_MS) process.stdout.write(`${SCENARIO_DEADLINE_ENV}=${String(perScenarioMs)}: each scenario's deadline is shortened, to force an expiry\n`);
-  for (const stale of acquired?.tookOverFrom ?? []) {
+  for (const stale of held?.tookOverFrom ?? []) {
     deadline.enter("cleaning up after a dead run");
     for (const line of await deadline.within(STALE_CLEANUP_DEADLINE_MS, "the clean-up after a dead run", () => cleanUpAfter(stale))) process.stdout.write(`${line}\n`);
   }
