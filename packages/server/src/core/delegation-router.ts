@@ -1264,8 +1264,10 @@ export class DelegationRouter {
       this.#releasePermissionToTerminal("the call ended");
       this.#dropHeldSays("call-ended");
       this.#keepLeftByDrop(this.#endedByDrop ?? []);
-      this.#settleHeldEndedByDrop();
     } finally {
+      // Settled here, not after the keep, so every held reply of this drop is told something even
+      // if a step above threw: dropped, when the keep did not decide to keep it.
+      this.#settleHeldEndedByDrop();
       this.#endedByDrop = null;
     }
     this.#splitter.flush();

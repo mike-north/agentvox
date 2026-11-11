@@ -177,6 +177,20 @@ describe("the notice for a reply a dropped call kept for the next one (bug: it r
     expect(await notices()).toEqual([{ sessionId: BOUND_SESSION, text: REPLY, outcome: "kept-for-next-call" }]);
   });
 
+  it("gives the kept reply the kept notice and an earlier held reply no-live-call, one notice each", async () => {
+    const first = await heldBehindQuestion();
+    expect(await claudeSays("A second held reply.")).toBe("held-for-permission");
+    first.drop();
+    const shown = (await notices()) as { text: string; outcome: string; sessionId: string }[];
+    expect(shown).toHaveLength(2);
+    expect(shown).toEqual(
+      expect.arrayContaining([
+        { sessionId: BOUND_SESSION, text: REPLY, outcome: "no-live-call" },
+        { sessionId: BOUND_SESSION, text: "A second held reply.", outcome: "kept-for-next-call" },
+      ]),
+    );
+  });
+
   it("keeps no-live-call for a held reply a hang-up drops", async () => {
     await heldBehindQuestion();
     await hangUp();
