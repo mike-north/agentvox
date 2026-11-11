@@ -18,7 +18,7 @@
 import fs, { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import fsp from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 /**
@@ -44,6 +44,42 @@ export const REAPED_ROOT_ENV = "VOX_TEST_REAPED_ROOT";
 
 /** Prefix of a scope's root; short because unix socket paths under it are limited to 104 bytes. */
 export const SCOPE_PREFIX = "vt-";
+
+/**
+ * Names a directory to put scope roots in instead of the OS temp directory. Set by tests of the
+ * scope itself, which need the roots to land somewhere they can inspect.
+ */
+export const SCOPE_BASE_ENV = "VOX_TEST_SCOPE_BASE";
+
+/**
+ * Set while a scope is active, to its root, and inherited by child processes. A scope that starts
+ * inside another (a vitest run a test launches) nests in the outer root, so the outer scope reaps
+ * it even when the inner worker is killed outright.
+ */
+export const ACTIVE_ROOT_ENV = "VOX_TEST_SCOPE_ROOT";
+
+/**
+ * Where scope roots live on macOS: a short, fixed directory, because the OS temp directory there
+ * (`$TMPDIR`, about 49 bytes under `/var/folders`) leaves too little of the 104-byte `sun_path`
+ * for a test home's `~/.agentvox/run/<port>.sock`. Every root is made with `mkdtemp`, so it is
+ * unique, owned by the user and mode 0700 even though `/tmp` is shared.
+ *
+ * @see https://man7.org/linux/man-pages/man7/unix.7.html (sun_path)
+ */
+export const MACOS_SCOPE_BASE = "/tmp";
+
+/**
+ * The directory a new scope's root is made in: the override if one is named, the enclosing scope's
+ * root when this process runs inside one, `/tmp` on macOS, and the OS temp directory elsewhere
+ * (Linux's is already short).
+ */
+export function scopeBase(): string {
+  const named = process.env[SCOPE_BASE_ENV];
+  if (named !== undefined && named !== "") return named;
+  const enclosing = process.env[ACTIVE_ROOT_ENV];
+  if (enclosing !== undefined && enclosing !== "") return enclosing;
+  return platform() === "darwin" ? MACOS_SCOPE_BASE : tmpdir();
+}
 
 /** Whether `path` is `root` or lies inside it. */
 function within(root: string, path: string): boolean {
@@ -93,10 +129,11 @@ let active: TempScope | undefined;
 export function startTempScope(): TempScope {
   if (active !== undefined) return active;
   process.env[REAL_TMPDIR_ENV] = realTmpdir();
-  // Under the current temp directory, so a vitest run a test starts nests its roots in the test's own.
-  const root = mkdtempSync(join(tmpdir(), SCOPE_PREFIX));
+  const root = mkdtempSync(join(scopeBase(), SCOPE_PREFIX));
   const originalTmpdir = process.env["TMPDIR"];
+  const originalActiveRoot = process.env[ACTIVE_ROOT_ENV];
   process.env["TMPDIR"] = root;
+  process.env[ACTIVE_ROOT_ENV] = root;
 
   const made = new Set<string>();
   const originals = { sync: fs.mkdtempSync, callback: fs.mkdtemp, promise: fsp.mkdtemp };
@@ -132,6 +169,8 @@ export function startTempScope(): TempScope {
       );
       for (const path of leaked) removeTree(path);
       removeTree(root);
+      if (originalActiveRoot === undefined) Reflect.deleteProperty(process.env, ACTIVE_ROOT_ENV);
+      else process.env[ACTIVE_ROOT_ENV] = originalActiveRoot;
       if (originalTmpdir === undefined) delete process.env["TMPDIR"];
       else process.env["TMPDIR"] = originalTmpdir;
       if (existsSync(root)) throw new Error(`The test's temporary directory ${root} could not be removed.`);
