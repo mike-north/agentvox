@@ -14,7 +14,7 @@
  * this guard allows the byline fields the shipped-code test also never sees, and the test checks the
  * built bundle's inputs even if this allowlist were widened.
  *
- * Each allowlist entry is one file  plus the exact line shape that may
+ * Each allowlist entry is one file plus the exact line shape that may
  * hold the name, so a mention elsewhere in an allowlisted file is still refused.
  *
  * Run it with Node's native type stripping: `node scripts/check-public-names.ts [rootDir]`.
