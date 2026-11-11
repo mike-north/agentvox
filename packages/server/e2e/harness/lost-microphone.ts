@@ -42,6 +42,9 @@ export async function loadMicrophoneNotePhrases(checkout: string): Promise<Micro
   return isPhrases(loaded.MICROPHONE_NOTE_PHRASES) ? loaded.MICROPHONE_NOTE_PHRASES : null;
 }
 
+/** The surface command the page uses to tell the bridge its microphone is lost or back. */
+const REPORT_COMMAND = "call.reportMicrophone";
+
 /** When the call's microphone is taken away: after the call is live, or already while it connects. */
 export type LossMoment = "mid-call" | "at-start";
 
@@ -50,7 +53,9 @@ export type LossMoment = "mid-call" | "at-start";
  * the browser list no input and refuse every further capture once the microphone is gone, so the
  * page's follower finds no device to move to. For `at-start` the first capture is ended as it is
  * handed over, so the loss is known before the call is live; for `mid-call` the scenario calls
- * `window.__loseMicrophone()` once the call is live.
+ * `window.__loseMicrophone()` once the call is live. It also records every frame the page writes to
+ * a WebSocket that names `call.reportMicrophone`, in `window.__reportFrames`, so the run can read
+ * the `lost` value the page really sent ({@link reportedLostValues}).
  */
 export function deviceTrapScript(moment: LossMoment): string {
   return `(() => {
@@ -71,8 +76,42 @@ export function deviceTrapScript(moment: LossMoment): string {
   };
   devices.enumerateDevices = async () => (state.gone ? [] : list());
   window.__loseMicrophone = lose;
+  window.__reportFrames = [];
+  const write = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (typeof data === 'string' && data.includes('call.reportMicrophone')) window.__reportFrames.push(data);
+    return write.call(this, data);
+  };
   return true;
 })()`;
+}
+
+/** Page expression that reads the recorded outgoing report frames (after {@link deviceTrapScript}). */
+export const READ_REPORT_FRAMES_EXPRESSION = "window.__reportFrames ?? []";
+
+/**
+ * The `lost` value of each `call.reportMicrophone` command among `frames` (what the page wrote to
+ * its WebSocket), in order. A frame that is not that command, or whose `lost` is not a boolean,
+ * yields `null`, so a malformed report is counted rather than dropped.
+ */
+export function reportedLostValues(frames: unknown): (boolean | null)[] {
+  if (!Array.isArray(frames)) return [];
+  const values: (boolean | null)[] = [];
+  for (const frame of frames as unknown[]) {
+    if (typeof frame !== "string") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(frame);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const { type, name, args } = parsed as { type?: unknown; name?: unknown; args?: unknown };
+    if (type !== "command" || name !== REPORT_COMMAND) continue;
+    const lost = typeof args === "object" && args !== null ? (args as { lost?: unknown }).lost : undefined;
+    values.push(typeof lost === "boolean" ? lost : null);
+  }
+  return values;
 }
 
 /** Page expression that takes the microphone away (after {@link deviceTrapScript}). */
@@ -91,9 +130,10 @@ export interface LossEvidence {
   readonly phrases: MicrophoneNotePhrases | null;
   /** The line the stand-in spoke in answer to the note; null if it spoke none. */
   readonly spoken: string | null;
+  /** The `lost` value of each report the page wrote to the bridge ({@link reportedLostValues}). */
+  readonly sent: readonly (boolean | null)[];
 }
 
-const REPORT_COMMAND = "call.reportMicrophone";
 const COMMENTARY = "session.commentary.append";
 
 /** The commentaries carrying the lost-microphone note. */
@@ -104,12 +144,12 @@ export function lossNotes(commands: readonly RecordedCommand[], phrases: Microph
 
 /**
  * The checks a lost microphone owes: the page told the bridge once; the voice model was given the
- * note once; and the line it says is the shared phrase. The report's `lost` flag is not logged
- * (a command's arguments never are); the note proves it, since only a loss makes the bridge send
- * one, and a second report (microphone back, or a repeat) would show as a second command.
+ * note once; and the line it says is the shared phrase. The `lost` value is read from what the page
+ * wrote (the bridge never logs a command's arguments); the note is the bridge-side corroboration,
+ * since only a loss makes the bridge send one.
  */
 export function lostMicrophoneChecks(evidence: LossEvidence): Check[] {
-  const { events, commands, phrases, spoken } = evidence;
+  const { events, commands, phrases, spoken, sent } = evidence;
   const reports = events.filter((e) => e.kind === "surface.command" && (e.data as { name?: unknown }).name === REPORT_COMMAND);
   const notes = lossNotes(commands, phrases);
   const told = notes.length === 1 ? spokenLineIn(notes[0]?.content ?? "") : null;
@@ -117,6 +157,7 @@ export function lostMicrophoneChecks(evidence: LossEvidence): Check[] {
   return [
     { name: "the checkout under test defines the microphone note phrases", ok: phrases !== null, evidence: phrases === null ? "no MICROPHONE_NOTE_PHRASES in the checkout's microphone-notes module" : JSON.stringify(phrases) },
     { name: "the page sent exactly one call.reportMicrophone", ok: reports.length === 1, evidence: `${String(reports.length)} ${REPORT_COMMAND} commands` },
+    { name: "the page wrote exactly one report, and it says lost", ok: sent.length === 1 && sent[0] === true, evidence: `lost values the page sent: ${JSON.stringify(sent)}` },
     { name: "exactly one commentary carries the lost-microphone note", ok: notes.length === 1, evidence: `${String(notes.length)} of ${String(commands.filter((c) => c.type === COMMENTARY).length)} commentaries` },
     { name: "the note asks for the shared spoken line", ok: shared !== null && told === shared, evidence: `note asks for ${JSON.stringify(told)}; shared phrase ${JSON.stringify(shared)}` },
     { name: "the voice line is the shared phrase", ok: shared !== null && spoken === shared, evidence: `voice said ${JSON.stringify(spoken)}; shared phrase ${JSON.stringify(shared)}` },

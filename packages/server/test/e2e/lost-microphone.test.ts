@@ -13,6 +13,7 @@ import type { LoggedEvent } from "../../src/observability/events.js";
 import {
   deviceTrapScript,
   loadMicrophoneNotePhrases,
+  reportedLostValues,
   lostMicrophoneChecks,
   MICROPHONE_NOTES_SOURCE,
   spokenLineIn,
@@ -31,7 +32,7 @@ function commentary(content: string): RecordedCommand {
   return { atMs: 1, type: "session.commentary.append", delegationId: null, content };
 }
 function evidence(over: Partial<LossEvidence> = {}): LossEvidence {
-  return { events: [report(1)], commands: [commentary(NOTE)], phrases: PHRASES, spoken: PHRASES.spokenLine, ...over };
+  return { events: [report(1)], commands: [commentary(NOTE)], phrases: PHRASES, spoken: PHRASES.spokenLine, sent: [true], ...over };
 }
 function failed(e: LossEvidence): string[] {
   return lostMicrophoneChecks(e).filter((c) => !c.ok).map((c) => c.name);
@@ -44,6 +45,16 @@ describe("lostMicrophoneChecks", () => {
 
   it("fails when the page never reports", () => {
     expect(failed(evidence({ events: [] }))).toEqual(["the page sent exactly one call.reportMicrophone"]);
+  });
+
+  it("fails when the page wrote no report, or one that says the microphone is not lost", () => {
+    expect(failed(evidence({ sent: [] }))).toEqual(["the page wrote exactly one report, and it says lost"]);
+    expect(failed(evidence({ sent: [false] }))).toEqual(["the page wrote exactly one report, and it says lost"]);
+    expect(failed(evidence({ sent: [null] }))).toEqual(["the page wrote exactly one report, and it says lost"]);
+  });
+
+  it("fails when the page wrote the report twice, even if both say lost", () => {
+    expect(failed(evidence({ sent: [true, true] }))).toEqual(["the page wrote exactly one report, and it says lost"]);
   });
 
   it("fails when the page reports twice", () => {
@@ -80,6 +91,23 @@ describe("lostMicrophoneChecks", () => {
 
   it("fails everything note-related when the checkout has no phrases", () => {
     expect(failed(evidence({ phrases: null }))).toContain("the checkout under test defines the microphone note phrases");
+  });
+});
+
+describe("reportedLostValues", () => {
+  const frame = (name: string, args: unknown): string => JSON.stringify({ type: "command", id: "c1", name, args });
+
+  it("reads the lost value of each report frame, in order", () => {
+    expect(reportedLostValues([frame("call.reportMicrophone", { lost: true }), frame("call.reportMicrophone", { lost: false })])).toEqual([true, false]);
+  });
+  it("ignores other commands and frames that are not commands", () => {
+    expect(reportedLostValues([frame("call.setMuted", { muted: true }), JSON.stringify({ type: "hello" }), "not json"])).toEqual([]);
+  });
+  it("counts a report whose lost is missing or not a boolean as null", () => {
+    expect(reportedLostValues([frame("call.reportMicrophone", {}), frame("call.reportMicrophone", { lost: "yes" })])).toEqual([null, null]);
+  });
+  it("reads nothing from a non-array", () => {
+    expect(reportedLostValues(undefined)).toEqual([]);
   });
 });
 

@@ -13,7 +13,7 @@
  *
  * @see https://w3c.github.io/mediacapture-main/#event-mediastreamtrack-ended
  */
-import { deviceTrapScript, LOSE_MICROPHONE_EXPRESSION, lostMicrophoneChecks, loadMicrophoneNotePhrases, lossNotes, spokenLineIn, type LossMoment } from "../harness/lost-microphone.js";
+import { deviceTrapScript, LOSE_MICROPHONE_EXPRESSION, lostMicrophoneChecks, loadMicrophoneNotePhrases, lossNotes, READ_REPORT_FRAMES_EXPRESSION, reportedLostValues, spokenLineIn, type LossMoment } from "../harness/lost-microphone.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
 function pause(ms: number): Promise<void> {
@@ -51,7 +51,8 @@ export function lostMicrophoneScenario(name: string, moment: LossMoment, summary
       const line = note === null ? null : spokenLineIn(note.content ?? "");
       if (line !== null) standIn.voiceSays(line);
       await pause(QUIET_AFTER_NOTE_MS);
-      for (const c of lostMicrophoneChecks({ events: ctx.bridge.events, commands: standIn.record.commands, phrases, spoken: line })) ctx.check(c.name, c.ok, c.evidence);
+      const sent = reportedLostValues(await ctx.chrome.page.evaluate(READ_REPORT_FRAMES_EXPRESSION));
+      for (const c of lostMicrophoneChecks({ events: ctx.bridge.events, commands: standIn.record.commands, phrases, spoken: line, sent })) ctx.check(c.name, c.ok, c.evidence);
       await ctx.hangUp();
     },
   };
