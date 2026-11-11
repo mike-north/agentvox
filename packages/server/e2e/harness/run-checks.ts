@@ -189,3 +189,29 @@ export function describeLags(lags: readonly FinalWordLag[]): string {
     .map((l) => `${l.request} waited ${String(l.waitedMs)} ms${l.capped ? " (capped)" : ""}, last caught ${ms(l.caughtMs)}, first missed ${ms(l.firstMissedMs)}`)
     .join("; ")}`;
 }
+
+/**
+ * Whether a stale-reply run reached the situation it tests, and if not why.
+ *
+ * The situation: Claude's `say` for request A is written while request B, handed over already,
+ * still waits unseen by the session. It is not reached when A's turn ended without a `say` for A
+ * (B was then answered alone in the next turn), or when B was taken up before A's `say`. Either
+ * way no stale reply could exist, so a missing `request.reply-stale` says nothing about the bridge
+ * and the run must report the setup, not the stale check.
+ */
+export type StaleSituation = { readonly reached: true } | { readonly reached: false; readonly why: string };
+
+/** Judges {@link StaleSituation} from the run's events for requests `a` and `b`. */
+export function staleSituation(events: readonly LoggedEvent[], a: string, b: string): StaleSituation {
+  const handedOver = events.find((e) => e.kind === "request.handed-over" && e.request === b);
+  const taken = events.find((e) => e.kind === "request.taken-up" && e.request === b);
+  const say = events.find((e) => e.kind === "tool.say.received" && e.request === a);
+  if (handedOver === undefined) return { reached: false, why: "B was never handed over" };
+  if (say === undefined) {
+    const ended = events.find((e) => e.kind === "request.turn-ended" && e.request === a);
+    return { reached: false, why: ended === undefined ? "A's turn wrote no say before the run looked" : "A's turn ended before it said anything" };
+  }
+  if (say.seq < handedOver.seq) return { reached: false, why: "A's say came before B was handed over" };
+  if (taken !== undefined && taken.seq < say.seq) return { reached: false, why: "B entered the session before A's say" };
+  return { reached: true };
+}

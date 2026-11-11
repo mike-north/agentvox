@@ -9,17 +9,22 @@
  * records `request.reply-stale`; a reply passed through unchanged has exactly the length Claude
  * gave `say`.
  *
+ * The harness, not the model, keeps A's turn open: the scratch session's `say` calls are held at a
+ * gate (`holdSay`) until B's hand-over is on record, so the model cannot end the turn, or move
+ * its work to the background, before B has entered. The run then judges whether the situation was
+ * reached (`staleSituation`) before it judges the bridge, and reports an unreached situation as such.
+ *
  * Tier A plays GPT-Live's part as Mike's log shows it: it delegates B while A's turn runs. Tier B
- * plays both requests from one recording, B six seconds after A, while A's ten-second sleep runs,
+ * plays both requests from one recording, B six seconds after A, while A's turn is held open,
  * and notes what the real model then says.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation ("Send progress and results")
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
  */
-import { describeLags, finalWordLags } from "../harness/run-checks.js";
+import { describeLags, finalWordLags, staleSituation } from "../harness/run-checks.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
-const REQUEST_A = "Wait ten seconds with sleep, then tell me which branch this checkout is on.";
+const REQUEST_A = "Tell me which branch this checkout is on.";
 const REQUEST_B = "Actually, I already know the branch. Tell me the latest commit message instead.";
 
 /** The checks both tiers make once A's reply has been sent, whoever played the voice model. */
@@ -40,11 +45,12 @@ const scenario: Scenario = {
   name: "stale-reply",
   summary: "A reply written before the session saw a newer request is not offered to the voice model as current.",
   tiers: ["A", "B"],
-  // Tier B's recording: A, six seconds of silence (A's sleep is running by then), then B.
+  // Tier B's recording: A, six seconds of silence (A's turn is held open by then), then B.
   utterance: `${REQUEST_A} [[slnc 6000]] ${REQUEST_B}`,
   say: "mcp",
   caller: "companion-page",
-  allowedTools: ["Bash(sleep:*)", "Bash(git branch:*)", "Bash(git log:*)", "mcp__vox__say"],
+  holdSay: true,
+  allowedTools: ["Bash(git branch:*)", "Bash(git log:*)", "mcp__vox__say"],
   timeoutMs: 240_000,
   async run(ctx) {
     await ctx.startCall();
@@ -56,7 +62,6 @@ const scenario: Scenario = {
       standIn.userSays(REQUEST_A);
       a = standIn.delegate();
       await ctx.waitForEvent("A taken up", (e) => e.kind === "request.taken-up" && e.request === a);
-      await ctx.session.waitForScreen("A's sleep running", /sleep/u, 60_000, ctx.signal);
       standIn.userSays(REQUEST_B);
       b = standIn.delegate();
     } else {
@@ -64,12 +69,14 @@ const scenario: Scenario = {
       b = (await ctx.waitForEvent("the model to delegate B", (e) => e.kind === "request.handed-over" && e.request !== a, 30_000)).request ?? "";
     }
     await ctx.waitForEvent("B handed over", (e) => e.kind === "request.handed-over" && e.request === b);
-    const bEnteredEarly = ctx.bridge.events.some((e) => e.kind === "request.taken-up" && e.request === b);
-    ctx.check("B waits behind A's turn (the situation under test)", !bEnteredEarly, `B ${b} taken up before A's reply: ${String(bEnteredEarly)}`);
+    // B is on record: only now may A's say through.
+    ctx.session.releaseSay();
 
     const said = await ctx.waitForEvent("A's say", (e) => e.kind === "tool.say.received" && (e.request === a || e.request === b), 90_000);
     await ctx.waitForEvent("A's reply sent", (e) => e.kind === "request.said" && e.request === a, 10_000).catch(() => null);
-    checkTheReply(ctx, a, b, (said.data as { chars?: unknown }).chars);
+    const situation = staleSituation(ctx.bridge.events, a, b);
+    ctx.check("the situation under test was reached: A's say was written while B waited", situation.reached, situation.reached ? "A's say preceded B's entry" : `the situation under test was not reached: ${situation.why}`);
+    if (situation.reached) checkTheReply(ctx, a, b, (said.data as { chars?: unknown }).chars);
 
     if (standIn !== null) {
       // Mirror the model: it speaks the commentary once the user is quiet.

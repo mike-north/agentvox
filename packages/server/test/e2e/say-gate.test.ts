@@ -1,0 +1,39 @@
+/**
+ * The say gate holds a hook until its release file exists, then lets the call through.
+ *
+ * @see https://code.claude.com/docs/en/hooks (a PreToolUse command hook that exits 0 allows the call)
+ */
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+afterAll(removeScratchDirs);
+
+const GATE = join(import.meta.dirname, "../../e2e/harness/say-gate.ts");
+
+/** Runs the gate; resolves with its exit code and how long it ran. */
+function runGate(release: string, giveUpMs: number, onStarted?: () => void): Promise<{ code: number | null; ms: number }> {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const child = spawn(process.execPath, [GATE, release, String(giveUpMs)], { stdio: "ignore" });
+    child.on("exit", (code) => { resolve({ code, ms: Date.now() - started }); });
+    onStarted?.();
+  });
+}
+
+describe("the say gate", () => {
+  it("returns once the release file appears, not before", async () => {
+    const release = join(scratchDir("say-gate"), "release");
+    const result = await runGate(release, 20_000, () => setTimeout(() => { writeFileSync(release, "x"); }, 1_000));
+    expect(result.code).toBe(0);
+    expect(result.ms).toBeGreaterThanOrEqual(900);
+  });
+
+  it("gives up and allows the call when nothing releases it", async () => {
+    const result = await runGate(join(scratchDir("say-gate"), "never"), 500);
+    expect(result.code).toBe(0);
+    expect(result.ms).toBeGreaterThanOrEqual(450);
+  });
+});

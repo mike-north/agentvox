@@ -39,6 +39,7 @@ const INSTALLED_PLUGIN_ID = "vox@agentvox";
 
 /** The guard hook program: this directory's `port-guard.ts`, run by Node directly. */
 const GUARD_PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "port-guard.ts");
+const SAY_GATE_PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "say-gate.ts");
 
 /**
  * The repository's kernel-rule wrapper, from the harness's own checkout (not the one under test):
@@ -336,8 +337,10 @@ export function trustSelectionIsYes(screen: string): boolean {
 export type SayPath = "mcp" | "cli";
 
 /** The run's own settings for the scratch session; `guardCommand` is the hook's shell command. */
-export function scratchSettings(opts: { readonly guardCommand: string; readonly allow: readonly string[] }): Record<string, unknown> {
+export function scratchSettings(opts: { readonly guardCommand: string; readonly allow: readonly string[]; readonly sayGateCommand?: string }): Record<string, unknown> {
   const guard = [{ type: "command", command: opts.guardCommand, timeout: 30 }];
+  const sayGate =
+    opts.sayGateCommand === undefined ? [] : [{ matcher: SAY_TOOL_MATCHER, hooks: [{ type: "command", command: opts.sayGateCommand, timeout: SAY_GATE_TIMEOUT_S }] }];
   return {
     enabledPlugins: { [INSTALLED_PLUGIN_ID]: false },
     // Auto memory would have the model write memory files into the user's own Claude Code config
@@ -346,10 +349,17 @@ export function scratchSettings(opts: { readonly guardCommand: string; readonly 
     permissions: { allow: [...opts.allow] },
     hooks: {
       SessionStart: [{ hooks: guard }],
-      PreToolUse: [{ matcher: "*", hooks: guard }],
+      PreToolUse: [{ matcher: "*", hooks: guard }, ...sayGate],
     },
   };
 }
+
+/** The `say` MCP tool's name as Claude Code's hook matchers see it. */
+const SAY_TOOL_MATCHER = "mcp__vox__say";
+
+/** How long the say gate may hold a `say` (seconds); Claude Code's hook timeout, longer than the gate gives up. */
+const SAY_GATE_TIMEOUT_S = 120;
+const SAY_GATE_GIVE_UP_MS = 100_000;
 
 /**
  * The scratch session's MCP servers: the checkout's `vox mcp` on the run's port, or none. `vox`
@@ -426,6 +436,11 @@ export interface ScratchSessionOptions {
   /** Tools the session may use without a prompt, e.g. `Bash(git branch:*)`. */
   readonly allowedTools: readonly string[];
   readonly say: SayPath;
+  /**
+   * Hold every `say` tool call until {@link ScratchSession.releaseSay}, so the turn that would
+   * answer stays open however the model runs its other commands.
+   */
+  readonly holdSay?: boolean;
   /** The session's model; a fast one by default, since the loop tests the bridge, not Claude. */
   readonly model?: string;
   /**
@@ -445,8 +460,11 @@ export class ScratchSession {
   readonly guardLog: string;
   readonly checkout: string;
   readonly port: number;
+  /** The file whose existence releases a held `say`; null when the run holds none. */
+  private readonly sayRelease: string | null;
 
-  private constructor(init: { sessionId: string; terminal: string; pluginDir: string; debugFile: string; guardLog: string; checkout: string; port: number }) {
+  private constructor(init: { sessionId: string; terminal: string; pluginDir: string; debugFile: string; guardLog: string; checkout: string; port: number; sayRelease: string | null }) {
+    this.sayRelease = init.sayRelease;
     this.sessionId = init.sessionId;
     this.terminal = init.terminal;
     this.pluginDir = init.pluginDir;
@@ -454,6 +472,11 @@ export class ScratchSession {
     this.guardLog = init.guardLog;
     this.checkout = init.checkout;
     this.port = init.port;
+  }
+
+  /** Lets a held `say` through, and every later one: the gate stays open. A no-op when the run holds none. */
+  releaseSay(): void {
+    if (this.sayRelease !== null) writeFileSync(this.sayRelease, "released\n");
   }
 
   static async start(opts: ScratchSessionOptions): Promise<ScratchSession> {
@@ -475,7 +498,9 @@ export class ScratchSession {
     writeFileSync(guardConfigFile, JSON.stringify(guardConfig));
     const settingsFile = join(opts.runDir, "settings.json");
     const guardCommand = [process.execPath, GUARD_PROGRAM, guardConfigFile].map(shellQuote).join(" ");
-    writeFileSync(settingsFile, JSON.stringify(scratchSettings({ guardCommand, allow: opts.allowedTools })));
+    const sayRelease = opts.holdSay === true ? join(opts.runDir, "say-gate.release") : null;
+    const sayGateCommand = sayRelease === null ? undefined : [process.execPath, SAY_GATE_PROGRAM, sayRelease, String(SAY_GATE_GIVE_UP_MS)].map(shellQuote).join(" ");
+    writeFileSync(settingsFile, JSON.stringify(scratchSettings({ guardCommand, allow: opts.allowedTools, ...(sayGateCommand === undefined ? {} : { sayGateCommand }) })));
     const mcpConfig = join(opts.runDir, "mcp.json");
     writeFileSync(mcpConfig, JSON.stringify(scratchMcpConfig(opts.checkout, opts.port, opts.say, dirname(process.execPath))));
     const debugFile = join(opts.runDir, "claude-debug.log");
@@ -512,7 +537,7 @@ export class ScratchSession {
       terminal = name;
     }
     opts.onTerminal({ name, id: terminal }, sessionId);
-    return new ScratchSession({ sessionId, terminal, pluginDir, debugFile, guardLog, checkout: opts.checkout, port: opts.port });
+    return new ScratchSession({ sessionId, terminal, pluginDir, debugFile, guardLog, checkout: opts.checkout, port: opts.port, sayRelease });
   }
 
   /** The terminal's screen and history, as `hc read` prints it. */

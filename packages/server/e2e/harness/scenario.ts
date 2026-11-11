@@ -128,6 +128,11 @@ export interface Scenario {
    * line; `cli` loads no MCP server, so only `vox say` through Bash can answer.
    */
   readonly say: SayPath;
+  /**
+   * Hold the session's `say` calls until the scenario calls `session.releaseSay()`, to keep a turn
+   * open while the scenario hands another request over.
+   */
+  readonly holdSay?: boolean;
   /** Who places the call. */
   readonly caller: Caller;
   /** Longest the scenario may run, call set-up included. Tier B also caps call time at 90 s. */

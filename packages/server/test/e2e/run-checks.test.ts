@@ -6,7 +6,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { describe, expect, it } from "vitest";
-import { REQUEST_AUDIO, SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, requestAudioCheck, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
+import { REQUEST_AUDIO, staleSituation, SUSTAINED_VOICED_PACKETS, permissionStall, replyTokensIn, requestAudioCheck, sayPathsUsed, speechFollowedSilence, sustainedVoiceStart } from "../../e2e/harness/run-checks.js";
 import { noteAudioPacket, userSpeechSpan, type AudioRecord } from "../../e2e/harness/voice-stand-in.js";
 import type { GuardRecord } from "../../e2e/harness/port-guard.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
@@ -187,5 +187,34 @@ describe("when the stand-in says the user spoke", () => {
   it("spans the time the scenario says the words took, never before the call began", () => {
     expect(userSpeechSpan(30_000, 1500)).toEqual({ start_ms: 28_500, end_ms: 30_000 });
     expect(userSpeechSpan(500, 1500)).toEqual({ start_ms: 0, end_ms: 500 });
+  });
+});
+
+/** A run's event at position `seq`, as the stale-reply scenario reads it. */
+function at(seq: number, kind: string, request: string): LoggedEvent {
+  return { v: 1, ts: "2026-11-10T10:00:00.000Z", seq, run: "r", level: "info", src: "router", kind, msg: kind, request, data: {} } as unknown as LoggedEvent;
+}
+
+describe("the stale-reply situation under test", () => {
+  // Bug: when the model ended A's turn without a say, B was answered alone and the scenario blamed
+  // the stale check ("no request.reply-stale for A") for a situation that never happened.
+  it("is not reached when A's turn ends without a say before B enters", () => {
+    const events = [at(1, "request.handed-over", "A"), at(2, "request.handed-over", "B"), at(3, "request.turn-ended", "A"), at(4, "request.taken-up", "B"), at(5, "tool.say.received", "B")];
+    const verdict = staleSituation(events, "A", "B");
+    expect(verdict).toEqual({ reached: false, why: "A's turn ended before it said anything" });
+  });
+
+  it("is not reached when B entered the session before A's say", () => {
+    const events = [at(1, "request.handed-over", "A"), at(2, "request.handed-over", "B"), at(3, "request.taken-up", "B"), at(4, "tool.say.received", "A")];
+    expect(staleSituation(events, "A", "B")).toEqual({ reached: false, why: "B entered the session before A's say" });
+  });
+
+  it("is reached when A's say comes while B waits", () => {
+    const events = [at(1, "request.handed-over", "A"), at(2, "request.handed-over", "B"), at(3, "tool.say.received", "A"), at(4, "request.turn-ended", "A"), at(5, "request.taken-up", "B")];
+    expect(staleSituation(events, "A", "B")).toEqual({ reached: true });
+  });
+
+  it("is not reached when B was never handed over", () => {
+    expect(staleSituation([at(1, "request.handed-over", "A"), at(2, "tool.say.received", "A")], "A", "B")).toEqual({ reached: false, why: "B was never handed over" });
   });
 });
