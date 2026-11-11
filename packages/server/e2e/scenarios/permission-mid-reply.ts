@@ -22,8 +22,13 @@ import type { LoggedEvent } from "../../src/observability/events.js";
 import { answerInTerminal, at, LAST_WORD, permissionMidReply, timeline } from "../harness/permission-reply.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
+/**
+ * What the user asks for: one reply long enough for a permission request to land in it, the
+ * command that asks for the permission, and a second reply after it. The second is asked for by
+ * name: told "a single say", Claude may report the command in the terminal only.
+ */
 export const REQUEST =
-  "Ask Claude in the terminal to do this: answer in a single say: one sentence on what a permission prompt is, then count from one to fifteen in words. Right after that say, run sleep 4, and then run the shell command touch permission-check.txt.";
+  "Ask Claude in the terminal to do this: in one say, give one sentence on what a permission prompt is, then count from one to fifteen in words. Right after that say, run sleep 4, then run the shell command touch permission-check.txt, and then send a second say telling me it is done.";
 
 function textOf(e: LoggedEvent): string {
   const text = (e.data as { text?: unknown }).text;
