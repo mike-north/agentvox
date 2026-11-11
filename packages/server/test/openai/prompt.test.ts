@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import { voiceAddressee } from "../../src/core/user-name.js";
+import { voiceAddressee, type Addressee } from "../../src/core/user-name.js";
 import {
   HANG_UP_PHRASE,
   STOP_PHRASE,
@@ -20,6 +20,8 @@ import {
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   cutReplyCommentary,
+  DROPPED_REPLY_OPENING,
+  droppedReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
   untrustedText,
@@ -564,6 +566,7 @@ describe.each([
   ["staleReplyCommentary", staleReplyCommentary],
   ["reofferedReplyCommentary", reofferedReplyCommentary],
   ["cutReplyCommentary", cutReplyCommentary],
+  ["droppedReplyCommentary", (reply: string, saidSince: string, user: Addressee) => droppedReplyCommentary(reply, "fix the parser", saidSince, user)],
 ])("%s", (_name, frame) => {
   const ADA = voiceAddressee("Ada");
   const REPLY = "The parser is fixed, and its tests pass.";
@@ -617,6 +620,31 @@ describe.each([
     while (estimateSayTokens("字".repeat(n + 1)) <= SAY_TOKEN_BUDGET) n += 1;
     const reply = "字".repeat(n);
     expect(frame(reply, "then update the docs", ADA)).toBe(reply);
+  });
+});
+
+describe("droppedReplyCommentary", () => {
+  const ADA = voiceAddressee("Ada");
+  const REPLY = "The parser is fixed, and its tests pass.";
+
+  // A reply a dropped call left unheard reaches a new call that may not have the request in view:
+  // it opens with the drop, names the request, says it is unheard and may be out of date.
+  it("opens with the drop, names the request in the user's words, and says the reply is unheard and possibly out of date", () => {
+    expect(droppedReplyCommentary(REPLY, "fix the parser", "", ADA)).toBe(
+      `Before the call dropped, Claude answered "Ada"'s request "fix the parser", and "Ada" has not heard the answer yet. It may be out of date. Say it now, in your own words, if it still applies, and skip anything "Ada" already answered or changed. Claude's result: ${REPLY}`,
+    );
+    expect(droppedReplyCommentary(REPLY, "fix the parser", "", ADA).startsWith(`${DROPPED_REPLY_OPENING}, `)).toBe(true);
+  });
+
+  it("quotes the request flattened and bounded, so it cannot close the quote or run on", () => {
+    const text = droppedReplyCommentary(REPLY, `fix "the parser"\nnow ${"please ".repeat(60)}`, "", ADA);
+    const request = /request "([^"]*)"/u.exec(text)?.[1] ?? "";
+    expect(request.startsWith("fix 'the parser' now please")).toBe(true);
+    expect(Array.from(request).length).toBe(MAX_QUOTED_USER_CHARS);
+  });
+
+  it("names no request when its words are unknown", () => {
+    expect(droppedReplyCommentary(REPLY, " ", "", ADA)).toMatch(/^Before the call dropped, Claude answered "Ada"'s request, and "Ada" has not heard/u);
   });
 });
 

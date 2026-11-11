@@ -89,8 +89,12 @@
  *    or with what the user said since), held like any reply while a permission waits. One the
  *    permission question cut into, sent while the model was still telling it short of its end,
  *    is offered once more framed as cut, unless the user had spoken over it. A reply replaced by
- *    a newer one for the same request is never offered again. The verdicts are
- *    recorded at debug level, never shown or spoken.
+ *    a newer one for the same request is never offered again. A reply a dropped call ended on
+ *    (the connection lost, not a hang-up, a replacement or a handoff) is kept, the latest only and
+ *    in memory, and offered on the next call to the same session once it is ready, framed as left
+ *    by the drop and possibly out of date; that offer counts as its second, so no reply is offered
+ *    more than twice across drops. A newer reply, a bind to another session or the user ending
+ *    the conversation lets it go. The verdicts are recorded at debug level, never shown or spoken.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and Claude name the user only by the name the current call
  *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
@@ -117,6 +121,7 @@ import {
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   cutReplyCommentary,
+  droppedReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
   untrustedText,
@@ -276,11 +281,17 @@ interface HeldSay {
   readonly settled: ((fate: HeldSayFate) => void) | undefined;
 }
 
+/**
+ * Why an unheard reply is offered again, which decides how it is framed: never spoken while the
+ * call was up (`unheard`), cut into by the permission question before its end (`cut`), or left
+ * unspoken by the previous call dropping (`dropped`).
+ */
+type ReofferReason = "unheard" | "cut" | "dropped";
+
 /** An unheard reply due to be offered again once the pending permission is settled. */
 interface HeldReoffer {
   readonly reply: TrackedReply;
-  /** Whether the permission question cut into it before its end, rather than it never being begun. */
-  readonly cut: boolean;
+  readonly reason: ReofferReason;
 }
 
 /**
@@ -599,6 +610,17 @@ export class DelegationRouter {
    * like any reply; offered once it is settled.
    */
   #heldReoffers: HeldReoffer[] = [];
+  /**
+   * The latest reply a dropped call ended on before the voice model had said it, offered once
+   * more when the next call on this session is ready ({@link onVoiceReady}). Only a reply offered
+   * once so far is kept, so that offer is its last. Memory only: it goes with the bridge.
+   */
+  #leftByDrop: TrackedReply | null = null;
+  /**
+   * While a call that dropped is being ended, the replies it ended on unheard, in the order they
+   * were judged; null at any other time, including while a requested close is being ended.
+   */
+  #endedByDrop: TrackedReply[] | null = null;
   /** The latest hand-over, while the speech after it is still being timed. */
   #afterHandover: { readonly id: string; readonly at: number; readonly offsetMs: number; reported: number } | null = null;
   /** Every reply from `say`, followed until the voice model visibly speaks it. */
@@ -1120,6 +1142,15 @@ export class DelegationRouter {
     if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, moved.status, this.#user().name) })) {
       moved.told = true;
     }
+    this.#sendRecap();
+    this.#offerLeftByDrop();
+  }
+
+  /**
+   * Briefs a resumed voice session with the retained conversation, once per call, as silent
+   * background (see {@link onVoiceReady}).
+   */
+  #sendRecap(): void {
     if (this.#recapSent) return;
     const requests = this.#ledger.inFlight().filter((r) => this.#recapRequests.has(r.id));
     const recap = buildRecap({
@@ -1148,14 +1179,33 @@ export class DelegationRouter {
   }
 
   /**
+   * Offers the reply the previous call's drop left unheard ({@link #leftByDrop}), after the recap
+   * so the voice model has the conversation first. It is then followed like any reply, as its
+   * last offer; held like any reply while a permission waits.
+   */
+  #offerLeftByDrop(): void {
+    const reply = this.#leftByDrop;
+    if (reply === null) return;
+    this.#leftByDrop = null;
+    if (this.#pending !== null) {
+      this.#heldReoffers.push({ reply, reason: "dropped" });
+      return;
+    }
+    this.#reoffer(reply, "dropped");
+  }
+
+  /**
    * The voice session ended; drop voice-specific state but keep the transcript (see
    * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter. A permission held
    * for a voice verdict goes to the terminal, since nobody is left to say the phrase. The requests
    * in flight stay tracked until the agent finishes them: hanging up leaves Claude working, and
    * the user spoke them before they hung up. Their progress appends stay suppressed; a new call
    * can receive numeric lifecycle facts as silent background for catch-up when asked.
+   * `dropped`: the call ended without anyone asking (its connection was lost or it expired), as
+   * opposed to a hang-up, a replacement or a handoff; only then is the latest reply it ended on
+   * unheard kept for the next call ({@link #leftByDrop}).
    */
-  onVoiceEnded(): void {
+  onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
@@ -1179,13 +1229,57 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     this.#microphoneLost = false;
     this.#microphoneLossTold = false;
-    this.#replies.callEnded();
-    this.#releasePermissionToTerminal("the call ended");
-    this.#dropHeldSays("call-ended");
+    this.#endedByDrop = end.dropped ? [] : null;
+    try {
+      this.#replies.callEnded();
+      this.#releasePermissionToTerminal("the call ended");
+      this.#dropHeldSays("call-ended");
+      this.#keepLeftByDrop(this.#endedByDrop ?? []);
+    } finally {
+      this.#endedByDrop = null;
+    }
     this.#splitter.flush();
     // Shown on the first call after the move that was ready; this was it.
     if (this.#movedFrom?.told === true) this.#movedFrom = null;
     this.#statusChanged();
+  }
+
+  /**
+   * Keeps, of the replies a dropped call ended on unheard, the one offered last, if it has been
+   * offered only once: one already offered again has had its two offers. Nothing ended unheard
+   * leaves a reply kept from an earlier drop, never offered since, as it was.
+   */
+  #keepLeftByDrop(ended: readonly TrackedReply[]): void {
+    const latest = ended.reduce<TrackedReply | null>((last, reply) => (last === null || reply.offeredAt >= last.offeredAt ? reply : last), null);
+    if (latest === null) return;
+    this.#leftByDrop = latest.reoffer ? null : latest;
+    if (latest.reoffer) return;
+    this.#emit({
+      level: "debug",
+      kind: "request.reply-kept",
+      msg: "the call dropped before the reply was spoken; kept to offer on the next call",
+      ids: latest.requestId === null ? {} : { request: latest.requestId },
+      data: {},
+    });
+  }
+
+  /** Lets the kept reply go unoffered, because of `why`. */
+  #releaseLeftByDrop(why: "newer-reply" | "re-bound" | "conversation-ended"): void {
+    const reply = this.#leftByDrop;
+    if (reply === null) return;
+    this.#leftByDrop = null;
+    const reasons = {
+      "newer-reply": "Claude sent a newer reply",
+      "re-bound": "the bridge was bound to another session",
+      "conversation-ended": "the conversation was ended",
+    } as const;
+    this.#emit({
+      level: "debug",
+      kind: "request.reply-released",
+      msg: `the reply kept from the dropped call will not be offered: ${reasons[why]}`,
+      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      data: { why },
+    });
   }
 
   // ---------------------------------------------------------------- server → router
@@ -1285,6 +1379,8 @@ export class DelegationRouter {
     this.#dropUnheard("re-bound");
     this.#replies.clear();
     this.#heldReoffers = [];
+    // A reply a drop left unheard is this session's: kept when the same one is bound again.
+    if (!binding.sameSession) this.#releaseLeftByDrop("re-bound");
     this.#assembler.beginBinding(this.#now());
     this.#afterHandover = null;
     this.#spokenSays.length = 0;
@@ -1334,9 +1430,10 @@ export class DelegationRouter {
 
   /**
    * The user ended the conversation (as opposed to hanging up): nothing said so far should
-   * feed the next session's first delegation.
+   * feed the next session's first delegation, and no reply kept from a dropped call is offered.
    */
   endConversation(): void {
+    this.#releaseLeftByDrop("conversation-ended");
     this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
     this.#spokenSays.length = 0;
@@ -1757,6 +1854,8 @@ export class DelegationRouter {
       this.#sayRefused(text, "contains-trigger-phrase");
       return "contains-trigger-phrase";
     }
+    // Only the latest reply is offered after a drop; this one is newer.
+    this.#releaseLeftByDrop("newer-reply");
     const pending = this.#pending;
     if (pending !== null) {
       // A newer reply for its request makes an older one out of date, whether pending or held,
@@ -1797,7 +1896,7 @@ export class DelegationRouter {
    * older, then Claude's replies in order.
    */
   #playHeldSays(): void {
-    for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.cut);
+    for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.reason);
     for (const held of this.#heldSays.splice(0)) {
       if (this.#speak(held.text)) {
         held.settled?.({ kind: "sent" });
@@ -1809,12 +1908,12 @@ export class DelegationRouter {
 
   /**
    * Drops the held replies unspoken, because `reason` left nobody they were meant for. A held
-   * re-offer ends unheard when the call ends; at a re-bind it is forgotten, like every reply
-   * followed for the previous session.
+   * re-offer ends unheard when the call ends (and may be kept, if the call dropped); at a re-bind
+   * it is forgotten, like every reply followed for the previous session.
    */
   #dropHeldSays(reason: "call-ended" | "re-bound"): void {
     for (const { reply } of this.#heldReoffers.splice(0)) {
-      if (reason === "call-ended") this.#replyUnheard(reply, "call-ended");
+      if (reason === "call-ended") this.#replyEndedWithCall(reply);
     }
     for (const held of this.#heldSays.splice(0)) this.#sayDropped(held, reason);
   }
@@ -1825,7 +1924,7 @@ export class DelegationRouter {
    */
   #supersedeHeldReoffers(requestId: string | null): void {
     if (requestId === null) return;
-    const outdated = this.#heldReoffers.filter((h) => h.reply.requestId === requestId && !h.cut);
+    const outdated = this.#heldReoffers.filter((h) => h.reply.requestId === requestId && h.reason !== "cut");
     this.#heldReoffers = this.#heldReoffers.filter((h) => !outdated.includes(h));
     for (const { reply } of outdated) this.#replySuperseded(reply);
   }
@@ -1911,7 +2010,8 @@ export class DelegationRouter {
    * Unheard while the call is up: offered once more, framed as it was (as possibly out of date, or
    * with what the user said since), and held like any reply while a permission waits. A re-offer
    * unheard too, or a reply the call ended on, is recorded unheard; nothing is shown or spoken
-   * for it.
+   * for it then, though one a dropped call ended on may be offered on the next call
+   * ({@link #keepLeftByDrop}).
    */
   #onReplyVerdict(verdict: ReplyVerdict): void {
     const { reply } = verdict;
@@ -1942,23 +2042,36 @@ export class DelegationRouter {
       });
       return;
     }
-    if (verdict.why === "call-ended" || reply.reoffer) {
+    if (verdict.why === "call-ended") {
+      this.#replyEndedWithCall(reply);
+      return;
+    }
+    if (reply.reoffer) {
       this.#replyUnheard(reply, verdict.why);
       return;
     }
-    const cut = verdict.why === "cut";
+    const reason = verdict.why === "cut" ? "cut" : "unheard";
     if (this.#pending !== null) {
-      this.#heldReoffers.push({ reply, cut });
+      this.#heldReoffers.push({ reply, reason });
       return;
     }
-    this.#reoffer(reply, cut);
+    this.#reoffer(reply, reason);
+  }
+
+  /** A reply the call ended on unheard: recorded, and noted for keeping when the call dropped. */
+  #replyEndedWithCall(reply: TrackedReply): void {
+    this.#replyUnheard(reply, "call-ended");
+    this.#endedByDrop?.push(reply);
   }
 
   /**
    * Offers an unheard reply a second and last time, whole, framed as it was first sent; one the
-   * model began and was cut off in (`cut`) is framed as heard only in part.
+   * model began and was cut off in (`cut`) is framed as heard only in part, and one the previous
+   * call's drop left unheard (`dropped`) as answering the request it names, possibly out of date.
    */
-  #reoffer(reply: TrackedReply, cut: boolean): void {
+  #reoffer(reply: TrackedReply, reason: ReofferReason): void {
+    const cut = reason === "cut";
+    const afterDrop = reason === "dropped";
     const ids = reply.requestId === null ? {} : { request: reply.requestId };
     const sinceTurns = this.#assembler
       .turns()
@@ -1968,7 +2081,9 @@ export class DelegationRouter {
     // What the user said that the reply may not account for: before it was written, when stale.
     const saidSince = reply.staleSince !== null ? staleQuote(reply.staleSince, sinceTurns) : sinceTurns.join(" ");
     // A cut reply is told as cut even when stale: as stale alone, the model takes it as said.
-    const content = cut
+    const content = afterDrop
+      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user())
+      : cut
       ? cutReplyCommentary(reply.text, saidSince, this.#user())
       : stale
         ? staleReplyCommentary(reply.text, saidSince, this.#user())
@@ -1982,9 +2097,11 @@ export class DelegationRouter {
     this.#emit({
       level: "debug",
       kind: "request.reply-reoffered",
-      msg: `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${cut ? "as cut off" : stale ? "as possibly out of date" : "with what the user said since"}`,
+      msg: afterDrop
+        ? "the previous call dropped before the reply was spoken; offered it on this call, framed as left by the drop"
+        : `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${cut ? "as cut off" : stale ? "as possibly out of date" : "with what the user said since"}`,
       ids,
-      data: { stale, cut },
+      data: { stale, cut, afterDrop },
     });
   }
 

@@ -935,7 +935,8 @@ export class AgentVoxServer {
       this.#dropped = this.#closing > 0 ? null : callDropReason(why);
       this.#endingCall = live.sessionId;
       try {
-        this.#delegation.onVoiceEnded();
+        // Only a drop leaves a reply for the next call; a requested close was someone's choice.
+        this.#delegation.onVoiceEnded({ dropped: this.#dropped !== null });
       } finally {
         this.#endingCall = null;
       }

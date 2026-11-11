@@ -38,6 +38,20 @@ choice (`request.reply-cut-by-user`) and offers nothing again. Being judged when
 is sent, it cannot be affected by the user answering the question. A newer reply for the same
 request replaces one the model never began or is saying at that moment. A cut reply's re-offer is
 never replaced, so the user hears the rest of the cut reply before Claude's follow-up.
+
+A reply the call ended on before it was spoken is recorded `request.reply-unheard` with
+`why: "call-ended"`. When the call dropped (its connection was lost or it expired, with nobody
+asking), the latest such reply is kept (`request.reply-kept`), in memory only, and offered when the
+next call on the same session is ready, after the recap: as commentary opening "Before the call
+dropped, Claude answered the user's request …", saying it has not been heard and may be out of date,
+with what the user said since it was first offered, then the reply whole
+(`request.reply-reoffered` with `afterDrop: true`). That offer is its second, so it is followed like
+any re-offer and never offered again; a reply already offered twice before the drop is not kept, and
+no reply is offered more than twice across drops. Only the latest reply is kept. A newer reply from
+Claude, a bind to another session, or the user ending the conversation lets it go unoffered
+(`request.reply-released`), and so does the bridge stopping. Binding the same session again keeps it.
+A call ended on request (a hang-up, a replacement call or a handoff to the phone) keeps nothing: the
+reply it ended on is recorded and not offered again.
 The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result

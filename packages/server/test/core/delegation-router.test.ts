@@ -3167,7 +3167,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
           content: `The user has spoken since Claude wrote this result, saying: "then update the docs". Say only what still applies, in your own words, and skip anything the user already answered or changed. Claude's result: ${REPLY}`,
         },
       ]);
-      expect(kinds(h, "request.reply-reoffered").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { stale: true, cut: false }]]);
+      expect(kinds(h, "request.reply-reoffered").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { stale: true, cut: false, afterDrop: false }]]);
       replyWindowRunsOut(h);
       expect(h.voice).toHaveLength(1);
       expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "quiet", reoffered: true }]);
@@ -3258,7 +3258,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(said).toEqual([
         `The user heard only the start of this result: you were cut off before its end. Say it again now, whole, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${cutReply}`,
       ]);
-      expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
     });
 
     // Bug: a reply heard whole was judged cut off and offered again, so the user heard it twice,
@@ -3554,7 +3554,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         await flushMicrotasks();
         expect(decisions.map((d) => d.behavior)).toEqual(["allow"]);
         expect(commentaries(h)).toEqual([expect.stringMatching(/^The user heard only the start of this result: you were cut off before its end\./u)]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
         expect(kinds(h, "request.reply-cut-by-user")).toEqual([]);
       });
 
@@ -3571,7 +3571,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         expect(h.router.acceptSay("All done, the file is created.")).toBe("sent");
         expect(commentaries(h)).toEqual([CUT_REOFFER, "All done, the file is created."]);
         expect(kinds(h, "request.reply-superseded")).toEqual([]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
       });
 
       it("offers a cut reply again before a follow-up reply held during the wait, once the question that cut it is answered", async () => {
@@ -3638,7 +3638,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         replyWindowRunsOut(h);
         expect(kinds(h, "request.reply-cut-by-user")).toEqual([]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
       });
 
       it("does not offer again a reply the user spoke over before the question cut into it", async () => {
@@ -3674,7 +3674,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.voice.length = 0;
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentaries(h)).toEqual([expect.stringMatching(/^The user heard only the start of this result: you were cut off before its end\./u)]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: true, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: true, cut: true, afterDrop: false }]);
       });
 
       // The model paused mid-reply for longer than the reply pause, so no wait ran, and the
@@ -3693,7 +3693,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.voice.length = 0;
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentaries(h)).toEqual([CUT_REOFFER]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
       });
 
       it("offers again a reply the held question cut into at the reply pause, when the request came within it", async () => {
@@ -3709,7 +3709,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.voice.length = 0;
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentaries(h)).toEqual([CUT_REOFFER]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
       });
 
       // A question sent at once was taken to cut a reply the model had stopped telling long before,
@@ -3767,7 +3767,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.voice.length = 0;
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentaries(h)).toEqual([CUT_REOFFER]);
-        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true, afterDrop: false }]);
       });
 
       // An earlier reply, told in fewer words and still followed, shared words with a later one
@@ -4064,6 +4064,202 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
       h.router.onVoiceEnded();
       expect(kinds(h, "request.reply-unheard")).toEqual([]);
+    });
+
+    /**
+     * A call dropped while a long reply was being sent: the reply existed only in the terminal,
+     * and the next call said nothing of it. The reply a drop leaves unheard is now offered on the
+     * next call to the same session, the latest only, and never more than twice in all.
+     */
+    describe("a reply a dropped call left unheard (bug: the reply was lost with the call)", () => {
+      /** The drop framing, written by hand from the decision: the request, unheard, possibly out of date. */
+      const dropFramed = (reply: string, since = ""): string =>
+        `Before the call dropped, Claude answered the user's request "fix the parser", and the user has not heard the answer yet. It may be out of date.${since === "" ? "" : ` Since then, the user said: "${since}".`} Say it now, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${reply}`;
+
+      /** What the voice model was sent to say, in order. */
+      function commentary(h: Harness): string[] {
+        return h.voice.flatMap((v) => (v.kind === "commentary" ? [v.content] : []));
+      }
+
+      /** The call drops, and a minute later the next call on the same session is ready. */
+      function dropThenCallAgain(h: Harness, end: { dropped: boolean } = { dropped: true }): void {
+        h.router.onVoiceEnded(end);
+        callAgain(h);
+      }
+
+      function callAgain(h: Harness): void {
+        h.nowMs += 60_000;
+        h.voice.length = 0;
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.router.onVoiceReady();
+      }
+
+      it("offers it once on the next call, framed as left by the drop with what the user said since", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onInputTranscript(inputDelta("and keep it short", 4_500, 5_100));
+        dropThenCallAgain(h);
+        // The ended call's request is not this call's delegation: the reply is keyed to none.
+        expect(h.voice.filter((v) => v.kind === "commentary")).toEqual([{ kind: "commentary", delegationId: null, content: dropFramed(REPLY, "and keep it short") }]);
+        expect(kinds(h, "request.reply-kept").map((e) => e.ids?.request)).toEqual(["d_a"]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { stale: false, cut: false, afterDrop: true }]]);
+        expect([...kinds(h, "request.reply-kept"), ...kinds(h, "request.reply-reoffered")].every((e) => e.level === "debug")).toBe(true);
+        // Offered once: the session starting again in this call offers nothing more.
+        h.voice.length = 0;
+        h.router.onVoiceReady();
+        expect(commentary(h)).toEqual([]);
+      });
+
+      it("is followed like any reply on the next call, and once heard is offered no more", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        dropThenCallAgain(h);
+        h.router.onOutputTranscript(outputDelta("The parser is fixed, and its tests pass. ", 70_000, 72_000));
+        expect(kinds(h, "request.reply-voiced").map((e) => e.data)).toEqual([{ afterMs: 0, reoffer: true }]);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([]);
+      });
+
+      it("offers nothing when the call was ended on request: a hang-up, replacement or handoff is not a drop", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        dropThenCallAgain(h, { dropped: false });
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-kept")).toEqual([]);
+        expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "call-ended", reoffered: false }]);
+      });
+
+      it("offers nothing when the bridge is bound to another session before the next call", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.router.onSessionBound(anotherSession(h));
+        callAgain(h);
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-released").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "re-bound" }]]);
+      });
+
+      it("still offers it when the same session is bound again before the next call", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.router.onSessionBound(sameSession(h));
+        callAgain(h);
+        expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+      });
+
+      it("offers only the latest of two replies the drop left unheard", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        await speak(h, "d_b");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 10_000;
+        h.router.acceptSay("Looking into the parser now.");
+        h.router.onAgentEvent(stop());
+        h.router.onAgentEvent(takenUp("d_b"));
+        h.nowMs += 3_000;
+        h.router.acceptSay("The docs are updated.");
+        dropThenCallAgain(h);
+        expect(kinds(h, "request.reply-unheard").map((e) => e.ids?.request)).toEqual(["d_a", "d_b"]);
+        const said = commentary(h);
+        expect(said).toHaveLength(1);
+        expect(said[0]).toMatch(/^Before the call dropped, Claude answered the user's request "then update the docs"/u);
+        expect(said[0]?.endsWith("Claude's result: The docs are updated.")).toBe(true);
+      });
+
+      it("offers nothing when Claude sends a newer reply before the next call", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.voiceUp = false;
+        expect(h.router.acceptSay("And the docs are updated too.")).toBe("no-live-call");
+        h.voiceUp = true;
+        callAgain(h);
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-released").map((e) => e.data)).toEqual([{ why: "newer-reply" }]);
+      });
+
+      it("offers nothing after the user ends the conversation", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.router.endConversation();
+        callAgain(h);
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-released").map((e) => e.data)).toEqual([{ why: "conversation-ended" }]);
+      });
+
+      it("never offers a third time a reply already offered twice before the drop", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        replyWindowRunsOut(h);
+        expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-kept")).toEqual([]);
+        expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "call-ended", reoffered: true }]);
+      });
+
+      it("offers it at most once more when the next call does not say it either, then never", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+        replyWindowRunsOut(h);
+        expect(commentary(h)).toHaveLength(1);
+        expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([
+          { why: "call-ended", reoffered: false },
+          { why: "quiet", reoffered: true },
+        ]);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([]);
+      });
+
+      it("offers it no more when the next call drops too before saying it", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+        dropThenCallAgain(h);
+        expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-kept")).toHaveLength(1);
+      });
+
+      it("still offers it when a call in between dropped before it was ready", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.router.onVoiceStarted(h.nowMs + 30_000, null);
+        h.router.onVoiceEnded({ dropped: true });
+        callAgain(h);
+        expect(commentary(h)).toEqual([dropFramed(REPLY)]);
+      });
+
+      it("holds it while a permission waits at the next call's start, and offers it once that is settled", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.nowMs += 60_000;
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.voice.length = 0;
+        h.router.onVoiceReady();
+        expect(commentary(h).filter((c) => c.startsWith("Before the call dropped"))).toEqual([]);
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentary(h).filter((c) => c.startsWith("Before the call dropped"))).toEqual([dropFramed(REPLY)]);
+      });
     });
   });
 
