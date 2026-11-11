@@ -22,11 +22,15 @@ does not decide whether the reply was heard. A reply the model began is voiced o
 heard, and also when it settles without it (quiet, or replaced after the model stopped), because
 the model condenses a long reply in its own words and often leaves out its last ones: in the live
 bridge's logged calls, two in five replies never had their last words said. The one exception is
-the bridge cutting into a reply itself: when a permission question held back for a reply is sent
-(at the wait's cap, or at a pause in the reply) while the model is still telling a begun reply
-short of its end, that reply is judged then. It is unheard for the rest (`why: "cut"`) and offered
-again whole, once, unless the user had spoken over it while the model was saying it, which is
-their choice (`request.reply-cut-by-user`) and offers nothing again. Being judged when the question
+the bridge cutting into a reply itself: when a permission question is sent (at once, or after the
+wait, at its cap or at a pause in the reply), the reply the model began last is judged then, if it
+is short of its end and the conversation has not moved on from it. Moving on takes a turn of the
+user's (not a backchannel) or the model beginning a newer reply; a sentence of the model's alone
+never counts, since a connective of its own ("Let me count it out.") or a pause after one word is
+still the same telling. Earlier begun replies were moved on from, so they are heard. The judged
+reply is unheard for the rest (`why: "cut"`) and offered again whole, once, so the user hears its
+start twice, unless the user had spoken over it while the model was saying it, which is their
+choice (`request.reply-cut-by-user`) and offers nothing again. Being judged when the question
 is sent, it cannot be affected by the user answering the question. A newer reply for the same
 request replaces one the model never began or is saying at that moment. A cut reply's re-offer is
 never replaced, so the user hears the rest of the cut reply before Claude's follow-up.

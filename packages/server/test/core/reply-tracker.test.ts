@@ -487,13 +487,54 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
-  it("is voiced, not cut, when the floor is taken after the model moved on from it", () => {
-    const { tracker, verdicts, say } = rig();
+  it("is voiced, not cut, when the floor is taken after the user took a turn since it began", () => {
+    const { tracker, verdicts, advance, say, userSays } = rig();
     tracker.offer(CUT_OFFER);
-    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.");
-    say("Anything else you want to look at?");
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    advance(3_000);
+    userSays("thanks, now check the logs ");
     tracker.floorTaken();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  it("is voiced, not cut, when the floor is taken after the model began a newer reply", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    tracker.offer({ ...offer, requestId: "d_2", text: "The logs are clean and nothing failed overnight." });
+    say("The logs are clean, nothing failed overnight.", 2_000);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => [v.kind, v.reply.requestId])).toEqual([
+      ["voiced", "d_2"],
+      ["voiced", CUT_OFFER.requestId],
+    ]);
+  });
+
+  // A reply told in fewer words stays followed while anyone keeps talking; a later reply that
+  // shares its words was cut, and the older one was judged cut with it.
+  it("judges only the reply begun last when the floor is taken, and voices earlier ones (bug: an earlier reply heard in fewer words offered again as cut)", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer({ ...offer, text: "The tests pass and the build is green. I also tidied the fixtures and updated the changelog." });
+    say("The tests pass and the build is green.", 2_000);
+    tracker.offer({ ...offer, requestId: "d_2", text: "The docs are updated. The docs build is green and the docs tests pass, so next I publish the site and tag the release." });
+    say("The docs are updated.", 1_000);
+    say("The docs build is green and the docs tests pass,", 1_000);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => [v.kind === "unheard" ? v.why : v.kind, v.reply.requestId])).toEqual([
+      ["voiced", "d_1"],
+      ["cut", "d_2"],
+    ]);
+  });
+
+  // The model said a connective of its own ("Let me count it out") before the pause; its words
+  // are not the reply's, and that one sentence was taken for the model having moved on.
+  it("is cut when the floor is taken in a pause after a connective sentence of the model's own (bug: a cut reply judged heard)", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    say("Let me count it out for you.", 1_000);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
   it("stays followed when the floor is taken before it was begun", () => {
@@ -555,14 +596,14 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
-  it("does not take the user's speech long after the model fell silent for cutting it off", () => {
+  it("does not take the user's speech long after the model fell silent for cutting it off: the conversation moved on", () => {
     const { tracker, verdicts, advance, say, userSays } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
     advance(4_000);
     userSays("hello? are you there ");
     tracker.floorTaken();
-    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["voiced"]);
   });
 
   it("takes the user speaking in the middle of a long sentence of it, before that sentence ends, for cutting it off", () => {

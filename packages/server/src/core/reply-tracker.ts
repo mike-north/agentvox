@@ -47,8 +47,9 @@
  * missing end alone says nothing.
  *
  * The one exception is the bridge itself cutting into a reply: it sent the model something that
- * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the model
- * was still telling a begun reply, short of its end. That reply is judged then: unheard for the
+ * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the
+ * newest reply the model began was short of its end and the conversation had not moved on from it
+ * (no turn of the user's, no newer reply begun since). That reply is judged then: unheard for the
  * rest (`cut`), so it is offered again; or `cut-by-user` when the user had already spoken over it
  * while the model was saying it, since stopping was their choice. Speech after the floor was taken
  * (answering the question, say) cannot count as speaking over the reply: it is judged by then.
@@ -248,10 +249,16 @@ interface Pending {
   /**
    * The model's latest speech carrying the reply (a fragment or sentence sharing its words): where
    * it ends on the call's timeline (`untilMs`, for the user's speech), and until when its audio
-   * plays on the tracker's clock (`audioUntil`). Null before it said any of it, and once a complete
-   * sentence of the model's shows it moved on (see `#movesOn`).
+   * plays on the tracker's clock (`audioUntil`). Null before it said any of it.
    */
   said: { untilMs: number; audioUntil: number } | null;
+  /**
+   * Whether the conversation has moved on from the reply since it was begun: the user took a turn
+   * (not a backchannel), or the model began a reply offered after it. Never a sentence of the
+   * model's alone: a connective of its own ("Let me count it out.") or a pause after a word the user
+   * also said ("One,") is still the same telling.
+   */
+  movedOn: boolean;
   /** Whether this is the re-offer of a reply that was cut: no newer reply replaces it. */
   readonly cutReoffer: boolean;
   /**
@@ -291,6 +298,7 @@ export class ReplyTracker {
       begun: false,
       userSpokeOver: false,
       said: null,
+      movedOn: false,
       cutReoffer: reply.reoffer && options.cut === true,
       userWords: wordStems(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
       cancel: () => undefined,
@@ -314,14 +322,15 @@ export class ReplyTracker {
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
       if (counts && this.#carries(since, entry)) {
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
-      } else if (this.#movesOn(sentence.text, entry)) {
-        entry.said = null;
       }
+      const wasBegun = entry.begun;
       if (this.#voiced(counts, entry)) {
         this.#settle(entry, this.#voicedVerdict(entry));
       } else {
         this.#arm(entry);
       }
+      // The model began a newer reply: it has moved on from every older one.
+      if (!wasBegun && entry.begun) this.#movedOnBefore(entry);
     }
   }
 
@@ -376,7 +385,10 @@ export class ReplyTracker {
    */
   userSpoke(fragment: string, startMs: number): void {
     for (const entry of this.#pending) {
-      if (!isFiller(fragment) && entry.said !== null && startMs <= entry.said.untilMs + this.#gapMs()) entry.userSpokeOver = true;
+      if (isFiller(fragment)) continue;
+      if (entry.said !== null && startMs <= entry.said.untilMs + this.#gapMs()) entry.userSpokeOver = true;
+      // The user's turn: the conversation has moved on from a reply the model had begun.
+      if (entry.begun) entry.movedOn = true;
     }
     this.#forgetHeard();
     for (const entry of this.#pending) {
@@ -386,21 +398,25 @@ export class ReplyTracker {
   }
 
   /**
-   * The bridge just sent the voice model something it says at once, ahead of the reply it was
-   * telling (a permission question held back while a reply was spoken, sent at the cap or a pause
-   * in it): every pending reply the model began, has not finished, and
-   * was still telling (no sentence since has moved on from it) was cut into, and is judged now:
-   * `cut`, or `cut-by-user` when the user had spoken over it first. A begun reply the model had
-   * moved on from is voiced; one not begun stays pending, since the model may still tell it.
+   * The bridge just sent the voice model something it says at once, ahead of whatever it was
+   * telling (a permission question): the reply the model began last, and has not finished, was cut
+   * into, and is judged now. It is `cut`, or `cut-by-user` when the user had spoken over it first.
+   * Every other begun reply is one the conversation had moved on from (see `Pending.movedOn`; only
+   * the reply begun last can lack that) and is voiced, as is the last one if the user has taken a
+   * turn since. Replies not begun stay pending, since the model may still tell them.
    */
   floorTaken(): void {
-    for (const entry of [...this.#pending]) {
-      if (!entry.begun) continue;
-      if (entry.said === null) {
-        this.#settle(entry, this.#voicedVerdict(entry));
-        continue;
-      }
-      this.#settle(entry, entry.userSpokeOver ? { kind: "cut-by-user", reply: entry.reply } : { kind: "unheard", reply: entry.reply, why: "cut" });
+    for (const entry of this.#pending.filter((p) => p.begun)) {
+      if (entry.userSpokeOver) this.#settle(entry, { kind: "cut-by-user", reply: entry.reply });
+      else if (entry.movedOn) this.#settle(entry, this.#voicedVerdict(entry));
+      else this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "cut" });
+    }
+  }
+
+  /** The model began `entry`: it has moved on from every other reply it had begun. */
+  #movedOnBefore(entry: Pending): void {
+    for (const other of this.#pending) {
+      if (other !== entry && other.begun) other.movedOn = true;
     }
   }
 
@@ -428,18 +444,6 @@ export class ReplyTracker {
   #carries(text: string, entry: Pending): boolean {
     const match = replyMatch(entry.words, entry.userWords);
     return match !== null && [...wordStems(text)].some((word) => match.words.has(word));
-  }
-
-  /**
-   * Whether `sentence` shows the model has moved on from the reply: it says something of substance
-   * (a content word) and none of it is the reply's, the user's words in it included. A sentence of
-   * only function words ("Is that it?"), or one of the reply's words the user also said (the "One,"
-   * of a count the user asked for, ended by a pause), says nothing either way.
-   */
-  #movesOn(sentence: string, entry: Pending): boolean {
-    if (isFiller(sentence)) return false;
-    const content = contentStems(sentence);
-    return content.size > 0 && ![...content].some((w) => entry.words.content.has(w));
   }
 
   /**

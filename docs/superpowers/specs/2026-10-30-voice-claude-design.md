@@ -235,10 +235,10 @@ quiet (including the audio of a reply just heard, which runs past its words' arr
 paused for 1.5 s, or 20 s have passed. A later `say` held during the wait does not end it early.
 Only speech after the question is put can answer it. The terminal dialog shows from the start as
 before, so someone at the screen can answer first, and then the question is never asked. The wait
-comes out of the hook's 60 s hold. A reply the question still cuts into (at the cap, or at a pause
-in the reply, with the model still telling it short of its end) is offered again, whole, once,
-ahead of Claude's follow-up reply; see the spoken reply notices spec. Nothing else counts as
-cutting a reply off: a reply the model condenses and ends in its own words is heard.
+comes out of the hook's 60 s hold. A reply the question still cuts into (sent at the cap or at a pause
+in the reply, or at once when the request comes in a pause longer than the wait's) is offered
+again, whole, once, ahead of Claude's follow-up reply; see the spoken reply notices spec. Nothing
+else counts as cutting a reply off: a reply the model condenses and ends in its own words is heard.
 
 The hold is only kept while someone can answer it by voice. A request that arrives with no voice
 session, or one still pending when the call ends or the bridge is re-bound, is answered with no

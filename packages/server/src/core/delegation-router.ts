@@ -2105,6 +2105,9 @@ export class DelegationRouter {
       this.#waitToAsk(event.id, delegationId);
       return;
     }
+    // Sent at once, the question still cuts into a reply the model began and paused in; that reply
+    // is judged now, as after a wait.
+    this.#replies.floorTaken();
     this.#sendPermissionQuestion(this.#pending);
   }
 
