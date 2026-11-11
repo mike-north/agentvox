@@ -872,12 +872,12 @@ body.sheet-open .request-status {
   gap: 24px;
 }
 
+/* Decoration only: no ring, fill or hover, so nothing here reads as a control. The one real
+   control a notice can hold is its pill button. */
 .notice-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  border: var(--rule) solid var(--ink);
-  color: var(--ink);
+  width: 32px;
+  height: 32px;
+  color: var(--ink-2);
   display: grid;
   place-items: center;
 }

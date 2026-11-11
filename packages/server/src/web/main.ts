@@ -34,7 +34,7 @@
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
-import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
+import type { CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { CallAudioDevices } from "./call-audio-devices.js";
@@ -701,9 +701,12 @@ remoteNewButton.addEventListener("click", () => {
 
 // ---------- Page lifecycle: ended, duplicate ----------
 
-/** Keeps unexpected ends on screen so the user can learn what happened before closing the tab. */
+/**
+ * Keeps an unexpected end of this page's call on screen so the user can learn what happened. The
+ * laptop page stays active and offers Start call in place (see `screenFor`); it does not close.
+ */
 function showDrop(reason: CallDropReason): void {
-  update({ dropped: reason, page: "ended", endedHow: "ended", endedDetail: callDropDetail(reason) });
+  update({ dropped: reason });
 }
 
 /**
@@ -964,7 +967,7 @@ function onVoiceState(state: VoiceState): void {
   if (state === "live") startLoop();
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
-  if (wasOnCall && state === "idle" && facts.page === "active") {
+  if (wasOnCall && state === "idle" && facts.page === "active" && facts.dropped === undefined) {
     closeTab("You can close this tab.");
   }
 }

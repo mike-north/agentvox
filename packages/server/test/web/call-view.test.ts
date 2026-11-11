@@ -650,9 +650,19 @@ it("regression: reopening the companion page after a silent drop still offers St
   expect(view.screen).toEqual({ kind: "start", label: "Start call", hint: "Your call dropped. The connection was lost. Start a new call here." });
 });
 
-it("keeps a drop notice for a page whose own call ended", () => {
-  const view = deriveCallView({ ...LIVE_LOCAL, voice: "idle", microphone: "off", page: "ended", dropped: "connection-lost", bridge: null });
-  expect(view.screen).toEqual({ kind: "ended", title: "Your call dropped", detail: "The connection was lost. Press Call to start again." });
+/**
+ * Regression: the laptop page used to mark itself "ended" when it saw its own call drop, so
+ * it showed a notice telling the user to press a Call control the page never mentions, with an
+ * icon that looked pressable. The laptop page offers Start call in place instead.
+ */
+it("regression: a drop the laptop page itself observed offers Start call in place", () => {
+  const view = deriveCallView({ ...LIVE_LOCAL, voice: "idle", microphone: "off", page: "ended", endedHow: "ended", dropped: "connection-lost", bridge: null });
+  expect(view.screen).toEqual({ kind: "start", label: "Start call", hint: "Your call dropped. The connection was lost. Start a new call here." });
+});
+
+it("regression: a drop observed with the page still active also offers Start call in place", () => {
+  const view = deriveCallView({ ...LIVE_LOCAL, voice: "idle", microphone: "off", page: "active", dropped: "connection-lost", bridge: null });
+  expect(view.screen.kind).toBe("start");
 });
 
 it("tells a dropped phone call to obtain a fresh link instead of pressing a missing Call button", () => {

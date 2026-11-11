@@ -193,7 +193,7 @@ it.each([
 ] as const)("regression: confirmed %s ending replaces earlier laptop media loss when the tab stays open", async (by, title) => {
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
-  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Your call dropped" });
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
   h.page.onBridgeEvent({ kind: "call.ended", by });
   h.page.onBridgeState(IDLE, 4, "run");
   expect(h.elements.get("notice-title")?.textContent).toBe(title);
@@ -212,10 +212,12 @@ it("keeps a genuine laptop drop visible when no intentional ending supersedes it
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "connection-lost" } }, 4, "run");
+  // The laptop page offers Start call in place, not a notice pointing back at the terminal.
   expect(h.page.view.screen).toEqual({
-    kind: "ended", title: "Your call dropped", detail: "The connection was lost. Press Call to start again.",
+    kind: "start", label: "Start call", hint: "Your call dropped. The connection was lost. Start a new call here.",
   });
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.elements.get("notice")?.hidden).toBe(true);
+  expect(h.elements.get("start")?.hidden).toBe(false);
   expect(h.page.facts.dropped).toBe("connection-lost");
   expect(h.close).not.toHaveBeenCalled();
 });
@@ -249,15 +251,55 @@ it("keeps the bridge's genuine expiry reason when state settles a provisional la
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "expired" } }, 4, "run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
-  expect(h.page.view.screen).toMatchObject({ detail: "The voice session expired. Press Call to start again." });
+  expect(h.page.view.screen).toMatchObject({ kind: "start", hint: "Your call dropped. The voice session expired. Start a new call here." });
+});
+
+it("regression: a drop the page itself observed keeps the tab open on the Start call screen", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  // The media loss takes the voice client to idle; the ordinary "call finished, close the tab"
+  // path must not run, or the Start call screen would vanish with the tab.
+  expect(h.page.voice.state).toBe("idle");
+  expect(h.page.facts.dropped).toBe("connection-lost");
+  expect(h.page.facts.page).toBe("active");
+  expect(h.close).not.toHaveBeenCalled();
+  expect(h.page.view.screen.kind).toBe("start");
+});
+
+it("a hang-up the bridge requested closes the session as close_requested, which is no drop and never offers Start call", async () => {
+  const h = await openCall();
+  // The bridge asks the voice model to close the session; the page hears `session.closed` for it,
+  // whether or not the confirming `call.ended` event has reached the page yet.
+  h.channel.message({ type: "session.closed", reason: "close_requested" });
+  expect(h.page.voice.state).toBe("idle");
+  expect(h.page.facts.dropped).toBeUndefined();
+  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended" });
+  expect(h.close).toHaveBeenCalled();
+  // The confirming event arriving afterwards changes nothing.
+  h.page.onBridgeEvent({ kind: "call.ended", by: "terminal" });
+  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended" });
+});
+
+it("starting from the dropped screen is the ordinary Start call: the drop clears and mute starts fresh", async () => {
+  const h = await openCall();
+  h.channel.dispatchEvent(new Event("close"));
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
+  await h.page.voice.start();
+  expect(h.page.voice.state).toBe("connecting");
+  expect(h.page.facts.dropped).toBeUndefined();
+  expect(h.page.facts.page).toBe("active");
+  expect(h.page.facts.muted).toBe(false);
+  expect(h.page.facts.muteSyncing).toBe(false);
+  expect(h.page.view.screen).toEqual({ kind: "call" });
+  expect(h.elements.get("notice")?.hidden).toBe(true);
 });
 
 it("does not let a stale idle snapshot settle a loss before a current same-run snapshot arrives", async () => {
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState(IDLE, 1, "run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
+  expect(h.page.facts.dropped).toBe("connection-lost");
   h.page.onBridgeState(IDLE, 4, "run");
   expect(h.elements.get("notice-title")?.textContent).toBe("Call ended");
 });
@@ -275,9 +317,11 @@ it("does not treat a new bridge run or its retired predecessor as proof of an in
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState(IDLE, 1, "new-run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.page.facts.dropped).toBe("connection-lost");
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
   h.page.onBridgeState(IDLE, 8, "run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
+  expect(h.page.facts.dropped).toBe("connection-lost");
+  expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
 });
 
 it("keeps a fresh page and pre-start idle state from canceling a new explicit attempt", async () => {
@@ -324,8 +368,7 @@ it("does not let a different bridge run erase a genuine ended-call warning", asy
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, dropped: "expired" } }, 4, "run");
   h.page.onBridgeState(IDLE, 1, "new-run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Your call dropped");
-  expect(h.page.view.screen).toMatchObject({ detail: "The voice session expired. Press Call to start again." });
+  expect(h.page.view.screen).toMatchObject({ kind: "start", hint: "Your call dropped. The voice session expired. Start a new call here." });
 });
 
 it("shows browser-local device names through the real page entry and erases them on release", async () => {

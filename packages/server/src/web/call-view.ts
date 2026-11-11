@@ -271,10 +271,12 @@ function screenFor(f: CallFacts): Screen {
     // Media remains controllable until it has actually stopped, regardless of a received notice.
     if (f.voice !== "idle" && f.page === "ended") return { kind: "call" };
     if (f.voice === "idle") {
-      if (f.mode === "local" && f.page === "active") {
+      // The laptop page starts the next call itself, whether the bridge told it of the drop or its
+      // own media saw it; sending the user back to the terminal to press Call would be a step more.
+      if (f.mode === "local") {
         return { kind: "start", label: "Start call", hint: `Your call dropped. ${callDropDetail(dropped, "start-here")}` };
       }
-      return { kind: "ended", title: "Your call dropped", detail: callDropDetail(dropped, f.mode === "remote" ? "fresh-link" : "place-call") };
+      return { kind: "ended", title: "Your call dropped", detail: callDropDetail(dropped, "fresh-link") };
     }
   }
   if (f.page === "ended") {
