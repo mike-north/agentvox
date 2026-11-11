@@ -14,7 +14,7 @@ afterAll(removeScratchDirs);
 const GATE = join(import.meta.dirname, "../../e2e/harness/say-gate.ts");
 
 /** Runs the gate; resolves with its exit code and how long it ran. */
-function runGate(release: string, giveUpMs: number, onStarted?: () => void): Promise<{ code: number | null; ms: number }> {
+function runGate(release: string, giveUpMs: number | string, onStarted?: () => void): Promise<{ code: number | null; ms: number }> {
   return new Promise((resolve) => {
     const started = Date.now();
     const child = spawn(process.execPath, [GATE, release, String(giveUpMs)], { stdio: "ignore" });
@@ -35,5 +35,12 @@ describe("the say gate", () => {
     const result = await runGate(join(scratchDir("say-gate"), "never"), 500);
     expect(result.code).toBe(0);
     expect(result.ms).toBeGreaterThanOrEqual(450);
+  });
+
+  // Bug: a missing or non-numeric give-up value became NaN, so the gate released at once.
+  it.each(["soon", ""])("keeps holding when the give-up value is %j, until released", async (value) => {
+    const release = join(scratchDir("say-gate"), "release");
+    const result = await runGate(release, value, () => setTimeout(() => { writeFileSync(release, "x"); }, 1_000));
+    expect(result.ms).toBeGreaterThanOrEqual(900);
   });
 });

@@ -14,7 +14,7 @@
  * its work to the background, before B has entered. The run then judges whether the situation was
  * reached (`staleSituation`) before it judges the bridge, and reports an unreached situation as such.
  *
- * Tier A plays GPT-Live's part as Mike's log shows it: it delegates B while A's turn runs. Tier B
+ * Tier A plays GPT-Live's part as a logged call shows it: it delegates B while A's turn runs. Tier B
  * plays both requests from one recording, B six seconds after A, while A's turn is held open,
  * and notes what the real model then says.
  *

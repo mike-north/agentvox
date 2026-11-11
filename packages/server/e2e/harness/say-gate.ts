@@ -18,6 +18,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const [releaseFile, giveUpMs] = process.argv.slice(2);
 if (releaseFile === undefined) process.exit(2);
-const deadline = Date.now() + Number(giveUpMs ?? "100000");
+/** How long the gate waits when it is not told, or told something that is not a number of milliseconds. */
+const DEFAULT_GIVE_UP_MS = 100_000;
+const asked = Number(giveUpMs);
+const deadline = Date.now() + (giveUpMs !== undefined && giveUpMs.trim() !== "" && Number.isFinite(asked) ? asked : DEFAULT_GIVE_UP_MS);
 while (!existsSync(releaseFile) && Date.now() < deadline) await sleep(100);
 process.exit(0);
