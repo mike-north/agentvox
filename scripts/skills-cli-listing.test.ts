@@ -10,7 +10,8 @@
  * Each run lists (`add <path> --list`) the repository root as a local path in a throwaway working
  * directory and `HOME`, with telemetry off; the CLI installs nothing in that mode.
  *
- * @see https://github.com/vercel-labs/skills (`add --list`, `metadata.internal`, `INSTALL_INTERNAL_SKILLS`)
+ * @see https://github.com/vercel-labs/skills (`add --list`, `metadata.internal`, `INSTALL_INTERNAL_SKILLS`;
+ *   in the pinned 1.7.6, the `metadata?.internal === true` test in `dist/cli.mjs`)
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";

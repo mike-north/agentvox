@@ -11,15 +11,7 @@
  * @see https://code.claude.com/docs/en/skills (where skills load)
  */
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -34,13 +26,9 @@ const SCRIPT = resolve(import.meta.dirname, "check-contributor-skills.ts");
 function copyOfRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "vox-contributor-skills-"));
   cpSync(join(REPO, ".claude", "skills"), join(root, ".claude", "skills"), { recursive: true });
-  cpSync(
-    join(REPO, "agent-plugins", "vox", "skills"),
-    join(root, "agent-plugins", "vox", "skills"),
-    {
-      recursive: true,
-    },
-  );
+  cpSync(join(REPO, "agent-plugins", "vox", "skills"), join(root, "agent-plugins", "vox", "skills"), {
+    recursive: true,
+  });
   return root;
 }
 
@@ -86,10 +74,7 @@ describe("findContributorSkillProblems", () => {
 
   it("names a contributor skill moved back out of the plugin", () => {
     const root = copyOfRepo();
-    renameSync(
-      join(root, ".claude/skills/vox-dev/skills/release"),
-      join(root, ".claude/skills/release"),
-    );
+    renameSync(join(root, ".claude/skills/vox-dev/skills/release"), join(root, ".claude/skills/release"));
     expect(findContributorSkillProblems(root)).toEqual([
       ".claude/skills/release: would load as a plain, unprefixed skill; contributor skills go in .claude/skills/vox-dev/skills/",
     ]);
@@ -105,11 +90,7 @@ describe("findContributorSkillProblems", () => {
 
   it("names a manifest whose name is not vox-dev", () => {
     const root = copyOfRepo();
-    plant(
-      root,
-      ".claude/skills/vox-dev/.claude-plugin/plugin.json",
-      JSON.stringify({ name: "vox-tools" }),
-    );
+    plant(root, ".claude/skills/vox-dev/.claude-plugin/plugin.json", JSON.stringify({ name: "vox-tools" }));
     expect(findContributorSkillProblems(root)).toEqual([
       '.claude/skills/vox-dev/.claude-plugin/plugin.json: name is "vox-tools", must be "vox-dev" (the namespace every reference uses)',
     ]);
@@ -126,20 +107,14 @@ describe("findContributorSkillProblems", () => {
   it("names a missing contributor plugin", () => {
     const root = copyOfRepo();
     rmSync(join(root, ".claude/skills/vox-dev"), { recursive: true });
-    expect(findContributorSkillProblems(root)).toEqual([
-      ".claude/skills/vox-dev/ is missing (the contributor plugin)",
-    ]);
+    expect(findContributorSkillProblems(root)).toEqual([".claude/skills/vox-dev/ is missing (the contributor plugin)"]);
   });
 
   it("names a user skill copied into the contributor plugin", () => {
     const root = copyOfRepo();
-    cpSync(
-      join(root, "agent-plugins/vox/skills/voice-etiquette"),
-      join(root, ".claude/skills/vox-dev/skills/voice-etiquette"),
-      {
-        recursive: true,
-      },
-    );
+    cpSync(join(root, "agent-plugins/vox/skills/voice-etiquette"), join(root, ".claude/skills/vox-dev/skills/voice-etiquette"), {
+      recursive: true,
+    });
     expect(findContributorSkillProblems(root)).toEqual([
       '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/vox); user skills never live in the contributor plugin',
       expect.stringContaining(

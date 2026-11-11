@@ -34,7 +34,7 @@
  * @see https://code.claude.com/docs/en/plugins/loading (skills-directory plugins, `@skills-dir`)
  * @see https://code.claude.com/docs/en/skills (where skills load, frontmatter `name`)
  * @see https://github.com/vercel-labs/skills (the `skills` CLI: skill discovery, `metadata.internal`,
- *   `INSTALL_INTERNAL_SKILLS`; `isInternalSkill` in its `dist/_chunks/remove.mjs`)
+ *   `INSTALL_INTERNAL_SKILLS`; the `metadata?.internal === true` test in its `dist/cli.mjs`)
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -106,12 +106,7 @@ function skillFiles(rootDir: string): string[] {
 function manifestName(path: string): { name: unknown } | { error: string } {
   try {
     const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return {
-      name:
-        typeof manifest === "object" && manifest !== null
-          ? (manifest as Record<string, unknown>)["name"]
-          : undefined,
-    };
+    return { name: typeof manifest === "object" && manifest !== null ? (manifest as Record<string, unknown>)["name"] : undefined };
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -144,9 +139,7 @@ export function findContributorSkillProblems(rootDir: string): string[] {
 
   const manifest = manifestName(join(pluginDir, ".claude-plugin", "plugin.json"));
   if ("error" in manifest)
-    problems.push(
-      `.claude/skills/${CONTRIBUTOR_PLUGIN}/.claude-plugin/plugin.json: ${manifest.error}`,
-    );
+    problems.push(`.claude/skills/${CONTRIBUTOR_PLUGIN}/.claude-plugin/plugin.json: ${manifest.error}`);
   else if (manifest.name !== CONTRIBUTOR_PLUGIN)
     problems.push(
       `.claude/skills/${CONTRIBUTOR_PLUGIN}/.claude-plugin/plugin.json: name is ${JSON.stringify(manifest.name)}, must be "${CONTRIBUTOR_PLUGIN}" (the namespace every reference uses)`,
@@ -179,9 +172,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const root = resolve(process.argv[2] ?? join(import.meta.dirname, ".."));
   const problems = findContributorSkillProblems(root);
   if (problems.length > 0) {
-    console.error(
-      `Contributor skills are out of place:\n${problems.map((p) => `- ${p}`).join("\n")}`,
-    );
+    console.error(`Contributor skills are out of place:\n${problems.map((p) => `- ${p}`).join("\n")}`);
     process.exit(1);
   }
   console.log("contributor skills are all in the vox-dev plugin");
