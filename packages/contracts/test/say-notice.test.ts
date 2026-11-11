@@ -9,9 +9,10 @@ import { SAY_NOTICE_OUTCOMES, sayNoticeSchema, sayNoticesSchema } from "../src/i
 
 const RECORD = { sessionId: "s", text: "Done.", outcome: "sent" } as const;
 
-it("reports a handoff, a missing call or a reply-token refusal, never playout or another refusal", () => {
-  expect([...SAY_NOTICE_OUTCOMES]).toEqual(["sent", "no-live-call", "reply-token-refused"]);
+it("reports a handoff, a missing call, a reply kept for the next call or a reply-token refusal, never playout or another refusal", () => {
+  expect([...SAY_NOTICE_OUTCOMES]).toEqual(["sent", "no-live-call", "kept-for-next-call", "reply-token-refused"]);
   expect(sayNoticeSchema.safeParse(RECORD).success).toBe(true);
+  expect(sayNoticeSchema.safeParse({ ...RECORD, outcome: "kept-for-next-call" }).success).toBe(true);
   for (const outcome of ["played", "invalid-input", "not-bound-session"]) {
     expect(sayNoticeSchema.safeParse({ ...RECORD, outcome }).success).toBe(false);
   }

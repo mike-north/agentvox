@@ -84,7 +84,8 @@ started, not a repeat of what the user said.
      reply plays once the question is settled; if the call drops first, it may be offered on the
      user's next call, and if the call ends any other way nobody hears it. You get no later
      result, so you cannot tell which. Do not send it again or rephrase it. Where this plugin is
-     enabled, the session shows the user a one-line "Not spoken" notice if the reply is dropped.
+     enabled, the session shows the user a one-line "Not spoken" notice if the reply is dropped, or
+     "Not spoken yet: the call dropped; it may be offered on your next call" if a drop kept it.
    - `contains-trigger-phrase`: the text has a phrase the voice agent acts on, such as "hanging
      up". Say the same thing in other words.
    - `hold-full`: several replies are already waiting behind a permission question. Give this

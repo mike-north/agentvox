@@ -179,6 +179,12 @@ export interface DelegationRouterDeps {
   /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
   readonly onStatusChanged?: () => void;
   /**
+   * Called with a reply's text when a dropped call leaves it to be offered on the next call, once
+   * per drop and only for the reply actually kept: the router decides it in one place, so the
+   * server can tell the user the reply is not lost without deciding for itself.
+   */
+  readonly replyKept?: (text: string) => void;
+  /**
    * Where the router records what it decided and why, one typed event per decision, with the
    * request and permission ids in scope. The caller adds the ids the router does not know (the
    * bound session, the call).
@@ -274,9 +280,13 @@ export type SayDisposition = Extract<
   "sent" | "no-live-call" | "held-for-permission" | "hold-full" | "contains-trigger-phrase"
 >;
 
-/** How a held reply ended: handed to the voice model, or dropped unspoken and why. */
+/**
+ * How a held reply ended: handed to the voice model, dropped unspoken and why, or kept for the
+ * next call because the call dropped (the router has then told {@link DelegationRouterDeps.replyKept}).
+ */
 export type HeldSayFate =
   | { readonly kind: "sent" }
+  | { readonly kind: "kept" }
   | { readonly kind: "dropped"; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
 
 /** A reply held while a permission waits, and who is told how it ended. */
@@ -633,6 +643,12 @@ export class DelegationRouter {
    * were judged; null at any other time, including while a requested close is being ended.
    */
   #endedByDrop: TrackedReply[] | null = null;
+  /**
+   * The held replies a dropped call is ending on, by the reply each stands for in
+   * {@link #endedByDrop}: their fate waits for the decision of which reply is kept. Empty at any
+   * other time.
+   */
+  readonly #heldEndedByDrop = new Map<TrackedReply, HeldSay>();
   /** The latest hand-over, while the speech after it is still being timed. */
   #afterHandover: { readonly id: string; readonly at: number; readonly offsetMs: number; reported: number } | null = null;
   /** Every reply from `say`, followed until the voice model visibly speaks it. */
@@ -1248,6 +1264,7 @@ export class DelegationRouter {
       this.#releasePermissionToTerminal("the call ended");
       this.#dropHeldSays("call-ended");
       this.#keepLeftByDrop(this.#endedByDrop ?? []);
+      this.#settleHeldEndedByDrop();
     } finally {
       this.#endedByDrop = null;
     }
@@ -1267,6 +1284,7 @@ export class DelegationRouter {
     if (latest === null) return;
     this.#leftByDrop = latest.reoffer ? null : latest;
     if (latest.reoffer) return;
+    this.#deps.replyKept?.(latest.text);
     this.#emit({
       level: "debug",
       kind: "request.reply-kept",
@@ -1274,6 +1292,18 @@ export class DelegationRouter {
       ids: latest.requestId === null ? {} : { request: latest.requestId },
       data: {},
     });
+  }
+
+  /**
+   * Tells each reply held when a dropped call ended how it ended: the one kept for the next call
+   * is kept, every other is dropped unspoken.
+   */
+  #settleHeldEndedByDrop(): void {
+    for (const [reply, held] of this.#heldEndedByDrop) {
+      if (this.#leftByDrop === reply) held.settled?.({ kind: "kept" });
+      else this.#sayDropped(held, "call-ended");
+    }
+    this.#heldEndedByDrop.clear();
   }
 
   /**
@@ -1964,10 +1994,16 @@ export class DelegationRouter {
       if (reason === "call-ended") this.#replyEndedWithCall(reply);
     }
     for (const held of this.#heldSays.splice(0)) {
-      this.#sayDropped(held, reason);
       // A reply held when a call dropped is left unheard like one the model never began: the
-      // same kept-reply slot and release rules apply. A requested close or a re-bind keeps nothing.
-      if (reason === "call-ended") this.#endedByDrop?.push(heldSayAsReply(held));
+      // same kept-reply slot and release rules apply, and its fate waits for that decision. A
+      // requested close or a re-bind keeps nothing.
+      if (reason === "call-ended" && this.#endedByDrop !== null) {
+        const reply = heldSayAsReply(held);
+        this.#endedByDrop.push(reply);
+        this.#heldEndedByDrop.set(reply, held);
+      } else {
+        this.#sayDropped(held, reason);
+      }
     }
   }
 

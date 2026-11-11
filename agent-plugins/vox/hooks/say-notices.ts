@@ -6,7 +6,7 @@
  */
 
 /** The outcomes a notice can report; pinned to the shared contract by say-notices.spec.ts. */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "reply-token-refused"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused"] as const;
 /** The record's keys, exactly; pinned to the shared contract by say-notices.spec.ts. */
 export const SAY_NOTICE_KEYS = ["sessionId", "text", "outcome"] as const;
 /** The header naming this plugin's own session, which asks the bridge for that session's notices. */
@@ -34,12 +34,24 @@ function keepJoiningFormat(mark: string): string {
 }
 
 /**
+ * What a reply kept for the next call is drawn after: not lost, and not promised. "May" stays
+ * because the bridge can still let the reply go before any next call (a newer reply, a bind to
+ * another session, the user ending the conversation).
+ */
+export const KEPT_NOTICE_PREFIX = "🔇 Not spoken yet: the call dropped; it may be offered on your next call: ";
+
+/**
  * Keeps the entire notice to one safe line. `sent` is drawn as 📨, a reply handed to the call: the
  * voice model may still hold or drop it, so the mark never claims the reply was spoken.
  */
 export function formatSayNotice(notice: SayNotice): string {
   const text = notice.text.replace(/\s+/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, keepJoiningFormat).trim();
-  const prefix = notice.outcome === "sent" ? "📨 " : `🔇 Not spoken (${notice.outcome}): `;
+  const prefix =
+    notice.outcome === "sent"
+      ? "📨 "
+      : notice.outcome === "kept-for-next-call"
+        ? KEPT_NOTICE_PREFIX
+        : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS
     ? points.join("")

@@ -436,6 +436,11 @@ export class AgentVoxServer {
       },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
+      // The call dropped and the router kept this reply for the next one: the session's user is
+      // told it is not lost. The binding is still the call's, since the call is only now ending.
+      replyKept: (text) => {
+        this.#sayNotices.publish({ sessionId: this.boundSession?.sessionId ?? null, text }, "kept-for-next-call");
+      },
     });
 
     const mailboxConfig = opts.config.mailbox;
@@ -1164,7 +1169,8 @@ export class AgentVoxServer {
    *
    * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
    * or refused by the transport, and for a reply held behind a permission question only when it
-   * plays or is dropped. A reply refused for its reply token shows one too, since something tried
+   * plays or is dropped. A reply a dropped call left unheard, or held, shows a further notice when
+ * the router keeps it for the next call. A reply refused for its reply token shows one too, since something tried
    * to speak in this session and was stopped. A reply refused for its text or the hold's size
    * (trigger phrase, hold full) shows none; Claude already has the refusal as its tool result.
    */
@@ -1180,6 +1186,8 @@ export class AgentVoxServer {
       }
       if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
       return this.#delegation.acceptSay(call.text, (fate) => {
+        // A reply kept for the next call is announced by the router's `replyKept`, once.
+        if (fate.kind === "kept") return;
         this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");
       });
     };

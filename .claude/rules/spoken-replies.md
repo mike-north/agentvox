@@ -23,7 +23,7 @@ through Agent Vox, possibly while you work on Agent Vox itself.
    that is the task. A `held-for-permission` result is final: if the call drops first the reply may be offered
    on the next call, and after any other ending nobody hears it. You get no later result, so do not
    send it again; where the vox plugin is enabled the session shows the user a one-line "Not spoken"
-   notice when a held reply is dropped.
+   notice when a held reply is dropped, or a "Not spoken yet" notice when a drop keeps it for the next call.
 5. **Do not test `vox say` against the live call.** Speak test phrases through a bridge on another
    port, or through the UAT, not into the user's conversation.
 

@@ -97,6 +97,8 @@ interface Harness {
   statusChanges: number;
   /** Whether a session is bound; when false, the router's `agent()` accessor returns null. */
   agentBound: boolean;
+  /** The texts of the replies the router reported kept for the next call, in order. */
+  readonly kept: string[];
 }
 
 /**
@@ -180,6 +182,7 @@ function harness(
     duringHandOver: null,
     statusChanges: 0,
     agentBound: true,
+    kept: [],
     router: undefined as unknown as DelegationRouter,
   };
   const agent: AgentAdapter = {
@@ -231,6 +234,9 @@ function harness(
     },
     onStatusChanged: () => {
       h.statusChanges += 1;
+    },
+    replyKept: (text) => {
+      h.kept.push(text);
     },
     emit: (event) => {
       h.events.push(event);
@@ -4324,16 +4330,55 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
           return fates;
         }
 
-        it("is offered once on the next call, framed as left by the drop, and the drop is still told as dropped to its notice", async () => {
+        it("is offered once on the next call, framed as left by the drop", async () => {
           const h = harness();
           const fates = await heldBehindPermission(h);
           dropThenCallAgain(h);
           expect(commentary(h)).toEqual([dropFramed(REPLY)]);
-          expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }]);
+          expect(fates).toEqual([{ kind: "kept" }]);
           expect(kinds(h, "request.reply-kept").map((e) => e.ids?.request)).toEqual(["d_a"]);
           h.voice.length = 0;
           h.router.onVoiceReady();
           expect(commentary(h)).toEqual([]);
+        });
+
+        it("is reported kept once, and its fate is kept rather than dropped (bug: the user was told Not spoken)", async () => {
+          const h = harness();
+          const fates = await heldBehindPermission(h);
+          h.router.onVoiceEnded({ dropped: true });
+          expect(fates).toEqual([{ kind: "kept" }]);
+          expect(h.kept).toEqual([REPLY]);
+          expect(kinds(h, "request.say-dropped")).toEqual([]);
+        });
+
+        it("reports only the latest of two held replies kept, and drops the earlier one", async () => {
+          const h = harness();
+          const fates = await heldBehindPermission(h, "First held reply.");
+          expect(h.router.acceptSay("Second held reply.", (fate) => fates.push(fate))).toBe("held-for-permission");
+          h.router.onVoiceEnded({ dropped: true });
+          expect(h.kept).toEqual(["Second held reply."]);
+          expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }, { kind: "kept" }]);
+        });
+
+        it("reports a reply the drop left unheard kept, and nothing at a hang-up", async () => {
+          const h = harness();
+          await aTakenUp(h);
+          h.router.acceptSay(REPLY);
+          h.router.onVoiceEnded({ dropped: true });
+          expect(h.kept).toEqual([REPLY]);
+          const hungUp = harness();
+          await aTakenUp(hungUp);
+          hungUp.router.acceptSay(REPLY);
+          hungUp.router.onVoiceEnded({ dropped: false });
+          expect(hungUp.kept).toEqual([]);
+        });
+
+        it("is dropped, not kept, when the call was ended on request: the fate reads dropped", async () => {
+          const h = harness();
+          const fates = await heldBehindPermission(h);
+          h.router.onVoiceEnded({ dropped: false });
+          expect(fates).toEqual([{ kind: "dropped", reason: "call-ended" }]);
+          expect(h.kept).toEqual([]);
         });
 
         it("is not kept when the call was ended on request", async () => {

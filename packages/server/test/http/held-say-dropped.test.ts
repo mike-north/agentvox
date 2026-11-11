@@ -143,6 +143,55 @@ async function heldBehindQuestion(): Promise<ScriptedSideband> {
   return first;
 }
 
+/** The notices the bridge holds for the bound session, collected once as its plugin's poll does. */
+async function notices(): Promise<unknown> {
+  const query = new URLSearchParams({ host: "claude-code", role: "control", surfaceId: "notice-band" });
+  const res = await fetch(`${baseUrl}/api/surface/snapshot?${query.toString()}`, { headers: { "x-agentvox-session-id": BOUND_SESSION } });
+  return ((await res.json()) as Record<string, unknown>)["notices"];
+}
+
+async function hangUp(): Promise<void> {
+  const res = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+    surface: { host: "page", role: "media", id: "tab-1" },
+    command: { type: "command", id: "hang-up-1", name: "call.hangUp", args: {} },
+  });
+  expect(res.status).toBe(200);
+}
+
+describe("the notice for a reply a dropped call kept for the next one (bug: it read Not spoken, no-live-call)", () => {
+  // Spec: a drop keeps the reply, so the user is told it may be offered; every other ending keeps
+  // nothing, so a held reply that one drops reads no-live-call as before.
+  it("tells the session the reply may be offered on the next call, when a held reply is kept by a drop", async () => {
+    const first = await heldBehindQuestion();
+    expect(await notices()).toBeUndefined();
+    first.drop();
+    expect(await notices()).toEqual([{ sessionId: BOUND_SESSION, text: REPLY, outcome: "kept-for-next-call" }]);
+    expect(await notices()).toBeUndefined();
+  });
+
+  it("tells the session so for a reply sent to the call and left unheard by a drop, after its sent notice", async () => {
+    const first = await callStarted("tab-1");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    expect(await notices()).toEqual([{ sessionId: BOUND_SESSION, text: REPLY, outcome: "sent" }]);
+    first.drop();
+    expect(await notices()).toEqual([{ sessionId: BOUND_SESSION, text: REPLY, outcome: "kept-for-next-call" }]);
+  });
+
+  it("keeps no-live-call for a held reply a hang-up drops", async () => {
+    await heldBehindQuestion();
+    await hangUp();
+    expect(await notices()).toEqual([{ sessionId: BOUND_SESSION, text: REPLY, outcome: "no-live-call" }]);
+  });
+
+  it("gives no kept notice for a reply sent to the call and left unheard by a hang-up", async () => {
+    await callStarted("tab-1");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    await notices();
+    await hangUp();
+    expect(await notices()).toBeUndefined();
+  });
+});
+
 describe("a reply held behind a permission question when the call ended", () => {
   it("is answered with the held outcome, whose text promises only what can hold", () => {
     // Held-for-permission is all Claude is told, since the answer is given when the reply is held.
