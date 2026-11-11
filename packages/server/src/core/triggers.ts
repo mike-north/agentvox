@@ -353,6 +353,68 @@ export function containsCodeword(text: string, codeword: string): boolean {
   return phraseSpans(heardReadings(text), codeword).length > 0;
 }
 
+/** A list of codewords, keyed for {@link codewordsHeard}: each by its heard letters. */
+interface CodewordIndex {
+  /** Codewords by their letters as heard, joined ("copperfalcon"). */
+  readonly byLetters: ReadonlyMap<string, readonly string[]>;
+  /** Codewords with their heard letters, by how many letters they have. */
+  readonly byLength: ReadonlyMap<number, readonly { readonly codeword: string; readonly target: readonly string[] }[]>;
+  /** The most letters any codeword has: no run of words longer than this can read as one. */
+  readonly longest: number;
+}
+
+/** Indexes already built, one per codeword list, since the bridge scans with the same list each time. */
+const codewordIndexes = new WeakMap<readonly string[], CodewordIndex>();
+
+function codewordIndex(codewords: readonly string[]): CodewordIndex {
+  const cached = codewordIndexes.get(codewords);
+  if (cached !== undefined) return cached;
+  const byLetters = new Map<string, string[]>();
+  const byLength = new Map<number, { codeword: string; target: string[] }[]>();
+  let longest = 0;
+  for (const codeword of codewords) {
+    const target = heardWords(codeword)
+      .flat()
+      .map((h) => h.letter);
+    const key = target.join("");
+    byLetters.set(key, [...(byLetters.get(key) ?? []), codeword]);
+    byLength.set(target.length, [...(byLength.get(target.length) ?? []), { codeword, target }]);
+    longest = Math.max(longest, target.length);
+  }
+  const index = { byLetters, byLength, longest };
+  codewordIndexes.set(codewords, index);
+  return index;
+}
+
+/**
+ * Every one of `codewords` that `text` holds, read as {@link containsCodeword} reads each, in one
+ * pass over the text: so a text can be checked against a whole codeword list as it is sent, which
+ * one call to {@link containsCodeword} per codeword is far too slow for. A run of words that holds
+ * a letter that may stand for any letter (see {@link heardWords}) is compared with every codeword of
+ * its length; any other run is looked up by its letters.
+ */
+export function codewordsHeard(text: string, codewords: readonly string[]): Set<string> {
+  const index = codewordIndex(codewords);
+  const found = new Set<string>();
+  for (const words of heardReadings(text)) {
+    for (let start = 0; start < words.length; start++) {
+      const joined: HeardLetter[] = [];
+      for (let end = start; end < words.length && joined.length < index.longest; end++) {
+        // One push per letter: spreading a word into one call fails on a very long word.
+        for (const letter of words[end] ?? []) joined.push(letter);
+        const candidates = index.byLength.get(joined.length);
+        if (candidates === undefined) continue;
+        if (joined.some((h) => h.free)) {
+          for (const { codeword, target } of candidates) if (readsAs(joined, target)) found.add(codeword);
+        } else {
+          for (const codeword of index.byLetters.get(joined.map((h) => h.letter).join("")) ?? []) found.add(codeword);
+        }
+      }
+    }
+  }
+  return found;
+}
+
 /**
  * `text`, someone else's words the bridge is about to hand the voice model, with every stop or
  * hang-up phrase in it replaced by that phrase's plain name ({@link TRIGGER_PHRASE_NAMES}), and,

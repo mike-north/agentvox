@@ -31,6 +31,7 @@ import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { CODEWORDS } from "../../src/core/codewords.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
@@ -122,6 +123,8 @@ const REPLY = "The parser now handles nested quotes correctly. Every one of its 
 let server: AgentVoxServer;
 let baseUrl: string;
 let inbox: Server;
+/** Where the stand-in inbox listens, so a test can bind the session again with it. */
+let inboxPath: string;
 let sidebands: ScriptedSideband[];
 let events: EmitInput<EventKind>[];
 /** When, on the bridge's clock, the current call's session began: its 0 ms. */
@@ -133,6 +136,7 @@ beforeEach(async () => {
   sidebands = [];
   events = [];
   const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
+  inboxPath = socketPath;
   inbox = createServer((socket) => {
     socket.on("error", () => undefined);
     socket.on("data", () => {
@@ -162,6 +166,8 @@ beforeEach(async () => {
       events.push(event);
     },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 600_000 },
+    // The first codeword of the list not to avoid, so a test knows which a permission gets.
+    pickCodeword: (avoid) => CODEWORDS.find((c) => !avoid.has(c)) ?? "amber anchor",
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
   server.bindSession({ sessionId: SESSION_ID, socketPath, token: null, label: "quoted-test", cwd: null, interrupt: { kind: "none" } });
@@ -557,5 +563,54 @@ it("approves nothing when a refusal reason sent during a pending permission hold
   // The user declines, so the held permission is answered and the hook returns.
   call.userSays("No.", sessionMs(100));
   call.modelSays(`${phrases.denial}.`, sessionMs(600));
+  expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
+});
+
+// Bug: a codeword was picked without regard to what the call had already shown the voice model, so
+// a refusal reason told earlier could hold the codeword a later permission got, and the model could
+// read it back during the question.
+it("gives a permission a codeword no refusal reason earlier in the call showed the voice model", async () => {
+  const [first, second] = CODEWORDS;
+  expect([first, second]).toEqual(["amber anchor", "amber badger"]);
+  const call = await callStarted("tab-1");
+  await requested(call, "d_a", "run the tests");
+  await takenUp("d_a");
+  await requested(call, "d_b", "and then lint");
+  const res = await postJson(`${baseUrl}${REQUEST_DROPPED_PATH}`, {
+    sessionId: SESSION_ID,
+    requestId: "d_b",
+    reason: "the hook lists amber anchor among others",
+  });
+  expect(res.status).toBe(200);
+  await frameSent(call, "The request did not reach Claude Code: its session refused it");
+  const permission = postJson(`${baseUrl}/hooks/permission-request`, {
+    session_id: SESSION_ID,
+    hook_event_name: "PermissionRequest",
+    tool_name: "Bash",
+    tool_input: { command: "pnpm test" },
+  });
+  const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
+  expect(denial).toBe("Denying amber badger");
+  call.userSays("No.", sessionMs(100));
+  call.modelSays(`${denial}.`, sessionMs(600));
+  expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
+});
+
+// The session's label is told to the voice model in the instructions the call starts with.
+it("gives a permission a codeword the session label in the call's instructions did not show the voice model", async () => {
+  server.bindSession({ sessionId: SESSION_ID, socketPath: inboxPath, token: null, label: "amber-anchor", cwd: null, interrupt: { kind: "none" } });
+  const call = await callStarted("tab-1");
+  await requested(call, "d_a", "run the tests");
+  await takenUp("d_a");
+  const permission = postJson(`${baseUrl}/hooks/permission-request`, {
+    session_id: SESSION_ID,
+    hook_event_name: "PermissionRequest",
+    tool_name: "Bash",
+    tool_input: { command: "pnpm test" },
+  });
+  const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
+  expect(denial).toBe("Denying amber badger");
+  call.userSays("No.", sessionMs(100));
+  call.modelSays(`${denial}.`, sessionMs(600));
   expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
 });

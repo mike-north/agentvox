@@ -110,6 +110,11 @@ export interface AgentVoxServerOptions {
   readonly liveSessionDeps?: LiveSessionDeps;
   /** Mints each call's reply token; random 192-bit tokens when omitted (tests fix it). */
   readonly mintReplyToken?: () => string;
+  /**
+   * Picks a permission's codeword, avoiding those in the set (the router's own choice when
+   * omitted); tests pass a picker whose choice they can predict.
+   */
+  readonly pickCodeword?: (avoid: ReadonlySet<string>) => string;
   /** How the bound session's presence is checked; the real system calls when omitted. */
   readonly presence?: WatchPresenceOptions;
   /**
@@ -424,6 +429,7 @@ export class AgentVoxServer {
     this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
       agent: () => this.#adapter,
+      ...(opts.pickCodeword === undefined ? {} : { pickCodeword: opts.pickCodeword }),
       sendVoice: (command: VoiceCommand) => {
         return this.#live?.trySend(command) ?? false;
       },
@@ -886,16 +892,17 @@ export class AgentVoxServer {
     }
     const bound = this.boundSession;
     const createStartedAt = Date.now();
+    const instructions = buildInstructions({
+      userName,
+      sessionLabel: bound?.label ?? "Claude Code",
+      cwd: bound?.cwd ?? null,
+    });
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#voiceSettings.openaiProjectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
-      instructions: buildInstructions({
-        userName,
-        sessionLabel: bound?.label ?? "Claude Code",
-        cwd: bound?.cwd ?? null,
-      }),
+      instructions,
       sdpOffer,
     }, this.#opts.liveSessionDeps).catch((err: unknown) => {
       // 401 is the key and 403 the project's voice access, both fixed in .env: the next Call reads
@@ -923,7 +930,7 @@ export class AgentVoxServer {
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
-    this.#delegation.onVoiceStarted(Date.now(), userName);
+    this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
     live.on("started", () => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({

@@ -114,8 +114,8 @@ import type {
 import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
-import { pickCodeword } from "./codewords.js";
-import { SentenceSplitter, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
+import { CODEWORDS, pickCodeword } from "./codewords.js";
+import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
 import { TranscriptAssembler, type RequestCut } from "./turns.js";
 import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
@@ -758,6 +758,15 @@ export class DelegationRouter {
   /** Codewords given out in this call, so none is offered twice in one conversation. */
   readonly #usedCodewords = new Set<string>();
   /**
+   * Codewords the voice model has been shown in this call, in its instructions or in any append
+   * the router sent, so a permission's codeword is never one the model may read back from text it
+   * already holds: outside text (a refusal reason, an error, a step Claude took, a label, Claude's
+   * own reply) can hold one by chance or by listing many. Taken from the text as it was sent, at the
+   * one exit every append leaves by, so no builder has to report it. Starts empty with each call;
+   * at most the whole codeword list.
+   */
+  readonly #seenCodewords = new Set<string>();
+  /**
    * Absolute start of each fragment of the user's speech transcribed in this call, in arrival
    * order (only fragments holding a letter or digit). Speech from an earlier call answers nothing
    * now, so the list starts empty with each call.
@@ -1189,17 +1198,20 @@ export class DelegationRouter {
   }
 
   /**
-   * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset, and
+   * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset,
    * `userName` the name the call carries (null: none), used from now on wherever the router
-   * refers to the user. Transcript kept from an earlier session stays available, so a request
+   * refers to the user, and `instructions` the session instructions the voice model started
+   * with, which never pass the router's exit, so the codewords they hold are noted here. Transcript kept from an earlier session stays available, so a request
    * interrupted by a dropped call is still assembled from the speech after the last delegation.
    */
-  onVoiceStarted(epochMs: number, userName: string | null): void {
+  onVoiceStarted(epochMs: number, userName: string | null, instructions = ""): void {
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
     this.#callSpeech = [];
     this.#usedCodewords.clear();
+    this.#seenCodewords.clear();
+    this.#noteCodewordsShown(instructions);
     this.#dropUnheard("call-ended");
     this.#recapActive = true;
     this.#recapSent = false;
@@ -2375,13 +2387,17 @@ export class DelegationRouter {
 
   /**
    * A fresh codeword for a permission whose question carries `texts` (its action, its tool name,
-   * the user's name): one not given out before in this call, and one none of those texts holds. The
+   * the user's name): one not given out before in this call, not one the voice model has been
+   * shown in this call ({@link #seenCodewords}), and one none of those texts holds. Should the
+   * avoided codewords cover the whole list, the picker gives any codeword again rather than none,
+   * and the exit's naming of the pending verdict phrases is then what keeps text sent from now on
+   * from settling it. The
    * announcement goes out before the codeword is picked and the question with it, so a codeword the
    * action already held would let the model, reading the action aloud, say the verdict phrase.
    */
   #codewordFor(texts: readonly string[]): string {
     const pick = this.#deps.pickCodeword ?? pickCodeword;
-    const avoid = new Set(this.#usedCodewords);
+    const avoid = new Set([...this.#usedCodewords, ...this.#seenCodewords]);
     let codeword = pick(avoid);
     for (let tries = 1; tries < MAX_CODEWORD_PICKS && texts.some((text) => containsCodeword(text, codeword)); tries++) {
       avoid.add(codeword);
@@ -2940,7 +2956,13 @@ export class DelegationRouter {
       return false;
     }
     this.#emit({ level: "info", kind: "voice.command.sent", msg: `voice <- ${command.kind}${quoted}`, ids, data });
+    this.#noteCodewordsShown(command.content);
     return true;
+  }
+
+  /** Records every codeword `text`, just shown to the voice model, holds ({@link #seenCodewords}). */
+  #noteCodewordsShown(text: string): void {
+    for (const codeword of codewordsHeard(text, CODEWORDS)) this.#seenCodewords.add(codeword);
   }
 
   /**
