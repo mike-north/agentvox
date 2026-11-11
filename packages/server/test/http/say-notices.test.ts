@@ -28,6 +28,8 @@ const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(ROOT, "bin/vox");
 const PLUGIN = fileURLToPath(new URL("../../../../agent-plugins/vox", import.meta.url));
+/** The plugin's engine-test fakes live in its tests package, not in the installed plugin. */
+const PLUGIN_TESTING = fileURLToPath(new URL("../../../plugin-tests/tests/hooks/testing", import.meta.url));
 const CALLER = "say-caller";
 const OTHER = "other-caller";
 const TEXT = "Tests passed.\nReady. 😀";
@@ -279,6 +281,7 @@ async function runEngine(examples: readonly EngineExample[], injectModelRow = fa
     await cp(join(PLUGIN, "types"), join(fixture, "types"), { recursive: true });
     await cp(join(PLUGIN, "hooks"), join(fixture, "hooks"), { recursive: true,
       filter: (file) => !/\.(?:test|spec)\.[jt]sx?$/.test(file) });
+    await cp(PLUGIN_TESTING, join(fixture, "hooks/testing"), { recursive: true });
     if (injectModelRow) {
       const path = join(fixture, "hooks/register.tsx");
       const original = await readFile(path, "utf8");

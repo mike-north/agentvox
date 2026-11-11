@@ -15,8 +15,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+/** The staged tree (plugin plus tests); the skill file is read from it like any plugin file. */
 const pluginRoot = resolve(import.meta.dirname, "..");
-const repoRoot = resolve(pluginRoot, "..", "..");
+/** The plugin exactly as users install it, which the validator is run against. */
+const installedPlugin = process.env["VOX_PLUGIN_SOURCE"] ?? "";
+const repoRoot = resolve(installedPlugin, "..", "..");
+const VALIDATOR = resolve(repoRoot, "packages", "plugin-tests", "scripts", "validate.mjs");
 const SKILL = join("skills", "voice-etiquette", "SKILL.md");
 
 describe("voice-etiquette skill visibility", () => {
@@ -34,24 +38,31 @@ describe("scripts/validate.mjs on a drifted skill", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Runs the validator on a throwaway copy of the plugin whose SKILL.md frontmatter is edited. */
-  function validateWith(edit: (frontmatterLines: string[]) => string[]) {
-    const root = mkdtempSync(join(tmpdir(), "vox-validate-"));
-    dirs.push(root);
-    const copy = join(root, "agent-plugins", "vox");
-    cpSync(pluginRoot, copy, {
+  /** Copies the installed plugin and the user marketplace into `root`. */
+  function copyInstalledPlugin(root: string) {
+    cpSync(installedPlugin, join(root, "agent-plugins", "vox"), {
       recursive: true,
       filter: (src) => !src.includes("node_modules"),
     });
     cpSync(join(repoRoot, ".claude-plugin"), join(root, ".claude-plugin"), { recursive: true });
+  }
+
+  function validate(copy: string) {
+    return spawnSync(process.execPath, [VALIDATOR, copy], { encoding: "utf8" });
+  }
+
+  /** Runs the validator on a throwaway copy of the plugin whose SKILL.md frontmatter is edited. */
+  function validateWith(edit: (frontmatterLines: string[]) => string[]) {
+    const root = mkdtempSync(join(tmpdir(), "vox-validate-"));
+    dirs.push(root);
+    copyInstalledPlugin(root);
+    const copy = join(root, "agent-plugins", "vox");
     const skillPath = join(copy, SKILL);
     const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(readFileSync(skillPath, "utf8"));
     if (!match) throw new Error("SKILL.md has no frontmatter");
     const [, meta = "", body = ""] = match;
     writeFileSync(skillPath, `---\n${edit(meta.split("\n")).join("\n")}\n---\n${body}`);
-    return spawnSync(process.execPath, [join(copy, "scripts", "validate.mjs")], {
-      encoding: "utf8",
-    });
+    return validate(copy);
   }
 
   it("passes on the shipped skill", () => {

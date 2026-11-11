@@ -39,6 +39,8 @@ export default tseslint.config(
       "packages/server/public/main.js",
       // Engine-written declarations for the plugin (see above); not ours to lint.
       "agent-plugins/vox/.claude-plugin/types/**",
+      // The staged copy of the plugin plus its tests (packages/plugin-tests/scripts/stage.ts).
+      "**/.stage/**",
     ],
   },
   {
@@ -97,7 +99,12 @@ export default tseslint.config(
     },
   },
   {
-    files: ["agent-plugins/vox/**/*.ts", "agent-plugins/vox/**/*.tsx"],
+    files: [
+      "agent-plugins/vox/**/*.ts",
+      "agent-plugins/vox/**/*.tsx",
+      "packages/plugin-tests/**/*.ts",
+      "packages/plugin-tests/**/*.tsx",
+    ],
     extends: [tseslint.configs.disableTypeChecked],
   },
   {

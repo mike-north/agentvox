@@ -1,15 +1,19 @@
-// Validates the plugin's static files: JSON syntax and the structural rules Claude Code relies on.
-// Exits non-zero with a list of problems. Run via `pnpm check` in this package.
+// Validates what users install: the vox plugin's static files (JSON syntax and the structural rules
+// Claude Code relies on), and that no test, fixture or development config is in the installed
+// directory. Exits non-zero with a list of problems. Run via `pnpm check` in this package.
+//
+// Usage: node scripts/validate.mjs [plugin directory]   (default: the repo's user plugin)
 //
 // Schema references:
 //   https://code.claude.com/docs/en/plugins/components  (plugin layout, hooks/hooks.json)
 //   https://code.claude.com/docs/en/hooks               (hook fields)
 //   https://code.claude.com/docs/en/plugins/create-marketplace (marketplace.json)
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const here = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = resolve(process.argv[2] ?? join(here, "..", "..", "..", "agent-plugins", "vox"));
 const repoRoot = resolve(pluginRoot, "..", "..");
 const problems = [];
 
@@ -151,6 +155,58 @@ if (!existsSync(startBridgePath)) {
     if (starter.includes(route)) fail(`scripts/start-bridge.sh must not use ${route}`);
   }
 }
+
+// --- nothing but user-facing material ships ------------------------------------------------
+// A marketplace install copies the whole plugin directory to every user's machine. The plugin's
+// tests, fixtures and test config live in packages/plugin-tests and may not drift back into it.
+// Files that exist to build, lint or test the plugin, never to run it.
+const NOT_SHIPPED_FILE = [
+  [/\.(?:test|spec)\.[cm]?[jt]sx?$/, "a test or spec file"],
+  [/\.test\.sh$/, "a shell test"],
+  [/\.snap$/, "a snapshot"],
+  [/^vitest\./, "a vitest config"],
+  [/^jest\./, "a jest config"],
+  [/^eslint\.config\./, "an eslint config"],
+  [/^\.eslintrc(?:\.|$)/, "an eslint config"],
+  [/^tsconfig(?:\.[\w-]+)?\.json$/, "a tsconfig"],
+];
+/** Paths (relative to the plugin) of development tooling that has a fixed location. */
+const NOT_SHIPPED_PATH = new Map([["scripts/validate.mjs", "the plugin validator"]]);
+const NOT_SHIPPED_DIRECTORY = new Set([
+  "testing",
+  "test",
+  "tests",
+  "e2e",
+  "__tests__",
+  "__mocks__",
+  "__snapshots__",
+  "fixtures",
+  "__fixtures__",
+  "fakes",
+]);
+const SHIPPED_ROOTS_SKIPPED = new Set(["node_modules", ".claude-plugin/types"]);
+
+function walkInstalled(dir, relativeDir = "") {
+  for (const name of readdirSync(dir)) {
+    const relativePath = relativeDir === "" ? name : `${relativeDir}/${name}`;
+    if (SHIPPED_ROOTS_SKIPPED.has(name) || SHIPPED_ROOTS_SKIPPED.has(relativePath)) continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) {
+      if (NOT_SHIPPED_DIRECTORY.has(name))
+        fail(`${relativePath}/: tests, testing fakes and fixtures must not ship in the installed plugin (they belong in packages/plugin-tests)`);
+      else walkInstalled(path, relativePath);
+      continue;
+    }
+    const tool = NOT_SHIPPED_PATH.get(relativePath);
+    if (tool !== undefined)
+      fail(`${relativePath}: ${tool} must not ship in the installed plugin (it belongs in packages/plugin-tests)`);
+    for (const [pattern, what] of NOT_SHIPPED_FILE) {
+      if (pattern.test(name))
+        fail(`${relativePath}: ${what} must not ship in the installed plugin (it belongs in packages/plugin-tests)`);
+    }
+  }
+}
+walkInstalled(pluginRoot);
 
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));

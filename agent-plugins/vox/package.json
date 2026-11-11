@@ -3,18 +3,5 @@
   "private": true,
   "version": "0.4.0",
   "description": "Claude Code plugin for Agent Vox: the /voice command, hooks, and the voice-etiquette skill",
-  "type": "module",
-  "scripts": {
-    "check": "concurrently --success all --names files,shell,lint --prefix \"[{name}]\" \"pnpm check:files\" \"pnpm check:shell\" \"pnpm check:lint\"",
-    "check:files": "node scripts/validate.mjs",
-    "check:shell": "bash -n scripts/start-bridge.sh && bash -n scripts/bridge-hook.sh",
-    "check:lint": "eslint .",
-    "fix": "eslint . --fix",
-    "test": "pnpm test:engine && pnpm test:contract",
-    "test:engine": "claude plugin test .",
-    "test:contract": "bash ../../scripts/test-sandboxed.sh vitest run"
-  },
-  "devDependencies": {
-    "@agtvox/contracts": "workspace:*"
-  }
+  "type": "module"
 }

@@ -17,7 +17,7 @@ function vitestConfigs(): string[] {
   const found: string[] = [];
   const visit = (dir: string): void => {
     for (const name of readdirSync(dir)) {
-      if (name === "node_modules" || name === "dist" || name === ".git") continue;
+      if (name === "node_modules" || name === "dist" || name === ".git" || name === ".stage") continue;
       const path = join(dir, name);
       if (statSync(path).isDirectory()) visit(path);
       else if (/^vitest\.config\.[cm]?[jt]s$/.test(name)) found.push(path);
@@ -34,7 +34,7 @@ describe("vitest configs in the workspace", () => {
     const relative = configs.map((c) => c.slice(ROOT.length + 1)).sort();
     expect(relative).toEqual(
       expect.arrayContaining([
-        "agent-plugins/vox/vitest.config.ts",
+        "packages/plugin-tests/vitest.config.ts",
         "packages/contracts/vitest.config.ts",
         "packages/server/vitest.config.ts",
         "scripts/vitest.config.ts",
@@ -48,7 +48,7 @@ describe("vitest configs in the workspace", () => {
       pathToFileURL(join(ROOT, "vitest.config.ts")).href
     )) as { default: { test?: { projects?: unknown } } };
     expect(root.test?.projects).toEqual(
-      expect.arrayContaining(["packages/*", "agent-plugins/vox", "scripts"]),
+      expect.arrayContaining(["packages/*", "scripts"]),
     );
   });
 

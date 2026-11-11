@@ -66,7 +66,8 @@ What to do after a change depends on what you changed:
 - **`bin/vox`**: no build step; the next invocation uses the new script.
 - **Plugin** (the plugin directory named in AGENTS.md): installed plugins are copied into Claude
   Code's cache, so reinstall the plugin from the local marketplace and start a new Claude Code
-  session to pick up changes.
+  session to pick up changes. The plugin directory holds only what users install: its tests,
+  fixtures and test config live in the plugin tests package (see AGENTS.md).
 
 ## Testing
 
@@ -85,6 +86,11 @@ Pick the layer that matches the change, and usually more than one:
 Write expected values from the spec or design doc, not from the program's current output; no
 snapshot or gold-master tests. Every bug fix comes with a regression test that fails without it.
 See `.claude/rules/testing.md` for the details.
+
+The plugin's hooks are tested from the plugin tests package: its `pnpm test` stages a copy of the
+plugin with the tests laid over it, then runs the engine suites (`claude plugin test`) and the
+vitest contract specs against that copy. `pnpm check` fails if the plugin directory gains a test,
+spec, snapshot, testing fake or development config.
 
 On macOS, `pnpm test` and `pnpm vitest` run under `scripts/test-sandboxed.sh`, a kernel rule that
 stops tests reaching a live bridge on port 7331. Inside another sandbox it exits 78 (a sandbox cannot

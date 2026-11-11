@@ -5,6 +5,6 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    projects: ["packages/*", "agent-plugins/vox", "scripts"],
+    projects: ["packages/*", "scripts"],
   },
 });
