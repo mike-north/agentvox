@@ -19,6 +19,7 @@ import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import type { AgentVoxServer } from "../../src/server.js";
 import type { LinkState } from "../../src/web/bridge-connection.js";
 import type { MailboxConnection } from "../../src/web/mailbox-connection.js";
+import { MuteControl, muteSyncFailureKind } from "../../src/web/mute-control.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone, type FakePhone } from "./fake-phone.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
@@ -104,6 +105,36 @@ describe("a phone's call through the mailbox", () => {
     dropCall("connection_lost");
     await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "idle", dropped: "connection-lost" }); });
     expect(server.stateStore.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("bug: a phone pressing mute after its call ended on the laptop ends the sync, with no retry and the cue off", async () => {
+    const { conn, followed } = await phoneOnCall();
+    dropCall("connection_lost");
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call.phase).toBe("idle"); });
+    const timers: number[] = [];
+    const sent: boolean[] = [];
+    const control = new MuteControl({
+      applyToMic: () => undefined,
+      setTimer: (_fn, ms) => {
+        timers.push(ms);
+        return () => undefined;
+      },
+      sendCommand: async (muted) => {
+        sent.push(muted);
+        const outcome = await conn.send("call.setMuted", { muted });
+        return outcome.ok ? { ok: true, rev: outcome.rev } : { ok: false, kind: muteSyncFailureKind(outcome.reason) };
+      },
+    });
+    const last = followed.states.at(-1);
+    if (last === undefined) throw new Error("no state followed");
+    control.onConfirmedState(last.state.muted, last.rev);
+    control.press();
+    await vi.waitFor(() => { expect(control.view().syncing).toBe(false); });
+    expect(sent).toEqual([true]);
+    expect(timers).toEqual([]);
+    expect(control.view().muted).toBe(false);
+    // The bridge never saw it: the mute stays as the ended call left it.
+    expect(server.stateStore.state.muted).toBe(false);
   });
 
   it("keeps the strict older phone state shape after a drop", async () => {
