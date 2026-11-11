@@ -38,14 +38,13 @@ describe("scripts/validate.mjs on a drifted skill", () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  /** Copies the installed plugin, the user marketplace and the contributor skills into `root`. */
+  /** Copies the installed plugin and the user marketplace into `root`. */
   function copyInstalledPlugin(root: string) {
     cpSync(installedPlugin, join(root, "agent-plugins", "vox"), {
       recursive: true,
       filter: (src) => !src.includes("node_modules"),
     });
     cpSync(join(repoRoot, ".claude-plugin"), join(root, ".claude-plugin"), { recursive: true });
-    cpSync(join(repoRoot, ".claude", "skills"), join(root, ".claude", "skills"), { recursive: true });
   }
 
   function validate(copy: string) {

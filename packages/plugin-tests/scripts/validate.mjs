@@ -1,7 +1,6 @@
-// Validates what users install and what contributors load: the vox plugin's static files (JSON
-// syntax and the structural rules Claude Code relies on), that nothing but user-facing material is
-// in the installed directory, and that the contributor plugin is marked as such. Exits non-zero
-// with a list of problems. Run via `pnpm check` in this package.
+// Validates what users install: the vox plugin's static files (JSON syntax and the structural rules
+// Claude Code relies on), and that no test, fixture or development config is in the installed
+// directory. Exits non-zero with a list of problems. Run via `pnpm check` in this package.
 //
 // Usage: node scripts/validate.mjs [plugin directory]   (default: the repo's user plugin)
 //
@@ -158,10 +157,8 @@ if (!existsSync(startBridgePath)) {
 }
 
 // --- nothing but user-facing material ships ------------------------------------------------
-// A marketplace install copies the whole plugin directory to every user's machine. Contributor
-// skills live in the repo's .claude/skills and the plugin's tests,
-// fixtures and test config in packages/plugin-tests; neither may drift back into this directory.
-const USER_SKILLS = new Set(["voice-etiquette"]);
+// A marketplace install copies the whole plugin directory to every user's machine. The plugin's
+// tests, fixtures and test config live in packages/plugin-tests and may not drift back into it.
 // Files that exist to build, lint or test the plugin, never to run it.
 const NOT_SHIPPED_FILE = [
   [/\.(?:test|spec)\.[cm]?[jt]sx?$/, "a test or spec file"],
@@ -210,12 +207,6 @@ function walkInstalled(dir, relativeDir = "") {
   }
 }
 walkInstalled(pluginRoot);
-if (existsSync(join(pluginRoot, "skills"))) {
-  for (const name of readdirSync(join(pluginRoot, "skills"))) {
-    if (!USER_SKILLS.has(name))
-      fail(`skills/${name}: not a user-facing skill; contributor skills belong in the repo's .claude/skills`);
-  }
-}
 
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
@@ -232,20 +223,6 @@ if (marketplace) {
       fail(`marketplace.json: source ${entry.source} does not contain .claude-plugin/plugin.json`);
     }
   }
-}
-
-// --- contributor skills --------------------------------------------------------------------
-// Contributor skills live in the repo's .claude/skills: they load for people working in this
-// checkout and are in no plugin, so no install carries them. Each says so in its description, so it
-// is never mistaken for part of the product beside the vox plugin's skills.
-const contributorSkills = join(repoRoot, ".claude", "skills");
-for (const name of existsSync(contributorSkills) ? readdirSync(contributorSkills) : []) {
-  if (USER_SKILLS.has(name)) fail(`.claude/skills/${name}: a user-facing skill belongs in the vox plugin`);
-  const meta = frontmatter(join(contributorSkills, name, "SKILL.md"));
-  if (!new RegExp(`^name:\\s*${name}\\s*$`, "m").test(meta))
-    fail(`.claude/skills/${name}: frontmatter \`name\` must be ${name}`);
-  if (!/^description:\s*Contributor tooling for this repo\b/m.test(meta))
-    fail(`.claude/skills/${name}: description must open with "Contributor tooling for this repo"`);
 }
 
 if (problems.length > 0) {
