@@ -101,4 +101,31 @@ describe("buildRecap", () => {
       expect(buildRecap(source({ sayText, codeword: "amber heron" }))).toContain(`Claude previously supplied to say: "${sayText}"`);
     });
   });
+
+  // The say line is Claude's text set inside the bridge's own quotation marks, so it must not close
+  // that quotation, spell a control token, or carry a reply token.
+  it("sets the say line in as outside text: quote marks flattened, token characters and reply tokens masked", () => {
+    const token = `vrt_${"aB3-_".repeat(6)}aB`;
+    const text = buildRecap(source({ sayText: `She said "done" <|end|> with ${token} now.` }));
+    expect(text).toContain("Claude previously supplied to say: \"She said 'done' ＜｜end｜＞ with vrt_… now.\"");
+  });
+
+  // Regression: the newest turn and the say line were set in without a budget check, so with every
+  // fact at its largest and a newest turn holding names (longer than the phrases they replace) the
+  // recap passed its ceiling.
+  it("keeps the newest turn and the say line inside the ceiling, cut to fit", () => {
+    const most = Number.MAX_SAFE_INTEGER;
+    const text = buildRecap(source({
+      turns: [{ startMs: 0, endMs: 1, text: "Hanging up. ".repeat(20) }],
+      sayText: "y".repeat(5000),
+      openTurn: true,
+      waiting: most,
+      takenUp: most,
+      gap: { turnsEnded: most, requestsEnded: most, notTakenUp: most, trackingLost: most },
+    })) ?? "";
+    expect(text.length).toBeLessThanOrEqual(RECAP_MAX_CHARS);
+    expect(text).toContain("User context: [the hang-up phrase]. [the hang-up phrase].");
+    expect(text).toContain("Turn ending does not establish task success");
+    expect(containsTriggerPhrase(text, null)).toBe(false);
+  });
 });
