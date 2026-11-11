@@ -11,7 +11,12 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findPublicNameProblems, FORBIDDEN_NAME, trackedFiles } from "./check-public-names.ts";
+import {
+  findPublicNameProblems,
+  FORBIDDEN_NAME,
+  PRIVATE_HOME_PATH,
+  trackedFiles,
+} from "./check-public-names.ts";
 
 const REPO = resolve(import.meta.dirname, "..");
 const SCRIPT = resolve(import.meta.dirname, "check-public-names.ts");
@@ -57,12 +62,11 @@ describe("findPublicNameProblems", () => {
     ).toEqual([]);
   });
 
-  it("allows the byline in a manifest name field, a license and a generated changelog", () => {
+  it("allows the byline in a manifest name field and a license", () => {
     expect(
       problemsIn({
         "agent-plugins/vox/.claude-plugin/plugin.json": `{\n  "author": {\n    "name": "${FULL_NAME}"\n  }\n}\n`,
         LICENSE: `MIT License\n\nCopyright (c) 2026 ${FULL_NAME}\n`,
-        "packages/server/CHANGELOG.md": `## 0.1.0\n\n- Thanks ${FORBIDDEN_NAME}!\n`,
       }),
     ).toEqual([]);
   });
@@ -77,6 +81,28 @@ describe("findPublicNameProblems", () => {
 
   it("refuses the byline line shape in a file that is not allowed to carry it", () => {
     expect(problemsIn({ "docs/readme.md": `Copyright (c) 2026 ${FULL_NAME}\n` })).toHaveLength(1);
+  });
+
+  it("refuses a mention in a changelog, which has no allowance", () => {
+    expect(
+      problemsIn({ "packages/server/CHANGELOG.md": `## 0.1.0\n\n- Thanks ${FORBIDDEN_NAME}!\n` }),
+    ).toHaveLength(1);
+  });
+
+  it("refuses the maintainer's local home path in a doc and in a test", () => {
+    const problems = problemsIn({
+      "docs/spec.md": `### Components (in \`${PRIVATE_HOME_PATH}/Development/repo\`)\n`,
+      "packages/server/test/a.test.ts": `const root = "${PRIVATE_HOME_PATH}/x";\n`,
+    });
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toContain("docs/spec.md:1:");
+    expect(problems[0]).toContain("repo-relative paths");
+  });
+
+  it("allows a generic fixture home path", () => {
+    expect(
+      problemsIn({ "packages/server/test/a.test.ts": `const home = "/Users/ada";\n` }),
+    ).toEqual([]);
   });
 
   it("does not match a longer word or a lowercase handle", () => {

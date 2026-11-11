@@ -3,8 +3,9 @@
  *
  * Public content describes the project in project terms and never says who decided something, so the
  * maintainer's personal name appears in no tracked text file except where a name belongs by
- * convention: author, owner and copyright fields, a test fixture of such a field, and the generated
- * changelogs. Every other mention is reported with its file and line.
+ * convention: author, owner and copyright fields and a test fixture of such a field. The same
+ * guard refuses the maintainer's local home path, which names the person and a machine and is
+ * useless to a reader. Every other mention is reported with its file and line.
  *
  * This is the repository-wide, editorial half of one rule. Its product half is
  * `packages/server/test/no-built-in-user-name.test.ts`: the bridge has no built-in user, so nothing
@@ -13,7 +14,7 @@
  * this guard allows the byline fields the shipped-code test also never sees, and the test checks the
  * built bundle's inputs even if this allowlist were widened.
  *
- * Each allowlist entry is one file (or the generated changelogs) plus the exact line shape that may
+ * Each allowlist entry is one file  plus the exact line shape that may
  * hold the name, so a mention elsewhere in an allowlisted file is still refused.
  *
  * Run it with Node's native type stripping: `node scripts/check-public-names.ts [rootDir]`.
@@ -29,9 +30,12 @@ import { join, resolve } from "node:path";
  */
 export const FORBIDDEN_NAME = "Mike";
 
-const MENTION = new RegExp(`\\b${FORBIDDEN_NAME}\\b`);
+/** The maintainer's local home directory; a path into it belongs on one machine only. */
+export const PRIVATE_HOME_PATH = "/Users/mnorth";
 
-/** A line shape that may hold the name in one file, or in every file whose path matches. */
+const MENTION = new RegExp(`\\b${FORBIDDEN_NAME}\\b|${PRIVATE_HOME_PATH}(?![\\w-])`);
+
+/** A line shape that may hold the name in one file, or in every file whose path matches. Add an entry only when a file needs one. */
 interface AllowedMention {
   /** Repository-relative path, or a pattern for a family of generated files. */
   readonly path: string | RegExp;
@@ -78,8 +82,10 @@ export const ALLOWED_MENTIONS: readonly AllowedMention[] = [
     path: "scripts/check-public-names.ts",
     line: new RegExp(`^export const FORBIDDEN_NAME = "${literal(FORBIDDEN_NAME)}";$`),
   },
-  // Release notes are generated and stay as released.
-  { path: /(^|\/)CHANGELOG\.md$/, line: /.*/ },
+  {
+    path: "scripts/check-public-names.ts",
+    line: new RegExp(`^export const PRIVATE_HOME_PATH = "${literal(PRIVATE_HOME_PATH)}";$`),
+  },
 ];
 
 function isAllowed(path: string, line: string): boolean {
@@ -111,7 +117,7 @@ export function findPublicNameProblems(rootDir: string, files: readonly string[]
     text.split("\n").forEach((line, index) => {
       if (MENTION.test(line) && !isAllowed(file, line))
         problems.push(
-          `${file}:${String(index + 1)}: names ${FORBIDDEN_NAME}; describe the project in project terms, not who decided or asked (${line.trim().slice(0, 100)})`,
+          `${file}:${String(index + 1)}: names ${FORBIDDEN_NAME} or a local home path; describe the project in project terms, not who decided or asked, and use repo-relative paths (${line.trim().slice(0, 100)})`,
         );
     });
   }

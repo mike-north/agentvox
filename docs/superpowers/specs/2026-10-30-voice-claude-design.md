@@ -85,7 +85,7 @@ Key facts established during research (links at bottom):
  └───────────────────────────────────────────────────────────┘
 ```
 
-### Components (all in this repo, `/Users/mnorth/Development/voice-claude`)
+### Components (all in this repo)
 
 Language: **TypeScript**, strict (per `typescript-compiler-configuration` skill). Runtime Node 24,
 pnpm, vitest. Monorepo-lite with pnpm workspaces:

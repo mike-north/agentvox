@@ -412,7 +412,7 @@ behavior unless it says so.
    along the seams the previous steps made explicit, leaving `agentvox` as the composition root.
 7. **Codex**, per the agent adapters design, as a second `agent-*` package and a Herdr surface.
 8. **A library for agents hosted on an SDK**, so a program built on the Claude Agent SDK or Codex's
-   can put Agent Vox in front of its agent. It comes after Codex (decided), and needs its own design
+   can put Agent Vox in front of its agent. It comes after Codex, and needs its own design
    first.
 
 _My call:_ this plan implements the observability design's P0 where it touches these steps (the
@@ -422,16 +422,16 @@ before step 1 (Decided).
 
 ## Decided
 
-- Packages with explicit contracts, not separate services (decided).
+- Packages with explicit contracts, not separate services.
 - One domain model and data flow per boundary; transports chosen per surface, carrying the same
-  envelopes (decided). JSONL over a child's stdout for the Claude Code mod (decided).
+  envelopes. JSONL over a child's stdout for the Claude Code mod.
 - Surfaces render from acknowledged state; the mute click → command → ack → state cycle is the
-  model (decided).
+  model.
 - The phone moves onto the shared envelopes through the mailbox, after the laptop page and the
   band (agreed on my recommendation).
 - The mailbox keeps its security posture: the phone's controls are a sealed desired-state object
   with its own sequence number, which the bridge turns into commands, never command envelopes read from the
-  bucket (decided). It survives "mute, then hang up" landing between two polls.
+  bucket. It survives "mute, then hang up" landing between two polls.
 - Mute always takes effect on the device that holds the microphone (restated 2026-11-02).
   A press there mutes or unmutes the track at once, in both directions, and the button flips at
   once. The new state syncs to the bridge in the background, retried until it lands, and the
@@ -439,7 +439,7 @@ before step 1 (Decided).
   rejects or rolls it back; neither a slow or failed sync nor a rejection reverts the mic or the
   button. A mute from another surface (the band) goes through the bridge to the device, which
   applies it. This is the one deliberate exception to "surfaces decide nothing": the mic holder is
-  authoritative for its own mic. Two consequences follow, both decided (decided): the voice model's
+  authoritative for its own mic. Two consequences follow, both decided: the voice model's
   input follows the bridge's record of the mute, so after an unmute it hears the user only once
   that unmute has synced (up to one poll late on the phone); and a mute from another surface that
   arrives while the device's own press is still syncing is recorded but not applied, so the
