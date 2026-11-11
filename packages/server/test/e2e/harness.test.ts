@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import { chromeArgs } from "../../e2e/harness/chrome.js";
 import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/report.js";
 import type { GuardRecord, KernelOutcome } from "../../e2e/harness/port-guard.js";
 import {
+  awaitGuardHookLine,
   classifyStartScreen,
   copyPluginForPort,
   KNOWN_DEFAULTS,
@@ -482,5 +483,41 @@ describe("the report's audio detail", () => {
     const { markdown } = renderReport({ tier: "A", checkout: "/co", results: [result] });
     expect(markdown).toContain("- leading packet sizes (bytes): 3 80 7");
     expect(markdown).toContain("- first voiced packets: #1 at 8020 ms (80 B)");
+  });
+});
+
+describe("awaiting the guard's SessionStart hook in the debug log", () => {
+  const GUARD = "/checkout/e2e/harness/port-guard.ts";
+  const HOOK = `2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [node ${GUARD} /run/guard.json] completed`;
+
+  // Regression: proveBeforeCall read the log once after the guard's own record existed, but Claude
+  // Code logs the hook as completed later, so what-branch-mcp failed at random ("shows no
+  // SessionStart hook running the guard") and passed on a rerun.
+  it("passes when the hook line lands after the first read", async () => {
+    const log = join(scratchDir("agentvox-e2e-debuglog-"), "claude-debug.log");
+    writeFileSync(log, "[DEBUG] Read hooks.json for plugin vox\n");
+    setTimeout(() => {
+      appendFileSync(log, `${HOOK}\n`);
+    }, 300);
+    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, 20)).resolves.toBe(HOOK);
+  });
+
+  it("fails by the deadline, naming it, when the line never arrives", async () => {
+    const started = Date.now();
+    await expect(awaitGuardHookLine(() => "[DEBUG] nothing here\n", GUARD, 400, 20)).rejects.toThrow(/within 400 ms/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(390);
+  });
+
+  it("ignores a SessionStart hook that runs some other program", async () => {
+    const other = "2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [bash other.sh] completed";
+    await expect(awaitGuardHookLine(() => other, GUARD, 200, 20)).rejects.toThrow(/no SessionStart hook/);
+  });
+
+  it("keeps waiting while the log file does not exist yet", async () => {
+    const log = join(scratchDir("agentvox-e2e-debuglog-"), "late.log");
+    setTimeout(() => {
+      writeFileSync(log, `${HOOK}\n`);
+    }, 200);
+    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, 20)).resolves.toBe(HOOK);
   });
 });
