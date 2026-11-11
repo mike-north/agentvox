@@ -810,7 +810,7 @@ async function main(): Promise<void> {
 
   // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
   const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";
-  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: running without the run lock, to reproduce overlapping runs; other runs may fail this one\n");
+  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: not taking the run lock (its caller holds it, or this reproduces overlapping runs, which may fail other runs)\n");
   // Every run directory of this run goes in here, which the lock names, so that a run taking over
   // this one's lock after it was killed finds the manifests of what it started.
   const { root: runsDir, tmp: runTmp } = makeRunRoot();

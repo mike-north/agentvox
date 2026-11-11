@@ -80,7 +80,7 @@ otherwise it is skipped. A new scenario is one file in
 and points `TMPDIR` at a directory inside it, so a scenario's `os.tmpdir()` directories need no
 clean-up. The root is removed when the run ends, including when it is interrupted while waiting for
 the run lock; `--keep` keeps it (in `/tmp`, marked so a later run never sweeps it). `pnpm
-e2e:temp-leaks` runs a scenario with an empty root parent and `TMPDIR` and fails if either holds
+e2e:temp-leaks` takes the run lock, runs a scenario with an empty root parent and `TMPDIR` and fails if either holds
 anything afterwards, or if an `agentvox-e2e-*` or `vox-e2e-*` entry that was not in `/tmp` before is
 still there; a directory made elsewhere under another name is not seen. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
