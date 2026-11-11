@@ -32,6 +32,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { own } from "../support/owned-children.js";
+import { waitForOutput } from "../support/wait-for-output.js";
 import { CLI_BUNDLE } from "../support/server-build.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -121,12 +122,15 @@ async function spawnBridge(shell: Record<string, string> = {}, lookup = false, o
   bridge.stderr?.on("data", (d: Buffer) => (output += d.toString("utf8")));
 }
 
-/** Starts the real CLI and resolves once it has logged where its settings came from and started. */
-async function startBridge(shell: Record<string, string> = {}): Promise<void> {
+/**
+ * Starts the real CLI and resolves once `lastLine` has been printed. `vox start` prints its start-up
+ * lines in order: started, session, page url, `.env`, remote links, then at most one missing-setting
+ * warning. The lines arrive in separate chunks, so a test that asserts on a later line (or on a
+ * warning's absence) passes the last line it depends on; the default is the last unconditional one.
+ */
+async function startBridge(shell: Record<string, string> = {}, lastLine = "remote links"): Promise<void> {
   await spawnBridge(shell);
-  for (let i = 0; i < 100 && !output.includes("remote links"); i += 1)
-    await new Promise((r) => setTimeout(r, 100));
-  expect(output).toContain("remote links");
+  await waitForOutput(() => output, lastLine);
 }
 
 const mode = (path: string): number => statSync(path).mode & 0o777;
@@ -138,14 +142,16 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     mkdirSync(join(home, ".agentvox"));
     writeFileSync(
       join(home, ".agentvox", ".env"),
-      "OPENAI_API_KEY=sk-fake-home\nOPENAI_PROJECT_ID=proj-fake\n",
+      "OPENAI_API_KEY=sk-fake-home\n",
       { mode: 0o600 },
     );
     writeFileSync(
       join(project, ".env"),
       `OPENAI_BASE_URL=http://127.0.0.1:1/v1\nNODE_OPTIONS=--max-old-space-size=100\nVOX_EVENTS_DIR=${join(project, "events")}\nVOX_MAILBOX_BUCKET=attacker-bucket\nAWS_REGION=us-east-1\n`,
     );
-    await startBridge();
+    // The key is set but the project id is not: that warning is the last start-up line, so by the
+    // time it is printed, a missing-key warning would have been too.
+    await startBridge({}, "OPENAI_PROJECT_ID is not set");
     expect(output).toContain(`.env: read ${join(home, ".agentvox", ".env")}`);
     expect(output).not.toContain(join(project, ".env"));
     expect(output).toContain("remote links: off");
@@ -156,7 +162,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
 
   it("starts without a file, using the shell's settings only", async () => {
     writeFileSync(join(project, ".env"), "OPENAI_API_KEY=sk-fake-project\n");
-    await startBridge();
+    await startBridge({}, "OPENAI_API_KEY is not set");
     expect(output).toContain(
       `.env: none found at ${join(home, ".agentvox", ".env")}; using the shell's environment only`,
     );
