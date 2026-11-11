@@ -9,7 +9,8 @@
  * the next call, opening with the drop framing, when the user did not choose the ending: the
  * service or the connection closed it, the page holding it vanished past its grace period, or the
  * phone it was for never received its answer. A call ended because someone asked (a hang-up, even
- * one whose close timed out) keeps nothing, and so does a reply Claude has since replaced, even
+ * one whose close timed out, or the bridge stopping) keeps nothing; a call already ending on its
+ * own keeps the reason it began ending for, whatever is asked after, and so does a reply Claude has since replaced, even
  * with a reply sent while no call was up.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
@@ -94,11 +95,14 @@ let events: EmitInput<EventKind>[];
 let fake: FakeStore;
 /** Surface sockets a test opened, closed after it. */
 let sockets: WebSocket[];
+/** Whether the test itself stopped the bridge. */
+let stopped: boolean;
 
 beforeEach(async () => {
   sidebands = [];
   events = [];
   sockets = [];
+  stopped = false;
   fake = fakeStore();
   let created = 0;
   const deps: LiveSessionDeps = {
@@ -140,7 +144,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   for (const ws of sockets.splice(0)) ws.close();
-  await server.close();
+  if (!stopped) await server.close();
 });
 
 /** Starts a call from page `clientId` and its voice session, returning that call's sideband. */
@@ -180,6 +184,24 @@ async function pageSocket(id: string): Promise<WebSocket> {
   ws.send(JSON.stringify({ type: "hello", protocol: 1, surface: { host: "page", role: "media", id } }));
   await greeted;
   return ws;
+}
+
+/**
+ * The page holding the call closes its surface socket and the grace period runs out, so the bridge
+ * begins ending the call as lost; the voice service never answers that close, so it stays ending.
+ */
+async function pageVanishes(owner: WebSocket, sideband: ScriptedSideband): Promise<void> {
+  sideband.unanswered = true;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  owner.close();
+  await vi.waitFor(() => {
+    expect(kinds("page.socket.closed").some((e) => e.ids?.surface === "tab-1")).toBe(true);
+  });
+  vi.advanceTimersByTime(5_000);
+  vi.useRealTimers();
+  await vi.waitFor(() => {
+    expect(kinds("call.ended").map((e) => e.data)).toEqual([{ by: "page-lost" }]);
+  });
 }
 
 /** The next call starts and is ready; the first thing it is sent to say must be the drop-framed reply. */
@@ -299,5 +321,39 @@ describe("a reply the call ended on before it was spoken", () => {
     expect(kinds("call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
     expect(kinds("request.reply-kept")).toHaveLength(1);
     await nextCallOffersTheReply();
+  });
+
+  // The bridge began ending the call as lost; a hang-up asked for while it was still ending must
+  // not turn it into one the user chose: the first reason the bridge closed the call stands.
+  it("keeps the reply when a hang-up arrives while a call ended for a vanished page is still ending", async () => {
+    const owner = await pageSocket("tab-1");
+    const first = await callStarted("tab-1");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    await pageVanishes(owner, first);
+    expect(server.stateStore.state.call.phase).toBe("ending");
+    const hangUp = postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      surface: { host: "claude-code", role: "control", id: "band-1" },
+      command: { type: "command", id: "hang-up-late", name: "call.hangUp", args: {} },
+    });
+    await vi.waitFor(() => {
+      expect(kinds("call.ended").map((e) => e.data)).toEqual([{ by: "page-lost" }, { by: "terminal" }]);
+    });
+    first.lose({ code: 1000, reason: "", unsent: 0 });
+    await hangUp;
+    expect(kinds("voice.ended")).toHaveLength(1);
+    expect(kinds("request.reply-kept")).toHaveLength(1);
+    await nextCallOffersTheReply();
+  });
+
+  it("is not kept, and no drop is shown, when the bridge stops during the call", async () => {
+    const first = await callStarted();
+    expect(await claudeSays(REPLY)).toBe("sent");
+    stopped = true;
+    await server.close();
+    expect(first.isOpen).toBe(false);
+    expect(kinds("voice.ended")).toHaveLength(1);
+    expect(server.stateStore.state.call.dropped).toBeUndefined();
+    expect(kinds("request.reply-unheard").map((e) => e.data)).toEqual([{ why: "call-ended", reoffered: false }]);
+    expect(kinds("request.reply-kept")).toEqual([]);
   });
 });
