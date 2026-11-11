@@ -5,10 +5,11 @@
  */
 import { describe, expect, it } from "vitest";
 import { RECAP_MAX_CHARS, buildRecap, type RecapSource } from "../../src/core/recap.js";
+import { containsTriggerPhrase } from "../../src/core/triggers.js";
 
 /** A complete empty observation, with each test supplying only the facts it establishes. */
 function source(overrides: Partial<RecapSource> = {}): RecapSource {
-  return { turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, ...overrides };
+  return { turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
 }
 
 describe("buildRecap", () => {
@@ -65,5 +66,39 @@ describe("buildRecap", () => {
   it("ignores blank context and normalizes speech whitespace", () => {
     expect(buildRecap(source({ sayText: "   ", turns: [{ startMs: 0, endMs: 1, text: "  " }] }))).toBeNull();
     expect(buildRecap(source({ turns: [{ startMs: 0, endMs: 1, text: "a   b\n c" }] }))).toContain("User context: a b c");
+  });
+
+  // Regression: the recap set the user's turns in as spoken, so a resumed voice model that read
+  // its background back said a trigger phrase the user had only mentioned, and the bridge acted.
+  describe("holds no phrase the bridge acts on", () => {
+    const turn = (text: string, at = 0) => ({ startMs: at, endMs: at + 1, text });
+
+    it("names a phrase in the newest user turn and in earlier ones", () => {
+      const text = buildRecap(source({
+        turns: [turn("Should you say Stopping Claude now. Or not?", 0), turn("Is it just this? Hanging up. Or is it longer?", 2)],
+      }));
+      expect(text).toContain("User context: Is it just this? [the hang-up phrase]. Or is it longer?");
+      expect(text).toContain("Earlier user context: Should you say [the stop phrase]. Or not?");
+      expect(containsTriggerPhrase(text ?? "", null)).toBe(false);
+    });
+
+    it("leaves user turns without a phrase as they were", () => {
+      expect(buildRecap(source({ turns: [turn("hang the banner up, then stop")] }))).toContain("User context: hang the banner up, then stop");
+    });
+
+    // The say text passed the guard whole; its cut to 240 characters ends "Hanging up…".
+    it("leaves out a say line whose cut holds a phrase", () => {
+      const sayText = `${"x".repeat(228)} Hanging upstairs is tidy now.`;
+      const text = buildRecap(source({ sayText, turns: [turn("tidy the stairs")] }));
+      expect(text).not.toContain("Claude previously supplied to say");
+      expect(containsTriggerPhrase(text ?? "", null)).toBe(false);
+      expect(buildRecap(source({ sayText: "Hanging upstairs is tidy now." }))).toContain('Claude previously supplied to say: "Hanging upstairs is tidy now."');
+    });
+
+    it("leaves out a say line holding the pending codeword", () => {
+      const sayText = "The copper falcon build passed.";
+      expect(buildRecap(source({ sayText, codeword: "copper falcon", turns: [turn("run the build")] }))).not.toContain("Claude previously supplied to say");
+      expect(buildRecap(source({ sayText, codeword: "amber heron" }))).toContain(`Claude previously supplied to say: "${sayText}"`);
+    });
   });
 });

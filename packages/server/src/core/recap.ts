@@ -2,7 +2,14 @@
  * Pure, bounded background for a resumed voice session. The router owns provenance and
  * lifecycle; this formatter describes its observations without inferring task success or
  * promising speech delivery. Only accepted say inputs supply agent-result quotations.
+ *
+ * The voice model may read background back, so nothing in it is a phrase the bridge acts on: the
+ * user's turns are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
+ * names a stop or hang-up phrase), and the say line, accepted whole by the `say` guard, is left out
+ * when its cut holds a phrase or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
  */
+import { quotedUserWords } from "../openai/prompt.js";
+import { containsTriggerPhrase } from "./triggers.js";
 import type { UserTurn } from "./turns.js";
 
 /** Character ceiling for the single background append, leaving room under the API token cap. */
@@ -30,6 +37,8 @@ export interface RecapSource {
   readonly sayText: string | null;
   /** Endings during the latest gap, absent once successfully handed to the resumed voice. */
   readonly gap: GapFacts | null;
+  /** The pending permission's codeword, null when none is pending: a say line holding it is left out. */
+  readonly codeword: string | null;
 }
 
 /** Compact context remains visibly partial when it cannot fit in the background budget. */
@@ -40,8 +49,11 @@ function clip(text: string, max: number): string {
 
 /** Silent background, or null when there are no eligible facts or conversational context. */
 export function buildRecap(source: RecapSource): string | null {
-  const turns = source.turns.map((t) => clip(t.text, 240)).filter(Boolean).slice(-6);
-  const say = clip(source.sayText ?? "", 240);
+  const turns = source.turns.map((t) => quotedUserWords(t.text, 240)).filter(Boolean).slice(-6);
+  // The say text passed the guard whole, but a cut can still leave a phrase behind ("Hanging
+  // upstairs" cut to "Hanging up…"), and the codeword may be newer than the say.
+  const clipped = clip(source.sayText ?? "", 240);
+  const say = containsTriggerPhrase(clipped, source.codeword) ? "" : clipped;
   const gap = source.gap;
   const hasEndings = gap !== null && Object.values(gap).some((count) => count > 0);
   if (turns.length === 0 && say === "" && !source.openTurn && source.waiting === 0 && source.takenUp === 0 && !hasEndings) return null;

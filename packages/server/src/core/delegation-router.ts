@@ -1172,6 +1172,7 @@ export class DelegationRouter {
       waiting: requests.filter((r) => r.state !== "taken-up").length,
       takenUp: requests.filter((r) => r.state === "taken-up").length,
       gap: this.#gap,
+      codeword: this.#pending?.codeword ?? null,
     });
     if (recap === null) {
       this.#recapSent = true;

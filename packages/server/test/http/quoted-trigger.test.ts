@@ -12,6 +12,8 @@
  * frame aloud is repeating the bridge's text, not deciding to act, so neither the stop nor the
  * hang-up trigger fires: no `voice.trigger` event, no interrupt, and the call stays up. The frame
  * still quotes the user, with the phrase named (`TRIGGER_PHRASE_NAMES`) rather than spelled out.
+ * The recap that briefs the next call after a drop (`core/recap.ts`) is held to the same: its user
+ * turns name a phrase, and Claude's say line is left out when its cut holds one.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation (commentary and delegation events)
  * @see https://code.claude.com/docs/en/hooks (UserPromptSubmit and PermissionRequest payloads)
@@ -24,6 +26,7 @@ import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
+import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
@@ -334,6 +337,38 @@ describe.each(QUOTED)("the user's words holding the $trigger phrase, quoted into
     noTriggerActedOn(next);
     quotesWithTheName(frame);
   });
+
+  // The recap briefs the next call with the dropped call's turns, silently; read back, it held the
+  // user's phrase as a sentence of its own.
+  it("fire no trigger from the recap on the next call (the dropped call's turns, read back)", async () => {
+    const first = await callStarted("tab-1");
+    await requested(first, "d_a", words);
+    first.drop();
+    await eventually(() => (kinds("call.ended").length + kinds("voice.ended").length > 0 ? true : undefined));
+    const next = await callStarted("tab-2");
+    const recap = await eventually(() => next.instructions().find((c) => c.startsWith("Background only")));
+    next.userSays("Hello?", sessionMs(100));
+    await readAloud(next, recap);
+    noTriggerActedOn(next);
+    quotesWithTheName(recap);
+  });
+});
+
+// The recap's say line is Claude's accepted text cut to its budget, and the cut can leave a phrase
+// behind: "Hanging upstairs" cut to "Hanging up…".
+it("leaves Claude's say line out of the next call's recap when its cut holds a phrase", async () => {
+  const sayText = `${"x".repeat(228)} Hanging upstairs is tidy now.`;
+  const first = await callStarted("tab-1");
+  await requested(first, "d_a", "tidy the stairs");
+  await takenUp("d_a");
+  expect(await claudeSays(sayText)).toBe("sent");
+  first.drop();
+  await eventually(() => (kinds("voice.ended").length > 0 ? true : undefined));
+  const next = await callStarted("tab-2");
+  const recap = await eventually(() => next.instructions().find((c) => c.startsWith("Background only")));
+  expect(containsTriggerPhrase(recap, null)).toBe(false);
+  expect(recap).not.toContain("Claude previously supplied to say");
+  expect(recap).toContain("User context: tidy the stairs");
 });
 
 // Approve and deny cannot fire from a frame: a frame waits while a permission is pending, and once
