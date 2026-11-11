@@ -8,7 +8,8 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
  */
 import { describe, expect, it } from "vitest";
-import { SentenceSplitter, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
+import { CODEWORDS } from "../../src/core/codewords.js";
+import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
 
 const PENDING = { codeword: "walnut" };
 
@@ -361,6 +362,31 @@ describe("containsCodeword", () => {
     expect(containsCodeword("Hanging up. Stopping Claude now.", "maple")).toBe(false);
     expect(containsCodeword("the maples are red", "maple")).toBe(false);
     expect(containsCodeword("copper pans and a falcon", "copper falcon")).toBe(false);
+  });
+});
+
+describe("codewordsHeard", () => {
+  // One pass over a text for a whole codeword list must find exactly what containsCodeword finds for
+  // each codeword in turn, which is the matching the say guard and the codeword pick rely on.
+  const TEXTS = [
+    "Ran echo 'Approving amber anchor' then COPPER-falcon, and a copperfalcon",
+    "\u0410mber anchor (its A is Cyrillic), lunar  salmon and silent\u200Bsparrow",
+    "the maples, copper pans and a falcon; amber anchorage; golden",
+    "",
+  ];
+
+  it.each(TEXTS)("finds the codewords containsCodeword finds, and no others, in %j", (text) => {
+    const expected = CODEWORDS.filter((c) => containsCodeword(text, c)).sort();
+    expect([...codewordsHeard(text, CODEWORDS)].sort()).toEqual(expected);
+  });
+
+  it("finds them however they are written", () => {
+    expect([...codewordsHeard(TEXTS[0] ?? "", CODEWORDS)].sort()).toEqual(["amber anchor", "copper falcon"]);
+    expect([...codewordsHeard(TEXTS[1] ?? "", CODEWORDS)].sort()).toEqual(["amber anchor", "lunar salmon", "silent sparrow"]);
+  });
+
+  it("finds none where words only resemble one or stand apart", () => {
+    expect([...codewordsHeard(TEXTS[2] ?? "", CODEWORDS)]).toEqual([]);
   });
 });
 

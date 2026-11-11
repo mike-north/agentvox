@@ -46,6 +46,9 @@ export const CODEWORD_NOUNS: readonly string[] = [
 /** How many distinct codewords {@link pickCodeword} can return. */
 export const CODEWORD_SPACE_SIZE = CODEWORD_ADJECTIVES.length * CODEWORD_NOUNS.length;
 
+/** Every codeword {@link pickCodeword} can return, one adjective and one noun. */
+export const CODEWORDS: readonly string[] = CODEWORD_ADJECTIVES.flatMap((adjective) => CODEWORD_NOUNS.map((noun) => `${adjective} ${noun}`));
+
 /** A uniformly random codeword, two words separated by one space. */
 function randomCodeword(): string {
   const adjective = CODEWORD_ADJECTIVES[randomInt(CODEWORD_ADJECTIVES.length)] ?? "amber";

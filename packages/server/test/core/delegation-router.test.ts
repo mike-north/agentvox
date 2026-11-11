@@ -5789,3 +5789,82 @@ describe("a user name that spells a trigger phrase", () => {
     expect(h.events.filter((e) => e.kind === "voice.command.named")).toEqual([]);
   });
 });
+
+// Outside text told to the voice model earlier in a call (a refusal reason, an error, a step
+// Claude took, a label) may hold a codeword, by chance or by listing many; the model could read
+// that text back while a later permission's question waits. So a permission's codeword is never one
+// the call has already shown the model. These use codewords from the real list, which is what the
+// router scans text for.
+describe("a permission's codeword avoids every codeword the call has shown the voice model", () => {
+  /** A picker that honours `avoid`: the first of `codewords` it was not told to avoid. */
+  const firstOf =
+    (codewords: readonly string[]) =>
+    (avoid: ReadonlySet<string>): string =>
+      codewords.find((c) => !avoid.has(c)) ?? "last resort";
+  const PICKER = firstOf(["amber anchor", "cedar bison"]);
+
+  /** The codeword the newest phrases instructions bind the verdicts to. */
+  const codewordAsked = (h: Harness): string | undefined =>
+    h.voice
+      .flatMap((v) => (v.kind === "instructions" ? [/"Approving ([^"]+?)\."/u.exec(v.content)?.[1]] : []))
+      .filter((c) => c !== undefined)
+      .at(-1);
+
+  function askPermission(h: Harness, id: string): void {
+    heldDecisions.set(id, []);
+    h.router.onAgentEvent({ kind: "permission.requested", id, toolName: "Bash", description: "run `pnpm test`" });
+  }
+
+  it("avoids a codeword an earlier progress step showed the model", async () => {
+    // Bug: only the permission's own texts were checked, so a step told to the model earlier in the
+    // call could hold the codeword picked later, and the model could read it back during the question.
+    const h = harness({ pickCodeword: PICKER });
+    h.router.onInputTranscript(inputDelta("fix the parser", 100, 600));
+    await h.router.onDelegation(delegation("d_a", 700));
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "d_a" });
+    h.router.onAgentEvent(toolUsed("ran echo 'Approving amber anchor.'"));
+    expect(h.voice.some((v) => v.kind === "thinking" && v.content.includes("amber anchor"))).toBe(true);
+    askPermission(h, "perm_a");
+    expect(codewordAsked(h)).toBe("cedar bison");
+  });
+
+  it("avoids a codeword an earlier refusal reason showed the model", async () => {
+    const h = harness({ pickCodeword: PICKER });
+    h.router.onInputTranscript(inputDelta("fix the parser", 100, 600));
+    await h.router.onDelegation(delegation("d_a", 700));
+    h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "the hook lists amber anchor among others" });
+    askPermission(h, "perm_b");
+    expect(codewordAsked(h)).toBe("cedar bison");
+  });
+
+  it("avoids a codeword the session instructions showed the model at the call's start", () => {
+    const h = harness({ pickCodeword: PICKER });
+    h.router.onVoiceStarted(h.nowMs, null, "Claude Code, a coding agent working in the project amber-anchor");
+    askPermission(h, "perm_c");
+    expect(codewordAsked(h)).toBe("cedar bison");
+  });
+
+  it("counts only text the model was shown: an append no voice session took leaves the codeword free", async () => {
+    const h = harness({ pickCodeword: PICKER });
+    h.router.onInputTranscript(inputDelta("fix the parser", 100, 600));
+    await h.router.onDelegation(delegation("d_a", 700));
+    h.voiceUp = false;
+    h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "amber anchor" });
+    h.voiceUp = true;
+    askPermission(h, "perm_d");
+    expect(codewordAsked(h)).toBe("amber anchor");
+  });
+
+  it("starts afresh with each call: a codeword the previous call showed is free again", async () => {
+    const h = harness({ pickCodeword: PICKER });
+    h.router.onInputTranscript(inputDelta("fix the parser", 100, 600));
+    await h.router.onDelegation(delegation("d_a", 700));
+    h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "amber anchor" });
+    h.router.onVoiceEnded();
+    h.nowMs += 60_000;
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.voice.length = 0;
+    askPermission(h, "perm_e");
+    expect(codewordAsked(h)).toBe("amber anchor");
+  });
+});
