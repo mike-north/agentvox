@@ -67,6 +67,11 @@ class FakeSideband implements SidebandLike {
     for (const listener of this.#messages) listener({ type: "session.closed", reason });
   }
 
+  /** Delivers a server event, as the SDK's event channel would. */
+  receive(event: unknown): void {
+    for (const listener of this.#messages) listener(event);
+  }
+
   /** Loses the socket the way a network failure does: closed, with no `session.closed` before it. */
   lose(close: SidebandClose): void {
     this.open = false;
@@ -221,7 +226,11 @@ describe("POST /api/surface/commands", () => {
     expect(state().call).toMatchObject({ phase: "idle", dropped: "connection-lost" });
     const ended = events.filter((event) => event.kind === "voice.ended");
     expect(ended).toHaveLength(1);
-    expect(ended[0]?.data).toEqual({ reason: "disconnected", sideband: { code: 1006, closeReason: "", unsent: 2 } });
+    expect(ended[0]?.data).toEqual({
+      reason: "disconnected",
+      sideband: { code: 1006, closeReason: "", unsent: 2 },
+      msSinceLastVoiceActivity: null,
+    });
     expect(ended[0]?.msg).toBe("voice session ended (disconnected; sideband closed with code 1006)");
   });
 
@@ -232,30 +241,109 @@ describe("POST /api/surface/commands", () => {
   });
 
   describe("call.reportPeer", () => {
-    it("logs the page's peer and ICE state with the page and the call, and changes no state", async () => {
+    const peerLogs = () => events.filter((event) => event.kind === "page.peer-state");
+    const report = (surface: SurfaceIdentity, connection: string, ice: string) =>
+      send(surface, "call.reportPeer", { connection, ice });
+
+    it("logs the page's peer and ICE state with the page and the call it holds, and changes no state", async () => {
       await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
       const before = state();
-      const answer = await send(P1, "call.reportPeer", { connection: "disconnected", ice: "checking" });
-      expect(answer.body).toMatchObject({ type: "ack" });
-      const logged = events.filter((event) => event.kind === "page.peer-state");
-      expect(logged).toHaveLength(1);
-      expect(logged[0]?.data).toEqual({ connection: "disconnected", ice: "checking" });
-      expect(logged[0]?.ids).toEqual({ surface: "p1", call: "live_1" });
+      const answer = await report(P1, "disconnected", "checking");
+      expect(answer.body).toMatchObject({ type: "ack", result: { outcome: "logged" } });
+      expect(peerLogs()).toHaveLength(1);
+      expect(peerLogs()[0]?.data).toEqual({ connection: "disconnected", ice: "checking" });
+      expect(peerLogs()[0]?.ids).toEqual({ surface: "p1", call: "live_1" });
       expect(state()).toEqual(before);
     });
 
+    // Bug (a flapping peer could write log entries without limit): the bridge bounds them itself.
+    it("regression: a report identical to the surface's previous one is answered repeat and not logged", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      await report(P1, "connected", "connected");
+      const again = await report(P1, "connected", "connected");
+      expect(again.body).toMatchObject({ type: "ack", result: { outcome: "repeat" } });
+      expect(peerLogs()).toHaveLength(1);
+      expect((await report(P1, "disconnected", "connected")).body).toMatchObject({ result: { outcome: "logged" } });
+      expect(peerLogs()).toHaveLength(2);
+    });
+
+    it("regression: at most 100 reports are logged per call, the cap is logged once, and the rest are answered limit", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      let last: { body: unknown } | undefined;
+      // Alternating states never repeat the previous report, so only the cap can stop them.
+      for (let i = 0; i < 130; i += 1) last = await report(P1, i % 2 === 0 ? "connected" : "disconnected", "connected");
+      expect(peerLogs()).toHaveLength(100);
+      expect(last?.body).toMatchObject({ type: "ack", result: { outcome: "limit" } });
+      const capped = events.filter((event) => event.kind === "page.peer-reports-limited");
+      expect(capped).toHaveLength(1);
+      expect(capped[0]?.data).toEqual({ limit: 100 });
+      // The page's reports add no dispatcher lines either: the log's growth is bounded as a whole.
+      expect(events.filter((event) => event.kind === "surface.command" && event.msg.includes("call.reportPeer"))).toEqual([]);
+      expect(events.filter((event) => event.kind === "surface.ack" && event.msg.includes("call.reportPeer"))).toEqual([]);
+    });
+
+    it("counts afresh for the next call", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 first\r\n" });
+      for (let i = 0; i < 120; i += 1) await report(P1, i % 2 === 0 ? "connected" : "disconnected", "new");
+      await send(P1, "call.start", { sdpOffer: "v=0 second\r\n" });
+      expect((await report(P1, "connected", "new")).body).toMatchObject({ result: { outcome: "logged" } });
+    });
+
+    // Bug (ids.call named the live call for any page): a page that does not hold the call is not
+    // given its id.
+    it("regression: a page that holds no call is logged without the other page's call id", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      await report(P2, "failed", "failed");
+      const second = peerLogs().find((event) => event.ids?.surface === "p2");
+      expect(second?.ids).toEqual({ surface: "p2" });
+      expect(second?.ids?.call).toBeUndefined();
+    });
+
     it("rejects a state the browser has no name for", async () => {
-      const answer = await send(P1, "call.reportPeer", { connection: "melting", ice: "checking" });
+      const answer = await report(P1, "melting", "checking");
       expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
-      expect(events.some((event) => event.kind === "page.peer-state")).toBe(false);
+      expect(peerLogs()).toHaveLength(0);
     });
 
     it("is for the laptop page only: the band and the phone are refused", async () => {
       for (const surface of [BAND, PHONE]) {
-        const answer = await send(surface, "call.reportPeer", { connection: "failed", ice: "failed" });
+        const answer = await report(surface, "failed", "failed");
         expect(answer.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
       }
-      expect(events.some((event) => event.kind === "page.peer-state")).toBe(false);
+      expect(peerLogs()).toHaveLength(0);
+    });
+  });
+
+  describe("voice.ended sideband detail", () => {
+    it("records how long the call had been quiet when the sideband was lost", async () => {
+      const now = vi.spyOn(Date, "now");
+      try {
+        await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+        now.mockReturnValue(1_000_000);
+        sidebands[0]?.receive({ type: "session.output_transcript.delta", event_id: "o1", delta: "ok. ", start_ms: 0, end_ms: 100 });
+        now.mockReturnValue(1_004_200);
+        sidebands[0]?.lose({ code: 1006, reason: "", unsent: 0 });
+        expect(events.find((event) => event.kind === "voice.ended")?.data).toMatchObject({
+          reason: "disconnected",
+          msSinceLastVoiceActivity: 4200,
+        });
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("records null when nobody had spoken", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.lose({ code: 1006, reason: "", unsent: 0 });
+      expect(events.find((event) => event.kind === "voice.ended")?.data).toMatchObject({ msSinceLastVoiceActivity: null });
+    });
+
+    it("keeps no more than the protocol's 123 bytes of the close reason", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      sidebands[0]?.lose({ code: 4000, reason: "é".repeat(200), unsent: 0 });
+      const data = events.find((event) => event.kind === "voice.ended")?.data as { sideband: { closeReason: string } };
+      expect(Buffer.byteLength(data.sideband.closeReason)).toBeLessThanOrEqual(123);
+      expect(data.sideband.closeReason.length).toBeGreaterThan(0);
     });
   });
 

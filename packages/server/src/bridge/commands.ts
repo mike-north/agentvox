@@ -38,7 +38,7 @@ import {
 } from "@agtvox/contracts";
 import { z } from "zod";
 import type { EventSink } from "../observability/events.js";
-import { SECRET_RESULT_COMMANDS, SURFACE_ALLOW_LIST, type CommandTransport } from "./allow-list.js";
+import { SECRET_RESULT_COMMANDS, SELF_RECORDING_COMMANDS, SURFACE_ALLOW_LIST, type CommandTransport } from "./allow-list.js";
 
 /** How many (surface, command) outcomes the dispatcher remembers for idempotency, by default. */
 export const DEFAULT_REMEMBERED_COMMANDS = 1024;
@@ -127,7 +127,8 @@ export class CommandDispatcher {
   async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
-    this.#emit?.({
+    const selfRecording = (SELF_RECORDING_COMMANDS as readonly string[]).includes(command.name);
+    if (!selfRecording) this.#emit?.({
       level: "info",
       src: "surface",
       kind: "surface.command",
@@ -138,7 +139,7 @@ export class CommandDispatcher {
     const answer = await this.#answer(surface, command, transport);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
-      this.#emit?.({
+      if (!selfRecording) this.#emit?.({
         level: "info",
         src: "surface",
         kind: "surface.ack",

@@ -65,6 +65,14 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
 export const SECRET_RESULT_COMMANDS: readonly CommandName[] = ["call.start", "remoteLink.mint"];
 
 /**
+ * Commands whose accepted runs the dispatcher leaves out of the event log (no `surface.command`
+ * or `surface.ack` line), because their handler writes its own, bounded record. A page can send
+ * them as fast as it likes; logging every run would make the log's size the page's choice.
+ * Rejections are logged like any command's.
+ */
+export const SELF_RECORDING_COMMANDS: readonly CommandName[] = ["call.reportPeer"];
+
+/**
  * How a transport answers a command: `connection` answers on the connection the command came in
  * on (the WebSocket, `POST /api/surface/commands`); `stored` keeps the ack for the sender to pick
  * up later (polling, the mailbox), so anything in it could be read by whoever reads the store.

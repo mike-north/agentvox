@@ -64,7 +64,8 @@ import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
-import { LiveVoiceSession, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
+import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
+import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventCatalogue, EventKind, EventSink } from "./observability/events.js";
@@ -282,6 +283,8 @@ export class AgentVoxServer {
   #port: number | null = null;
   /** Surface (the page's id, or a mailbox phone's prefixed id) that owns the live call, when known. */
   #callOwner: string | null = null;
+  /** Bounds the page peer-state reports that reach the event log. */
+  readonly #peerReports = new PeerReportLimiter();
   /** Pending hang-up after the owning page's socket vanished; cancelled if it reconnects. */
   #ownerGoneTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #delegation: DelegationRouter;
@@ -880,10 +883,15 @@ export class AgentVoxServer {
     live.on("delegation", (event) => {
       void this.#delegation.onDelegation(event);
     });
+    // When the user or the voice model last spoke in this call, for reading how long a dropped
+    // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).
+    let lastVoiceActivityAt: number | null = null;
     live.on("inputTranscript", (event) => {
+      lastVoiceActivityAt = Date.now();
       this.#delegation.onInputTranscript(event);
     });
     live.on("outputTranscript", (event) => {
+      lastVoiceActivityAt = Date.now();
       this.#delegation.onOutputTranscript(event);
     });
     live.on("error", (error) => {
@@ -932,7 +940,11 @@ export class AgentVoxServer {
         data:
           sideband === undefined
             ? { reason: why }
-            : { reason: why, sideband: { code: sideband.code, closeReason: sideband.reason, unsent: sideband.unsent } },
+            : {
+                reason: why,
+                sideband: { code: sideband.code, closeReason: boundCloseReason(sideband.reason), unsent: sideband.unsent },
+                msSinceLastVoiceActivity: lastVoiceActivityAt === null ? null : Date.now() - lastVoiceActivityAt,
+              },
       });
       this.#publishStatus();
     };
@@ -1479,15 +1491,35 @@ export class AgentVoxServer {
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {
-        this.#emit({
-          level: "info",
-          src: "surface",
-          kind: "page.peer-state",
-          msg: `page ${surface.id} peer connection ${connection}, ice ${ice}`,
-          ids: { surface: surface.id, ...(this.#live === null ? {} : { call: this.#live.sessionId }) },
-          data: { connection, ice },
-        });
-        return Promise.resolve(undefined);
+        // The call this surface holds, if any: another page's call is not this report's.
+        const heldCall = this.#live !== null && this.#callOwner === surface.id ? this.#live.sessionId : null;
+        const verdict = this.#peerReports.admit(heldCall ?? `no call: ${surface.id}`, surface.id, `${connection}/${ice}`);
+        const ids = { surface: surface.id, ...(heldCall === null ? {} : { call: heldCall }) };
+        // Recorded with only the ids named here: the sink's usual scope (the live call, the bound
+        // session) belongs to the bridge's call, not to what this page says about its own.
+        const record: EventSink = (event) => {
+          this.#opts.emit?.(event);
+        };
+        if (verdict.outcome === "logged") {
+          record({
+            level: "info",
+            src: "surface",
+            kind: "page.peer-state",
+            msg: `page ${surface.id} peer connection ${connection}, ice ${ice}`,
+            ids,
+            data: { connection, ice },
+          });
+        } else if (verdict.firstOverLimit) {
+          record({
+            level: "warn",
+            src: "surface",
+            kind: "page.peer-reports-limited",
+            msg: `page ${surface.id} sent more than ${String(PEER_REPORTS_LOGGED_PER_CALL)} peer reports for one call; the rest are not logged`,
+            ids,
+            data: { limit: PEER_REPORTS_LOGGED_PER_CALL },
+          });
+        }
+        return Promise.resolve({ outcome: verdict.outcome });
       },
       "session.bind": (surface, { sessionId }) =>
         this.#choosingSession(async () => {

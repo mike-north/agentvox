@@ -163,6 +163,23 @@ export type LiveSessionError =
       readonly error: Error;
     };
 
+/**
+ * The most bytes of a WebSocket close reason the log keeps. The protocol already limits a close
+ * frame's reason to 123 bytes (a control frame carries at most 125, two of them the code); the
+ * log states the bound itself instead of relying on the socket library to enforce it.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc6455#section-5.5
+ */
+export const CLOSE_REASON_MAX_BYTES = 123;
+
+/** `reason` cut to at most {@link CLOSE_REASON_MAX_BYTES} UTF-8 bytes, never mid-character. */
+export function boundCloseReason(reason: string): string {
+  const bytes = Buffer.from(reason, "utf8");
+  if (bytes.length <= CLOSE_REASON_MAX_BYTES) return reason;
+  // A cut inside a multi-byte character decodes to U+FFFD at the end; drop it.
+  return bytes.subarray(0, CLOSE_REASON_MAX_BYTES).toString("utf8").replace(/\uFFFD+$/u, "");
+}
+
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
   readonly started: [SessionStartedEvent];

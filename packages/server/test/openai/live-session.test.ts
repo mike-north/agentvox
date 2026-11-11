@@ -24,6 +24,8 @@ import {
   BROWSER_VISIBLE_SERVER_EVENTS,
   CLOSE_TIMEOUT_MS,
   LiveVoiceSession,
+  CLOSE_REASON_MAX_BYTES,
+  boundCloseReason,
   buildSessionConfig,
   type LiveSessionError,
   type SidebandClose,
@@ -472,5 +474,23 @@ describe("LiveVoiceSession.create", () => {
       ),
     ).rejects.toThrow("400 invalid sdp");
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("boundCloseReason", () => {
+  // @see https://www.rfc-editor.org/rfc/rfc6455#section-5.5 (a close frame's reason is at most 123 bytes)
+  it("leaves a reason within 123 bytes unchanged", () => {
+    expect(CLOSE_REASON_MAX_BYTES).toBe(123);
+    expect(boundCloseReason("idle timeout")).toBe("idle timeout");
+    expect(boundCloseReason("a".repeat(123))).toBe("a".repeat(123));
+  });
+
+  it("cuts a longer reason to 123 bytes", () => {
+    expect(boundCloseReason("a".repeat(500))).toBe("a".repeat(123));
+  });
+
+  it("never cuts inside a multi-byte character", () => {
+    // 'é' is 2 bytes: 61 of them are 122 bytes; the 62nd would straddle the 123-byte limit.
+    expect(boundCloseReason("é".repeat(200))).toBe("é".repeat(61));
   });
 });

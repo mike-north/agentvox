@@ -58,7 +58,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": () =>
       Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
     "page.focus": () => Promise.resolve({ focused: true }),
-    "call.reportPeer": () => Promise.resolve(undefined),
+    "call.reportPeer": () => Promise.resolve({ outcome: "logged" as const }),
     "session.bind": () => Promise.resolve(undefined),
     "call.place": () => Promise.resolve({ outcome: "here" }),
   };
