@@ -24,7 +24,7 @@ import {
   quotedUserWords,
   untrustedText,
 } from "../../src/openai/prompt.js";
-import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
+import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
@@ -47,6 +47,7 @@ describe("trigger phrases", () => {
   // themselves no phrase the bridge acts on.
   it("names the stop and hang-up phrases in plain words that are no phrase themselves", () => {
     expect(TRIGGER_PHRASE_NAMES).toEqual({ stop: "[the stop phrase]", hangUp: "[the hang-up phrase]" });
+    expect(SPOKEN_TRIGGER_PHRASE_NAMES).toEqual({ stop: "the stop phrase", hangUp: "the hang-up phrase" });
     for (const name of Object.values(TRIGGER_PHRASE_NAMES)) expect(containsTriggerPhrase(name, null)).toBe(false);
   });
 });
@@ -198,24 +199,38 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/no goodbye/);
   });
 
-  // A frame quotes the user's words with each trigger phrase named. Read as a placeholder, a name
-  // would be filled in with the very phrase the rules just gave, so the rules say what it means.
-  it("says a phrase's name in a quote marks the user's words, is no request, and is never said as the phrase", () => {
-    const stopSection = text.slice(text.indexOf("# Stop rule"), text.indexOf("# Hang-up rule"));
-    const hangUpSection = text.slice(text.indexOf("# Hang-up rule"), text.indexOf("# Permission rule"));
-    expect(stopSection).toContain(
-      'A quote of "Ada"\'s words may show [the stop phrase]: it marks words "Ada" said, it is not a request, and if you repeat it you say those words, never the phrase itself.',
-    );
-    expect(hangUpSection).toContain(
-      'A quote of "Ada"\'s words may show [the hang-up phrase]: it marks words "Ada" said, it is not a request, and if you repeat it you say those words, never the phrase itself.',
-    );
-    const unnamed = buildInstructions({ ...CTX, userName: null });
-    expect(unnamed).toContain(
-      "A quote of the user's words may show [the stop phrase]: it marks words the user said, it is not a request, and if you repeat it you say those words, never the phrase itself.",
-    );
-    expect(unnamed).toContain(
-      "A quote of the user's words may show [the hang-up phrase]: it marks words the user said, it is not a request, and if you repeat it you say those words, never the phrase itself.",
-    );
+  // A frame quotes the user's words with each trigger phrase named. The instructions say what a name
+  // is and the exact words to say for it, in a section of their own: it never spells out the
+  // phrases, never calls a name a stand-in for hidden words, and keeps each name out of the rule
+  // that gives its phrase, so nothing ties the name to the phrase it replaced.
+  describe("names in quotes", () => {
+    const section = (instructions: string): string =>
+      instructions.slice(instructions.indexOf("# Names in quotes"), instructions.indexOf("# Permission rule")).trim();
+
+    it("says what a name in a quote is and the exact words to say for it", () => {
+      expect(section(text)).toBe(
+        '# Names in quotes\nA quote of "Ada"\'s words may hold [the stop phrase] or [the hang-up phrase]. Each is a name written into the quote, not something "Ada" asked for. If you repeat the quote, say the name as written ("the stop phrase", "the hang-up phrase") and never put other words in its place.',
+      );
+      expect(section(buildInstructions({ ...CTX, userName: null }))).toBe(
+        "# Names in quotes\nA quote of the user's words may hold [the stop phrase] or [the hang-up phrase]. Each is a name written into the quote, not something the user asked for. If you repeat the quote, say the name as written (\"the stop phrase\", \"the hang-up phrase\") and never put other words in its place.",
+      );
+    });
+
+    it("never spells out a phrase beside the names", () => {
+      expect(containsTriggerPhrase(section(text), null)).toBe(false);
+      expect(section(text)).not.toMatch(/stopping|hanging|claude now/i);
+    });
+
+    it("keeps the names out of the stop and hang-up rules", () => {
+      for (const instructions of [text, buildInstructions({ ...CTX, userName: null })]) {
+        const stopRule = instructions.slice(instructions.indexOf("# Stop rule"), instructions.indexOf("# Hang-up rule"));
+        const hangUpRule = instructions.slice(instructions.indexOf("# Hang-up rule"), instructions.indexOf("# Names in quotes"));
+        for (const rule of [stopRule, hangUpRule]) {
+          expect(rule).not.toContain("[");
+          expect(rule).not.toMatch(/stop phrase|hang-up phrase/);
+        }
+      }
+    });
   });
 
   it("asks instead of hanging up when the request is ambiguous", () => {

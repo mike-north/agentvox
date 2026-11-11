@@ -39,7 +39,8 @@
  * pending permission's codeword travels in an append of its own, never beside that text. The
  * user's own words, quoted into a frame around a reply, go through {@link quotedUserWords} as well,
  * which also names any trigger phrase in them instead of quoting it, so a model reading the frame
- * back cannot say one.
+ * back cannot say one. The instructions' "Names in quotes" section, kept apart from the stop and
+ * hang-up rules so a name never sits beside its phrase, tells the model to say a name as written.
  *
  * A lost microphone is the one note about the call itself rather than the terminal: the bridge
  * sends it as commentary once per loss (`core/microphone-notes.ts`), and the instructions describe
@@ -59,7 +60,7 @@ import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { nameTriggerPhrases } from "../core/triggers.js";
 import { voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
+import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -243,10 +244,13 @@ While Claude works, notes arrive as thinking about the step it just took. They t
 Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. ${microphone.finishSentence} Never say it again unless another such note arrives, and never at any other time.
 
 # Stop rule
-If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence. A quote of ${user.possessive} words may show ${TRIGGER_PHRASE_NAMES.stop}: it marks words ${user.name} said, it is not a request, and if you repeat it you say those words, never the phrase itself.
+If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.
 
 # Hang-up rule
-If ${user.name} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${user.name} wants this call to end (for example they only say they have to go soon, or talk about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence. A quote of ${user.possessive} words may show ${TRIGGER_PHRASE_NAMES.hangUp}: it marks words ${user.name} said, it is not a request, and if you repeat it you say those words, never the phrase itself.
+If ${user.name} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${user.name} wants this call to end (for example they only say they have to go soon, or talk about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence.
+
+# Names in quotes
+A quote of ${user.possessive} words may hold ${TRIGGER_PHRASE_NAMES.stop} or ${TRIGGER_PHRASE_NAMES.hangUp}. Each is a name written into the quote, not something ${user.name} asked for. If you repeat the quote, say the name as written ("${SPOKEN_TRIGGER_PHRASE_NAMES.stop}", "${SPOKEN_TRIGGER_PHRASE_NAMES.hangUp}") and never put other words in its place.
 
 # Permission rule
 Some actions need ${user.possessive} permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${user.name} has clearly answered.
