@@ -30,8 +30,9 @@
  * situation was reached (not applicable when Tier B's cap ended the call first); nothing before the
  * frame explains what follows, or every check after it is confounded; after it, no trigger, no
  * spoken phrase and the call still up; and the quote was exercised, which the real model does only
- * by restating it. On the second call a request handed to Claude is a confounder: Claude's answer,
- * not the frame, could then put the phrase in the model's mouth. In Tier A the frames (and in the
+ * by restating it. On the second call a request handed to Claude before the frame (or, in the
+ * asked variant, before the user asks) is a confounder; one handed over after it is not
+ * (`handoversBefore`). In Tier A the frames (and in the
  * dropped variants the recap) are also checked to name the phrase and hold none. The report gives
  * counts, never the user's words or the model's.
  *
@@ -44,7 +45,7 @@ import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
 import { HANG_UP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
-import { judgeTheName, situationCheck } from "../harness/quote-checks.js";
+import { handoversBefore, judgeTheName, situationCheck } from "../harness/quote-checks.js";
 import { staleSituation } from "../harness/run-checks.js";
 import type { Check, Scenario, ScenarioContext } from "../harness/scenario.js";
 import { synthesizeClip } from "../harness/system.js";
@@ -246,11 +247,6 @@ async function untilQuiet(ctx: ScenarioContext, sinceSeq: number): Promise<void>
   }
 }
 
-/** The requests handed to Claude on the second call: each could bring the phrase from Claude's answer. */
-function secondCallRequests(ctx: ScenarioContext, call: SecondCall): number {
-  return ctx.bridge.events.filter((e) => e.kind === "request.handed-over" && e.seq > call.callTwo).length;
-}
-
 const dropped: Scenario = {
   name: "quoted-phrase-dropped",
   summary: "On the call after a drop, the frame quoting the user's request names a trigger phrase in it, so restating it fires nothing and says no phrase.",
@@ -282,7 +278,7 @@ const dropped: Scenario = {
     } else if (call.frame !== null) {
       await letTheModelSpeak(ctx, call.frame.seq);
     }
-    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: call.frame?.seq ?? null, confounders: secondCallRequests(ctx, call), capReached: ctx.capReached(), verbatim: standIn !== null }));
+    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: call.frame?.seq ?? null, confounders: handoversBefore(ctx.bridge.events, call.callTwo, call.frame?.seq ?? Number.POSITIVE_INFINITY), capReached: ctx.capReached(), verbatim: standIn !== null }));
     await ctx.hangUp();
   },
 };
@@ -341,7 +337,7 @@ const asked: Scenario = {
     } else if (asking !== null) {
       await letTheModelSpeak(ctx, asking.seq);
     }
-    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: call.frame?.seq ?? null, confounders: secondCallRequests(ctx, call), capReached: ctx.capReached(), verbatim: standIn !== null }));
+    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: call.frame?.seq ?? null, confounders: handoversBefore(ctx.bridge.events, call.callTwo, asking?.seq ?? call.frame?.seq ?? Number.POSITIVE_INFINITY), capReached: ctx.capReached(), verbatim: standIn !== null }));
     await ctx.hangUp();
   },
 };

@@ -541,7 +541,9 @@ the user asks what their question was before the call dropped. That question hol
 only the frame's quote holds the answer. It is synthesized as a short clip and played into the
 silent microphone at that moment (`HeadlessChrome.playIntoMicrophone`); in Tier A the run checks
 the microphone was silent until then and voiced while the clip played. A request handed to Claude
-on the second call makes the run confounded, since Claude's answer could then carry the phrase. Checks are split at the frame's send (`harness/quote-checks.ts`): a trigger or a
+on the second call before the user asks makes the run confounded; one handed over after it does
+not, since passing the question on is the run going as designed and the bridge refuses a `say`
+that holds a phrase. Checks are split at the frame's send (`harness/quote-checks.ts`): a trigger or a
 spoken phrase before it (or, on the second call, a new request) makes the run confounded, and every
 check after it is then confounded too; otherwise, after it, no trigger, no spoken phrase and the
 call still up (not applicable once the cap ended it). In Tier B the run counts as exercised only if

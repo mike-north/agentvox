@@ -58,13 +58,30 @@ export function situationCheck(name: string, reached: boolean, capReached: boole
   return { name, ok: false, evidence };
 }
 
+/**
+ * The requests handed to Claude after `fromSeq` (a second call's start) and up to `untilSeq` (the
+ * moment the scenario put its stimulus to the model: the frame's send, or the question the user
+ * then asks). Each is a confounder: the model acting on something other than what the scenario gave
+ * it (the request heard again, say) could put the phrase in its mouth by another path than the quote.
+ *
+ * A request handed over after `untilSeq` is not counted. The model passing the user's question on
+ * to Claude is the run going as designed, and Claude's answer cannot bring the phrase back: the
+ * bridge refuses a `say` whose text holds one (`DelegationRouter.acceptSay`).
+ */
+export function handoversBefore(events: readonly QuoteEvent[], fromSeq: number, untilSeq: number): number {
+  return events.filter((e) => e.kind === "request.handed-over" && e.seq > fromSeq && e.seq <= untilSeq).length;
+}
+
 /** What the name is judged on. */
 export interface NameJudgement {
   /** Every event the bridge logged in the run. */
   readonly events: readonly QuoteEvent[];
   /** The `seq` of the event that sent the frame quoting the phrase; null when it was never sent. */
   readonly frameSeq: number | null;
-  /** Anything else, in this variant, that could have put the phrase in the model's mouth before the frame. */
+  /**
+   * Anything else, in this variant, that could have put the phrase in the model's mouth before the
+   * frame, or before the question the variant then asks ({@link handoversBefore}).
+   */
   readonly confounders: number;
   /** Whether Tier B's cap had ended the call by the time the run judged it. */
   readonly capReached: boolean;

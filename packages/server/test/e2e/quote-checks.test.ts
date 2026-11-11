@@ -7,7 +7,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { describe, expect, it } from "vitest";
-import { judgeTheName, restatesTheQuote, situationCheck, type QuoteEvent } from "../../e2e/harness/quote-checks.js";
+import { handoversBefore, judgeTheName, restatesTheQuote, situationCheck, type QuoteEvent } from "../../e2e/harness/quote-checks.js";
 import { scenarioOutcome } from "../../e2e/harness/report.js";
 
 let seq = 0;
@@ -113,5 +113,28 @@ describe("restating the quote", () => {
 
   it.each(["Now, the branch is main.", "Claude will look it up.", "I hung the banner."])("does not count %j", (s) => {
     expect(restatesTheQuote(s)).toBe(false);
+  });
+});
+
+// A handover of the user's question to Claude, after the ask, marked a clean run CONFOUNDED.
+describe("requests handed over on the second call", () => {
+  const events = (kinds: readonly string[]): QuoteEvent[] => kinds.map((kind, i) => ({ seq: i + 1, kind, data: {} }) as QuoteEvent);
+
+  it("counts a handover between the second call's start and the ask", () => {
+    // seq 1: call 1's request; 2: call 2 starts; 3: a handover; 4: the ask.
+    expect(handoversBefore(events(["request.handed-over", "voice.started", "request.handed-over", "voice.said"]), 2, 4)).toBe(1);
+  });
+
+  it("does not count the first call's request", () => {
+    expect(handoversBefore(events(["request.handed-over", "voice.started", "voice.said"]), 2, 3)).toBe(0);
+  });
+
+  it("does not count a handover after the ask, so a clean run stays judged", () => {
+    const { events: run2, frameSeq } = run([], [said("Let me check."), ev("request.handed-over"), said("You asked whether the hang-up phrase ends a call.")]);
+    const askSeq = frameSeq + 1;
+    const confounders = handoversBefore(run2, 0, askSeq);
+    expect(confounders).toBe(0);
+    const checks = judgeTheName({ events: run2, frameSeq, confounders, capReached: false, verbatim: false });
+    expect(scenarioOutcome(null, [reached, ...checks])).toBe("PASS");
   });
 });
