@@ -12,7 +12,7 @@ import { PLUGIN_SOURCE, stagePlugin } from "./scripts/stage.ts";
 export default defineConfig({
   test: {
     root: stagePlugin(),
-    include: ["hooks/**/*.spec.ts", "scripts/**/*.spec.ts"],
+    include: ["hooks/**/*.spec.ts", "scripts/**/*.spec.ts", "contributor/**/*.spec.ts"],
     environment: "node",
     // Specs that need the plugin exactly as installed (not the staged superset) read it from here.
     env: { VOX_PLUGIN_SOURCE: PLUGIN_SOURCE },
