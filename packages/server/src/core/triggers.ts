@@ -11,12 +11,14 @@
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
  *
- * Two kinds of text the bridge hands the model are kept from holding a phrase, since the model may
- * read them back as a sentence of its own. Claude's `say` text is refused, and the excerpt of a
- * turn that ended without one is left out, when {@link containsTriggerPhrase} finds one. The
- * user's words a frame quotes have each phrase replaced by its name ({@link nameTriggerPhrases}).
- * Both find phrases the same way, by what a voice would read aloud. The phrases themselves are
- * worded in `openai/trigger-phrases.ts`.
+ * Text from outside the bridge that the bridge hands the model is kept from holding a phrase,
+ * since the model may read it back as a sentence of its own. Claude's `say` text is refused, and
+ * the excerpt of a turn that ended without one is left out, when {@link containsTriggerPhrase}
+ * finds one. Any other outside text (the user's words a frame quotes, a reason or error the bridge
+ * reports, a step Claude took, a session's label) has each phrase replaced by its name
+ * ({@link nameTriggerPhrases}), where it is set in (`openai/prompt.ts`) and again at the router's
+ * exit to the voice model. Both find phrases the same way, by what a voice would read aloud. The
+ * phrases themselves are worded in `openai/trigger-phrases.ts`.
  */
 import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../openai/trigger-phrases.js";
 

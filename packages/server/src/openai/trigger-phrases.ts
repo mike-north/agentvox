@@ -36,8 +36,8 @@ export function denialPhrase(codeword: string): string {
 
 /**
  * The words of each phrase's name, as the voice model is told to say them when it repeats a quote
- * holding the name ({@link TRIGGER_PHRASE_NAMES}). They are ordinary words, so saying them acts on
- * nothing.
+ * or a report holding the name ({@link TRIGGER_PHRASE_NAMES}). They are ordinary words, so saying
+ * them acts on nothing.
  */
 export const SPOKEN_TRIGGER_PHRASE_NAMES = {
   stop: "the stop phrase",
@@ -45,12 +45,14 @@ export const SPOKEN_TRIGGER_PHRASE_NAMES = {
 } as const;
 
 /**
- * What stands in for the stop and hang-up phrases inside the user's words when the bridge quotes
- * them to the voice model (`core/triggers.ts` `nameTriggerPhrases`): the spoken name in brackets.
- * A model that reads the quote back says the name, which is no phrase the bridge acts on, so
- * repeating the bridge's text can never be what stops Claude or ends the call. The approval and
- * denial phrases have no name: they need a pending permission's codeword, and nothing quoting the
- * user reaches the model while a permission is pending.
+ * What stands in for the stop and hang-up phrases inside text from outside the bridge when the
+ * bridge hands it to the voice model (`core/triggers.ts` `nameTriggerPhrases`): the user's words a
+ * frame quotes, and text the bridge reports (a reason the session gave, an error, a step Claude
+ * took). The spoken name in brackets: a model that reads the text back says the name, which is no
+ * phrase the bridge acts on, so repeating the bridge's text can never be what stops Claude or ends
+ * the call. The approval and denial phrases have no name: they need a pending permission's
+ * codeword, the bridge's own random pick, and nothing quoting the user reaches the model while a
+ * permission is pending.
  */
 export const TRIGGER_PHRASE_NAMES = {
   stop: `[${SPOKEN_TRIGGER_PHRASE_NAMES.stop}]`,

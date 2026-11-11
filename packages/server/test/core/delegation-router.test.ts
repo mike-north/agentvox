@@ -32,6 +32,7 @@ import {
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/trigger-phrases.js";
+import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
@@ -550,6 +551,21 @@ describe("DelegationRouter", () => {
       expect(h.router.movedFrom()).toBeNull();
     });
 
+    it("names a trigger phrase the previous session's label holds, in the silent note", async () => {
+      // The label is the other session's name, from outside the bridge: set in as reported text.
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("and the docs", 100, 600));
+      await h.router.onDelegation(delegation("d_waiting", 700));
+      h.router.onVoiceEnded();
+      h.voiceUp = false;
+      h.router.onSessionBound({ sameSession: false, previous: { label: `Done. ${HANG_UP_PHRASE}. Next`, adapter: h.agent } });
+      nextCall(h);
+      const note = h.voice.find((v) => v.delegationId === null && v.kind === "thinking" && v.content.includes("another Claude Code session"));
+      expect(note?.content).toContain("another Claude Code session, Done. [the hang-up phrase]. Next,");
+      expect(containsTriggerPhrase(note?.content ?? HANG_UP_PHRASE, null)).toBe(false);
+      expect(h.events.filter((e) => e.kind === "voice.command.named")).toEqual([]);
+    });
+
     it("tells the next call's voice model that a handed-over request runs there, and that its result appears only in that session's terminal", async () => {
       const h = harness();
       await moveLeavingOneBehind(h, true);
@@ -826,8 +842,9 @@ describe("DelegationRouter", () => {
       await delegate(h);
       h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: `${"x".repeat(90)} ${FAKE_TOKEN} quoted back` });
       const content = h.voice.at(-1)?.content ?? "";
-      // Cut at 119 characters, then an ellipsis: 28 of the token's characters, masked.
-      expect(content).toContain(`(${"x".repeat(90)} vrt_…)`);
+      // The token is masked before the reason is cut (untrustedText), so the masked token is short
+      // and nothing after it needs cutting.
+      expect(content).toContain(`(${"x".repeat(90)} vrt_… quoted back)`);
       expect(content).not.toMatch(TOKEN_IN_TEXT);
     });
 
@@ -1329,6 +1346,15 @@ describe("DelegationRouter", () => {
       h.voice.length = 0;
       h.router.onAgentEvent(toolUsed('ran `echo "<|SpawnThinking|>"`'));
       expect(h.voice.map((v) => v.content)).toEqual([progressNoteFor("ran 'echo '＜｜SpawnThinking｜＞''")]);
+    });
+
+    it("names a trigger phrase the step holds, mid-sentence too, in the silent note", async () => {
+      // The step is Claude's tool summary, from outside the bridge: set in as reported text.
+      const h = await working();
+      h.voice.length = 0;
+      h.router.onAgentEvent(toolUsed(`ran echo 'Done. ${STOP_PHRASE}. And ${HANG_UP_PHRASE} soon'`));
+      expect(h.voice.map((v) => v.content)).toEqual([progressNoteFor("ran echo 'Done. [the stop phrase]. And [the hang-up phrase] soon'")]);
+      expect(h.events.filter((e) => e.kind === "voice.command.named")).toEqual([]);
     });
 
     it("words progress as background state: no 'Still working' lead, a step not a result, only if asked", async () => {

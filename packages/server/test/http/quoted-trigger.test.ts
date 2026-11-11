@@ -1,6 +1,9 @@
 /**
- * The user's own words, quoted into a frame around an unheard or out-of-date reply, never make the
- * bridge act on a trigger phrase when the voice model reads that frame back. The assembled bridge
+ * Text from outside the bridge, quoted or reported to the voice model, never makes the bridge act
+ * on a trigger phrase when the voice model reads it back: the user's own words quoted into a frame
+ * around an unheard or out-of-date reply, and the text the bridge reports to be spoken (the reason
+ * the session gave for refusing a request, the error a hand-over or a stop failed with, the action
+ * a permission question names). The assembled bridge
  * on loopback: a real {@link AgentVoxServer}, its real hook and `say` routes, a Unix socket
  * standing in for the bound session's inbox, and a scripted sideband in place of GPT-Live whose
  * voice model reads each commentary it is sent aloud, word for word.
@@ -13,7 +16,10 @@
  * hang-up trigger fires: no `voice.trigger` event, no interrupt, and the call stays up. The frame
  * still quotes the user, with the phrase named (`TRIGGER_PHRASE_NAMES`) rather than spelled out.
  * The recap that briefs the next call after a drop (`core/recap.ts`) is held to the same: its user
- * turns name a phrase, and Claude's say line is left out when its cut holds one.
+ * turns name a phrase, and Claude's say line is left out when its cut holds one. Reported text is
+ * held to it too (`openai/prompt.ts` `reportedText`): a refusal reason may quote the prompt it
+ * refused, and an error may name a path, so each phrase in it is named where it is set in, and the
+ * router's exit never has to name one itself (no `voice.command.named` event).
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation (commentary and delegation events)
  * @see https://code.claude.com/docs/en/hooks (UserPromptSubmit and PermissionRequest payloads)
@@ -30,6 +36,7 @@ import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
+import { REQUEST_DROPPED_PATH } from "../../src/http/requests-api.js";
 import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
@@ -242,6 +249,8 @@ function noTriggerActedOn(sideband: ScriptedSideband): void {
   expect(kinds("interrupt.requested")).toEqual([]);
   expect(kinds("call.ended")).toEqual([]);
   expect(sideband.isOpen).toBe(true);
+  // Each text named its phrases where it was set in; the exit's backstop had nothing to do.
+  expect(kinds("voice.command.named")).toEqual([]);
 }
 
 describe.each(QUOTED)("the user's words holding the $trigger phrase, quoted into a frame and read back verbatim", ({ trigger, words }) => {
@@ -412,4 +421,101 @@ it.each(["Hanging\u2F00up.", "Hanging\u2122up.", "Stopping\u2120Claude now."])("
   expect(await claudeSays(text)).toBe("contains-trigger-phrase");
   expect(call.commentary()).toEqual([]);
   noTriggerActedOn(call);
+});
+
+/**
+ * Outside text holding each trigger phrase as a sentence of its own, as a session's refusal reason
+ * or an error's message could: a reason that quotes the refused prompt, a path in an error. As a
+ * socket path it is relative and names no directory that exists, so connecting to it fails at once
+ * with an error that quotes it.
+ */
+const REPORTED: readonly { readonly trigger: "stop" | "hangUp"; readonly text: string }[] = [
+  { trigger: "stop", text: `Is it this. ${STOP_PHRASE}. Or longer` },
+  { trigger: "hangUp", text: `Is it this. ${HANG_UP_PHRASE}. Or longer` },
+];
+
+/** Binds the test session again, its inbox at `socketPath`, so every post to it fails. */
+function inboxUnreachable(socketPath: string): void {
+  server.bindSession({ sessionId: SESSION_ID, socketPath, token: null, label: "quoted-test", cwd: null, interrupt: { kind: "none" } });
+}
+
+describe.each(REPORTED)("outside text holding the $trigger phrase, reported to be spoken and read back verbatim", ({ trigger, text }) => {
+  const reportsWithTheName = (note: string): void => {
+    expect(note).toContain(TRIGGER_PHRASE_NAMES[trigger]);
+    expect(containsTriggerPhrase(note, null)).toBe(false);
+  };
+
+  // Bug: the session's refusal reason went into spoken commentary cut but otherwise as given, so a
+  // prompt hook's reason quoting the user's words made the call hang up when it was read aloud.
+  it("fires no trigger from the note that the session refused a request, its reason quoting the phrase", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "fix the parser");
+    const res = await postJson(`${baseUrl}${REQUEST_DROPPED_PATH}`, {
+      sessionId: SESSION_ID,
+      requestId: "d_a",
+      reason: `A prompt hook blocked this prompt: ${text}?`,
+    });
+    expect(res.status).toBe(200);
+    const note = await frameSent(call, "The request did not reach Claude Code: its session refused it");
+    await readAloud(call, note);
+    noTriggerActedOn(call);
+    reportsWithTheName(note);
+  });
+
+  // Bug: the hand-over's error message went into spoken commentary cut but otherwise as given.
+  it("fires no trigger from the note that a request could not be handed over, its error quoting the phrase", async () => {
+    inboxUnreachable(`${text}/s.sock`);
+    const call = await callStarted("tab-1");
+    const at = sessionMs(100);
+    call.userSays("fix the parser", at);
+    call.delegates("d_a", at + 600);
+    const note = await frameSent(call, "The request could not reach Claude Code");
+    expect(kinds("request.post-failed")).toHaveLength(1);
+    await readAloud(call, note);
+    noTriggerActedOn(call);
+    reportsWithTheName(note);
+  });
+
+  // Bug: the queued stop message's error went into spoken commentary cut but otherwise as given.
+  it("fires no trigger from the note that stopping Claude failed, its error quoting the phrase", async () => {
+    inboxUnreachable(`${text}/s.sock`);
+    const call = await callStarted("tab-1");
+    // The user asks for a stop and the model says the stop phrase: Claude has no Escape path, and
+    // the stop message cannot be posted.
+    call.userSays("Stop the work.", sessionMs(100));
+    call.modelSays(`${STOP_PHRASE}.`, sessionMs(700));
+    const note = await frameSent(call, "Stopping Claude failed");
+    expect(kinds("interrupt.requested")).toHaveLength(1);
+    // Checked before the log is cleared: the note itself was sent with its phrase named.
+    expect(kinds("voice.command.named")).toEqual([]);
+    events.length = 0;
+    await readAloud(call, note);
+    noTriggerActedOn(call);
+    reportsWithTheName(note);
+  });
+
+  // The permission announcement names the action from Claude's tool input; a pending permission
+  // gates the stop and hang-up phrases on speech after the question, so the user talks while the
+  // question is read.
+  it("fires no trigger from the permission announcement, the action it names quoting the phrase", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "say the line");
+    await takenUp("d_a");
+    const permission = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: SESSION_ID,
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: `echo '${text}'` },
+    });
+    const note = await frameSent(call, "Claude wants to");
+    call.userSays("Hm, let me think.", sessionMs(100));
+    await readAloud(call, note);
+    noTriggerActedOn(call);
+    reportsWithTheName(note);
+    // The user declines, so the held permission is answered and the hook returns.
+    const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
+    call.userSays("No.", sessionMs(100));
+    call.modelSays(`${denial}.`, sessionMs(600));
+    expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
+  });
 });
