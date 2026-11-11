@@ -410,6 +410,11 @@ export interface EventCatalogue {
    * text came in without being named where it was set in; the exit named it before sending.
    */
   "voice.command.named": { readonly kind: VoiceCommandKind };
+  /**
+   * While a permission was pending, a commentary or thinking append held its approval or denial
+   * phrase (outside text that held the secret codeword by chance); the exit named it before sending.
+   */
+  "voice.command.verdict-named": { readonly kind: VoiceCommandKind };
   /** A call ended: a person hung up, the voice agent did, or the bridge did on its own (`page-lost`, `phone-link-failed`). */
   "call.ended": { readonly by: CallEndedBy };
   /** A hang-up from a page that no longer holds the call was ignored. */

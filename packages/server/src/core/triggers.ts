@@ -15,10 +15,11 @@
  * since the model may read it back as a sentence of its own. Claude's `say` text is refused, and
  * the excerpt of a turn that ended without one is left out, when {@link containsTriggerPhrase}
  * finds one. Any other outside text (the user's words a frame quotes, a reason or error the bridge
- * reports, a step Claude took, a session's label) has each phrase replaced by its name
- * ({@link nameTriggerPhrases}), where it is set in (`openai/prompt.ts`) and again at the router's
- * exit to the voice model. Both find phrases the same way, by what a voice would read aloud. The
- * phrases themselves are worded in `openai/trigger-phrases.ts`.
+ * reports, a step Claude took, a session's label, the user's name) has each stop or hang-up phrase
+ * replaced by its name ({@link nameTriggerPhrases}), where it is set in (`openai/prompt.ts`) and
+ * again at the router's exit to the voice model, which also names the pending permission's approval
+ * and denial phrases. Both find phrases the same way, by what a voice would read aloud. The phrases
+ * themselves are worded in `openai/trigger-phrases.ts`.
  */
 import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../openai/trigger-phrases.js";
 
@@ -343,20 +344,41 @@ export function containsTriggerPhrase(text: string, codeword: string | null): bo
 }
 
 /**
- * `text`, someone else's words the bridge is about to quote to the voice model, with every stop
- * or hang-up phrase in it replaced by that phrase's plain name ({@link TRIGGER_PHRASE_NAMES}), so
- * a model that reads the quote back says the name and never the phrase. It finds the phrases
- * exactly as {@link containsTriggerPhrase} does, so no phrase that guard would refuse survives;
- * the words between and around them are kept as written, and text with no phrase in it is
- * returned unchanged. Matches that overlap (the same phrase heard in two readings, or a phrase
- * repeated without a break) are named once, as one stretch of text, so no part of either is left.
+ * True when `text` holds `codeword` (a pending or candidate permission's) the way the voice model
+ * would read it aloud, by the same matching as {@link containsTriggerPhrase}. Unlike that guard it
+ * looks for nothing else, so a permission's codeword can be chosen to be one the text it is
+ * announced with does not hold.
  */
-export function nameTriggerPhrases(text: string): string {
+export function containsCodeword(text: string, codeword: string): boolean {
+  return phraseSpans(heardReadings(text), codeword).length > 0;
+}
+
+/**
+ * `text`, someone else's words the bridge is about to hand the voice model, with every stop or
+ * hang-up phrase in it replaced by that phrase's plain name ({@link TRIGGER_PHRASE_NAMES}), and,
+ * given the pending permission's `codeword`, every approval or denial phrase it makes, so a model
+ * that reads the text back says the name and never the phrase. It finds the phrases exactly as
+ * {@link containsTriggerPhrase} does, so no stop or hang-up phrase that guard would refuse
+ * survives; the codeword alone, without its verb, is no phrase and is kept. The words between and
+ * around the phrases are kept as written, and text with no phrase in it is returned unchanged.
+ * Matches that overlap (the same phrase heard in two readings, or a phrase repeated without a
+ * break) are named once, as one stretch of text, so no part of either is left.
+ */
+export function nameTriggerPhrases(text: string, codeword: string | null = null): string {
   const readings = heardReadings(text);
-  const found = [
-    ...phraseSpans(readings, STOP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.stop })),
-    ...phraseSpans(readings, HANG_UP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.hangUp })),
-  ].sort((a, b) => a.start - b.start || b.end - a.end);
+  const phrases: { readonly phrase: string; readonly name: string }[] = [
+    { phrase: STOP_PHRASE, name: TRIGGER_PHRASE_NAMES.stop },
+    { phrase: HANG_UP_PHRASE, name: TRIGGER_PHRASE_NAMES.hangUp },
+    ...(codeword === null
+      ? []
+      : [
+          { phrase: approvalPhrase(codeword), name: TRIGGER_PHRASE_NAMES.approve },
+          { phrase: denialPhrase(codeword), name: TRIGGER_PHRASE_NAMES.deny },
+        ]),
+  ];
+  const found = phrases
+    .flatMap(({ phrase, name }) => phraseSpans(readings, phrase).map((span) => ({ ...span, name })))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
   const merged: { start: number; end: number; name: string }[] = [];
   for (const span of found) {
     const last = merged.at(-1);
