@@ -376,10 +376,10 @@ export class MailboxConnection {
   /**
    * Whether the newest accepted object shows this run's call over for good: an earlier accepted
    * object of the run showed it up, and now it reads `idle`. An `idle` object before the call was
-   * ever up is a setup window, not an ending. `idle` is the final state: the service writes it from the same synchronous turn in which `noteCallEnded` stops its
-   * read of the phone's desired state, so nothing it says can be read after that. `ending` is not
-   * final, since the bridge still reads and answers the phone's statements while a hang-up waits
-   * for the session to close.
+   * ever up is a setup window, not an ending. `idle` is the final state: the service writes it from
+   * the same synchronous turn in which `noteCallEnded` stops its read of the phone's desired state,
+   * so nothing it says can be read after that. `ending` is not final, since the bridge still reads
+   * and answers the phone's statements while a hang-up waits for the session to close.
    */
   #callIsOver(): boolean {
     const latest = this.#latest;
