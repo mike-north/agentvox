@@ -249,7 +249,7 @@ interface Pending {
    * The model's latest speech carrying the reply (a fragment or sentence sharing its words): where
    * it ends on the call's timeline (`untilMs`, for the user's speech), and until when its audio
    * plays on the tracker's clock (`audioUntil`). Null before it said any of it, and once a complete
-   * sentence of the model's no longer carries it (the model moved on).
+   * sentence of the model's shows it moved on (see `#movesOn`).
    */
   said: { untilMs: number; audioUntil: number } | null;
   /** Whether this is the re-offer of a reply that was cut: no newer reply replaces it. */
@@ -314,7 +314,7 @@ export class ReplyTracker {
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
       if (counts && this.#carries(since, entry)) {
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
-      } else if (!isFiller(sentence.text) && wordStems(sentence.text).size > 0) {
+      } else if (this.#movesOn(sentence.text, entry)) {
         entry.said = null;
       }
       if (this.#voiced(counts, entry)) {
@@ -428,6 +428,18 @@ export class ReplyTracker {
   #carries(text: string, entry: Pending): boolean {
     const match = replyMatch(entry.words, entry.userWords);
     return match !== null && [...wordStems(text)].some((word) => match.words.has(word));
+  }
+
+  /**
+   * Whether `sentence` shows the model has moved on from the reply: it says something of substance
+   * (a content word) and none of it is the reply's, the user's words in it included. A sentence of
+   * only function words ("Is that it?"), or one of the reply's words the user also said (the "One,"
+   * of a count the user asked for, ended by a pause), says nothing either way.
+   */
+  #movesOn(sentence: string, entry: Pending): boolean {
+    if (isFiller(sentence)) return false;
+    const content = contentStems(sentence);
+    return content.size > 0 && ![...content].some((w) => entry.words.content.has(w));
   }
 
   /**

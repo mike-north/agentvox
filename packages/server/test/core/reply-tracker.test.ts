@@ -467,6 +467,26 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
+  // The call loop's run of this: the user asked for a count from one, the model paused after
+  // "One,", and that word, the user's own, ended a sentence that was taken for the model moving on.
+  it("is cut when the floor is taken in a pause after a sentence of only the user's words (bug: a pause mid-count taken for the reply's end)", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer({ ...CUT_OFFER, askedWith: "explain permission prompts, then count from one to fifteen" });
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    say("One,", 300);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+  });
+
+  it("is still followed through a sentence of only function words", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    say("So, is that it?", 500);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+  });
+
   it("is voiced, not cut, when the floor is taken after the model moved on from it", () => {
     const { tracker, verdicts, say } = rig();
     tracker.offer(CUT_OFFER);
