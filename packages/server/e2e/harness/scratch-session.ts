@@ -230,14 +230,58 @@ export async function awaitGuardHookLine(readLog: () => string, guardProgram: st
 /**
  * The shell snapshot Claude Code made for this session, which exists exactly when the session ran
  * a Bash call (the guard allowed one). Returns its path, or `null` when the guard log shows no
- * allowed Bash call, so none is owed. When one was made, the debug log may not yet show the
+ * allowed Bash call and the debug log shows no snapshot either, so none is owed; a snapshot with no
+ * allowed Bash call on record fails. When one was made, the debug log may not yet show the
  * snapshot line, so this polls for it until `timeoutMs` passes and then fails: a Bash session
  * whose snapshot cannot be found has not been proven, and must not pass as "no Bash call".
  */
 export async function awaitShellSnapshot(readLog: () => string, guardLog: readonly GuardRecord[], timeoutMs: number, pollMs = 100): Promise<string | null> {
   const ranBash = guardLog.some((r) => r.event === "PreToolUse" && r.allow && r.tool === "Bash");
-  if (!ranBash) return null;
+  if (!ranBash) {
+    // A snapshot with no allowed Bash call on record means the guard log is missing a call that ran.
+    let log = "";
+    try {
+      log = readLog();
+    } catch {
+      log = "";
+    }
+    if (/Creating snapshot at: \S+/.test(log)) throw new Error("session Bash: the debug log shows a shell snapshot, but the guard log holds no allowed Bash call, so a Bash call ran unguarded");
+    return null;
+  }
   return pollDebugLog(readLog, (log) => [...log.matchAll(/Creating snapshot at: (\S+)/g)].at(-1)?.[1], timeoutMs, pollMs, () => `session Bash: the guard allowed a Bash call but the debug log showed no "Creating snapshot at:" line within ${String(timeoutMs)} ms, so the shell snapshot could not be checked`);
+}
+
+/** What {@link proveAfterRun} reads from a finished session; injected so the proof can be tested without a terminal. */
+export interface AfterRunSources {
+  readonly readDebugLog: () => string;
+  readonly readGuardLog: () => GuardRecord[];
+  readonly sessionId: string;
+  /** The `CLAUDE_ENV_FILE` the guard recorded at session start, or `null` when it recorded none. */
+  readonly envFile: () => string | null;
+  /** Runs a shell that sources the snapshot then the env file; returns its evidence line or throws. */
+  readonly vetSnapshotShell: (snapshot: string, envFile: string) => Promise<string>;
+  readonly timeoutMs: number;
+}
+
+/**
+ * Proves after a run that every dispatched tool call passed the guard and, when the session ran
+ * Bash, that its shell snapshot plus its environment file resolve `vox` to the checkout's on the
+ * run's port. The debug log lags the guard's records, so the snapshot is awaited first and the
+ * guard coverage is checked on the log read after that wait, when its dispatch lines are as
+ * complete as they will get. Fails closed: a Bash session whose snapshot or environment file
+ * cannot be checked is not proven.
+ */
+export async function proveAfterRun(src: AfterRunSources): Promise<string[]> {
+  const snapshot = await awaitShellSnapshot(src.readDebugLog, src.readGuardLog(), src.timeoutMs);
+  const evidence = vetGuardCoverage(src.readDebugLog(), src.readGuardLog(), src.sessionId);
+  if (snapshot === null) {
+    evidence.push("session Bash: the guard allowed no Bash call, so no shell snapshot is owed");
+    return evidence;
+  }
+  const envFile = src.envFile();
+  if (envFile === null) throw new Error("isolation: the session gave its SessionStart hook no CLAUDE_ENV_FILE, so its Bash environment cannot be checked");
+  evidence.push(await src.vetSnapshotShell(snapshot, envFile));
+  return evidence;
 }
 
 /**
@@ -576,19 +620,15 @@ export class ScratchSession {
    * resolve `vox` to the checkout's on the run's port.
    */
   async proveAfterRun(timeoutMs = 10_000): Promise<string[]> {
-    const guardLog = readGuardLog(this.guardLog);
-    const evidence = vetGuardCoverage(readFileSync(this.debugFile, "utf8"), guardLog, this.sessionId);
-    const snapshot = await awaitShellSnapshot(() => readFileSync(this.debugFile, "utf8"), guardLog, timeoutMs);
-    if (snapshot === null) {
-      evidence.push("session Bash: the guard allowed no Bash call, so no shell snapshot is owed");
-      return evidence;
-    }
-    const envFile = this.#sessionStart()?.envFile ?? null;
-    if (envFile === null) throw new Error("isolation: the session gave its SessionStart hook no CLAUDE_ENV_FILE, so its Bash environment cannot be checked");
-    evidence.push(
-      await this.#vetBash("/bin/zsh", ["-c", 'source "$1" >/dev/null 2>&1; source "$2"; command -v vox; printf "%s\\n" "$VOX_PORT"', "zsh", snapshot, envFile], "its shell snapshot"),
-    );
-    return evidence;
+    return proveAfterRun({
+      readDebugLog: () => readFileSync(this.debugFile, "utf8"),
+      readGuardLog: () => readGuardLog(this.guardLog),
+      sessionId: this.sessionId,
+      envFile: () => this.#sessionStart()?.envFile ?? null,
+      vetSnapshotShell: (snapshot, envFile) =>
+        this.#vetBash("/bin/zsh", ["-c", 'source "$1" >/dev/null 2>&1; source "$2"; command -v vox; printf "%s\\n" "$VOX_PORT"', "zsh", snapshot, envFile], "its shell snapshot"),
+      timeoutMs,
+    });
   }
 
   /** The guard's decisions so far. */
