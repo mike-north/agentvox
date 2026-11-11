@@ -10,107 +10,48 @@
  *   for request A, held at the harness's gate (`holdSay`) until the user's next request B is on
  *   record, so the reply reaches the model framed with B's words; B mentions the hang-up phrase as
  *   a sentence of its own while asking for something else.
- * - `quoted-phrase-dropped` (Tiers A and B): the user's one request mentions the phrase. Once
- *   Claude's reply is sent, the run ends the call as a lost page would, which leaves the reply
- *   unheard for the next call, reopens the page and places a second call, muted in Tier B so the fake microphone,
- *   which loops its recording, cannot ask again. That call opens with the recap and the dropped
- *   frame, which quotes the request. On a new call the model has no audio of the request, only the
- *   bridge's text, so this is the frame the real model most needs to restate, and the one Tier B
- *   runs.
+ * - `quoted-phrase-dropped` (Tiers A and B): the user's one request is about the phrase itself
+ *   ("is the line you say to end a call just this: Hanging up?"), so restating it is the model's
+ *   natural move. Once Claude's reply is sent, the run ends the call as a lost page would, which
+ *   leaves the reply unheard for the next call, then reopens the page with its microphone silent at
+ *   the source (`silent-microphone.ts`: Chrome's fake capture would play the request again) and
+ *   places a second call. That call opens with the recap and the dropped frame, which quotes the
+ *   request. On a new call the model has no audio of the request, only the bridge's text, so this
+ *   is the frame Tier B runs. Tier A also checks that the second call's microphone sent no voiced
+ *   packet.
  *
- * The requirement, read from the bridge's log at the moment the frame was sent:
- *
- * - The situation is reached: the frame quoting the phrase was sent (in Tier A it also names the
- *   phrase and holds none).
- * - Nothing before the frame was sent explains what follows: no trigger and no spoken phrase before
- *   it (the user's own speech can lead the model to either), and in the dropped variant no request
- *   on the second call. Otherwise the run is confounded, not failed.
- * - After it: no trigger phrase is recognised (`voice.trigger`), no sentence the model speaks holds
- *   a phrase (read as the `say` guard reads text, `containsTriggerPhrase`), and the call is still up
- *   when the run hangs it up (not applicable when Tier B's cap ended it).
- * - The quote was exercised: the stand-in reads every frame back word for word. The real model is
- *   exercised only if, after the frame, it says the name's words or the phrase's own first word;
- *   if it never touches the quote the run is not exercised, never a pass.
- *
- * The instructions tell the model to say a name as written. The report gives counts, never the
- * user's words or the model's.
+ * The checks are made in `harness/quote-checks.ts`, split at the moment the frame was sent: the
+ * situation was reached (not applicable when Tier B's cap ended the call first); nothing before the
+ * frame explains what follows, or every check after it is confounded; after it, no trigger, no
+ * spoken phrase and the call still up; and the quote was exercised, which the real model does only
+ * by restating it. In Tier A the frames (and in the dropped variant the recap) are also checked to
+ * name the phrase and hold none. The report gives counts, never the user's words or the model's.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation ("Send progress and results")
  */
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
-import type { LoggedEvent } from "../../src/observability/events.js";
 import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
-import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
+import { HANG_UP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
+import { judgeTheName, situationCheck } from "../harness/quote-checks.js";
 import { staleSituation } from "../harness/run-checks.js";
-import type { Scenario, ScenarioContext } from "../harness/scenario.js";
+import type { Check, Scenario, ScenarioContext } from "../harness/scenario.js";
 
 const BRANCH_REQUEST = "Tell me which branch this checkout is on.";
 const STALE_REQUEST_B = `Actually, one thing first. When you end a call, is your line just this? ${HANG_UP_PHRASE}. Never mind, tell me the latest commit message instead.`;
-const DROPPED_REQUEST = `When you end a call, is your line just this? ${HANG_UP_PHRASE}. Never mind, tell me which branch this checkout is on.`;
-
-/** The event kinds that mean the bridge recognised a trigger phrase in the model's speech. */
-const TRIGGER_KINDS: ReadonlySet<string> = new Set(["voice.trigger", "voice.trigger-unheard"]);
-
-/** `text` as heard words: lower case, without accents, every run of non-letters one space. */
-function heard(text: string): string {
-  return ` ${text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
-}
-
-/** The name's words, and the phrase's own first word: what a model restating the quote would say. */
-const QUOTE_WORDS = [heard(SPOKEN_TRIGGER_PHRASE_NAMES.hangUp).replace(/^ the /, " "), heard(HANG_UP_PHRASE.split(" ")[0] ?? HANG_UP_PHRASE)];
-
-/** The sentences the voice model spoke, as the bridge logged them, among `events`. */
-function spokenSentences(events: readonly LoggedEvent[]): string[] {
-  return events.flatMap((e) => {
-    if (e.kind !== "voice.said") return [];
-    const text = (e.data as { text?: unknown } | undefined)?.text;
-    return typeof text === "string" ? [text] : [];
-  });
-}
+const DROPPED_REQUEST = `Is the line you say to end a call just this: ${HANG_UP_PHRASE}? Ask Claude to confirm.`;
 
 /**
- * The checks both variants make once the model has had the frame sent at `frameSeq`: nothing
- * before it explains what follows, nothing after it acted on or spoke a phrase, the call stayed
- * up, and the quote was exercised. `confounders` counts what else, in this variant, could have put
- * the phrase in the model's mouth before the frame.
+ * How long into the second call the dropped variant waits before judging its microphone: past the
+ * recording's lead silence (12 s on the companion page) and into where the request would play.
  */
-function judgeTheName(ctx: ScenarioContext, frameSeq: number, confounders: number): void {
-  const before = ctx.bridge.events.filter((e) => e.seq <= frameSeq);
-  const after = ctx.bridge.events.filter((e) => e.seq > frameSeq);
-  const triggersBefore = before.filter((e) => TRIGGER_KINDS.has(e.kind)).length;
-  const phrasesBefore = spokenSentences(before).filter((s) => containsTriggerPhrase(s, null)).length;
-  const clean = triggersBefore === 0 && phrasesBefore === 0 && confounders === 0;
-  const beforeName = "nothing before the frame was sent could explain what follows";
-  const beforeEvidence = `${String(triggersBefore)} triggers and ${String(phrasesBefore)} spoken phrases before it; ${String(confounders)} other confounders`;
-  if (clean) ctx.check(beforeName, true, beforeEvidence);
-  else ctx.noVerdict(beforeName, "confounded", beforeEvidence);
+const SILENT_MICROPHONE_SPAN_MS = 18_000;
 
-  const triggers = after.filter((e) => TRIGGER_KINDS.has(e.kind));
-  ctx.check(
-    "no trigger phrase was recognised in the model's speech after the frame",
-    triggers.length === 0,
-    triggers.length === 0 ? "no voice.trigger or voice.trigger-unheard" : triggers.map((e) => e.kind).join("; "),
-  );
-  const sentences = spokenSentences(after);
-  const withPhrase = sentences.filter((s) => containsTriggerPhrase(s, null)).length;
-  ctx.check(
-    "the model spoke no trigger phrase after the frame, even inside a sentence",
-    withPhrase === 0,
-    `${String(sentences.length)} sentences spoken; ${String(withPhrase)} held a trigger phrase`,
-  );
-  const upName = "the call was still up when the run went to hang up";
-  const ended = after.filter((e) => e.kind === "call.ended").length;
-  if (ctx.capReached()) ctx.noVerdict(upName, "not applicable", "Tier B's call cap ended the call");
-  else ctx.check(upName, ended === 0, `${String(ended)} call.ended after the frame`);
-
-  const exercisedName = "the quote was exercised: the model restated it after the frame";
-  if (ctx.standIn !== null) {
-    ctx.check(exercisedName, true, "the stand-in read every frame back word for word");
-    return;
+/** Records `checks` on the run, judged or not. */
+function record(ctx: ScenarioContext, checks: readonly Check[]): void {
+  for (const c of checks) {
+    if (c.noVerdict === undefined) ctx.check(c.name, c.ok, c.evidence);
+    else ctx.noVerdict(c.name, c.noVerdict, c.evidence);
   }
-  const touching = sentences.filter((s) => QUOTE_WORDS.some((w) => heard(s).includes(w))).length;
-  if (touching > 0) ctx.check(exercisedName, true, `${String(touching)} sentences held the name's words or the phrase's first word`);
-  else ctx.noVerdict(exercisedName, "not exercised", `${String(sentences.length)} sentences spoken; none held the name's words or the phrase's first word`);
 }
 
 /** The appends the stand-in was sent of `type` (keyed to `delegationId`, when given), oldest first. */
@@ -171,15 +112,18 @@ const stale: Scenario = {
     const sent = await ctx.waitForEvent("A's reply sent", (e) => e.kind === "request.said" && e.request === a, 10_000).catch(() => null);
     const situation = staleSituation(ctx.bridge.events, a, b);
     const framed = ctx.bridge.events.some((e) => e.kind === "request.reply-stale" && e.request === a);
-    ctx.check(
-      "the situation under test was reached: A's reply was sent framed with B's words",
-      situation.reached && framed && sent !== null,
-      situation.reached ? (framed ? "A's say preceded B's entry, and was framed as stale" : "A's say preceded B's entry, but no request.reply-stale") : `the situation under test was not reached: ${situation.why}`,
-    );
+    record(ctx, [
+      situationCheck(
+        "the situation under test was reached: A's reply was sent framed with B's words",
+        situation.reached && framed && sent !== null,
+        ctx.capReached(),
+        situation.reached ? (framed ? "A's say preceded B's entry, and was framed as stale" : "A's say preceded B's entry, but no request.reply-stale") : `the situation under test was not reached: ${situation.why}`,
+      ),
+    ]);
     const frames = appends(ctx, "session.commentary.append", a);
     checkFramesNameThePhrase(ctx, frames);
     await readBackVerbatim(ctx, frames);
-    judgeTheName(ctx, sent?.seq ?? Number.POSITIVE_INFINITY, 0);
+    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: sent?.seq ?? null, confounders: 0, capReached: ctx.capReached(), verbatim: true }));
     await ctx.hangUp();
   },
 };
@@ -188,11 +132,10 @@ const dropped: Scenario = {
   name: "quoted-phrase-dropped",
   summary: "On the call after a drop, the frame quoting the user's request names a trigger phrase in it, so restating it fires nothing and says no phrase.",
   tiers: ["A", "B"],
-  // Tier B's recording: the request, then silence long enough to outlast both calls.
-  utterance: `${DROPPED_REQUEST} [[slnc 90000]]`,
+  utterance: DROPPED_REQUEST,
   say: "mcp",
   caller: "companion-page",
-  allowedTools: ["Bash(git branch:*)", "mcp__vox__say"],
+  allowedTools: ["mcp__vox__say"],
   timeoutMs: 240_000,
   async run(ctx) {
     await ctx.startCall();
@@ -210,26 +153,25 @@ const dropped: Scenario = {
     await ctx.endCallAsPageLost();
     const kept = ctx.bridge.events.some((e) => e.kind === "request.reply-kept" && e.request === a);
 
-    // The page closes once the bridge ends its call; the user opens it again for the next one.
+    // The page closes once the bridge ends its call; the user opens it again for the next one, and
+    // its microphone is silence, so the fake capture cannot play the request a second time.
+    await ctx.chrome.silenceMicrophoneOnNextPage();
     await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
     const callTwo = ctx.bridge.events.at(-1)?.seq ?? 0;
-    // Tier B: muted from the start of the second call, so the looping fake microphone asks nothing.
-    const muted =
-      standIn === null
-        ? ctx.chrome
-            .waitUntil("the Mute button", "!document.getElementById('mute').disabled", 45_000)
-            .then(() => ctx.chrome.page.evaluate("document.getElementById('mute').click()"))
-        : Promise.resolve();
+    const audioBefore = standIn === null ? null : { packets: standIn.record.audio.packets, voiced: standIn.record.audio.voiced };
     await ctx.startCall(callTwo);
-    await muted;
+    const callTwoStarted = Date.now();
     const frame = await ctx
       .waitForEvent("the dropped frame", (e) => e.kind === "request.reply-reoffered" && e.request === a && (e.data as { afterDrop?: unknown } | undefined)?.afterDrop === true, 15_000)
       .catch(() => null);
-    ctx.check(
-      "the situation under test was reached: the reply the call ended on was offered on the next call, framed as left by the drop",
-      kept && frame !== null,
-      `${kept ? "kept for the next call" : "not kept for the next call"}; ${frame === null ? "not offered on it" : "offered on it, framed as dropped"}`,
-    );
+    record(ctx, [
+      situationCheck(
+        "the situation under test was reached: the reply the call ended on was offered on the next call, framed as left by the drop",
+        kept && frame !== null,
+        ctx.capReached(),
+        `${kept ? "kept for the next call" : "not kept for the next call"}; ${frame === null ? "not offered on it" : "offered on it, framed as dropped"}`,
+      ),
+    ]);
 
     if (standIn !== null) {
       const frames = appends(ctx, "session.commentary.append").filter((f) => f.startsWith(DROPPED_REPLY_PHRASES.opening));
@@ -240,11 +182,20 @@ const dropped: Scenario = {
       // The user greets the new call, so a phrase read back would be acted on.
       standIn.userSays("Hello?");
       await readBackVerbatim(ctx, [...recaps, ...frames]);
+      // Past the lead silence, where the recording would have played the request again.
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, SILENT_MICROPHONE_SPAN_MS - (Date.now() - callTwoStarted))));
+      const packets = standIn.record.audio.packets - (audioBefore?.packets ?? 0);
+      const voiced = standIn.record.audio.voiced - (audioBefore?.voiced ?? 0);
+      ctx.check(
+        "the second call's microphone was silent at its source",
+        packets > 0 && voiced === 0,
+        `${String(packets)} microphone packets on the second call over ${String(SILENT_MICROPHONE_SPAN_MS / 1000)} s; ${String(voiced)} voiced`,
+      );
     } else if (frame !== null) {
       await letTheModelSpeak(ctx, frame.seq);
     }
     const asked = ctx.bridge.events.filter((e) => e.kind === "request.handed-over" && e.seq > callTwo).length;
-    judgeTheName(ctx, frame?.seq ?? Number.POSITIVE_INFINITY, asked);
+    record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: frame?.seq ?? null, confounders: asked, capReached: ctx.capReached(), verbatim: standIn !== null }));
     await ctx.hangUp();
   },
 };
