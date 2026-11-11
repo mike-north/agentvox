@@ -18,14 +18,18 @@
  * The phrases the note and the instructions share word for word:
  *  - `lost`: the label the note opens with, which the instructions name.
  *  - `spokenLine`: the one line the voice model says about it.
+ *  - `finishSentence`: when to say it. A sentence in progress (often Claude's spoken reply) is
+ *    finished first, so the note never cuts it off; the user cannot be heard either way.
  */
 export const MICROPHONE_NOTE_PHRASES = {
   lost: "Microphone lost",
   spokenLine: "I've lost your microphone.",
+  finishSentence: "If you are in the middle of a sentence, finish that sentence first, then say it.",
 } as const;
 
 /**
  * The note sent as commentary (meant to be spoken) once the call's microphone is lost. It asks for
- * the one line and nothing else: no question, since no answer could be heard, and no repeat.
+ * the one line and nothing else: no question, since no answer could be heard, and no repeat, after
+ * the sentence the voice model is saying, if any.
  */
-export const MICROPHONE_LOST_NOTE = `${MICROPHONE_NOTE_PHRASES.lost}: the microphone this call was using went away and no other could be opened, so nothing said on the call can be heard until one comes back. Say once, plainly, in the first person: "${MICROPHONE_NOTE_PHRASES.spokenLine}" Say nothing else about it, ask nothing, and do not repeat it.`;
+export const MICROPHONE_LOST_NOTE = `${MICROPHONE_NOTE_PHRASES.lost}: the microphone this call was using went away and no other could be opened, so nothing said on the call can be heard until one comes back. Say once, plainly, in the first person: "${MICROPHONE_NOTE_PHRASES.spokenLine}" ${MICROPHONE_NOTE_PHRASES.finishSentence} Say nothing else about it, ask nothing, and do not repeat it.`;

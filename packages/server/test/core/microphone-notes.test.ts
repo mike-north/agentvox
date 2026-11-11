@@ -16,6 +16,14 @@ describe("MICROPHONE_NOTE_PHRASES", () => {
     expect(MICROPHONE_NOTE_PHRASES.spokenLine).not.toMatch(/Claude/u);
   });
 
+  // Product decision D119: the voice finishes the sentence it is saying, then says the mic is lost.
+  it("waits for the end of the sentence in progress, then says it", () => {
+    expect(MICROPHONE_NOTE_PHRASES.finishSentence).toBe(
+      "If you are in the middle of a sentence, finish that sentence first, then say it.",
+    );
+    expect(containsTriggerPhrase(MICROPHONE_NOTE_PHRASES.finishSentence, null)).toBe(false);
+  });
+
   it("cannot fire a trigger phrase, whatever permission might be pending", () => {
     const line = MICROPHONE_NOTE_PHRASES.spokenLine;
     expect(detectTrigger(line, null)).toBeNull();
@@ -28,6 +36,10 @@ describe("MICROPHONE_LOST_NOTE", () => {
   it("opens with the label the instructions name, and quotes the spoken line word for word", () => {
     expect(MICROPHONE_LOST_NOTE.startsWith(`${MICROPHONE_NOTE_PHRASES.lost}: `)).toBe(true);
     expect(MICROPHONE_LOST_NOTE).toContain(`"${MICROPHONE_NOTE_PHRASES.spokenLine}"`);
+  });
+
+  it("asks the voice to finish the sentence it is saying before the line (D119)", () => {
+    expect(MICROPHONE_LOST_NOTE).toContain(`"${MICROPHONE_NOTE_PHRASES.spokenLine}" ${MICROPHONE_NOTE_PHRASES.finishSentence}`);
   });
 
   it("asks for the line once and nothing else", () => {

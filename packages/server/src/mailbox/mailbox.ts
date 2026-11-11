@@ -494,6 +494,15 @@ export class MailboxService {
     this.#changed();
   }
 
+  /**
+   * The surface id every command derived from the live phone call's desired state is dispatched
+   * as (its mailbox's id), or null while no phone call's objects are live. Lets the bridge tell
+   * the phone holding the call from any other surface that claims the `remote-media` role.
+   */
+  liveRemoteSurfaceId(): string | null {
+    return this.#remote?.surface.id ?? null;
+  }
+
   /** Tells the service the bridge's state changed; a phone holding the call is sent it. */
   noteStateChanged(): void {
     if (this.#remote !== null) void this.#writeState(this.#remote);

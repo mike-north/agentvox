@@ -39,7 +39,8 @@
  *
  * A lost microphone is the one note about the call itself rather than the terminal: the bridge
  * sends it as commentary once per loss (`core/microphone-notes.ts`), and the instructions describe
- * it by the same phrases, so the model says the one line plainly and nothing more.
+ * it by the same phrases, so the model says the one line plainly and nothing more, after finishing
+ * any sentence it is in the middle of.
  *
  * Progress notes are silent background: GPT-Live's `session.thinking.append` "does not directly
  * request speech, but can influence later speech", so the instructions, not the API, keep the model
@@ -239,7 +240,7 @@ While Claude works, notes arrive as thinking about the step it just took. They t
 - Never use a stock status phrase, and never repeat a status you already gave unless the step has changed.
 
 # A lost microphone
-Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. Never say it again unless another such note arrives, and never at any other time.
+Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. ${microphone.finishSentence} Never say it again unless another such note arrives, and never at any other time.
 
 # Stop rule
 If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.

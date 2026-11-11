@@ -4502,6 +4502,57 @@ describe("a lost microphone", () => {
     expect(lossNotes(h)).toHaveLength(2);
   });
 
+  // Regression (PR #77 review): a loss reported before the voice session could take appends (the
+  // page goes live on its data channel, the sideband may open later) was never spoken, since the
+  // page reports each loss once.
+  it("is told once the voice session is ready", () => {
+    const h = harness();
+    h.voiceUp = false;
+    h.router.onMicrophoneReport(true);
+    h.voiceUp = true;
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(1);
+  });
+
+  it("is told once in all when the voice session drops and comes back while the mic stays lost", () => {
+    const h = harness();
+    h.voiceUp = false;
+    h.router.onMicrophoneReport(true);
+    // Ready, but the append still does not land: not yet told.
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(0);
+    h.voiceUp = true;
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(1);
+    h.voiceUp = false;
+    h.router.onVoiceReady();
+    h.voiceUp = true;
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(1);
+  });
+
+  it("tells nothing when the voice session is ready and the microphone is fine or back", () => {
+    const h = harness();
+    h.router.onVoiceReady();
+    h.voiceUp = false;
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(false);
+    h.voiceUp = true;
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(0);
+  });
+
+  it("does not carry an untold loss into the next call", () => {
+    const h = harness();
+    h.voiceUp = false;
+    h.router.onMicrophoneReport(true);
+    h.router.onVoiceEnded();
+    h.voiceUp = true;
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onVoiceReady();
+    expect(lossNotes(h)).toHaveLength(0);
+  });
+
   it("does not count a note the voice session refused as told", () => {
     const h = harness();
     h.voiceUp = false;

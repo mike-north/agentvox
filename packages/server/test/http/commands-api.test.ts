@@ -57,6 +57,11 @@ class FakeSideband implements SidebandLike {
     if (event.type === "session.close") this.close();
   }
 
+  /** Delivers `session.started` from the service, as the sideband does once the session is up. */
+  start(): void {
+    for (const listener of this.#messages) listener({ type: "session.started", session: { id: "live_started" } });
+  }
+
   /** Delivers a service closure without a person asking to hang up. */
   drop(reason: string): void {
     for (const listener of this.#messages) listener({ type: "session.closed", reason });
@@ -1126,6 +1131,22 @@ describe("call.reportMicrophone", () => {
     expect(lossNotes(sidebands[0])[0]).toMatchObject({ type: "session.commentary.append", delegation_id: null });
     await send(P1, "call.reportMicrophone", { lost: true });
     expect(lossNotes(sidebands[0])).toHaveLength(1);
+  });
+
+  // Regression (PR #77 review): the page goes live on its own data channel, which can happen before
+  // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
+  it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const sideband = sidebands[0];
+    if (sideband === undefined) throw new Error("no sideband");
+    sideband.isOpen = false;
+    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
+    expect(lossNotes(sideband)).toHaveLength(0);
+    sideband.isOpen = true;
+    sideband.start();
+    expect(lossNotes(sideband)).toHaveLength(1);
+    sideband.start();
+    expect(lossNotes(sideband)).toHaveLength(1);
   });
 
   it("speaks a second loss after the microphone came back", async () => {

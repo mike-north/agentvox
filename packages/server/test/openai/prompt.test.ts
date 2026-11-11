@@ -367,6 +367,15 @@ describe("buildInstructions", () => {
       expect(section).toContain(`Say exactly "${MICROPHONE_NOTE_PHRASES.spokenLine}" once, plainly, and nothing more about it`);
     });
 
+    // Product decision D119: finish the sentence in progress first, so the line never cuts off
+    // a reply; the note carries the same phrase, so neither side can drop or reword it alone.
+    it("finishes the sentence in progress before saying it", () => {
+      expect(section).toContain(
+        "since none can be heard. If you are in the middle of a sentence, finish that sentence first, then say it. Never say it again",
+      );
+      expect(section).toContain(MICROPHONE_NOTE_PHRASES.finishSentence);
+    });
+
     it("says it once, asks nothing, and never says it unprompted", () => {
       expect(section).toContain("ask nothing and wait for no answer, since none can be heard");
       expect(section).toContain("Never say it again unless another such note arrives, and never at any other time.");

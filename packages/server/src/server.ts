@@ -1359,13 +1359,15 @@ export class AgentVoxServer {
 
   /**
    * Whether `surface` holds the live call's microphone: the page that started it, or, for a call
-   * on the phone, the phone's mailbox surface (the only `remote-media` surface while a phone holds
-   * the call).
+   * on the phone, the live mailbox's own surface, the one its desired state is dispatched as. Any
+   * other surface claiming `remote-media` (a local process can) is not the phone.
    */
   #holdsCallMicrophone(surface: SurfaceIdentity): boolean {
     const owner = this.#currentOwner();
     if (owner === null) return false;
-    if (surface.role === "remote-media") return owner.startsWith(MAILBOX_OWNER_PREFIX);
+    if (surface.role === "remote-media") {
+      return owner.startsWith(MAILBOX_OWNER_PREFIX) && surface.id === this.#mailbox?.liveRemoteSurfaceId();
+    }
     return surface.role === "media" && owner === surface.id;
   }
 
