@@ -10,7 +10,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict } from "../../src/core/reply-tracker.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS, REPLY_SENTENCE_GAP_MS, ReplyTracker, type ReplyVerdict } from "../../src/core/reply-tracker.js";
 import { DEFAULT_TURN_GAP_MS } from "../../src/core/turns.js";
 
 interface Timer {
@@ -526,6 +526,32 @@ describe("a reply spoken only in part", () => {
     ]);
   });
 
+  it("keeps judging the reply begun last when the model goes back to an earlier reply's words before the floor is taken", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer({ ...offer, text: "The tests pass and the build is green. I also tidied the fixtures and updated the changelog." });
+    say("The tests pass and the build is green.", 2_000);
+    tracker.offer({ ...offer, requestId: "d_2", text: "The docs are updated. The docs build is green and the docs tests pass, so next I publish the site and tag the release." });
+    say("The docs are updated.", 1_000);
+    say("The docs build is green and the docs tests pass,", 1_000);
+    // Words of the earlier reply again: the model moved on from it when it began the newer one, and
+    // going back to it does not move on from the newer one.
+    say("I also tidied the fixtures,", 1_000);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => [v.kind === "unheard" ? v.why : v.kind, v.reply.requestId])).toEqual([
+      ["voiced", "d_1"],
+      ["cut", "d_2"],
+    ]);
+  });
+
+  it("records a cut reply's re-offer that a second question cuts into as unheard when the floor is taken", () => {
+    const { tracker, verdicts, say } = rig();
+    tracker.offer({ ...CUT_OFFER, reoffer: true }, { cut: true });
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+    expect(tracker.pending()).toEqual([]);
+  });
+
   // The model said a connective of its own ("Let me count it out") before the pause; its words
   // are not the reply's, and that one sentence was taken for the model having moved on.
   it("is cut when the floor is taken in a pause after a connective sentence of the model's own (bug: a cut reply judged heard)", () => {
@@ -535,6 +561,26 @@ describe("a reply spoken only in part", () => {
     say("Let me count it out for you.", 1_000);
     tracker.floorTaken();
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+  });
+
+  // The bound is the longest gap between sentences of one telling (REPLY_SENTENCE_GAP_MS): a
+  // question that comes within it can be cutting into the reply; one after it cannot.
+  it("is cut when the floor is taken as long after its last words as one telling pauses", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    advance(REPLY_SENTENCE_GAP_MS);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
+  });
+
+  it("is heard, not cut, when the floor is taken longer after its last words than one telling pauses (bug: a reply the model had stopped telling re-offered as cut off)", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer(CUT_OFFER);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
+    advance(REPLY_SENTENCE_GAP_MS + 1);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
   it("stays followed when the floor is taken before it was begun", () => {

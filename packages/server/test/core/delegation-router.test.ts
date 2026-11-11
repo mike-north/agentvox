@@ -3520,9 +3520,12 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       }
 
       /** The wait runs out mid-count and the model, cut off, asks the question instead. */
+      /** The model is still telling the reply when the wait's cap runs out, so the question cuts it. */
       function capCutsTheReply(h: Harness): void {
         fire(h, 700); // the count so far ends as a sentence of its own at the pause
-        h.nowMs += 9_000;
+        h.nowMs += 8_000;
+        modelSays(h, "six, seven, eight, ");
+        h.nowMs += 1_000;
         fire(h, 9_000);
         expect(questionSent(h)).toBe(true);
         h.nowMs += 1_000;
@@ -3619,7 +3622,9 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         await replyBeingSpoken(h);
         h.router.onAgentEvent(permissionEvent("abcde", []));
         fire(h, 700);
-        h.nowMs += 9_000;
+        h.nowMs += 8_000;
+        modelSays(h, "six, seven, eight, "); // still telling the reply as the cap runs out
+        h.nowMs += 1_000;
         fire(h, 9_000);
         expect(questionSent(h)).toBe(true);
         h.nowMs += 1_000;
@@ -3706,6 +3711,42 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
         expect(commentaries(h)).toEqual([CUT_REOFFER]);
         expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      // A question sent at once was taken to cut a reply the model had stopped telling long before,
+      // so a reply told in fewer words was offered again as cut off.
+      it("does not offer again a reply the model stopped telling 8 s before a question sent at once (bug: re-offered as cut off)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700);
+        h.nowMs += 1_000 + 8_000; // the last fragment's second of audio, then 8 s of silence
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      });
+
+      it("does not offer again a reply the model stopped telling, when its own speech since kept the conversation going (bug: re-offered as cut off)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700);
+        // Speech of the model's own that carries none of the reply, as a progress note would.
+        for (const sentence of ["Claude is still working on it. ", "It is reading the logs now. "]) {
+          h.nowMs += 9_000;
+          modelSays(h, sentence);
+          fire(h, 700);
+        }
+        h.nowMs += 4_000; // about 22 s after the reply's last words
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
       });
 
       // The model's own connective before a pause was read as it having moved on from the reply.

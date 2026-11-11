@@ -236,9 +236,11 @@ paused for 1.5 s, or 20 s have passed. A later `say` held during the wait does n
 Only speech after the question is put can answer it. The terminal dialog shows from the start as
 before, so someone at the screen can answer first, and then the question is never asked. The wait
 comes out of the hook's 60 s hold. A reply the question still cuts into (sent at the cap or at a pause
-in the reply, or at once when the request comes in a pause longer than the wait's) is offered
+in the reply, or at once when the request comes in a pause longer than the wait's, but only within
+7.5 s of the model's last words of the reply, the longest pause one telling holds) is offered
 again, whole, once, ahead of Claude's follow-up reply; see the spoken reply notices spec. Nothing
-else counts as cutting a reply off: a reply the model condenses and ends in its own words is heard.
+else counts as cutting a reply off: a reply the model condenses and ends in its own words is heard,
+and so is one it stopped telling more than 7.5 s before the question.
 
 The hold is only kept while someone can answer it by voice. A request that arrives with no voice
 session, or one still pending when the call ends or the bridge is re-bound, is answered with no

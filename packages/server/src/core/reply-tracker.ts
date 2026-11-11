@@ -48,8 +48,9 @@
  *
  * The one exception is the bridge itself cutting into a reply: it sent the model something that
  * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the
- * newest reply the model began was short of its end and the conversation had not moved on from it
- * (no turn of the user's, no newer reply begun since). That reply is judged then: unheard for the
+ * newest reply the model began was short of its end, the model had spoken words of it within
+ * {@link REPLY_SENTENCE_GAP_MS}, and the conversation had not moved on from it (no turn of the
+ * user's, no newer reply begun since). That reply is judged then: unheard for the
  * rest (`cut`), so it is offered again; or `cut-by-user` when the user had already spoken over it
  * while the model was saying it, since stopping was their choice. Speech after the floor was taken
  * (answering the question, say) cannot count as speaking over the reply: it is judged by then.
@@ -78,6 +79,16 @@ import { DEFAULT_TURN_GAP_MS } from "./turns.js";
  * leaves room for that, and no more, so a dropped reply is re-offered while it still matters.
  */
 export const DEFAULT_REPLY_HEARD_WINDOW_MS = 10_000;
+
+/**
+ * How long after the model last spoke words of a reply it can still be telling it: the longest
+ * silence, from one sentence of a reply arriving to the next, that a single telling holds. A
+ * permission question sent later than this after the reply's last words did not cut into it; the
+ * model had stopped telling it already. In the live bridge's logged calls (1,201 gaps between
+ * sentences of one reply, each from its arrival to the next one's, so a sentence's own audio is
+ * included) the median is 2.8 s and the 95th percentile 7.1 s; 7.5 s keeps 96 in 100.
+ */
+export const REPLY_SENTENCE_GAP_MS = 7_500;
 
 /**
  * Content words of its own the model's sentences must share with the reply for it to count as said
@@ -403,14 +414,22 @@ export class ReplyTracker {
    * into, and is judged now. It is `cut`, or `cut-by-user` when the user had spoken over it first.
    * Every other begun reply is one the conversation had moved on from (see `Pending.movedOn`; only
    * the reply begun last can lack that) and is voiced, as is the last one if the user has taken a
-   * turn since. Replies not begun stay pending, since the model may still tell them.
+   * turn since, or if the model last spoke words of it longer ago than {@link REPLY_SENTENCE_GAP_MS}:
+   * it had stopped telling it before the question came. Replies not begun stay pending, since the
+   * model may still tell them.
    */
   floorTaken(): void {
+    const now = this.#deps.now();
     for (const entry of this.#pending.filter((p) => p.begun)) {
       if (entry.userSpokeOver) this.#settle(entry, { kind: "cut-by-user", reply: entry.reply });
-      else if (entry.movedOn) this.#settle(entry, this.#voicedVerdict(entry));
+      else if (entry.movedOn || !this.#beingTold(entry, now)) this.#settle(entry, this.#voicedVerdict(entry));
       else this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "cut" });
     }
+  }
+
+  /** Whether the model spoke words of `entry` recently enough, at `now`, to be telling it still. */
+  #beingTold(entry: Pending, now: number): boolean {
+    return entry.said !== null && now - entry.said.audioUntil <= REPLY_SENTENCE_GAP_MS;
   }
 
   /** The model began `entry`: it has moved on from every other reply it had begun. */

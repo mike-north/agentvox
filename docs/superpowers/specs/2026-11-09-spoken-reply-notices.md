@@ -24,7 +24,10 @@ the model condenses a long reply in its own words and often leaves out its last 
 bridge's logged calls, two in five replies never had their last words said. The one exception is
 the bridge cutting into a reply itself: when a permission question is sent (at once, or after the
 wait, at its cap or at a pause in the reply), the reply the model began last is judged then, if it
-is short of its end and the conversation has not moved on from it. Moving on takes a turn of the
+is short of its end, the model spoke words of it within the last 7.5 s (`REPLY_SENTENCE_GAP_MS`,
+the 96th percentile of the gaps between sentences of one reply in the logged calls; a reply it
+stopped telling longer ago was not cut by the question), and the conversation has not moved on from
+it. Moving on takes a turn of the
 user's (not a backchannel) or the model beginning a newer reply; a sentence of the model's alone
 never counts, since a connective of its own ("Let me count it out.") or a pause after one word is
 still the same telling. Earlier begun replies were moved on from, so they are heard. The judged
