@@ -19,6 +19,7 @@ import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/rep
 import type { GuardRecord, KernelOutcome } from "../../e2e/harness/port-guard.js";
 import {
   awaitGuardHookLine,
+  awaitShellSnapshot,
   classifyStartScreen,
   copyPluginForPort,
   KNOWN_DEFAULTS,
@@ -499,18 +500,24 @@ describe("awaiting the guard's SessionStart hook in the debug log", () => {
     setTimeout(() => {
       appendFileSync(log, `${HOOK}\n`);
     }, 300);
-    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, 20)).resolves.toBe(HOOK);
+    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, { pollMs: 20 })).resolves.toBe(HOOK);
   });
 
   it("fails by the deadline, naming it, when the line never arrives", async () => {
     const started = Date.now();
-    await expect(awaitGuardHookLine(() => "[DEBUG] nothing here\n", GUARD, 400, 20)).rejects.toThrow(/within 400 ms/);
+    await expect(awaitGuardHookLine(() => "[DEBUG] nothing here\n", GUARD, 400, { pollMs: 20, stageBudgetMs: 20_000 })).rejects.toThrow(/within the 400 ms left of the 20000 ms pre-call budget/);
     expect(Date.now() - started).toBeGreaterThanOrEqual(390);
   });
 
   it("ignores a SessionStart hook that runs some other program", async () => {
     const other = "2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [bash other.sh] completed";
-    await expect(awaitGuardHookLine(() => other, GUARD, 200, 20)).rejects.toThrow(/no SessionStart hook/);
+    await expect(awaitGuardHookLine(() => other, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no completed SessionStart hook/);
+  });
+
+  // Note B of the review: a SessionStart line for the guard that has not completed is not proof.
+  it("does not accept a guard SessionStart line that has not completed", async () => {
+    const started = `2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [node ${GUARD} /run/guard.json]`;
+    await expect(awaitGuardHookLine(() => started, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no completed SessionStart hook/);
   });
 
   it("keeps waiting while the log file does not exist yet", async () => {
@@ -518,6 +525,35 @@ describe("awaiting the guard's SessionStart hook in the debug log", () => {
     setTimeout(() => {
       writeFileSync(log, `${HOOK}\n`);
     }, 200);
-    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, 20)).resolves.toBe(HOOK);
+    await expect(awaitGuardHookLine(() => readFileSync(log, "utf8"), GUARD, 5000, { pollMs: 20 })).resolves.toBe(HOOK);
+  });
+});
+
+describe("awaiting the shell snapshot after a run", () => {
+  const SNAPSHOT_LINE = "2026-11-10T00:00:00.000Z [DEBUG] Creating snapshot at: /run/shell-snapshots/snapshot-zsh-1.sh";
+  const bash = (allow: boolean): GuardRecord => ({ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_B", tool: "Bash", input: "vox doctor", allow, reason: allow ? null : "refused" });
+  const read: GuardRecord = { event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_R", tool: "Read", input: "{}", allow: true, reason: null };
+
+  // Regression (prove-after-run): a Bash call with no snapshot line yet in the lagging debug log was
+  // treated as "no Bash call", so the snapshot vetting was skipped and the proof passed silently.
+  it("still finds a snapshot line that arrives after the first read", async () => {
+    const log = join(scratchDir("agentvox-e2e-snapshot-"), "claude-debug.log");
+    writeFileSync(log, "[DEBUG] tool_dispatch_start tool=Bash toolUseId=toolu_B\n");
+    setTimeout(() => {
+      appendFileSync(log, `${SNAPSHOT_LINE}\n`);
+    }, 300);
+    await expect(awaitShellSnapshot(() => readFileSync(log, "utf8"), [bash(true)], 5000, 20)).resolves.toBe("/run/shell-snapshots/snapshot-zsh-1.sh");
+  });
+
+  it("fails by the deadline, naming it, when a Bash call never shows a snapshot line", async () => {
+    const started = Date.now();
+    await expect(awaitShellSnapshot(() => "[DEBUG] nothing\n", [bash(true)], 400, 20)).rejects.toThrow(/Creating snapshot at:.*within 400 ms/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(390);
+  });
+
+  it("needs no snapshot, and does not wait, when the guard allowed no Bash call", async () => {
+    const started = Date.now();
+    await expect(awaitShellSnapshot(() => "", [read, bash(false)], 5000, 20)).resolves.toBeNull();
+    expect(Date.now() - started).toBeLessThan(500);
   });
 });
