@@ -2,23 +2,16 @@
  * Headless Chrome for the call test loop: the companion page runs in it with a fake microphone
  * that plays a scenario's request audio.
  *
- * Chrome is started as its own process group with a scratch profile, driven over the DevTools
- * protocol with the `ws` client the bridge already uses, and stopped by the pid this module
- * spawned, never by name or port. Nothing here touches the user's own Chrome or profile.
+ * Chrome is started through the shared launcher (`headless-chrome.ts`: muted, scratch profile,
+ * own process group, stopped by pid) and driven here over the DevTools protocol with the `ws`
+ * client the bridge already uses.
  *
  * @see https://chromedevtools.github.io/devtools-protocol/
  * @see https://webrtc.org/getting-started/testing (fake media flags)
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
-
-/** Where Chrome lives on macOS, overridable for other machines with `VOX_E2E_CHROME`. */
-export const CHROME_PATH = process.env["VOX_E2E_CHROME"] ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-
-/** How long Chrome may take to open its DevTools port. */
-const LAUNCH_TIMEOUT_MS = 20_000;
+import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
 
 /** One DevTools protocol connection to a page target. */
 class PageSession {
@@ -89,34 +82,6 @@ class PageSession {
   }
 }
 
-/**
- * The command line the loop starts Chrome with: headless, a scratch profile in `profileDir`, a
- * fake microphone playing `wav`, and no sound out of the machine's speakers. The page still
- * decodes and analyses the voice it receives; `--mute-audio` silences only Chrome's output, so a
- * Tier B run does not play the real voice model aloud on the person's machine.
- *
- * @see https://webrtc.org/getting-started/testing (fake media flags)
- * @see https://peter.sh/experiments/chromium-command-line-switches/#mute-audio
- */
-export function chromeArgs(opts: { profileDir: string; wav: string }): string[] {
-  return [
-    "--headless=new",
-    "--remote-debugging-port=0",
-    `--user-data-dir=${opts.profileDir}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--use-fake-ui-for-media-stream",
-    "--use-fake-device-for-media-stream",
-    `--use-file-for-fake-audio-capture=${opts.wav}`,
-    "--autoplay-policy=no-user-gesture-required",
-    "--mute-audio",
-    // On macOS the out-of-process audio service is sandboxed and cannot read the capture file:
-    // the fake microphone then delivers silence with no error. In-process, it plays the file.
-    "--disable-features=AudioServiceOutOfProcess",
-    "about:blank",
-  ];
-}
-
 /** A running headless Chrome and the one page the loop drives in it. */
 export class HeadlessChrome {
   readonly pid: number;
@@ -136,28 +101,21 @@ export class HeadlessChrome {
    * spawn still lets the caller stop it.
    */
   static async launch(opts: { profileDir: string; wav: string; url: string; onSpawn: (pid: number) => void }): Promise<HeadlessChrome> {
-    if (!existsSync(CHROME_PATH)) throw new Error(`chrome: not found at ${CHROME_PATH} (set VOX_E2E_CHROME)`);
-    const child = spawn(
-      CHROME_PATH,
-      chromeArgs(opts),
-      { detached: true, stdio: "ignore" },
-    );
-    if (child.pid !== undefined) opts.onSpawn(child.pid);
-    const portFile = join(opts.profileDir, "DevToolsActivePort");
-    const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
-    while (!existsSync(portFile)) {
-      if (Date.now() > deadline) throw new Error("chrome: DevTools port never opened");
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    const port = readFileSync(portFile, "utf8").split("\n")[0]?.trim() ?? "";
-    const targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()) as { type: string; webSocketDebuggerUrl: string }[];
-    const target = targets.find((t) => t.type === "page");
-    if (target === undefined) throw new Error("chrome: no page target");
-    const page = await PageSession.open(target.webSocketDebuggerUrl);
+    const launched = await launchChrome({
+      profileDir: opts.profileDir,
+      args: [
+        `--use-file-for-fake-audio-capture=${opts.wav}`,
+        // On macOS the out-of-process audio service is sandboxed and cannot read the capture file:
+        // the fake microphone then delivers silence with no error. In-process, it plays the file.
+        "--disable-features=AudioServiceOutOfProcess",
+      ],
+      onSpawn: opts.onSpawn,
+    });
+    const page = await PageSession.open(launched.pageWebSocketUrl);
     await page.send("Runtime.enable");
     await page.send("Page.enable");
     await page.send("Page.navigate", { url: opts.url });
-    return new HeadlessChrome(child, page);
+    return new HeadlessChrome(launched.child, page);
   }
 
   /**
@@ -187,46 +145,5 @@ export class HeadlessChrome {
   async stop(): Promise<void> {
     this.page.close();
     await stopProcessGroup(this.#child);
-  }
-}
-
-/** How long a stopped Chrome may take to exit after SIGTERM before its group gets SIGKILL. */
-const CHROME_EXIT_GRACE_MS = 5000;
-
-/**
- * Stops the process group led by `child` (which this harness spawned): the group is always
- * signalled, so helpers die even when the leader is already gone, and the wait is bounded. A
- * leader that ended on a signal (a crash, an outside kill) has a `signalCode` and no `exitCode`,
- * and counts as exited.
- */
-export async function stopProcessGroup(child: ChildProcess): Promise<void> {
-  if (child.pid === undefined) return;
-  const pid = child.pid;
-  const gone = (): boolean => child.exitCode !== null || child.signalCode !== null;
-  if (gone()) {
-    signalGroup(pid, "SIGKILL");
-    return;
-  }
-  const exited = new Promise<void>((resolve) => {
-    child.once("exit", () => {
-      resolve();
-    });
-    if (gone()) resolve();
-  });
-  signalGroup(pid, "SIGTERM");
-  const graceOver = new Promise<void>((resolve) => setTimeout(resolve, CHROME_EXIT_GRACE_MS));
-  await Promise.race([exited, graceOver]);
-  // Whatever is left of the group (the leader past its grace, or helpers it left) is killed.
-  signalGroup(pid, "SIGKILL");
-  await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 1000))]);
-}
-
-/** Signals the process group `pid` leads; the pid must be one this harness spawned detached. */
-export function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  if (pid <= 1) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // Already gone.
   }
 }

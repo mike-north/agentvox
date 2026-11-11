@@ -218,7 +218,7 @@ describe("cleaning up after a run killed outright", () => {
   it("does not take a program with that profile but another executable for its Chrome", async () => {
     const { sessionCwd, profileDir, writer } = deadRun();
     const other = fakeChrome(profileDir);
-    writer.update({ chrome: { pid: other, executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", profileDir } });
+    writer.update({ chrome: { pid: other, executable: "/chrome", profileDir } });
     const calls: string[] = [];
     await cleanUpDeadRun(writer.manifest, deps(homeWithTraces(sessionCwd), calls));
     expect(isRunning(other)).toBe(true);
