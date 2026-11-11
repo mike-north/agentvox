@@ -36,6 +36,18 @@ const PLANTED_BYPASSES: readonly (readonly [string, string])[] = [
   ["run.sh", "open -b com.google.Chrome"],
   ["run.sh", "open -b com.brave.Browser http://x"],
   ["Makefile", "\topen -a 'Google Chrome' http://127.0.0.1:1"],
+  ["a.ts", 'execFileSync("open", ["-a", "Google Chrome", "--args", "--foo"]);'],
+  ["a.tsx", 'spawn("open", ["-a", "Google Chrome", url]);'],
+  ["a.ts", 'spawn("open", ["-na", "Google Chrome Canary"]);'],
+  ["a.tsx", 'spawn("open", ["-b", "com.google.Chrome", url]);'],
+  ["a.ts", "spawn('open', ['-n', '-a', 'Brave Browser']);"],
+  ["a.ts", 'await $.process.run(["open", "-a", "Microsoft Edge", url]);'],
+  ["a.tsx", 'await $.process.run(["open", "-b", "com.microsoft.edgemac", url]);'],
+  ["a.ts", 'await $.process.run(["open", "-a", "Arc", url]);'],
+  ["a.ts", 'spawn("open", ["-b", "company.thebrowser.Browser"]);'],
+  ["run.sh", "open -a Arc"],
+  ["a.ts", 'const p = "/Applications/Microsoft Edge.app/Contents/MacOS/msedge";'],
+  ["a.ts", 'execFileSync("msedge", ["about:blank"]);'],
   ["a.tsx", 'import puppeteer from "puppeteer";'],
   ["a.jsx", 'import { chromium } from "playwright";'],
   ["a.cjs", 'const { launch } = require("chrome-launcher");'],
@@ -63,6 +75,13 @@ describe("findChromeLaunchBypasses", () => {
   it("leaves alone code that only names the app, not the binary", () => {
     const text = 'const script = `tell application "Google Chrome" to get URL of every tab`;\nconst bundle = "Google Chrome";';
     expect(findChromeLaunchBypasses("packages/server/src/host/browser-tabs.ts", text)).toEqual([]);
+  });
+
+  it("leaves alone opening a url or file in the default handler, in array or shell form", () => {
+    expect(findChromeLaunchBypasses("pkg/a.ts", 'await $.process.run(["open", url]);')).toEqual([]);
+    expect(findChromeLaunchBypasses("pkg/a.tsx", 'spawn("open", ["-a", "TextEdit", file]);')).toEqual([]);
+    expect(findChromeLaunchBypasses("pkg/a.ts", 'execFileSync("open", ["-R", path]);')).toEqual([]);
+    expect(findChromeLaunchBypasses("pkg/run.sh", "open http://127.0.0.1:1/")).toEqual([]);
   });
 
   it("leaves alone prose that mentions a browser, and lockfiles", () => {

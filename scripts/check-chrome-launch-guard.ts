@@ -11,7 +11,8 @@
  *   `--use-fake-device-for-media-stream`);
  * - spawns a browser-named command (`spawn`, `exec*`, `execa*`, `fork`, `subprocess.*`) or runs
  *   one as a shell command word;
- * - starts one with `open -a <browser>` or `open -b <bundle id>`;
+ * - starts one with `open -a <browser>` or `open -b <bundle id>`, as a shell line or as a
+ *   spawn/exec/`$.process.run` array (`["open", "-a", "Google Chrome"]`; a plain `["open", url]` is fine);
  * - imports a browser-driving library (`puppeteer`, `playwright`, `chrome-launcher`,
  *   `chrome-remote-interface`, ...), which locates and starts Chrome itself;
  * - reads `VOX_E2E_CHROME`, the override only the launcher honours.
@@ -53,14 +54,16 @@ const LOCKFILE = /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json)$/;
 const SELF = /^scripts\/check-chrome-launch-guard(?:\.test)?\.ts$/;
 
 /** App names of the Chromium-family browsers, in their plain and shell-escaped (`Google\ Chrome`) spellings. */
-const BROWSER_APP = String.raw`(?:Google[ \\]+Chrome(?:[ \\]+(?:Canary|for[ \\]+Testing|Beta|Dev))?|Chromium|Microsoft[ \\]+Edge(?:[ \\]+\w+)?|Brave[ \\]+Browser(?:[ \\]+\w+)?)`;
+const BROWSER_APP = String.raw`(?:Google[ \\]+Chrome(?:[ \\]+(?:Canary|for[ \\]+Testing|Beta|Dev))?|Chromium|Microsoft[ \\]+Edge(?:[ \\]+\w+)?|Brave[ \\]+Browser(?:[ \\]+\w+)?|Arc\b)`;
 /** Executable names of the same browsers on a PATH. */
-const BROWSER_COMMAND = String.raw`(?:google-chrome(?:-stable|-beta|-unstable)?|chromium(?:-browser)?|chrome|microsoft-edge(?:-stable|-beta|-dev)?|brave(?:-browser)?)`;
+const BROWSER_COMMAND = String.raw`(?:google-chrome(?:-stable|-beta|-unstable)?|chromium(?:-browser)?|chrome|microsoft-edge(?:-stable|-beta|-dev)?|brave(?:-browser)?|msedge)`;
+/** Bundle ids of the same browsers, as `open -b` takes them. */
+const BROWSER_BUNDLE = String.raw`(?:com\.google\.Chrome(?:\.\w+)?|org\.chromium\.Chromium|com\.microsoft\.edgemac(?:\.\w+)?|com\.brave\.Browser(?:\.\w+)?|company\.thebrowser\.Browser)`;
 const SPAWNERS = String.raw`(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|execa|execaSync|execaCommand|execaCommandSync)`;
 
 const BYPASS_PATTERNS: readonly RegExp[] = [
   // The binary's path inside an app bundle.
-  new RegExp(String.raw`Contents\/MacOS\/${BROWSER_APP}`),
+  new RegExp(String.raw`Contents\/MacOS\/(?:${BROWSER_APP}|msedge)`),
   // The flags only an automation launch carries.
   /--headless\b/,
   /--remote-debugging-port\b/,
@@ -72,7 +75,11 @@ const BYPASS_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`(?:^|[\s;&|(])${BROWSER_COMMAND}\s+(?:--?[a-z]|["'$/~.]|about:|https?:)`, "i"),
   // macOS `open -a <app>` / `open -b <bundle id>`, which starts the browser too.
   new RegExp(String.raw`\bopen\s+(?:-\w+\s+)*-\w*a\s+["']?${BROWSER_APP}`),
-  /\bopen\s+(?:-\w+\s+)*-\w*b\s+["']?(?:com\.google\.Chrome|org\.chromium\.Chromium|com\.microsoft\.edgemac|com\.brave\.Browser)/,
+  new RegExp(String.raw`\bopen\s+(?:-\w+\s+)*-\w*b\s+["']?${BROWSER_BUNDLE}`),
+  // The same `open -a` / `-b` / `-na` in array form, as spawn, execFile and the plugin's
+  // `$.process.run` take it. A plain `["open", url]` has no -a or -b and is not matched.
+  new RegExp(String.raw`["'\x60]open["'\x60]\s*,\s*\[\s*(?:["'\x60]-\w+["'\x60]\s*,\s*)*["'\x60]-\w*[ab]["'\x60]\s*,\s*["'\x60]?(?:${BROWSER_APP}|${BROWSER_BUNDLE})`),
+  new RegExp(String.raw`\[\s*["'\x60]open["'\x60]\s*,\s*(?:["'\x60]-\w+["'\x60]\s*,\s*)*["'\x60]-\w*[ab]["'\x60]\s*,\s*["'\x60]?(?:${BROWSER_APP}|${BROWSER_BUNDLE})`),
   // Libraries that locate and start Chrome themselves, so their path is computed out of sight.
   /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\(\s*)["'](?:puppeteer(?:-core|-extra)?|playwright(?:-core|-chromium)?|@playwright\/test|chrome-launcher|chrome-remote-interface)(?:\/[^"']*)?["']/,
   /^\s*(?:from|import)\s+(?:playwright|pyppeteer|selenium)\b/,
