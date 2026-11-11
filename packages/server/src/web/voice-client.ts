@@ -32,7 +32,12 @@
  * @see https://github.com/w3c/mediacapture-output/issues/49 (an empty sink behaves as if the spec
  *   did not exist)
  */
-import { callDropReason, type CallDropReason } from "@agtvox/contracts";
+import {
+  callDropReason,
+  type CallDropReason,
+  type IceConnectionState,
+  type PeerConnectionState,
+} from "@agtvox/contracts";
 import { DefaultMicrophoneFollower } from "./default-microphone.js";
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { TranscriptRole } from "./transcript.js";
@@ -59,6 +64,11 @@ export interface VoiceClientEvents {
    * a dropped connection (it may come back on its own), "ok" once it has.
    */
   readonly onPeer: (state: "ok" | "unstable") => void;
+  /**
+   * The peer connection or its ICE transport changed state, in the browser's own names; the page
+   * forwards it to the bridge's event log so a dropped call shows both sides.
+   */
+  readonly onPeerTransition?: (states: { connection: PeerConnectionState; ice: IceConnectionState }) => void;
   /**
    * Why the call's microphone is not the system default, or null when it is (and at call end).
    * Reported only when following a device change failed; an ordinary call never hears of it.
@@ -164,8 +174,17 @@ export class VoiceClient {
         this.#events.onStreams(this.#microphone, output);
         this.resumeAudio();
       });
+      const reportTransition = (): void => {
+        if (connection !== this.#peer) return;
+        this.#events.onPeerTransition?.({
+          connection: connection.connectionState,
+          ice: connection.iceConnectionState,
+        });
+      };
+      connection.addEventListener("iceconnectionstatechange", reportTransition);
       connection.addEventListener("connectionstatechange", () => {
         if (connection !== this.#peer) return;
+        reportTransition();
         switch (connection.connectionState) {
           case "failed":
             if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");

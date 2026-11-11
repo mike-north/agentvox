@@ -64,7 +64,7 @@ import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
-import { LiveVoiceSession, type LiveSessionDeps } from "./openai/live-session.js";
+import { LiveVoiceSession, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventCatalogue, EventKind, EventSink } from "./observability/events.js";
@@ -910,7 +910,7 @@ export class AgentVoxServer {
       // Surfaces get the same redaction the event log applies, so no key shape reaches a page.
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
     });
-    const ended = (why: string) => {
+    const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
       this.#replyTokens.retire();
@@ -927,9 +927,12 @@ export class AgentVoxServer {
         level: "info",
         src: "voice",
         kind: "voice.ended",
-        msg: `voice session ended (${why})`,
+        msg: `voice session ended (${why}${sideband === undefined ? "" : `; sideband closed with code ${String(sideband.code)}`})`,
         ids: { call: live.sessionId },
-        data: { reason: why },
+        data:
+          sideband === undefined
+            ? { reason: why }
+            : { reason: why, sideband: { code: sideband.code, closeReason: sideband.reason, unsent: sideband.unsent } },
       });
       this.#publishStatus();
     };
@@ -944,8 +947,8 @@ export class AgentVoxServer {
       });
       ended(event.reason);
     });
-    live.on("disconnected", () => {
-      ended("disconnected");
+    live.on("disconnected", (close) => {
+      ended("disconnected", close);
     });
     const createMs = Date.now() - createStartedAt;
     const user = userName === null ? "unnamed" : "named";
@@ -1475,6 +1478,17 @@ export class AgentVoxServer {
         }
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
+      "call.reportPeer": (surface, { connection, ice }) => {
+        this.#emit({
+          level: "info",
+          src: "surface",
+          kind: "page.peer-state",
+          msg: `page ${surface.id} peer connection ${connection}, ice ${ice}`,
+          ids: { surface: surface.id, ...(this.#live === null ? {} : { call: this.#live.sessionId }) },
+          data: { connection, ice },
+        });
+        return Promise.resolve(undefined);
+      },
       "session.bind": (surface, { sessionId }) =>
         this.#choosingSession(async () => {
           this.#authorizeSessionBind(surface, sessionId);

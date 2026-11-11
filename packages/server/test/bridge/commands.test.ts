@@ -44,6 +44,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": 0,
     "remoteLink.cancel": 0,
     "page.focus": 0,
+    "call.reportPeer": 0,
     "session.bind": 0,
     "call.place": 0,
   };
@@ -57,6 +58,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.mint": () =>
       Promise.resolve({ id: "m1", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" }),
     "page.focus": () => Promise.resolve({ focused: true }),
+    "call.reportPeer": () => Promise.resolve(undefined),
     "session.bind": () => Promise.resolve(undefined),
     "call.place": () => Promise.resolve({ outcome: "here" }),
   };
@@ -94,6 +96,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
       calls["page.focus"] += 1;
       return merged["page.focus"](s, a);
     },
+    "call.reportPeer": (s, a) => {
+      calls["call.reportPeer"] += 1;
+      return merged["call.reportPeer"](s, a);
+    },
     "session.bind": (s, a) => {
       calls["session.bind"] += 1;
       return merged["session.bind"](s, a);
@@ -124,6 +130,7 @@ describe("SURFACE_ALLOW_LIST", () => {
         "call.setMuted",
         "call.start",
         "conversation.end",
+        "call.reportPeer",
         "page.focus",
         "remoteLink.mint",
         "session.bind",

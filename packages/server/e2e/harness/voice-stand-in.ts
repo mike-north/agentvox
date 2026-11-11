@@ -100,7 +100,7 @@ class StandInSideband implements SidebandLike {
   close(): void {
     if (!this.isOpen) return;
     this.isOpen = false;
-    for (const listener of this.#listeners.close) listener();
+    for (const listener of this.#listeners.close) listener({ code: 1000, reason: "", unsent: 0 });
   }
 
   /** Delivers one server event to the bridge, as OpenAI's socket would. */

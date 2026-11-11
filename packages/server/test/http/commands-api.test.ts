@@ -26,7 +26,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
-import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
@@ -37,7 +37,7 @@ import { privateHome } from "../support/private-home.js";
 class FakeSideband implements SidebandLike {
   /** The fake transport accepts appends immediately unless a test holds it connecting. */
   isOpen = true;
-  readonly #onClose: (() => void)[] = [];
+  readonly #onClose: ((close: SidebandClose) => void)[] = [];
   readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
@@ -47,7 +47,7 @@ class FakeSideband implements SidebandLike {
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
     const l: unknown = listener;
-    if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "close") this.#onClose.push(l as (close: SidebandClose) => void);
     if (event === "event") this.#messages.push(l as (event: unknown) => void);
   }
 
@@ -67,9 +67,14 @@ class FakeSideband implements SidebandLike {
     for (const listener of this.#messages) listener({ type: "session.closed", reason });
   }
 
-  close(): void {
+  /** Loses the socket the way a network failure does: closed, with no `session.closed` before it. */
+  lose(close: SidebandClose): void {
     this.open = false;
-    for (const l of this.#onClose.splice(0)) l();
+    for (const l of this.#onClose.splice(0)) l(close);
+  }
+
+  close(): void {
+    this.lose({ code: 1000, reason: "", unsent: 0 });
   }
 }
 
@@ -206,6 +211,52 @@ describe("POST /api/surface/commands", () => {
     expect(events.filter((event) => event.kind === "voice.ended")).toHaveLength(1);
     await send(BAND, "call.hangUp");
     expect(state().call.dropped).toBeUndefined();
+  });
+
+  // Bug (a call dropped as "disconnected" and the log could not say why): voice.ended recorded only
+  // the word "disconnected", dropping the sideband's close code, reason and unsent count.
+  it("regression: a sideband lost without session.closed records its close code, reason and unsent count", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.lose({ code: 1006, reason: "", unsent: 2 });
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "connection-lost" });
+    const ended = events.filter((event) => event.kind === "voice.ended");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]?.data).toEqual({ reason: "disconnected", sideband: { code: 1006, closeReason: "", unsent: 2 } });
+    expect(ended[0]?.msg).toBe("voice session ended (disconnected; sideband closed with code 1006)");
+  });
+
+  it("records no sideband detail when GPT-Live ended the session itself", async () => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    sidebands[0]?.drop("connection_lost");
+    expect(events.find((event) => event.kind === "voice.ended")?.data).toEqual({ reason: "connection_lost" });
+  });
+
+  describe("call.reportPeer", () => {
+    it("logs the page's peer and ICE state with the page and the call, and changes no state", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      const before = state();
+      const answer = await send(P1, "call.reportPeer", { connection: "disconnected", ice: "checking" });
+      expect(answer.body).toMatchObject({ type: "ack" });
+      const logged = events.filter((event) => event.kind === "page.peer-state");
+      expect(logged).toHaveLength(1);
+      expect(logged[0]?.data).toEqual({ connection: "disconnected", ice: "checking" });
+      expect(logged[0]?.ids).toEqual({ surface: "p1", call: "live_1" });
+      expect(state()).toEqual(before);
+    });
+
+    it("rejects a state the browser has no name for", async () => {
+      const answer = await send(P1, "call.reportPeer", { connection: "melting", ice: "checking" });
+      expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+      expect(events.some((event) => event.kind === "page.peer-state")).toBe(false);
+    });
+
+    it("is for the laptop page only: the band and the phone are refused", async () => {
+      for (const surface of [BAND, PHONE]) {
+        const answer = await send(surface, "call.reportPeer", { connection: "failed", ice: "failed" });
+        expect(answer.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+      }
+      expect(events.some((event) => event.kind === "page.peer-state")).toBe(false);
+    });
   });
 
   for (const [reason, expected] of [["expired", "expired"], ["future_reason", "unknown"], ["close_requested", null]] as const) {

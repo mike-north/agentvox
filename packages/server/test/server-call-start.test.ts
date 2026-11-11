@@ -31,7 +31,7 @@ class RecordingSideband implements SidebandLike {
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     const list = this.#listeners.get(event) ?? [];
-    list.push(listener as (...args: never[]) => void);
+    list.push(listener as unknown as (...args: never[]) => void);
     this.#listeners.set(event, list);
   }
 

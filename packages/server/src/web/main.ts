@@ -999,6 +999,11 @@ const voice = new VoiceClient(
     onPeer: (peer) => {
       update({ peer });
     },
+    // Diagnostic only: it changes no page or bridge state, and a failed report is not worth a retry.
+    onPeerTransition: (states) => {
+      // Only the laptop page has a bridge link; the phone's commands are limited to its desired state.
+      void bridge?.send("call.reportPeer", states).catch(() => null);
+    },
     onStreams: (microphone, output) => {
       meter.attach(microphone, output);
       audioDevices.attach(microphone);

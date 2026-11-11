@@ -135,6 +135,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
       "remoteLink.mint",
       "remoteLink.cancel",
       "page.focus",
+      "call.reportPeer",
       "session.bind",
       "call.place",
     ];

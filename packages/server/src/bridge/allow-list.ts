@@ -49,6 +49,7 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
     "conversation.end",
     "remoteLink.mint",
     "page.focus",
+    "call.reportPeer",
     "session.bind",
   ],
   "remote-media": ["call.setMuted", "call.reportMicrophone", "call.hangUp", "conversation.end"],
