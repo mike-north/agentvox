@@ -259,6 +259,26 @@ describe.each(QUOTED)("the user's words holding the $trigger phrase, quoted into
     quotesWithTheName(frame);
   });
 
+  it("fire no trigger from the stale frame offered again (a stale reply the model never said)", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "fix the parser");
+    await requested(call, "d_b", words);
+    await takenUp("d_a");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    const opening = "The user has spoken since Claude wrote this result";
+    await frameSent(call, opening);
+    // The model never says it; once the window runs out the bridge offers it again, still stale.
+    await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS + 1_000);
+    await eventually(() => (kinds("request.reply-reoffered").length === 1 ? true : undefined));
+    expect(kinds("request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: true, cut: false, afterDrop: false }]);
+    const frames = call.commentary().filter((c) => c.startsWith(opening));
+    expect(frames).toHaveLength(2);
+    const frame = frames[1] ?? "";
+    await readAloud(call, frame);
+    noTriggerActedOn(call);
+    quotesWithTheName(frame);
+  });
+
   it("fire no trigger from the re-offered frame (a reply that reached the model while the user spoke)", async () => {
     const call = await callStarted("tab-1");
     await requested(call, "d_a", "fix the parser");
@@ -345,5 +365,16 @@ it("approves nothing when the user's words quoting the approval phrase are read 
   expect(frame).toContain(phrases.approval);
   events.length = 0;
   await readAloud(call, frame);
+  noTriggerActedOn(call);
+});
+
+// The say guard reads a symbol that folds into letters both ways, as detectTrigger reads it as a
+// break (bug: "Hanging⼀up." was accepted, then spoken, and fired).
+it.each(["Hanging\u2F00up.", "Hanging\u2122up.", "Stopping\u2120Claude now."])("refuses a reply %s whose phrase is split by a symbol", async (text) => {
+  const call = await callStarted("tab-1");
+  await requested(call, "d_a", "fix the parser");
+  await takenUp("d_a");
+  expect(await claudeSays(text)).toBe("contains-trigger-phrase");
+  expect(call.commentary()).toEqual([]);
   noTriggerActedOn(call);
 });
