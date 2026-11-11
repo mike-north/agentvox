@@ -10,8 +10,14 @@
  *
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
+ *
+ * Text the bridge hands the model to speak or to quote is kept from holding a phrase, since the
+ * model may read it back as a sentence of its own: Claude's replies are refused when
+ * {@link containsTriggerPhrase} finds one, and the user's quoted words have each phrase replaced by
+ * its name ({@link nameTriggerPhrases}). Both find phrases the same way, by what a voice would read
+ * aloud. The phrases themselves are worded in `openai/trigger-phrases.ts`.
  */
-import { HANG_UP_PHRASE, STOP_PHRASE, approvalPhrase, denialPhrase } from "../openai/prompt.js";
+import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../openai/trigger-phrases.js";
 
 /** An action the voice model asked for by speaking a trigger phrase. */
 export type Trigger =
@@ -105,7 +111,6 @@ const LOOKALIKES: Readonly<Record<string, string>> = {
   // Latin letters Unicode does not fold to a-z
   ı: "i", ɡ: "g", ɑ: "a", ɩ: "i",
 };
-const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
 
 /** A letter a to z: what every trigger phrase and codeword is spelled with. */
 const PLAIN_LETTER = /^[a-z]$/u;
@@ -121,19 +126,58 @@ const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
 const NO_LOOKALIKE_SCRIPT = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Bopomofo}`;
 
 /**
- * A run of letters from {@link NO_LOOKALIKE_SCRIPT}, or a run of anything else: how a visible
- * word is cut into words, so that a Latin word inside a Japanese, Chinese or Korean clause stands
- * on its own.
+ * One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. A visible
+ * word is cut where its letters pass into or out of these scripts, so that a Latin word inside a
+ * Japanese, Chinese or Korean clause stands on its own.
  */
-const SCRIPT_RUN = new RegExp(`[${NO_LOOKALIKE_SCRIPT}]+|[^${NO_LOOKALIKE_SCRIPT}]+`, "gu");
-
-/** One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. */
 const NO_LOOKALIKE_LETTER = new RegExp(`^[${NO_LOOKALIKE_SCRIPT}]$`, "u");
 
-/** One letter or digit as heard, and whether it may stand for any letter (see {@link heardWords}). */
+/**
+ * One letter or digit as heard, whether it may stand for any letter (see {@link heardWords}), and
+ * the written character it was read from, as UTF-16 offsets into the text: `start` to `end`.
+ */
 interface HeardLetter {
   readonly letter: string;
   readonly free: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** One character of text after folding, and the written character, `start` to `end`, it came from. */
+interface ReadChar {
+  readonly char: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A character that belongs to a word as written: a letter, a digit or an invisible format character. */
+const WORD_PART = /^[\p{L}\p{N}\p{Cf}]$/u;
+
+/** An invisible format character (zero-width space, soft hyphen, joiner). */
+const FORMAT_CHAR = /^\p{Cf}$/u;
+
+/** `text` folded as {@link heardWords} reads it, one character at a time, each with its source. */
+function readChars(text: string): ReadChar[] {
+  const chars: ReadChar[] = [];
+  let at = 0;
+  for (const written of text) {
+    const end = at + written.length;
+    for (const char of written.normalize("NFKD").replace(/\p{Mn}/gu, "")) chars.push({ char, start: at, end });
+    at = end;
+  }
+  return chars;
+}
+
+/** `items` cut into runs of consecutive items that `kind` puts in the same group. */
+function runsOf<T>(items: readonly T[], kind: (item: T) => boolean): { readonly kind: boolean; readonly items: T[] }[] {
+  const runs: { kind: boolean; items: T[] }[] = [];
+  for (const item of items) {
+    const k = kind(item);
+    const last = runs.at(-1);
+    if (last?.kind === k) last.items.push(item);
+    else runs.push({ kind: k, items: [item] });
+  }
+  return runs;
 }
 
 /**
@@ -171,25 +215,33 @@ interface HeardLetter {
  *
  * Dropping combining marks is belt and braces: a mark left in would be a word break, and joining
  * the words around it already reads "Hangíng" as "hanging".
+ *
+ * Each letter keeps where in `text` it was written, so a match can be found again in the text as
+ * written ({@link nameTriggerPhrases}). Folding is done one written character at a time
+ * (compatibility decomposition, which is what folding the whole text and then decomposing it
+ * gives), so every letter it yields belongs to exactly one written character.
  */
 function heardWords(text: string): HeardLetter[][] {
-  const written = text.normalize("NFKC").normalize("NFD").replace(/\p{Mn}/gu, "");
-  return written
-    .split(/[^\p{L}\p{N}\p{Cf}]+/u)
-    .flatMap((visible) => {
-      const mixed = /[A-Za-z]/u.test(visible);
-      return visible
-        .split(/\p{Cf}+/u)
-        .flatMap((piece) => piece.match(SCRIPT_RUN) ?? [])
+  return runsOf(readChars(text), (c) => WORD_PART.test(c.char))
+    .filter((run) => run.kind)
+    .flatMap(({ items: visible }) => {
+      const mixed = visible.some((c) => /^[A-Za-z]$/u.test(c.char));
+      return runsOf(visible, (c) => FORMAT_CHAR.test(c.char))
+        .filter((run) => !run.kind)
+        .flatMap(({ items: piece }) => runsOf(piece, (c) => NO_LOOKALIKE_LETTER.test(c.char)).map((run) => run.items))
         .map((word) =>
-          Array.from(word.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
-            letter,
-            free:
-              !PLAIN_LETTER.test(letter) &&
-              /^\p{L}$/u.test(letter) &&
-              !NO_LOOKALIKE_LETTER.test(letter) &&
-              (mixed || OTHER_LATIN_LETTER.test(letter)),
-          })),
+          word.flatMap((c) =>
+            Array.from((LOOKALIKES[c.char] ?? c.char).toLowerCase()).map((letter) => ({
+              letter,
+              free:
+                !PLAIN_LETTER.test(letter) &&
+                /^\p{L}$/u.test(letter) &&
+                !NO_LOOKALIKE_LETTER.test(letter) &&
+                (mixed || OTHER_LATIN_LETTER.test(letter)),
+              start: c.start,
+              end: c.end,
+            })),
+          ),
         );
     })
     .filter((word) => word.length > 0);
@@ -198,6 +250,33 @@ function heardWords(text: string): HeardLetter[][] {
 /** Whether `heard` (one word, or words joined across a break) reads as `target`, letter by letter. */
 function readsAs(heard: readonly HeardLetter[], target: readonly string[]): boolean {
   return heard.length === target.length && heard.every((h, i) => h.letter === target[i] || h.free);
+}
+
+/** Where a phrase was heard in a text: the written span, `start` to `end`, of the words that read as it. */
+interface HeardSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Every run of whole words in `words` that reads as `phrase`, joined across any breaks between
+ * them, as the span of `text` it was written in; overlapping runs are all reported.
+ */
+function phraseSpans(words: readonly HeardLetter[][], phrase: string): HeardSpan[] {
+  const target = heardWords(phrase)
+    .flat()
+    .map((h) => h.letter);
+  const spans: HeardSpan[] = [];
+  for (let start = 0; start < words.length; start++) {
+    const joined: HeardLetter[] = [];
+    for (let end = start; end < words.length && joined.length < target.length; end++) {
+      joined.push(...(words[end] ?? []));
+      const first = joined[0];
+      const last = joined.at(-1);
+      if (first !== undefined && last !== undefined && readsAs(joined, target)) spans.push({ start: first.start, end: last.end });
+    }
+  }
+  return spans;
 }
 
 /**
@@ -219,19 +298,32 @@ function readsAs(heard: readonly HeardLetter[], target: readonly string[]): bool
 export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
   const words = heardWords(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
-  return phrases.some((phrase) => {
-    const target = heardWords(phrase)
-      .flat()
-      .map((h) => h.letter);
-    for (let start = 0; start < words.length; start++) {
-      const joined: HeardLetter[] = [];
-      for (let end = start; end < words.length && joined.length < target.length; end++) {
-        joined.push(...(words[end] ?? []));
-        if (readsAs(joined, target)) return true;
-      }
-    }
-    return false;
-  });
+  return phrases.some((phrase) => phraseSpans(words, phrase).length > 0);
+}
+
+/**
+ * `text`, someone else's words the bridge is about to quote to the voice model, with every stop
+ * or hang-up phrase in it replaced by that phrase's plain name ({@link TRIGGER_PHRASE_NAMES}), so
+ * a model that reads the quote back says the name and never the phrase. It finds the phrases
+ * exactly as {@link containsTriggerPhrase} does, so no phrase that guard would refuse survives;
+ * the words between and around them are kept as written, and text with no phrase in it is
+ * returned unchanged. Where two matches overlap, the earlier is named, and the later then holds
+ * no whole phrase.
+ */
+export function nameTriggerPhrases(text: string): string {
+  const words = heardWords(text);
+  const found = [
+    ...phraseSpans(words, STOP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.stop })),
+    ...phraseSpans(words, HANG_UP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.hangUp })),
+  ].sort((a, b) => a.start - b.start || b.end - a.end);
+  let named = "";
+  let at = 0;
+  for (const span of found) {
+    if (span.start < at) continue;
+    named += text.slice(at, span.start) + span.name;
+    at = span.end;
+  }
+  return named + text.slice(at);
 }
 
 /**

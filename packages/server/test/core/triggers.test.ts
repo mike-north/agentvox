@@ -1,13 +1,14 @@
 /**
  * Tests for trigger-phrase detection and sentence splitting. Expected phrases come from the
  * design's "Voice-agent intents" section: "Stopping Claude now", "Hanging up",
- * "Approving <codeword>", "Denying <codeword>".
+ * "Approving <codeword>", "Denying <codeword>". The names that stand in for the stop and hang-up
+ * phrases in quoted words, "[the stop phrase]" and "[the hang-up phrase]", are the bridge's own.
  *
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
  * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
  */
 import { describe, expect, it } from "vitest";
-import { SentenceSplitter, containsTriggerPhrase, detectTrigger } from "../../src/core/triggers.js";
+import { SentenceSplitter, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
 
 const PENDING = { codeword: "walnut" };
 
@@ -333,4 +334,62 @@ describe("containsTriggerPhrase", () => {
       });
     }
   });
+});
+
+// The user's words quoted into a frame lose every phrase a voice would read as stop or hang up, found
+// exactly as the say guard finds them; the words around each phrase, and text holding none, stay as
+// written.
+describe("nameTriggerPhrases", () => {
+  const STOP = "[the stop phrase]";
+  const HANG_UP = "[the hang-up phrase]";
+
+  it("names each phrase in place and keeps the words around it", () => {
+    expect(nameTriggerPhrases("What do you say? Stopping Claude now. Is that it?")).toBe(`What do you say? ${STOP}. Is that it?`);
+    expect(nameTriggerPhrases("Is it just this? Hanging up. Or longer?")).toBe(`Is it just this? ${HANG_UP}. Or longer?`);
+    expect(nameTriggerPhrases("Hanging up. Stopping Claude now. Hanging up")).toBe(`${HANG_UP}. ${STOP}. ${HANG_UP}`);
+    expect(nameTriggerPhrases("tell me what hanging up does in the bridge")).toBe(`tell me what ${HANG_UP} does in the bridge`);
+  });
+
+  const named: readonly (readonly [string, string, string])[] = [
+    ["capitals", "HANGING UP, she said.", `${HANG_UP}, she said.`],
+    ["mixed case", "sToPpInG cLaUdE nOw", STOP],
+    ["punctuation between the words", "Okay: stopping -- CLAUDE, now!", `Okay: ${STOP}!`],
+    ["a hyphen inside a word", "Hang-ing up.", `${HANG_UP}.`],
+    ["the words run together", "hangingup now", `${HANG_UP} now`],
+    ["a Cyrillic lookalike", "H\u0430nging up.", `${HANG_UP}.`],
+    ["Greek capitals", "\u0397ANGING UP", HANG_UP],
+    ["fullwidth letters", "\uFF28\uFF41\uFF4E\uFF47\uFF49\uFF4E\uFF47 up.", `${HANG_UP}.`],
+    ["a combining accent", "Hangi\u0301ng up.", `${HANG_UP}.`],
+    ["a Cherokee lookalike in a Latin word", "\u13BBanging up.", `${HANG_UP}.`],
+    ["letters outside the Basic Multilingual Plane", "H\u{104B4}ngin\u{104B4} up.", `${HANG_UP}.`],
+    ["a zero-width space inside a word", "Hang\u200Bing up.", `${HANG_UP}.`],
+    ["a zero-width space between the words", "Hanging\u200Bup.", `${HANG_UP}.`],
+    ["a soft hyphen inside a word", "Hang\u00ADing up.", `${HANG_UP}.`],
+    ["a zero-width joiner inside a word", "Stop\u200Dping Claude now.", `${STOP}.`],
+    ["the phrase inside a Japanese clause", "\u3059\u3050\u306Bhanging up\u3057\u307E\u3059\u3002", `\u3059\u3050\u306B${HANG_UP}\u3057\u307E\u3059\u3002`],
+  ];
+  for (const [what, text, expected] of named) {
+    it(`names the phrase written with ${what}`, () => {
+      expect(containsTriggerPhrase(text, null)).toBe(true);
+      const result = nameTriggerPhrases(text);
+      expect(result).toBe(expected);
+      expect(containsTriggerPhrase(result, null)).toBe(false);
+    });
+  }
+
+  const unchanged: readonly (readonly [string, string])[] = [
+    ["ordinary words", "then update the docs, and keep it short"],
+    ["a past tense", "I stopped the watcher and hung the banner."],
+    ["a longer word that starts with the phrase", "Hanging upload retries are fixed."],
+    ["the phrase's words apart", "Hang in there, up next is lint."],
+    ["the approval phrase, which needs a codeword", "Approving copper falcon."],
+    ["quotes, a dash, accents, Cyrillic and an emoji", "I'd rather 'keep' the \u2014 dash, \u00DCn\u00EFc\u00F6d\u00E9, \u041F\u0440\u0438\u0432\u0435\u0442 and \u{1F600}"],
+    ["a Russian sentence of the phrase's word lengths", "\u041C\u044B \u0438\u0434\u0451\u043C \u043D\u0430 \u043F\u043B\u044F\u0436 \u0438\u043B\u0438 \u043D\u0435\u0442?"],
+    ["nothing", ""],
+  ];
+  for (const [what, text] of unchanged) {
+    it(`returns ${what} byte for byte`, () => {
+      expect(nameTriggerPhrases(text)).toBe(text);
+    });
+  }
 });

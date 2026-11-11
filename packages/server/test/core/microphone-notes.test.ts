@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { MICROPHONE_LOST_NOTE, MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { containsTriggerPhrase, detectTrigger } from "../../src/core/triggers.js";
-import { approvalPhrase, denialPhrase } from "../../src/openai/prompt.js";
+import { approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
 
 describe("MICROPHONE_NOTE_PHRASES", () => {
   it("speaks the loss in the first person, without naming Claude", () => {

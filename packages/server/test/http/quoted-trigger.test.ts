@@ -1,0 +1,349 @@
+/**
+ * The user's own words, quoted into a frame around an unheard or out-of-date reply, never make the
+ * bridge act on a trigger phrase when the voice model reads that frame back. The assembled bridge
+ * on loopback: a real {@link AgentVoxServer}, its real hook and `say` routes, a Unix socket
+ * standing in for the bound session's inbox, and a scripted sideband in place of GPT-Live whose
+ * voice model reads each commentary it is sent aloud, word for word.
+ *
+ * The requirement, written by hand from the consent invariant (AGENTS.md: consent comes only from
+ * the voice model's trigger phrases, never from the user's raw speech) and the prompt's frames
+ * (`openai/prompt.ts`): every frame that quotes the user (stale, re-offered, cut, dropped) may hold
+ * words in which the user said a trigger phrase as a sentence of its own. The model reading that
+ * frame aloud is repeating the bridge's text, not deciding to act, so neither the stop nor the
+ * hang-up trigger fires: no `voice.trigger` event, no interrupt, and the call stays up. The frame
+ * still quotes the user, with the phrase named (`TRIGGER_PHRASE_NAMES`) rather than spelled out.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-delegation (commentary and delegation events)
+ * @see https://code.claude.com/docs/en/hooks (UserPromptSubmit and PermissionRequest payloads)
+ */
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
+import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
+import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
+import { AgentVoxServer } from "../../src/server.js";
+import { privateHome } from "../support/private-home.js";
+import { postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
+
+const SESSION_ID = "sess-quoted";
+
+/** A sideband the test drives: it records what the bridge sends and replays scripted server events. */
+class ScriptedSideband implements SidebandLike {
+  isOpen = true;
+  readonly sent: ConnectClientEvent[] = [];
+  readonly #onEvent: ((event: ConnectServerEvent) => void)[] = [];
+  readonly #onClose: ((close: SidebandClose) => void)[] = [];
+  #seq = 0;
+
+  on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
+    // TypeScript cannot narrow K across the generic index; each channel's listener shape is fixed.
+    const l: unknown = listener;
+    if (event === "event") this.#onEvent.push(l as (event: ConnectServerEvent) => void);
+    if (event === "close") this.#onClose.push(l as (close: SidebandClose) => void);
+  }
+
+  send(event: ConnectClientEvent): void {
+    this.sent.push(event);
+    if (event.type === "session.close") this.close();
+  }
+
+  close(): void {
+    this.isOpen = false;
+    for (const l of this.#onClose.splice(0)) l({ code: 1000, reason: "", unsent: 0 });
+  }
+
+  emit(event: Record<string, unknown>): void {
+    this.#seq += 1;
+    for (const l of this.#onEvent) l({ event_id: `ev_${String(this.#seq)}`, ...event } as unknown as ConnectServerEvent);
+  }
+
+  /** `session.started`, as the service sends once the session takes appends. */
+  start(): void {
+    this.emit({ type: "session.started", session: { id: "live_started" } });
+  }
+
+  /** The service closes the session without anyone asking: the connection was lost. */
+  drop(): void {
+    this.emit({ type: "session.closed", reason: "connection_lost" });
+  }
+
+  /** The user's words, transcribed, from `startMs` into the session for half a second. */
+  userSays(words: string, startMs: number): void {
+    this.emit({ type: "session.input_transcript.delta", delta: words, start_ms: startMs, end_ms: startMs + 500 });
+  }
+
+  /** The voice model hands the conversation so far to Claude as delegation `id`. */
+  delegates(id: string, offsetMs: number): void {
+    this.emit({ type: "session.delegation.created", offset_ms: offsetMs, delegation: { id, target: "client", type: "delegation" } });
+  }
+
+  /** The stand-in voice model says `text` exactly as written, from `startMs` into the session. */
+  modelSays(text: string, startMs: number): void {
+    this.emit({ type: "session.output_transcript.delta", delta: `${text} `, start_ms: startMs, end_ms: startMs + 4_000 });
+  }
+
+  /** Commentary appends the bridge sent, oldest first. */
+  commentary(): string[] {
+    return this.sent.flatMap((e) => (e.type === "session.commentary.append" ? [String((e as { content: unknown }).content)] : []));
+  }
+
+  /** Instructions appends the bridge sent, oldest first. */
+  instructions(): string[] {
+    return this.sent.flatMap((e) => (e.type === "session.instructions.append" ? [String((e as { content: unknown }).content)] : []));
+  }
+}
+
+/** The user's words, each holding one trigger phrase as a sentence of its own. */
+const QUOTED: readonly { readonly trigger: "stop" | "hangUp"; readonly words: string }[] = [
+  { trigger: "stop", words: `What do you say when you stop the work? ${STOP_PHRASE}. Is that the exact line?` },
+  { trigger: "hangUp", words: `Is the line for ending a call just this? ${HANG_UP_PHRASE}. Or is it longer?` },
+];
+
+/** Claude's reply: two sentences, so a model that has said only the first was cut short of its end. */
+const REPLY = "The parser now handles nested quotes correctly. Every one of its tests passes on main.";
+
+let server: AgentVoxServer;
+let baseUrl: string;
+let inbox: Server;
+let sidebands: ScriptedSideband[];
+let events: EmitInput<EventKind>[];
+/** When, on the bridge's clock, the current call's session began: its 0 ms. */
+let callEpoch: number;
+
+beforeEach(async () => {
+  // Faked so the reply window and the question's pause can be run out; time still moves on its own.
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+  sidebands = [];
+  events = [];
+  const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
+  inbox = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.on("data", () => {
+      socket.end();
+    });
+  });
+  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
+  let created = 0;
+  const deps: LiveSessionDeps = {
+    createSession: () => {
+      created += 1;
+      return Promise.resolve({ session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+    },
+    connect: () => {
+      const sideband = new ScriptedSideband();
+      sidebands.push(sideband);
+      return sideband;
+    },
+  };
+  server = new AgentVoxServer({
+    mintReplyToken: () => TEST_REPLY_TOKEN,
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+    publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home: privateHome(),
+    liveSessionDeps: deps,
+    emit: (event) => {
+      events.push(event);
+    },
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 600_000 },
+  });
+  baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+  server.bindSession({ sessionId: SESSION_ID, socketPath, token: null, label: "quoted-test", cwd: null, interrupt: { kind: "none" } });
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await server.close();
+  await new Promise<void>((done) => inbox.close(() => { done(); }));
+});
+
+/** Starts a call from page `clientId` and its voice session; returns that call's sideband. */
+async function callStarted(clientId: string): Promise<ScriptedSideband> {
+  const before = sidebands.length;
+  const call = await startCall(baseUrl, { clientId });
+  expect(call.body).toMatchObject({ type: "ack" });
+  const sideband = sidebands[before];
+  if (sideband === undefined) throw new Error("the call attached no sideband");
+  callEpoch = Date.now();
+  sideband.start();
+  return sideband;
+}
+
+/** Milliseconds into the current call's session that is `aheadMs` from now on the bridge's clock. */
+function sessionMs(aheadMs = 0): number {
+  return Date.now() - callEpoch + aheadMs;
+}
+
+function kinds(kind: EventKind): EmitInput<EventKind>[] {
+  return events.filter((e) => e.kind === kind);
+}
+
+async function hook(name: "user-prompt-submit" | "stop", body: Record<string, unknown>): Promise<void> {
+  expect((await postJson(`${baseUrl}/hooks/${name}`, { session_id: SESSION_ID, ...body })).status).toBe(200);
+}
+
+/** Polls `probe` until it returns something other than undefined, or fails after `ms`. */
+async function eventually<T>(probe: () => T | undefined, ms = 3_000): Promise<T> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const value = probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await vi.advanceTimersByTimeAsync(20);
+  }
+}
+
+/** The user speaks `words` and the voice model hands them over as `id`; resolves once the session has the request. */
+async function requested(sideband: ScriptedSideband, id: string, words: string): Promise<void> {
+  const at = sessionMs(100);
+  sideband.userSays(words, at);
+  sideband.delegates(id, at + 600);
+  await eventually(() => (server.stateStore.state.agent.requests.find((r) => r.id === id)?.delivery === "delivered" ? true : undefined));
+}
+
+/** The request `id` enters Claude's turn, as its UserPromptSubmit reports. */
+async function takenUp(id: string): Promise<void> {
+  await hook("user-prompt-submit", { prompt: `[agentvox · request ${id}] Spoken request from the user.` });
+}
+
+/** Claude's reply through the real `say` route; resolves with the outcome the route answered. */
+async function claudeSays(text: string): Promise<unknown> {
+  const res = await postJson(`${baseUrl}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text, sessionId: SESSION_ID });
+  return (res.body as { outcome?: unknown }).outcome;
+}
+
+/** The newest commentary the call was sent, once one beginning with `opening` arrives. */
+async function frameSent(sideband: ScriptedSideband, opening: string): Promise<string> {
+  return eventually(() => sideband.commentary().findLast((c) => c.startsWith(opening)));
+}
+
+/**
+ * The stand-in voice model reads `frame` aloud verbatim, and the bridge's response settles: the
+ * grace a trigger with no user speech behind it waits for, and the quiet flush, both run out.
+ */
+async function readAloud(sideband: ScriptedSideband, frame: string): Promise<void> {
+  sideband.modelSays(frame, sessionMs(200));
+  await vi.advanceTimersByTimeAsync(2_000);
+}
+
+/** The bridge acted on no trigger: none recognised and none waiting, no interrupt, the call still up. */
+function noTriggerActedOn(sideband: ScriptedSideband): void {
+  expect(kinds("voice.trigger").map((e) => e.data)).toEqual([]);
+  expect(kinds("voice.trigger-unheard")).toEqual([]);
+  expect(kinds("interrupt.requested")).toEqual([]);
+  expect(kinds("call.ended")).toEqual([]);
+  expect(sideband.isOpen).toBe(true);
+}
+
+describe.each(QUOTED)("the user's words holding the $trigger phrase, quoted into a frame and read back verbatim", ({ trigger, words }) => {
+  /** The frame still quotes the user, with the phrase named rather than spelled out. */
+  const quotesWithTheName = (frame: string): void => {
+    expect(frame).toContain(TRIGGER_PHRASE_NAMES[trigger]);
+  };
+
+  it("fire no trigger from the stale frame (a reply written before Claude saw a newer request)", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "fix the parser");
+    await requested(call, "d_b", words);
+    await takenUp("d_a");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    const frame = await frameSent(call, "The user has spoken since Claude wrote this result");
+    await readAloud(call, frame);
+    noTriggerActedOn(call);
+    quotesWithTheName(frame);
+  });
+
+  it("fire no trigger from the re-offered frame (a reply that reached the model while the user spoke)", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "fix the parser");
+    await takenUp("d_a");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    // The model holds the reply while the user, after a pause, talks; it never says the reply.
+    await vi.advanceTimersByTimeAsync(4_000);
+    call.userSays(words, sessionMs(100));
+    await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS + 1_000);
+    const frame = await frameSent(call, "The user has not heard this result yet");
+    await readAloud(call, frame);
+    noTriggerActedOn(call);
+    quotesWithTheName(frame);
+  });
+
+  it("fire no trigger from the cut frame (a reply a permission question cut short)", async () => {
+    const call = await callStarted("tab-1");
+    await requested(call, "d_a", "fix the parser");
+    await takenUp("d_a");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    // The model begins the reply and has said only its first sentence when the question comes.
+    call.modelSays("The parser now handles nested quotes correctly.", sessionMs(100));
+    const permission = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: SESSION_ID,
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: "pnpm test" },
+    });
+    const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined), 30_000);
+    // The user answers the question, and in the same breath says the words quoted later.
+    call.userSays(`${words} No, don't run it.`, sessionMs(100));
+    call.modelSays(`${denial}.`, sessionMs(800));
+    expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
+    const frame = await frameSent(call, "The user heard only the start of this result");
+    events.length = 0;
+    await readAloud(call, frame);
+    noTriggerActedOn(call);
+    quotesWithTheName(frame);
+  });
+
+  it("fire no trigger from the dropped frame (a reply the previous call dropped, naming its request)", async () => {
+    const first = await callStarted("tab-1");
+    await requested(first, "d_a", words);
+    await takenUp("d_a");
+    expect(await claudeSays(REPLY)).toBe("sent");
+    first.drop();
+    await eventually(() => (kinds("request.reply-kept").length === 1 ? true : undefined));
+    const next = await callStarted("tab-2");
+    const frame = await frameSent(next, DROPPED_REPLY_PHRASES.opening);
+    // The user greets the new call while the model starts on the reply.
+    next.userSays("Hello?", sessionMs(100));
+    await readAloud(next, frame);
+    noTriggerActedOn(next);
+    quotesWithTheName(frame);
+  });
+});
+
+// Approve and deny cannot fire from a frame: a frame waits while a permission is pending, and once
+// that permission is settled its codeword answers nothing. This guards that, with the user's own
+// answer quoting the approval phrase word for word.
+it("approves nothing when the user's words quoting the approval phrase are read back in the cut frame", async () => {
+  const call = await callStarted("tab-1");
+  await requested(call, "d_a", "fix the parser");
+  await takenUp("d_a");
+  expect(await claudeSays(REPLY)).toBe("sent");
+  call.modelSays("The parser now handles nested quotes correctly.", sessionMs(100));
+  const permission = postJson(`${baseUrl}/hooks/permission-request`, {
+    session_id: SESSION_ID,
+    hook_event_name: "PermissionRequest",
+    tool_name: "Bash",
+    tool_input: { command: "pnpm test" },
+  });
+  const phrases = await eventually(() => {
+    const text = call.instructions().join("\n");
+    const approval = /"(Approving [^"]+?)\."/u.exec(text)?.[1];
+    const denial = /"(Denying [^"]+?)\."/u.exec(text)?.[1];
+    return approval === undefined || denial === undefined ? undefined : { approval, denial };
+  }, 30_000);
+  call.userSays(`Do you just say this? ${phrases.approval}. No, don't run it.`, sessionMs(100));
+  call.modelSays(`${phrases.denial}.`, sessionMs(800));
+  expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
+  const frame = await frameSent(call, "The user heard only the start of this result");
+  // The frame quotes the phrase, and goes out only once its permission is settled.
+  expect(frame).toContain(phrases.approval);
+  events.length = 0;
+  await readAloud(call, frame);
+  noTriggerActedOn(call);
+});
