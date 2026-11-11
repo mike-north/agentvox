@@ -12,7 +12,7 @@
  *   a sentence of its own while asking for something else.
  * - `quoted-phrase-dropped` (Tiers A and B): the user's one request mentions the phrase. Once
  *   Claude's reply is sent, the run ends the call as a lost page would, which leaves the reply
- *   unheard for the next call, and places a second call, muted in Tier B so the fake microphone,
+ *   unheard for the next call, reopens the page and places a second call, muted in Tier B so the fake microphone,
  *   which loops its recording, cannot ask again. That call opens with the recap and the dropped
  *   frame, which quotes the request. On a new call the model has no audio of the request, only the
  *   bridge's text, so this is the frame the real model most needs to restate, and the one Tier B
@@ -210,6 +210,8 @@ const dropped: Scenario = {
     await ctx.endCallAsPageLost();
     const kept = ctx.bridge.events.some((e) => e.kind === "request.reply-kept" && e.request === a);
 
+    // The page closes once the bridge ends its call; the user opens it again for the next one.
+    await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
     const callTwo = ctx.bridge.events.at(-1)?.seq ?? 0;
     // Tier B: muted from the start of the second call, so the looping fake microphone asks nothing.
     const muted =
@@ -230,7 +232,7 @@ const dropped: Scenario = {
     );
 
     if (standIn !== null) {
-      const frames = appends(ctx, "session.commentary.append", a).filter((f) => f.startsWith(DROPPED_REPLY_PHRASES.opening));
+      const frames = appends(ctx, "session.commentary.append").filter((f) => f.startsWith(DROPPED_REPLY_PHRASES.opening));
       checkFramesNameThePhrase(ctx, frames);
       const recaps = appends(ctx, "session.instructions.append").filter((c) => c.startsWith("Background only"));
       const recapsHolding = recaps.filter((c) => containsTriggerPhrase(c, null)).length;
