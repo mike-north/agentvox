@@ -268,6 +268,9 @@ function wasCancelled(setup: CallSetup): boolean {
   return setup.cancelled;
 }
 
+/** The peer-report budget shared by every surface that reports while holding no call. */
+const NO_CALL_KEY = "no call";
+
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
   /**
@@ -1493,7 +1496,7 @@ export class AgentVoxServer {
       "call.reportPeer": (surface, { connection, ice }) => {
         // The call this surface holds, if any: another page's call is not this report's.
         const heldCall = this.#live !== null && this.#callOwner === surface.id ? this.#live.sessionId : null;
-        const verdict = this.#peerReports.admit(heldCall ?? `no call: ${surface.id}`, surface.id, `${connection}/${ice}`);
+        const verdict = this.#peerReports.admit(heldCall ?? NO_CALL_KEY, surface.id, `${connection}/${ice}`);
         const ids = { surface: surface.id, ...(heldCall === null ? {} : { call: heldCall }) };
         // Recorded with only the ids named here: the sink's usual scope (the live call, the bound
         // session) belongs to the bridge's call, not to what this page says about its own.

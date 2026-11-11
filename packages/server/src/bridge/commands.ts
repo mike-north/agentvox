@@ -16,6 +16,10 @@
  *    running, runs nothing and gets the identical answer. One bounded, insertion-ordered map
  *    holds every surface's outcomes (oldest evicted first), since a POST names its own surface id
  *    and the number of ids is otherwise unbounded;
+ *  - every command is logged as `surface.command` and, when applied, `surface.ack`, except the
+ *    {@link SELF_RECORDING_COMMANDS} (`allow-list.ts`): their handler writes its own bounded
+ *    record, so the dispatcher's two lines per run would make the log's size the sender's choice.
+ *    A refused run of one is still logged as `surface.rejected`;
  *  - arguments and results never reach an event: `call.start` carries an SDP offer, and the
  *    results of `call.start` and `remoteLink.mint` carry an SDP answer and a link whose fragment
  *    is the key. Events name the command, the outcome and the ids, nothing more.
@@ -127,27 +131,32 @@ export class CommandDispatcher {
   async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
+    // The exception to the two lines every command leaves: see SELF_RECORDING_COMMANDS.
     const selfRecording = (SELF_RECORDING_COMMANDS as readonly string[]).includes(command.name);
-    if (!selfRecording) this.#emit?.({
-      level: "info",
-      src: "surface",
-      kind: "surface.command",
-      msg: `${surface.role} ${surface.host} sent ${command.name}`,
-      ids,
-      data: { name: command.name },
-    });
+    if (!selfRecording) {
+      this.#emit?.({
+        level: "info",
+        src: "surface",
+        kind: "surface.command",
+        msg: `${surface.role} ${surface.host} sent ${command.name}`,
+        ids,
+        data: { name: command.name },
+      });
+    }
     const answer = await this.#answer(surface, command, transport);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
-      if (!selfRecording) this.#emit?.({
-        level: "info",
-        src: "surface",
-        kind: "surface.ack",
-        msg: `${command.name} applied at rev ${String(answer.rev)}`,
-        ids,
-        data: { name: command.name, rev: answer.rev },
-        durMs,
-      });
+      if (!selfRecording) {
+        this.#emit?.({
+          level: "info",
+          src: "surface",
+          kind: "surface.ack",
+          msg: `${command.name} applied at rev ${String(answer.rev)}`,
+          ids,
+          data: { name: command.name, rev: answer.rev },
+          durMs,
+        });
+      }
     } else {
       this.#emit?.({
         level: answer.reason === "failed" ? "error" : "warn",

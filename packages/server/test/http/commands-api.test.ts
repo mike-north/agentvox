@@ -282,6 +282,20 @@ describe("POST /api/surface/commands", () => {
       expect(events.filter((event) => event.kind === "surface.ack" && event.msg.includes("call.reportPeer"))).toEqual([]);
     });
 
+    // Bug (the cap could be bypassed): a page holding the call and another holding none, reporting
+    // alternately, kept resetting the limiter, so every report was logged.
+    it("regression: two pages reporting alternately cannot get past the cap", async () => {
+      await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+      for (let i = 0; i < 150; i += 1) {
+        const states = i % 2 === 0 ? "connected" : "disconnected";
+        await report(P1, states, "connected");
+        await report(P2, states, "connected");
+      }
+      expect(peerLogs().filter((event) => event.ids?.surface === "p1")).toHaveLength(100);
+      expect(peerLogs().filter((event) => event.ids?.surface === "p2")).toHaveLength(100);
+      expect(events.filter((event) => event.kind === "page.peer-reports-limited")).toHaveLength(2);
+    });
+
     it("counts afresh for the next call", async () => {
       await send(P1, "call.start", { sdpOffer: "v=0 first\r\n" });
       for (let i = 0; i < 120; i += 1) await report(P1, i % 2 === 0 ? "connected" : "disconnected", "new");

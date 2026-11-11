@@ -12,7 +12,7 @@
  */
 import type { CommandName, SurfaceIdentity } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
-import { SECRET_RESULT_COMMANDS, SURFACE_ALLOW_LIST } from "../../src/bridge/allow-list.js";
+import { SECRET_RESULT_COMMANDS, SELF_RECORDING_COMMANDS, SURFACE_ALLOW_LIST } from "../../src/bridge/allow-list.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "../../src/bridge/commands.js";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 
@@ -513,5 +513,41 @@ describe("remoteLink.cancel", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
     expect(await dispatcher.dispatch(BAND, { id: "c", name: "remoteLink.cancel", args }, "connection"))
       .toMatchObject({ type: "rejected", reason: "invalid-args" });
+  });
+});
+
+describe("SELF_RECORDING_COMMANDS", () => {
+  // These commands' handlers write their own bounded record, so the dispatcher adds no
+  // `surface.command` / `surface.ack` line for an applied run, but still logs a refusal.
+  const REPORT_ARGS = { connection: "connected", ice: "connected" };
+
+  it("lists call.reportPeer", () => {
+    expect(SELF_RECORDING_COMMANDS).toEqual(["call.reportPeer"]);
+  });
+
+  it("logs no command or ack line for an applied call.reportPeer", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    const answer = await dispatcher.dispatch(PAGE, { id: "r1", name: "call.reportPeer", args: REPORT_ARGS }, "connection");
+    expect(answer.type).toBe("ack");
+    expect(events).toEqual([]);
+  });
+
+  it("still logs a refused call.reportPeer", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    await dispatcher.dispatch(BAND, { id: "r2", name: "call.reportPeer", args: REPORT_ARGS }, "connection");
+    await dispatcher.dispatch(PAGE, { id: "r3", name: "call.reportPeer", args: { connection: "melting", ice: "connected" } }, "connection");
+    expect(events.map((event) => event.kind)).toEqual(["surface.rejected", "surface.rejected"]);
+  });
+
+  it("logs a command and an ack line for every other command", async () => {
+    const { handlers } = fakeHandlers();
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
+    await dispatcher.dispatch(PAGE, { id: "h1", name: "call.hangUp", args: {} }, "connection");
+    expect(events.map((event) => event.kind)).toEqual(["surface.command", "surface.ack"]);
   });
 });
