@@ -69,7 +69,14 @@ unoffered, as it does an offer held behind a permission at the next call's start
 another session and the user ending the conversation (`request.reply-released`), and the bridge
 stopping. Binding the same session again keeps it. If the next call's voice session does not take
 the offer, the reply is recorded unheard and released (`why: "voice-refused"`).
-The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
+The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply, and a reply
+dropped unspoken by a hang-up, replacement, handoff or re-bind. When a drop keeps a reply for the next
+call (one the call left unheard, or one still held behind a permission question; the router decides it
+in one place), the bridge publishes a further notice, `kept-for-next-call`, and the mod draws
+`🔇 Not spoken yet: the call dropped; it may be offered on your next call: <text>`. "May" is
+deliberate: the kept reply can still be let go before any next call (a newer reply, a bind to another
+session, the user ending the conversation), and the line is never corrected afterwards. A reply
+that was sent to the call has already shown its `📨` line; this one follows it. Nothing else
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result
 carries the error as before; a call from another session shows nothing in the bound one.

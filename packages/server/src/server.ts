@@ -436,6 +436,11 @@ export class AgentVoxServer {
       },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
+      // The call dropped and the router kept this reply for the next one: the session's user is
+      // told it is not lost. The binding is still the call's, since the call is only now ending.
+      replyKept: (text) => {
+        this.#sayNotices.publish({ sessionId: this.boundSession?.sessionId ?? null, text }, "kept-for-next-call");
+      },
     });
 
     const mailboxConfig = opts.config.mailbox;
@@ -1162,11 +1167,14 @@ export class AgentVoxServer {
    * While nothing is bound, only a call naming no session is eligible: there is no session to
    * tell it apart from. No accepted text is saved for a future call.
    *
-   * The calling session sees one notice per reply, at its final fate: at once for a reply spoken
+   * The calling session sees a notice for each reply at its final fate: at once for a reply spoken
    * or refused by the transport, and for a reply held behind a permission question only when it
-   * plays or is dropped. A reply refused for its reply token shows one too, since something tried
-   * to speak in this session and was stopped. A reply refused for its text or the hold's size
-   * (trigger phrase, hold full) shows none; Claude already has the refusal as its tool result.
+   * plays or is dropped. When a drop leaves a reply to be offered on the next call, the router
+   * keeps it and the notice says so: a reply that was sent and left unheard gets it after its sent
+   * notice, and a held reply gets it as its only notice, in place of the not-spoken one. A reply
+   * refused for its reply token shows one too, since something tried to speak in this session and
+   * was stopped. A reply refused for its text or the hold's size (trigger phrase, hold full) shows
+   * none; Claude already has the refusal as its tool result.
    */
   #say(call: SayCall): SayOutcome {
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
@@ -1180,6 +1188,8 @@ export class AgentVoxServer {
       }
       if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
       return this.#delegation.acceptSay(call.text, (fate) => {
+        // A reply kept for the next call is announced by the router's `replyKept`, once.
+        if (fate.kind === "kept") return;
         this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");
       });
     };
