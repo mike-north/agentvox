@@ -295,16 +295,31 @@ export interface EventCatalogue {
   "request.reply-voiced": { readonly afterMs: number; readonly reoffer: boolean };
   /**
    * Nothing like the reply was spoken, or only its start (`cut`), by the time the conversation went
-   * quiet; it was offered again (`stale`: framed again as possibly out of date).
+   * quiet; it was offered again (`stale`: framed again as possibly out of date). `afterDrop`: it was
+   * the reply the previous call dropped before it was spoken, offered at this call's start.
    */
-  "request.reply-reoffered": { readonly stale: boolean; readonly cut: boolean };
+  "request.reply-reoffered": { readonly stale: boolean; readonly cut: boolean; readonly afterDrop: boolean };
   /**
    * The reply was never spoken: the conversation went quiet without it (`quiet`; `reoffered` when
    * that was after its re-offer), the model began it and stopped before its end with nobody
    * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
-   * or spoken for it.
+   * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
    */
   "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
+  /**
+   * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
+   * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
+   * once: it is kept in memory to offer when the next call on the same session is ready.
+   */
+  "request.reply-kept": NoData;
+  /**
+   * The reply kept from a dropped call will not be offered, or offered again after the voice session
+   * refused its offer: Claude sent a newer reply, during a call or between calls (`newer-reply`),
+   * the bridge was bound to another session (`re-bound`), the user ended the conversation
+   * (`conversation-ended`), or the next call's voice session did not take the offer
+   * (`voice-refused`).
+   */
+  "request.reply-released": { readonly why: "newer-reply" | "re-bound" | "conversation-ended" | "voice-refused" };
   /**
    * The voice model began the reply and the user spoke over it before its end: stopping was their
    * choice, so it is not offered again (`reoffer`: it was already its re-offer).

@@ -244,6 +244,38 @@ const HANG_UP_MESSAGES: Readonly<Record<HangUpSource | BridgeHangUpCause, string
   "phone-link-failed": "voice session ended because the phone never received its answer",
 };
 
+/**
+ * Why the bridge asked a live voice session to close: who or what ended the call (as the
+ * `call.ended` event records it), a newer call replacing it, or the bridge stopping. A session
+ * that closes with none of these recorded was ended by the service or its connection.
+ */
+type CloseRequest = CallEndedBy | "replaced" | "bridge-stopping";
+
+/**
+ * Which call endings leave the reply the call ended on unheard for the next call, as a dropped
+ * call does: the endings the user did not choose. A page that vanished past its grace period and
+ * a phone that never received its answer count, since nobody asked for the call to end; a
+ * hang-up by anyone, a replacement call, a handoff to the phone and the bridge stopping do not.
+ * An ending with no close request (the service closed the session, or its connection was lost)
+ * always counts. This is the one place that decides it.
+ */
+const ENDING_LEAVES_REPLY: Readonly<Record<CloseRequest, boolean>> = {
+  terminal: false,
+  page: false,
+  phone: false,
+  agent: false,
+  "moved-to-phone": false,
+  "page-lost": true,
+  "phone-link-failed": true,
+  replaced: false,
+  "bridge-stopping": false,
+};
+
+/** Whether a call ended after `request` (null: none) leaves its unheard reply for the next call. */
+function endingLeavesReply(request: CloseRequest | null): boolean {
+  return request === null || ENDING_LEAVES_REPLY[request];
+}
+
 /** The hang-up source a surface's `call.hangUp` counts as: its own page, the phone, or elsewhere. */
 function hangUpSource(role: SurfaceRole): HangUpSource {
   if (role === "media") return "page";
@@ -331,6 +363,12 @@ export class AgentVoxServer {
   readonly #setups: CallSetup[] = [];
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
   #closing = 0;
+  /**
+   * Why the bridge asked each live session to close, kept until that session has ended: its
+   * socket can close after the bridge stops waiting (the close timed out), and that end is still
+   * the one the bridge asked for, never a drop.
+   */
+  readonly #closeRequests = new WeakMap<LiveVoiceSession, CloseRequest>();
   /**
    * A call placed from the bound session that no page has started yet (the contracts package's
    * `CallPlacement`); null when none. It belongs to the bound session, so a bind elsewhere
@@ -685,11 +723,15 @@ export class AgentVoxServer {
       msg: HANG_UP_MESSAGES[by],
       data: { by },
     });
-    await this.#closeLive(live);
+    await this.#closeLive(live, by);
   }
 
-  /** Closes `live`, showing the call as `ending` until it has. */
-  async #closeLive(live: LiveVoiceSession): Promise<void> {
+  /**
+   * Closes `live` because of `request`, showing the call as `ending` until it has. The request is
+   * remembered until the session ends, however long after this returns; the first one stands.
+   */
+  async #closeLive(live: LiveVoiceSession, request: CloseRequest): Promise<void> {
+    if (!this.#closeRequests.has(live)) this.#closeRequests.set(live, request);
     this.#closing += 1;
     this.#publishState();
     try {
@@ -717,7 +759,7 @@ export class AgentVoxServer {
       msg: "voice session ended by the voice agent at the user's request",
       data: { by: "agent" },
     });
-    await this.#closeLive(live);
+    await this.#closeLive(live, "agent");
   }
 
   /** Who holds the live call: nobody, a laptop page (or the terminal), or a phone via the mailbox. */
@@ -736,7 +778,7 @@ export class AgentVoxServer {
     if (live === null || this.#liveCall() !== "laptop") return;
     this.#broadcast({ kind: "call.ended", by: "moved-to-phone" });
     this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moving to the phone", data: {} });
-    await this.#closeLive(live);
+    await this.#closeLive(live, "moved-to-phone");
   }
 
   /**
@@ -834,7 +876,7 @@ export class AgentVoxServer {
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     if (this.#live !== null) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
-      await this.#closeLive(this.#live);
+      await this.#closeLive(this.#live, "replaced");
       this.#live = null;
     }
     const bound = this.boundSession;
@@ -931,11 +973,14 @@ export class AgentVoxServer {
       if (this.#live !== live) return;
       this.#live = null;
       this.#replyTokens.retire();
-      // A requested close (hang-up, replacement or phone handoff) is never a dropped call.
-      this.#dropped = this.#closing > 0 ? null : callDropReason(why);
+      const request = this.#closeRequests.get(live) ?? null;
+      this.#closeRequests.delete(live);
+      // A close the bridge asked for (a hang-up, a replacement, a handoff) is never shown as a
+      // dropped call, even when its socket closed after the bridge stopped waiting for it.
+      this.#dropped = request === null ? callDropReason(why) : null;
       this.#endingCall = live.sessionId;
       try {
-        this.#delegation.onVoiceEnded();
+        this.#delegation.onVoiceEnded({ dropped: endingLeavesReply(request) });
       } finally {
         this.#endingCall = null;
       }
@@ -1086,7 +1131,10 @@ export class AgentVoxServer {
     const stoppingCommands = this.#commands.close();
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
-    if (this.#live !== null) await this.#live.close();
+    if (this.#live !== null) {
+      this.#closeRequests.set(this.#live, "bridge-stopping");
+      await this.#live.close();
+    }
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.
@@ -1125,7 +1173,11 @@ export class AgentVoxServer {
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
     const deliver = (): SayOutcome => {
-      if (this.#live === null) return "no-live-call";
+      if (this.#live === null) {
+        // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
+        this.#delegation.onSayWithoutCall();
+        return "no-live-call";
+      }
       if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
       return this.#delegation.acceptSay(call.text, (fate) => {
         this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");

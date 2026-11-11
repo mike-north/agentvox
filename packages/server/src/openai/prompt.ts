@@ -299,13 +299,13 @@ const QUOTE_STEPS = [MAX_QUOTED_USER_CHARS, 100, 40, 0] as const;
 
 /**
  * Builds a framed reply with the longest quote of `saidSince` that keeps the append within the
- * Live API's token limit; the bare reply when even an unquoted frame does not fit (it was
+ * Live API's token limit (`frame` is told the quote's bound, for any other quote it sets in); the bare reply when even an unquoted frame does not fit (it was
  * accepted by `say` at a budget below the limit, so it always fits alone).
  */
-function framed(reply: string, saidSince: string, frame: (quote: string | null) => string): string {
+function framed(reply: string, saidSince: string, frame: (quote: string | null, max: number) => string): string {
   for (const max of QUOTE_STEPS) {
     const quote = max === 0 || saidSince.trim() === "" ? null : untrustedText(saidSince, max);
-    const text = `${frame(quote)} Claude's result: ${reply}`;
+    const text = `${frame(quote, max)} Claude's result: ${reply}`;
     if (estimateSayTokens(text) <= SAY_TOKEN_LIMIT) return text;
   }
   return reply;
@@ -344,4 +344,32 @@ export function reofferedReplyCommentary(reply: string, saidSince: string, user:
   return framed(reply, saidSince, (quote) =>
     `${user.nameAtStart} has not heard this result yet: it reached you while they were speaking.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`,
   );
+}
+
+/**
+ * The key phrases of the commentary for a reply a dropped call left unheard
+ * ({@link droppedReplyCommentary}), pinned here so the router's tests and the call loop look for
+ * the one wording the bridge sends:
+ *  - `opening`: the words it opens with.
+ *  - `maybeUnheard`: what it says of the user hearing it; true whether the call dropped before the
+ *    reply was begun or part-way through it.
+ */
+export const DROPPED_REPLY_PHRASES = {
+  opening: "Before the call dropped",
+  maybeUnheard: "may not have heard all of it",
+} as const;
+
+/**
+ * The commentary that offers, at the start of the next call on the same session, a reply the
+ * previous call dropped before the voice model had said it all. Like {@link cutReplyCommentary}
+ * it asks for the reply whole, since the user may have heard its start, and names what the user
+ * said since it was first offered; it also names the request it answers (`askedWith`, the user's
+ * own words, quoted bounded and flattened, "" when unknown), since a new call may not have it in
+ * view, and says the result may be out of date, since time has passed.
+ */
+export function droppedReplyCommentary(reply: string, askedWith: string, saidSince: string, user: Addressee): string {
+  return framed(reply, saidSince, (quote, max) => {
+    const request = max === 0 || askedWith.trim() === "" ? null : untrustedText(askedWith, max);
+    return `${DROPPED_REPLY_PHRASES.opening}, Claude answered ${user.possessive} request${request === null ? "" : ` "${request}"`}, and ${user.name} ${DROPPED_REPLY_PHRASES.maybeUnheard}. It may be out of date.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`;
+  });
 }

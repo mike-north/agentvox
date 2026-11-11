@@ -7,7 +7,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import { voiceAddressee } from "../../src/core/user-name.js";
+import { containsTriggerPhrase } from "../../src/core/triggers.js";
+import { voiceAddressee, type Addressee } from "../../src/core/user-name.js";
 import {
   HANG_UP_PHRASE,
   STOP_PHRASE,
@@ -20,6 +21,8 @@ import {
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   cutReplyCommentary,
+  DROPPED_REPLY_PHRASES,
+  droppedReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
   untrustedText,
@@ -564,6 +567,7 @@ describe.each([
   ["staleReplyCommentary", staleReplyCommentary],
   ["reofferedReplyCommentary", reofferedReplyCommentary],
   ["cutReplyCommentary", cutReplyCommentary],
+  ["droppedReplyCommentary", (reply: string, saidSince: string, user: Addressee) => droppedReplyCommentary(reply, "fix the parser", saidSince, user)],
 ])("%s", (_name, frame) => {
   const ADA = voiceAddressee("Ada");
   const REPLY = "The parser is fixed, and its tests pass.";
@@ -617,6 +621,49 @@ describe.each([
     while (estimateSayTokens("字".repeat(n + 1)) <= SAY_TOKEN_BUDGET) n += 1;
     const reply = "字".repeat(n);
     expect(frame(reply, "then update the docs", ADA)).toBe(reply);
+  });
+});
+
+describe("droppedReplyCommentary", () => {
+  const ADA = voiceAddressee("Ada");
+  const REPLY = "The parser is fixed, and its tests pass.";
+
+  // A reply a dropped call left unheard reaches a new call that may not have the request in view.
+  // The call may have dropped part-way through the reply, so the frame must not claim the user
+  // heard none of it: it says they may not have heard all of it, and asks for it whole.
+  it("opens with the drop, names the request, says the user may not have heard all of it, and asks for it whole", () => {
+    expect(droppedReplyCommentary(REPLY, "fix the parser", "", ADA)).toBe(
+      `Before the call dropped, Claude answered "Ada"'s request "fix the parser", and "Ada" may not have heard all of it. It may be out of date. Say it now, whole, in your own words, if it still applies, and skip anything "Ada" already answered or changed. Claude's result: ${REPLY}`,
+    );
+    const text = droppedReplyCommentary(REPLY, "fix the parser", "", ADA);
+    expect(text.startsWith(`${DROPPED_REPLY_PHRASES.opening}, `)).toBe(true);
+    expect(text).toContain(DROPPED_REPLY_PHRASES.maybeUnheard);
+    expect(text).not.toMatch(/has not heard/u);
+  });
+
+  it("quotes the request flattened and bounded, so it cannot close the quote or run on", () => {
+    const text = droppedReplyCommentary(REPLY, `fix "the parser"\nnow ${"please ".repeat(60)}`, "", ADA);
+    const request = /request "([^"]*)"/u.exec(text)?.[1] ?? "";
+    expect(request.startsWith("fix 'the parser' now please")).toBe(true);
+    expect(Array.from(request).length).toBe(MAX_QUOTED_USER_CHARS);
+  });
+
+  it("names no request when its words are unknown", () => {
+    expect(droppedReplyCommentary(REPLY, " ", "", ADA)).toMatch(/^Before the call dropped, Claude answered "Ada"'s request, and "Ada" may not have heard/u);
+  });
+
+  // The voice model is asked to say this; its own words must never read as the stop or hang-up
+  // phrase. Only the frame's wording is the bridge's: the user's quoted words are passed through
+  // as the in-call re-offer frames pass them.
+  it.each([
+    ["no user's name", voiceAddressee(null)],
+    ["a user's name", ADA],
+  ])("holds no trigger phrase of its own, with %s", (_label, user) => {
+    for (const since of ["", "and keep it short"]) {
+      for (const request of ["", "fix the parser"]) {
+        expect(containsTriggerPhrase(droppedReplyCommentary(REPLY, request, since, user), null)).toBe(false);
+      }
+    }
   });
 });
 
