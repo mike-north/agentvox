@@ -26,7 +26,7 @@
  */
 import {
   SURFACE_PROTOCOL,
-  bridgeFrameSchema,
+  receivedBridgeFrameSchema,
   commandResultSchemas,
   type BridgeState,
   type CommandArgs,
@@ -34,7 +34,7 @@ import {
   type CommandResult,
   type RejectReason,
   type SurfaceEnvelope,
-  type SurfaceEventBody,
+  type ReceivedSurfaceEventBody,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 
@@ -79,7 +79,7 @@ export interface BridgeConnectionOptions {
   readonly createSocket: (url: string) => SocketLike;
   /** A confirmed state to render: the first after each `hello`, then each newer revision. */
   readonly onState: (state: BridgeState, rev: number, run: string) => void;
-  readonly onEvent: (event: SurfaceEventBody) => void;
+  readonly onEvent: (event: ReceivedSurfaceEventBody) => void;
   /** The link changed; called only on a change. */
   readonly onLink: (link: LinkState) => void;
   /** Runs `fn` after `ms`; returns a cancel. Defaults to `setTimeout`. */
@@ -219,7 +219,7 @@ export class BridgeConnection {
     } catch {
       return;
     }
-    const parsed = bridgeFrameSchema.safeParse(raw);
+    const parsed = receivedBridgeFrameSchema.safeParse(raw);
     if (!parsed.success) return;
     const frame = parsed.data;
     if (frame.type === "heartbeat") this.#heartbeatMs = frame.everyMs;

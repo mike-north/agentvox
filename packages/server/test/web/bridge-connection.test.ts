@@ -10,7 +10,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes")
  */
 import { describe, expect, it } from "vitest";
-import type { BridgeState, SurfaceEventBody, SurfaceIdentity } from "@agtvox/contracts";
+import type { BridgeState, ReceivedSurfaceEventBody, SurfaceIdentity } from "@agtvox/contracts";
 import {
   BridgeConnection,
   RECONNECT_DELAYS_MS,
@@ -102,7 +102,7 @@ function harness() {
   const clock = new FakeClock();
   const sockets: FakeSocket[] = [];
   const states: { state: BridgeState; rev: number; run: string }[] = [];
-  const events: SurfaceEventBody[] = [];
+  const events: ReceivedSurfaceEventBody[] = [];
   const links: LinkState[] = [];
   let ids = 0;
   const connection = new BridgeConnection({
@@ -186,6 +186,28 @@ describe("BridgeConnection handshake and state", () => {
     s.receive({ type: "event", event: { kind: "call.ended", by: "terminal" } });
     expect(h.events).toEqual([{ kind: "call.ended", by: "terminal" }]);
     expect(h.states).toHaveLength(1);
+  });
+});
+
+describe("BridgeConnection and a call ended by an origin the page does not know", () => {
+  // Bug: a `call.ended` naming an origin outside the page's contract failed the frame's parse, so
+  // the page dropped it and showed no ended notice at all.
+  it("regression: delivers an unknown origin as unrecognised instead of dropping the frame", () => {
+    const h = harness();
+    h.connection.start();
+    const s = h.greet(0, "r1", 0);
+    s.receive({ type: "event", event: { kind: "call.ended", by: "an-origin-from-a-newer-bridge" } });
+    expect(h.events).toEqual([{ kind: "call.ended", by: "unrecognised" }]);
+  });
+
+  it("still drops an event that is wrong in any other way", () => {
+    const h = harness();
+    h.connection.start();
+    const s = h.greet(0, "r1", 0);
+    s.receive({ type: "event", event: { kind: "call.ended" } });
+    s.receive({ type: "event", event: { kind: "call.ended", by: "terminal", extra: true } });
+    s.receive({ type: "event", event: { kind: "not-an-event" } });
+    expect(h.events).toEqual([]);
   });
 });
 

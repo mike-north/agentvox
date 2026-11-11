@@ -107,22 +107,75 @@ export interface RejectedEnvelope {
   readonly message: string;
 }
 
+/**
+ * Who or what ended a call, as a page is told. `terminal`, `page` and `phone` are the surfaces a
+ * person pressed Hang up on; `agent` is the voice agent hanging up at the user's request;
+ * `moved-to-phone` is a phone taking the call over. `page-lost` (the page holding the call
+ * vanished past the grace period) and `phone-link-failed` (the bridge ended a phone call whose
+ * answer never reached the phone) are the bridge acting alone: no person asked, so a page names
+ * no one. This is what the bridge emits and is closed, so it cannot send a value outside it; a
+ * surface that receives frames reads it through {@link receivedBridgeEnvelopeSchema}, which
+ * tolerates a value it does not know.
+ */
+export const callEndedBySchema = z.enum([
+  "terminal",
+  "page",
+  "phone",
+  "agent",
+  "moved-to-phone",
+  "page-lost",
+  "phone-link-failed",
+]);
+
+/** Who or what ended a call; see {@link callEndedBySchema}. */
+export type CallEndedBy = z.infer<typeof callEndedBySchema>;
+
 /** Something that happened and is not state: a caption, how a call ended, a log line for a toast. */
 export type SurfaceEventBody =
   | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
-  | { readonly kind: "call.ended"; readonly by: "terminal" | "agent" | "moved-to-phone" }
+  | { readonly kind: "call.ended"; readonly by: CallEndedBy }
   | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string };
 
-/** Runtime schema of a {@link SurfaceEventBody}. */
+/** Event members that do not depend on how a call's ending is read. */
+const captionEventSchema = z.strictObject({
+  kind: z.literal("caption"),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  final: z.boolean(),
+});
+const logEventSchema = z.strictObject({
+  kind: z.literal("log"),
+  level: z.enum(["info", "warn", "error"]),
+  message: z.string(),
+});
+
+/** Runtime schema of a {@link SurfaceEventBody}: what the bridge may emit, with a closed `by`. */
 export const surfaceEventBodySchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("caption"),
-    role: z.enum(["user", "assistant"]),
-    text: z.string(),
-    final: z.boolean(),
-  }),
-  z.strictObject({ kind: z.literal("call.ended"), by: z.enum(["terminal", "agent", "moved-to-phone"]) }),
-  z.strictObject({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
+  captionEventSchema,
+  z.strictObject({ kind: z.literal("call.ended"), by: callEndedBySchema }),
+  logEventSchema,
+]);
+
+/**
+ * What a surface reads for a call's ending: a {@link CallEndedBy}, or `unrecognised` when the
+ * sender named an origin this surface's contract does not know (a newer bridge). The surface
+ * shows an ending with no origin it can name, rather than dropping the frame and showing nothing.
+ */
+export type ReceivedCallEndedBy = CallEndedBy | "unrecognised";
+
+/** A known origin as is, any other string as `unrecognised`; a missing or non-string `by` still fails. */
+const receivedCallEndedBySchema = callEndedBySchema.or(z.string().transform((): "unrecognised" => "unrecognised"));
+
+/** An event as a surface receives it; see {@link ReceivedCallEndedBy}. */
+export type ReceivedSurfaceEventBody =
+  | Exclude<SurfaceEventBody, { readonly kind: "call.ended" }>
+  | { readonly kind: "call.ended"; readonly by: ReceivedCallEndedBy };
+
+/** Runtime schema of a {@link ReceivedSurfaceEventBody}. */
+export const receivedSurfaceEventBodySchema = z.discriminatedUnion("kind", [
+  captionEventSchema,
+  z.strictObject({ kind: z.literal("call.ended"), by: receivedCallEndedBySchema }),
+  logEventSchema,
 ]);
 
 /** An event, as an envelope. */
@@ -156,10 +209,24 @@ export const rejectedEnvelopeSchema = z.strictObject({
   message: z.string(),
 });
 
+const stateEnvelopeSchema = z.strictObject({ type: z.literal("state"), run: z.string(), rev: revSchema, state: bridgeStateSchema });
+
 /** Runtime schema of a {@link BridgeEnvelope}. */
 export const bridgeEnvelopeSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("state"), run: z.string(), rev: revSchema, state: bridgeStateSchema }),
+  stateEnvelopeSchema,
   ackEnvelopeSchema,
   rejectedEnvelopeSchema,
   z.strictObject({ type: z.literal("event"), event: surfaceEventBodySchema }),
+]);
+
+/**
+ * Runtime schema of a {@link BridgeEnvelope} as a surface reads it: the same, except a
+ * `call.ended` naming an origin the surface does not know parses as `unrecognised` instead of
+ * failing the frame. Every other frame that does not parse is still refused.
+ */
+export const receivedBridgeEnvelopeSchema = z.discriminatedUnion("type", [
+  stateEnvelopeSchema,
+  ackEnvelopeSchema,
+  rejectedEnvelopeSchema,
+  z.strictObject({ type: z.literal("event"), event: receivedSurfaceEventBodySchema }),
 ]);

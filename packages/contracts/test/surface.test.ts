@@ -18,6 +18,7 @@ import {
   ackEnvelopeSchema,
   bridgeEnvelopeSchema,
   bridgeFrameSchema,
+  receivedBridgeFrameSchema,
   bridgeStateSchema,
   commandArgsSchemas,
   commandResultSchemas,
@@ -478,9 +479,20 @@ describe("bridgeEnvelopeSchema", () => {
     for (const event of bodies) {
       expect(bridgeEnvelopeSchema.parse({ type: "event", event })).toEqual({ type: "event", event });
     }
-    expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by: "phone" } }).success).toBe(
+    for (const by of ["terminal", "page", "phone", "agent", "moved-to-phone", "page-lost", "phone-link-failed"]) {
+      expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by } }).success).toBe(true);
+    }
+    expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by: "nobody" } }).success).toBe(
       false,
     );
+  });
+
+  it("reads an origin it does not know as unrecognised on the receiving side only", () => {
+    const frame = { type: "event", event: { kind: "call.ended", by: "an-origin-from-a-newer-bridge" } };
+    expect(bridgeFrameSchema.safeParse(frame).success).toBe(false);
+    expect(receivedBridgeFrameSchema.parse(frame)).toEqual({ type: "event", event: { kind: "call.ended", by: "unrecognised" } });
+    expect(receivedBridgeFrameSchema.safeParse({ type: "event", event: { kind: "call.ended" } }).success).toBe(false);
+    expect(receivedBridgeFrameSchema.safeParse({ type: "nope" }).success).toBe(false);
   });
 
   it("does not accept a heartbeat, which is WebSocket framing, not an envelope", () => {

@@ -32,7 +32,7 @@
  *    (`call.place`) is answered, atomically with any bind, with whether a call is up elsewhere;
  *    only their yes ends that call, and a bind to another session is refused while one is up.
  */
-import { bridgeSocketPath, callDropReason, type CallDropReason } from "@agtvox/contracts";
+import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -68,7 +68,7 @@ import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-r
 import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
-import type { EmitInput, EventCatalogue, EventKind, EventSink } from "./observability/events.js";
+import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
@@ -230,17 +230,22 @@ interface CallSetup {
  * `throw new CommandRefusal("not-allowed-now", "No call is up to mute.")`.
  */
 /** Who ended a call at a person's request, as the `call.ended` event records it. */
-type HangUpSource = EventCatalogue["call.ended"]["by"];
+type HangUpSource = Extract<CallEndedBy, "terminal" | "page" | "phone">;
 
-/** How the event log words a call ended by each person-driven source. */
-const HANG_UP_MESSAGES: Readonly<Record<Exclude<HangUpSource, "agent">, string>> = {
+/** Why the bridge ends a call with no person asking; see {@link CallEndedBy}. */
+type BridgeHangUpCause = Extract<CallEndedBy, "page-lost" | "phone-link-failed">;
+
+/** How the event log words a call ended by each source other than the agent and a phone takeover. */
+const HANG_UP_MESSAGES: Readonly<Record<HangUpSource | BridgeHangUpCause, string>> = {
   terminal: "voice session ended from the terminal",
   page: "voice session ended by its page",
   phone: "voice session ended by the phone",
+  "page-lost": "voice session ended because its page was lost",
+  "phone-link-failed": "voice session ended because the phone never received its answer",
 };
 
 /** The hang-up source a surface's `call.hangUp` counts as: its own page, the phone, or elsewhere. */
-function hangUpSource(role: SurfaceRole): Exclude<HangUpSource, "agent"> {
+function hangUpSource(role: SurfaceRole): HangUpSource {
   if (role === "media") return "page";
   if (role === "remote-media") return "phone";
   return "terminal";
@@ -415,7 +420,7 @@ export class AgentVoxServer {
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             handOver: () => this.#moveCallToPhone(),
             stopping: () => this.#stopping,
-            abortCall: () => this.endVoice(null).then(() => undefined),
+            abortCall: () => this.endVoice(null, "phone-link-failed").then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
             },
@@ -649,9 +654,10 @@ export class AgentVoxServer {
   /**
    * Hangs up the live call. With a client id, only the page that owns the call may end it: a
    * hang-up from a page that no longer owns it (its unload arriving after a reload's new call
-   * started) is ignored. Without one, the terminal ends whatever call is live.
+   * started) is ignored. Without one, the terminal ends whatever call is live, unless `cause`
+   * says the bridge is ending it on its own.
    */
-  async endVoice(clientId: string | null = null): Promise<boolean> {
+  async endVoice(clientId: string | null = null, cause?: BridgeHangUpCause): Promise<boolean> {
     const live = this.#live;
     if (live === null) return false;
     if (clientId !== null && this.#callOwner !== null && this.#callOwner !== clientId) {
@@ -665,13 +671,13 @@ export class AgentVoxServer {
       });
       return false;
     }
-    await this.#hangUpLive(live, clientId === null ? "terminal" : "page");
+    await this.#hangUpLive(live, cause ?? (clientId === null ? "terminal" : "page"));
     return true;
   }
 
-  /** Ends `live` at a person's request, from the terminal (or another surface) or the page holding it. */
-  async #hangUpLive(live: LiveVoiceSession, by: Exclude<HangUpSource, "agent">): Promise<void> {
-    this.#broadcast({ kind: "call.ended", by: "terminal" });
+  /** Ends `live`, telling every surface and the event log the same `by`. */
+  async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause): Promise<void> {
+    this.#broadcast({ kind: "call.ended", by });
     this.#emit({
       level: "info",
       src: "bridge",
@@ -752,7 +758,7 @@ export class AgentVoxServer {
         ids: { surface: clientId },
         data: {},
       });
-      void this.endVoice();
+      void this.endVoice(null, "page-lost");
     }, PAGE_GONE_GRACE_MS);
     this.#ownerGoneTimer.unref();
   }
