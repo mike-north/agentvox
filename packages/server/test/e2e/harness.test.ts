@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { LIVE_BRIDGE_PORT, startBridge } from "../../e2e/harness/bridge.js";
-import { callMs, renderReport, type ScenarioResult } from "../../e2e/harness/report.js";
+import { callMs, renderReport, scenarioOutcome, type ScenarioResult } from "../../e2e/harness/report.js";
 import type { GuardRecord, KernelOutcome } from "../../e2e/harness/port-guard.js";
 import {
   awaitGuardHookLine,
@@ -363,6 +363,55 @@ describe("the report's call time", () => {
     const events = [event("voice.started", "2026-11-10T10:00:00.000Z"), event("request.said", "2026-11-10T10:00:30.000Z")];
     expect(callMs(events)).toBe(30_000);
   });
+
+  // Bug: only the first call was counted, so a scenario's second call cost nothing in Tier B's budget.
+  it("adds up every call a scenario placed, each counted to its first end", () => {
+    const events = [
+      event("voice.started", "2026-11-10T10:00:00.000Z"),
+      event("voice.ended", "2026-11-10T10:00:20.000Z"),
+      event("voice.closed", "2026-11-10T10:00:21.000Z"),
+      event("voice.started", "2026-11-10T10:00:30.000Z"),
+      event("voice.closed", "2026-11-10T10:01:00.000Z"),
+    ];
+    expect(callMs(events)).toBe(50_000);
+  });
+});
+
+describe("a scenario's outcome", () => {
+  const pass = { name: "judged", ok: true, evidence: "" };
+  const fail = { name: "judged", ok: false, evidence: "" };
+  const none = (noVerdict: "not applicable" | "not exercised" | "confounded") => ({ name: "unjudged", ok: false, evidence: "", noVerdict });
+
+  it("passes only when every check that judged the run passed", () => {
+    expect(scenarioOutcome(null, [pass, none("not applicable")])).toBe("PASS");
+  });
+
+  it("is never a pass when the behavior was not exercised or was confounded", () => {
+    expect(scenarioOutcome(null, [pass, none("not exercised")])).toBe("NOT EXERCISED");
+    expect(scenarioOutcome(null, [pass, none("confounded"), none("not exercised")])).toBe("CONFOUNDED");
+  });
+
+  it("fails on a failed check, an error, or nothing judged, whatever else is unjudged", () => {
+    expect(scenarioOutcome(null, [fail, none("not exercised")])).toBe("FAIL");
+    expect(scenarioOutcome("stopped", [pass])).toBe("FAIL");
+    expect(scenarioOutcome(null, [none("not applicable")])).toBe("FAIL");
+    expect(scenarioOutcome(null, [])).toBe("FAIL");
+  });
+
+  it("is shown in the report, with each unjudged check marked by why", () => {
+    const checks = [pass, none("not exercised"), none("not applicable")];
+    const outcome = scenarioOutcome(null, checks);
+    const { markdown } = renderReport({
+      tier: "B",
+      checkout: "/co",
+      results: [{ name: "s", summary: "", tier: "B", outcome, ok: false, durationMs: 1, checks, error: null, capEnd: null, notes: [], events: [], screenTail: "", audio: null }],
+    });
+    expect(markdown).toContain("## s  NOT EXERCISED");
+    expect(markdown).not.toContain("PASS");
+    expect(markdown).toContain("- [not exercised] unjudged");
+    expect(markdown).toContain("- [n/a] unjudged");
+    expect(markdown).toContain("**0 of 1 scenarios passed.**");
+  });
 });
 
 describe("reading a fresh scratch session's screen", () => {
@@ -404,6 +453,7 @@ describe("the report", () => {
       name: "s",
       summary: "",
       tier: "A",
+      outcome: "PASS",
       ok: true,
       durationMs: 1,
       checks: [],
@@ -429,6 +479,7 @@ describe("the report", () => {
       name: `s ${token("name")}`,
       summary: token("summary"),
       tier: "A",
+      outcome: "FAIL",
       ok: false,
       durationMs: 1,
       checks: [
@@ -470,6 +521,7 @@ describe("the report's audio detail", () => {
       name: "s",
       summary: "",
       tier: "A",
+      outcome: "FAIL",
       ok: false,
       durationMs: 1,
       checks: [],

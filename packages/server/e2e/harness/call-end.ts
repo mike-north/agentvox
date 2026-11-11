@@ -1,6 +1,8 @@
 /**
- * How a scenario's call comes to an end: the scenario hangs up, or, in Tier B, the per-call cap
- * hangs up for it. Any other end is a drop, which is a failure of the run.
+ * How a scenario's call comes to an end: the scenario hangs up, or ends it as a lost page would
+ * (`endCallAsPageLost`), or, in Tier B, the cap hangs up for it. Any other end is a drop, which is
+ * a failure of the run. A scenario may place more than one call; each is judged on its own, from
+ * its `voice.started` to the next.
  *
  * This module knows whether a call is already over, so that a scenario's hang-up after the cap
  * returns at once. Otherwise it would wait on an End button the page keeps disabled once a call is
@@ -25,6 +27,15 @@ export function callHasEnded(events: readonly Pick<LoggedEvent, "kind">[]): bool
   return events.some(isCallEnd);
 }
 
+/**
+ * The events of the latest call: from its `voice.started` on, or all of them when none has started.
+ * An earlier call's end is not this call's.
+ */
+export function currentCall<E extends Pick<LoggedEvent, "kind">>(events: readonly E[]): readonly E[] {
+  const start = events.findLastIndex((e) => e.kind === "voice.started");
+  return start < 0 ? events : events.slice(start);
+}
+
 /** An event as the drop check reads it: its kind and, for the voice session's end, its `reason`. */
 type EndEvent = Pick<LoggedEvent, "kind" | "data">;
 
@@ -37,17 +48,20 @@ const MISSING_REASON = "(missing)";
 /**
  * Finds a call that ended without the run ending it: a voice end whose reason the bridge counts
  * as a drop (`callDropReason`, the same classification the page shows) and that no hang-up
- * preceded. A hang-up is a `call.ended` event, which the bridge logs for the scenario's hang-up
- * and for the cap's alike. After one, the voice session's close (even a late `disconnected`) is
- * the run's own doing; a drop logged before any is still a drop, whether or not the cap fires
- * later. The log is read back from JSONL, so `data.reason` is not trusted to be a string: a voice
- * end without a usable reason fails closed, as a drop with reason "(missing)". Returns the first
- * drop's reason, or null.
+ * preceded in the same call. A hang-up is a `call.ended` event, which the bridge logs for the
+ * scenario's hang-up, for a call it ends as its page was lost, and for the cap's alike. After one,
+ * the voice session's close (even a late `disconnected`) is the run's own doing, until the next
+ * call starts (`voice.started`); a drop logged before any is still a drop, whether or not the cap
+ * fires later. The log is read back from JSONL, so `data.reason` is not trusted to be a string: a
+ * voice end without a usable reason fails closed, as a drop with reason "(missing)". Returns the
+ * first drop's reason, or null.
  */
 export function findDrop(events: readonly EndEvent[]): string | null {
+  let hungUp = false;
   for (const event of events) {
-    if (event.kind === "call.ended") return null;
-    if (!VOICE_END_KINDS.has(event.kind)) continue;
+    if (event.kind === "voice.started") hungUp = false;
+    if (event.kind === "call.ended") hungUp = true;
+    if (hungUp || !VOICE_END_KINDS.has(event.kind)) continue;
     const reason = (event.data as { reason?: unknown } | null | undefined)?.reason;
     if (typeof reason !== "string") return MISSING_REASON;
     if (callDropReason(reason) !== null) return reason;
@@ -89,7 +103,7 @@ export class CallCap {
    * logged the call's end among `events`, since a hang-up that did not land ended nothing.
    */
   reportLine(events: readonly Pick<LoggedEvent, "kind">[]): string | null {
-    return this.#reached && callHasEnded(events)
+    return this.#reached && callHasEnded(currentCall(events))
       ? `the Tier B call cap (${String(this.limitMs / 1000)} s) ended the call`
       : null;
   }
@@ -97,7 +111,7 @@ export class CallCap {
 
 /** What a hang-up does on the page and in the bridge's log, injected by the runner. */
 export interface HangUpSteps {
-  /** The bridge's events so far (a live array). */
+  /** The bridge's events so far, over every call the scenario placed (a live array). */
   readonly events: readonly EndEvent[];
   /** Whether the cap has already hung the call up. */
   capReached(): boolean;
@@ -108,14 +122,14 @@ export interface HangUpSteps {
 }
 
 /**
- * Hangs the call up, unless it is already over: an end is logged, or the cap has hung it up and
- * its own grace period bounds the rest. Says which it was. Rejects when the call dropped, naming
- * the reason, since a call that fell away is not one the run hung up.
+ * Hangs the latest call up, unless it is already over: its end is logged, or the cap has hung it
+ * up and its own grace period bounds the rest. Says which it was. Rejects when a call dropped,
+ * naming the reason, since a call that fell away is not one the run hung up.
  */
 export async function hangUp(steps: HangUpSteps): Promise<"hung up" | "already over"> {
   const reason = findDrop(steps.events);
   if (reason !== null) throw new Error(`the call dropped before the hang-up (reason: ${reason})`);
-  if (steps.capReached() || callHasEnded(steps.events)) return "already over";
+  if (steps.capReached() || callHasEnded(currentCall(steps.events))) return "already over";
   await steps.pressEnd();
   await steps.waitForEnd();
   return "hung up";
