@@ -32,6 +32,11 @@ If a unit test mocks a dependency, some integration test should exercise the rea
    out, and when the run is interrupted; a `finally` alone loses it. An unregistered bridge fails
    the test.
 
+8. **Temp directories live under `os.tmpdir()`.** Every test file runs in its own scoped temp
+   root (`scripts/test-temp`), removed when the file ends, so a test need not clean up what it
+   makes there. A directory made with `mkdtemp` anywhere else must be removed by the test, or the
+   file fails.
+
 ## Verify
 
 `pnpm test` passes, and the new test fails when the behavior it covers is reverted.

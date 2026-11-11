@@ -18,7 +18,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 /** The fixed directory holding the guard `claude`; the same in every run. */
-export const CLAUDE_GUARD_DIR = join(tmpdir(), "vox-claude-guard");
+// Built from the real temp directory: inside a test file `os.tmpdir()` is that file's scoped root.
+export const CLAUDE_GUARD_DIR = join(process.env["VOX_TEST_REAL_TMPDIR"] ?? tmpdir(), "vox-claude-guard");
 
 /** Set to `1` in the environment of a `claude plugin test` run to let that one call through to the real CLI. */
 export const ALLOW_PLUGIN_TEST_ENV = "VOX_TEST_ALLOW_CLAUDE_PLUGIN_TEST";
@@ -85,6 +86,8 @@ const STRAGGLER_WAIT_MS = 15_000;
 export default function setup(): () => Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "vox-claude-guards-"));
   process.env[GUARD_ROOT_ENV] = root;
+  // The teardown below removes this root, so test files need not remove what they put in it.
+  process.env["VOX_TEST_REAPED_ROOT"] = root;
   const original = process.env["PATH"] ?? "";
   const real = findRealClaude(original);
   if (real !== null) process.env[REAL_CLAUDE_ENV] = real;

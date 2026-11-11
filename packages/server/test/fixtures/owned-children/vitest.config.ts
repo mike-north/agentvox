@@ -12,6 +12,7 @@ export default defineConfig({
     include: ["*.fixture.ts"],
     environment: "node",
     setupFiles: [
+      fileURLToPath(new URL("../../../../../scripts/test-temp/vitest-setup.ts", import.meta.url)),
       fileURLToPath(new URL("../../../../../scripts/bridge-guard/vitest-setup.ts", import.meta.url)),
       fileURLToPath(new URL("../../support/reap-owned-children.ts", import.meta.url)),
     ],
