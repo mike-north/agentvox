@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { feedStdin } from "./testing/child-stdin";
 import { curlArgv, curlInit, isBridgeUrl, isNonessentialRefusal, readCurlResult } from "./bridge-http";
 
 interface Seen {
@@ -70,8 +71,9 @@ async function run(url: string, request: Parameters<typeof curlArgv>[1], env: No
   let stderr = "";
   child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
-  child.stdin.end(init.stdin ?? "");
+  const checkStdin = feedStdin(child, init.stdin ?? "");
   const exitCode = await new Promise<number>((resolve) => child.on("close", (code) => resolve(code ?? 1)));
+  checkStdin();
   return readCurlResult({ exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false });
 }
 
