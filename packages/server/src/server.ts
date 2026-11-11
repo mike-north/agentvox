@@ -1358,6 +1358,18 @@ export class AgentVoxServer {
   }
 
   /**
+   * Whether `surface` holds the live call's microphone: the page that started it, or, for a call
+   * on the phone, the phone's mailbox surface (the only `remote-media` surface while a phone holds
+   * the call).
+   */
+  #holdsCallMicrophone(surface: SurfaceIdentity): boolean {
+    const owner = this.#currentOwner();
+    if (owner === null) return false;
+    if (surface.role === "remote-media") return owner.startsWith(MAILBOX_OWNER_PREFIX);
+    return surface.role === "media" && owner === surface.id;
+  }
+
+  /**
    * Where the call is: `connecting` while any set-up not cancelled is pending (including one that
    * will replace a live call), `ending` while a hang-up waits for the live session to close.
    */
@@ -1419,6 +1431,15 @@ export class AgentVoxServer {
       "call.setMuted": (_surface, { muted }) => {
         if (this.#callIsUp()) this.#recordMute(muted);
         else muteWithNoCall();
+        return Promise.resolve(undefined);
+      },
+      // A report about a call that is no longer live has no one to tell, so it changes nothing.
+      "call.reportMicrophone": (surface, { lost }) => {
+        if (this.#callPhase() !== "live") return Promise.resolve(undefined);
+        if (!this.#holdsCallMicrophone(surface)) {
+          return Promise.reject(new CommandRefusal("not-allowed-now", "Only the device holding the call's microphone reports on it."));
+        }
+        this.#delegation.onMicrophoneReport(lost);
         return Promise.resolve(undefined);
       },
       "call.hangUp": async (surface) => {

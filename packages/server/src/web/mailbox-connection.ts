@@ -13,7 +13,8 @@
  * `lost` once it has not changed for {@link STATUS_STALE_MS}.
  *
  * Commands become the phone's desired state, never commands in the bucket: `call.setMuted` sets
- * `muted` and `call.hangUp` sets `call: "ended"` in the one `{ seq, muted, call }` object, which
+ * `muted`, `call.reportMicrophone` sets `microphoneLost` and `call.hangUp` sets `call: "ended"` in
+ * the one `{ seq, muted, call, microphoneLost }` object, which
  * is rewritten whole with a rising `seq` on every change, so the newest write carries everything
  * the phone has said (a mute and then a hang-up before any poll are both in it). A command
  * settles from the first ack whose `seq` covers the write that carried it: rejected when that ack
@@ -129,7 +130,7 @@ export class MailboxConnection {
   #lastBody: Uint8Array | null = null;
   #changedAt = 0;
   /** What the phone states; `#seq` numbers the latest write of it. */
-  #desired: Omit<DesiredState, "seq"> = { muted: false, call: "up" };
+  #desired: Omit<DesiredState, "seq"> = { muted: false, call: "up", microphoneLost: false };
   #seq = 0;
   /** The highest `seq` whose write the mailbox accepted. */
   #landedSeq = 0;
@@ -196,7 +197,9 @@ export class MailboxConnection {
       return Promise.resolve({ ok: false, reason: "not-allowed", message: `The phone cannot send ${name} through the mailbox.` });
     }
     if (name === "call.setMuted") this.#desired = { ...this.#desired, muted: (args as CommandArgs<"call.setMuted">).muted };
-    else this.#desired = { ...this.#desired, call: "ended" };
+    else if (name === "call.reportMicrophone") {
+      this.#desired = { ...this.#desired, microphoneLost: (args as CommandArgs<"call.reportMicrophone">).lost };
+    } else this.#desired = { ...this.#desired, call: "ended" };
     this.#seq += 1;
     const seq = this.#seq;
     const written: DesiredState = { seq, ...this.#desired };
@@ -205,7 +208,7 @@ export class MailboxConnection {
         name,
         seq,
         run: this.#run,
-        // `call.setMuted` and `call.hangUp` return nothing, so their result is `undefined`.
+        // No command the object can say returns anything, so the result is `undefined`.
         applied: (rev) => {
           resolve({ ok: true, rev, result: undefined as CommandResult<N> });
         },

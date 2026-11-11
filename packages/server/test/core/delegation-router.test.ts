@@ -32,6 +32,7 @@ import {
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
+import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 
@@ -4452,5 +4453,62 @@ describe("spoken consent the bridge enforces itself", () => {
         expect(content).not.toContain("y".repeat(201));
       }
     });
+  });
+});
+
+// The call's microphone holder reports a lost microphone so the user, who may not be looking at
+// the screen, hears it once. Decision: one spoken line per loss, again only after a microphone
+// came back, and afresh in each call.
+describe("a lost microphone", () => {
+  const lossNotes = (h: Harness): VoiceCommand[] => h.voice.filter((v) => v.content === MICROPHONE_LOST_NOTE);
+
+  it("tells the voice model once, as spoken commentary about no request", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toEqual([{ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }]);
+  });
+
+  it("says nothing more while the microphone stays lost", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toHaveLength(1);
+  });
+
+  it("says nothing when a microphone comes back", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(false);
+    h.router.onMicrophoneReport(true);
+    const before = h.voice.length;
+    h.router.onMicrophoneReport(false);
+    expect(h.voice).toHaveLength(before);
+  });
+
+  it("tells a second loss after a recovery", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(false);
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toHaveLength(2);
+  });
+
+  it("tells a loss in the next call even if the last call ended with its microphone lost", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(true);
+    h.router.onVoiceEnded();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toHaveLength(2);
+  });
+
+  it("does not count a note the voice session refused as told", () => {
+    const h = harness();
+    h.voiceUp = false;
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toHaveLength(0);
+    h.voiceUp = true;
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toHaveLength(1);
   });
 });

@@ -64,7 +64,7 @@ describe("mailbox transport: cases of its own", () => {
     // Both writes land before the bridge reads again; the newest object carries both facts.
     const call = channelOf(harness);
     await vi.waitFor(async () => {
-      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: true, call: "ended" });
+      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: true, call: "ended", microphoneLost: false });
     });
     release();
 
@@ -92,13 +92,13 @@ describe("mailbox transport: cases of its own", () => {
     phone.send({ type: "command", id: "mute", name: "call.setMuted", args: { muted: true } });
     phone.send({ type: "command", id: "unmute", name: "call.setMuted", args: { muted: false } });
     await vi.waitFor(async () => {
-      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: false, call: "up" });
+      expect(await desiredIn(harness, call)).toEqual({ seq: 2, muted: false, call: "up", microphoneLost: false });
     });
     release();
     await phone.next("ack", (a) => a.commandId === "unmute");
 
     // The mute's write, delivered late by the storage layer: older than what the bridge applied.
-    harness.fake.objects.set(`calls/${call.id}/control`, await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up" }));
+    harness.fake.objects.set(`calls/${call.id}/control`, await sealDesiredState(call.callKey, call.id, { seq: 1, muted: true, call: "up", microphoneLost: false }));
     await expect(band.next("state", (s) => s.state.muted, QUIET_MS)).rejects.toThrow();
     expect(harness.server().stateStore.state.muted).toBe(false);
   });

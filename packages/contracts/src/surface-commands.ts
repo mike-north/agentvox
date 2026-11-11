@@ -22,6 +22,13 @@
  *    this one, but only while that same call is the one up: if a different call is up meanwhile,
  *    the answer is `busy` again, for that call; if no call is up any more, the call is placed.
  *
+ * `call.reportMicrophone` is the device holding the call's microphone stating a fact about it:
+ * `lost` once the microphone in use went away and no other could be opened, so the user can no
+ * longer be heard, and not `lost` once a microphone is back. Only the call's own microphone holder
+ * may report it; the bridge tells the voice model once per loss, so the user hears it without a
+ * screen. It never carries what the user said, and nothing about it can answer a permission, stop
+ * Claude or hang up.
+ *
  * `replacing` is a person's yes, pressed on the band. Only the `control` role may send `call.place`
  * (the bridge's allow list), so nothing on the voice side (the voice model's tools and trigger
  * phrases, the page, the phone, a spoken request) can answer that question.
@@ -52,6 +59,7 @@ const callIdSchema = z.string().min(1).max(128);
 export const commandArgsSchemas = {
   "call.start": z.strictObject({ sdpOffer: sdpOfferSchema, user: userNameSchema.exactOptional() }),
   "call.setMuted": z.strictObject({ muted: z.boolean() }),
+  "call.reportMicrophone": z.strictObject({ lost: z.boolean() }),
   "call.hangUp": z.strictObject({}),
   "conversation.end": z.strictObject({}),
   /** Retires only the displayed pending mailbox; no link secret is accepted. */
@@ -66,6 +74,7 @@ export const commandArgsSchemas = {
 export const commandResultSchemas = {
   "call.start": z.strictObject({ sdpAnswer: z.string() }),
   "call.setMuted": z.undefined(),
+  "call.reportMicrophone": z.undefined(),
   "call.hangUp": z.undefined(),
   "conversation.end": z.undefined(),
   "remoteLink.cancel": z.undefined(),

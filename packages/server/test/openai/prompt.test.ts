@@ -24,6 +24,7 @@ import {
   untrustedText,
 } from "../../src/openai/prompt.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
+import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 
 const CTX = {
   userName: "Ada",
@@ -348,6 +349,32 @@ describe("buildInstructions", () => {
 
     it("stays conversational while waiting rather than silent", () => {
       expect(section).toMatch(/you can still chat about anything else/);
+    });
+  });
+
+  // The user may not be looking at the screen when the call's microphone is lost, so the bridge's
+  // note asks for one spoken line; the instructions name the note and the line by the shared phrases.
+  describe("a lost microphone", () => {
+    const section = text.slice(text.indexOf("# A lost microphone"), text.indexOf("# Stop rule"));
+
+    it("has its own section, before the stop rule", () => {
+      expect(text.indexOf("# A lost microphone")).toBeGreaterThan(-1);
+      expect(text.indexOf("# A lost microphone")).toBeLessThan(text.indexOf("# Stop rule"));
+    });
+
+    it("names the note and the line by the phrases the bridge builds the note from", () => {
+      expect(section).toContain(`Commentary that begins "${MICROPHONE_NOTE_PHRASES.lost}" means "Ada"'s microphone stopped working`);
+      expect(section).toContain(`Say exactly "${MICROPHONE_NOTE_PHRASES.spokenLine}" once, plainly, and nothing more about it`);
+    });
+
+    it("says it once, asks nothing, and never says it unprompted", () => {
+      expect(section).toContain("ask nothing and wait for no answer, since none can be heard");
+      expect(section).toContain("Never say it again unless another such note arrives, and never at any other time.");
+    });
+
+    it("names the user only as the call does", () => {
+      const unnamed = buildInstructions({ ...CTX, userName: null });
+      expect(unnamed).toContain(`means the user's microphone stopped working`);
     });
   });
 

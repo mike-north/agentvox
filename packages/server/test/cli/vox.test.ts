@@ -176,6 +176,7 @@ function fakeCommandHandlers(): CommandHandlers {
   return {
     "call.start": () => Promise.reject(new CommandRefusal("unavailable", "no voice in this fake")),
     "call.setMuted": none,
+    "call.reportMicrophone": none,
     "call.hangUp": none,
     "conversation.end": none,
     "remoteLink.cancel": () => Promise.resolve(undefined),

@@ -38,6 +38,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
   const calls: Record<CommandName, number> = {
     "call.start": 0,
     "call.setMuted": 0,
+    "call.reportMicrophone": 0,
     "call.hangUp": 0,
     "conversation.end": 0,
     "remoteLink.mint": 0,
@@ -50,6 +51,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "remoteLink.cancel": () => Promise.resolve(undefined),
     "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
     "call.setMuted": () => Promise.resolve(undefined),
+    "call.reportMicrophone": () => Promise.resolve(undefined),
     "call.hangUp": () => Promise.resolve(undefined),
     "conversation.end": () => Promise.resolve(undefined),
     "remoteLink.mint": () =>
@@ -71,6 +73,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "call.setMuted": (s, a) => {
       calls["call.setMuted"] += 1;
       return merged["call.setMuted"](s, a);
+    },
+    "call.reportMicrophone": (s, a) => {
+      calls["call.reportMicrophone"] += 1;
+      return merged["call.reportMicrophone"](s, a);
     },
     "call.hangUp": (s, a) => {
       calls["call.hangUp"] += 1;
@@ -114,6 +120,7 @@ describe("SURFACE_ALLOW_LIST", () => {
     expect([...SURFACE_ALLOW_LIST.media].sort()).toEqual(
       [
         "call.hangUp",
+        "call.reportMicrophone",
         "call.setMuted",
         "call.start",
         "conversation.end",
@@ -123,7 +130,7 @@ describe("SURFACE_ALLOW_LIST", () => {
       ].sort(),
     );
     expect([...SURFACE_ALLOW_LIST["remote-media"]].sort()).toEqual(
-      ["call.hangUp", "call.setMuted", "conversation.end"].sort(),
+      ["call.hangUp", "call.reportMicrophone", "call.setMuted", "conversation.end"].sort(),
     );
     // The band places a call from its session; session.bind stays only for older bands.
     expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(

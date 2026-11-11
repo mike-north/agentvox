@@ -28,10 +28,10 @@
  * for the erasure to land. The offer is erased as soon as it is consumed: it carries the reply key
  * that protects the call's channel, and the link key opens it, so it must not wait in the bucket
  * for anyone who can read the bucket and holds the link. In the other direction it polls `calls/<id>/control` for the phone's sealed
- * desired state `{ seq, muted, call }`; one that does not open under the call key is ignored and
+ * desired state `{ seq, muted, call, microphoneLost }`; one that does not open under the call key is ignored and
  * logged without its contents. That object is a statement of facts, never a command: the
  * service compares each newer one with the last it applied and turns the difference into
- * `call.setMuted`, then `call.hangUp`, dispatched from the phone's own surface identity
+ * `call.setMuted`, then `call.reportMicrophone`, then `call.hangUp`, dispatched from the phone's own surface identity
  * (`{ host: "phone", role: "remote-media", id: <mailbox id> }`) over the `stored` transport, so
  * the laptop never takes instructions from the bucket. Each applied object is acked with the
  * revision it reached and the dispatcher's answer to every command it gave rise to.
@@ -112,7 +112,7 @@ export const STATUS_HEARTBEAT_MS = 5000;
 /** How often the laptop reads the phone's sealed desired state while a phone holds the call. */
 export const CONTROL_POLL_MS = 2000;
 
-/** Largest desired-state object the laptop will read: a sealed `{ seq, muted, call }` is about 100 bytes. */
+/** Largest desired-state object the laptop will read: a sealed `{ seq, muted, call, microphoneLost }` is about 130 bytes. */
 export const MAX_CONTROL_BYTES = 1024;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
@@ -354,7 +354,7 @@ function isSilenced(remote: RemoteCall): boolean {
 }
 
 /** What a call is the moment the phone's offer is answered, before the phone has stated anything. */
-const ANSWERED_CALL: DesiredState = { seq: 0, muted: false, call: "up" };
+const ANSWERED_CALL: DesiredState = { seq: 0, muted: false, call: "up", microphoneLost: false };
 
 /**
  * Mints disposable mailbox links and answers the single sealed offer each one receives.
@@ -720,24 +720,30 @@ export class MailboxService {
 
   /**
    * Turns the difference between `desired` and the last applied state into commands from the
-   * phone (a mute change, then a hang-up), dispatches them over the `stored` transport, and acks
+   * phone (a mute change, then a lost or recovered microphone, then a hang-up), dispatches them over the `stored` transport, and acks
    * `desired.seq` with the revision reached and each command's answer. Command ids are derived
    * from the `seq`, so a repeated read of one object is the same command to the dispatcher.
    */
   async #applyDesired(remote: RemoteCall, desired: DesiredState): Promise<void> {
     const outcomes: MailboxAck["outcomes"] = [];
-    let { muted, call } = remote.applied;
+    let { muted, call, microphoneLost } = remote.applied;
     if (desired.muted !== muted) {
       const answer = await this.#dispatchFor(remote, desired.seq, "mute", "call.setMuted", { muted: desired.muted });
       outcomes.push({ name: "call.setMuted", answer });
       if (answer.type === "ack") muted = desired.muted;
+    }
+    if (desired.microphoneLost !== microphoneLost) {
+      const lost = desired.microphoneLost;
+      const answer = await this.#dispatchFor(remote, desired.seq, "microphone", "call.reportMicrophone", { lost });
+      outcomes.push({ name: "call.reportMicrophone", answer });
+      if (answer.type === "ack") microphoneLost = lost;
     }
     if (desired.call === "ended" && call === "up") {
       const answer = await this.#dispatchFor(remote, desired.seq, "hang-up", "call.hangUp", {});
       outcomes.push({ name: "call.hangUp", answer });
       if (answer.type === "ack") call = "ended";
     }
-    remote.applied = { seq: desired.seq, muted, call };
+    remote.applied = { seq: desired.seq, muted, call, microphoneLost };
     remote.acks = [{ seq: desired.seq, rev: this.#opts.state().rev, outcomes }];
     // Owed even if the call ended meanwhile (a hang-up ends it): the phone waits on this ack.
     await this.#writeState(remote, true);
