@@ -20,7 +20,8 @@
  * settles from the first ack whose `seq` covers the write that carried it: rejected when that ack
  * holds a rejection of the command, applied at the ack's `rev` otherwise (the object may have
  * changed nothing). A write the mailbox refused settles what only it carried as `failed`; the
- * caller (`MuteControl`) retries. Commands the object cannot say (`remoteLink.mint`,
+ * caller (`MuteControl`) retries. Once the object shows the call over, the bridge reads no more of
+ * the phone's desired state, so a statement still unanswered settles `not-allowed-now`. Commands the object cannot say (`remoteLink.mint`,
  * `conversation.end`, …) settle `not-allowed` at once, without touching the network.
  *
  * When media closes before the next poll, `finish` keeps a read-only follower long enough to
@@ -303,6 +304,7 @@ export class MailboxConnection {
       this.#opts.onState(object.state, object.rev, object.run);
     }
     this.#settleFrom(object);
+    this.#refuseWhatAnEndedCallCannotTake(object);
     this.#finishFromLatest();
   }
 
@@ -345,6 +347,19 @@ export class MailboxConnection {
       else p.applied(ack.rev);
     }
     this.#pending = still;
+  }
+
+  /**
+   * Once the bridge's object shows this run's call over (`idle` or `ending`), the bridge no
+   * longer reads the phone's desired state, so a statement no ack covers will never be answered.
+   * It settles `not-allowed-now`, the bridge's own answer to a surface that acts on a call it does
+   * not hold, so a press the call can no longer take ends in a refusal instead of waiting forever.
+   */
+  #refuseWhatAnEndedCallCannotTake(object: MailboxState): void {
+    if (object.state.call.phase !== "idle" && object.state.call.phase !== "ending") return;
+    const unanswerable = this.#pending.filter((p) => p.run === object.run);
+    this.#pending = this.#pending.filter((p) => p.run !== object.run);
+    for (const p of unanswerable) p.failed("not-allowed-now", "The call is over, so it can no longer take this.");
   }
 
   /** Settles every command issued under a run other than `run`; the new bridge never saw it. */
