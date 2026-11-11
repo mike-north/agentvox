@@ -5692,6 +5692,34 @@ describe("outside text holding the pending permission's codeword never settles i
     expect(h.router.pendingPermission()?.requestId).toBe("perm_a");
   });
 
+  /** A stand-in picker: the first of `codewords` it was not told to avoid. */
+  const firstOf =
+    (codewords: readonly string[]) =>
+    (avoid: ReadonlySet<string>): string =>
+      codewords.find((c) => !avoid.has(c)) ?? "last resort";
+
+  // Bug: the codeword was checked against the texts as they arrived, but the question sets the tool
+  // name in cut to 64 code points, and a cut can end on a codeword the whole name does not hold.
+  it("avoids a codeword the tool name holds only once it is cut to the length the question sets it in at", () => {
+    const h = harness({ pickCodeword: firstOf(["amber anchor", "cedar bison"]) });
+    heldDecisions.set("perm_t", []);
+    const toolName = `${"x".repeat(50)} amber anchorage`;
+    h.router.onAgentEvent({ kind: "permission.requested", id: "perm_t", toolName, description: "run `pnpm test`" });
+    expect(codewordAsked(h)).toBe("cedar bison");
+    const question = h.voice.find((v) => v.kind === "instructions" && v.content.startsWith("You need permission"))?.content ?? "";
+    expect(question).toContain(`the tool ${"x".repeat(50)} amber anchor…`);
+  });
+
+  it("avoids a codeword the action holds only once it is cut to the length it is announced at", () => {
+    const h = harness({ pickCodeword: firstOf(["amber anchor", "cedar bison"]) });
+    heldDecisions.set("perm_u", []);
+    const description = `run ${"y".repeat(182)} amber anchorage`;
+    h.router.onAgentEvent({ kind: "permission.requested", id: "perm_u", toolName: "Bash", description });
+    expect(codewordAsked(h)).toBe("cedar bison");
+    const announcement = h.voice.find((v) => v.kind === "commentary" && v.content.startsWith("Claude wants to"))?.content ?? "";
+    expect(announcement).toContain(`${"y".repeat(182)} amber anchor….`);
+  });
+
   it("avoids a codeword the tool name or the user's name holds too", () => {
     const h = harness({ pickCodeword: (avoid) => (avoid.has("maple") ? (avoid.has("cedar") ? "birch" : "cedar") : "maple") });
     h.router.onVoiceStarted(h.nowMs, "Cedar");

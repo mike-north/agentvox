@@ -123,6 +123,7 @@ import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type Tr
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_SESSION_LABEL_CHARS,
+  MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   cutReplyCommentary,
@@ -428,8 +429,10 @@ const MAX_STOP_ERROR_CHARS = 120;
 
 /**
  * Most codewords tried for one permission before one is taken whatever the announced texts hold:
- * more than a capped action, a tool name and a user's name can hold between them, so with the real
- * picker, which never repeats a codeword it was told to avoid, the cap is never what ends the search.
+ * more than those texts can hold between them (each is checked cut to the length it is set in at,
+ * an action at 200 code points and a tool name at 64, and a user's name is at most 40), so with
+ * the real picker, which never repeats a codeword it was told to avoid, the cap is never what ends
+ * the search.
  */
 const MAX_CODEWORD_PICKS = 64;
 
@@ -577,6 +580,26 @@ function progressNote(summary: string, userName: string): string {
   // The step names outside text (a command, a path, a tool), so it goes in as a report only.
   const step = reportedText(summary, MAX_ACTION_DESCRIPTION_CHARS);
   return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${step}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
+}
+
+/**
+ * The texts a permission's announcement and question put before the voice model, for choosing a
+ * codeword none of them holds: the action, the tool name and the user's name, each as it is set in
+ * (cut, flattened and named, `reportedText` and `voiceUser`) and as it arrived, cut to the same
+ * length. As set in, because a cut can leave a codeword at its end that the whole text does not
+ * hold ("amber anchorage" cut to "amber anchor…"); as it arrived as well, so that nothing the
+ * flattening or naming changed hides one. Every text checked is bounded, so the search is too.
+ */
+function announcedTexts(toolName: string, description: string, userName: string | null): string[] {
+  const prefix = (text: string, max: number): string => Array.from(text).slice(0, max).join("");
+  return [
+    prefix(description, MAX_ACTION_DESCRIPTION_CHARS),
+    reportedText(description, MAX_ACTION_DESCRIPTION_CHARS),
+    prefix(toolName, MAX_TOOL_NAME_CHARS),
+    reportedText(toolName, MAX_TOOL_NAME_CHARS),
+    userName ?? "",
+    voiceUser(userName).name,
+  ];
 }
 
 /** Whether `state` ends a request: it is then out of flight for good. */
@@ -2296,7 +2319,7 @@ export class DelegationRouter {
       });
       return;
     }
-    const codeword = this.#codewordFor([event.description, event.toolName, this.#userName ?? ""]);
+    const codeword = this.#codewordFor(announcedTexts(event.toolName, event.description, this.#userName));
     this.#usedCodewords.add(codeword);
     const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
