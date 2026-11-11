@@ -36,23 +36,36 @@ export function denialPhrase(codeword: string): string {
 
 /**
  * The words of each phrase's name, as the voice model is told to say them when it repeats a quote
- * holding the name ({@link TRIGGER_PHRASE_NAMES}). They are ordinary words, so saying them acts on
- * nothing.
+ * or a report holding the name ({@link TRIGGER_PHRASE_NAMES}). They are ordinary words, so saying
+ * them acts on nothing.
  */
 export const SPOKEN_TRIGGER_PHRASE_NAMES = {
   stop: "the stop phrase",
   hangUp: "the hang-up phrase",
+  approve: "the approval phrase",
+  deny: "the denial phrase",
 } as const;
 
 /**
- * What stands in for the stop and hang-up phrases inside the user's words when the bridge quotes
- * them to the voice model (`core/triggers.ts` `nameTriggerPhrases`): the spoken name in brackets.
- * A model that reads the quote back says the name, which is no phrase the bridge acts on, so
- * repeating the bridge's text can never be what stops Claude or ends the call. The approval and
- * denial phrases have no name: they need a pending permission's codeword, and nothing quoting the
- * user reaches the model while a permission is pending.
+ * What stands in for a phrase the bridge acts on inside text from outside the bridge when the
+ * bridge hands it to the voice model (`core/triggers.ts` `nameTriggerPhrases`): the user's words a
+ * frame quotes, and text the bridge reports (a reason the session gave, an error, a step Claude
+ * took). The spoken name in brackets: a model that reads the text back says the name, which is no
+ * phrase the bridge acts on, so repeating the bridge's text can never be what stops Claude, ends
+ * the call or settles a permission.
+ *
+ * The stop and hang-up phrases are named wherever such text holds them. The approval and denial
+ * phrases exist only while a permission is pending, bound to its codeword, which is the bridge's
+ * secret: the user never hears it before a verdict, and no log, event or page shows it. Outside
+ * text can hold it only by chance, and that chance is closed both ways: the codeword is picked so
+ * that the permission's own announced text and the user's name do not hold it, and while it is
+ * pending, every commentary and thinking append has its approval and denial phrases named at the
+ * router's exit (`core/delegation-router.ts` `#voice`). Instructions are left alone there, because
+ * the append that gives the model the phrases has to spell them.
  */
 export const TRIGGER_PHRASE_NAMES = {
   stop: `[${SPOKEN_TRIGGER_PHRASE_NAMES.stop}]`,
   hangUp: `[${SPOKEN_TRIGGER_PHRASE_NAMES.hangUp}]`,
+  approve: `[${SPOKEN_TRIGGER_PHRASE_NAMES.approve}]`,
+  deny: `[${SPOKEN_TRIGGER_PHRASE_NAMES.deny}]`,
 } as const;

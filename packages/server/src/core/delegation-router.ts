@@ -115,22 +115,26 @@ import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { pickCodeword } from "./codewords.js";
-import { SentenceSplitter, containsTriggerPhrase, detectTrigger, type StampedSentence, type Trigger } from "./triggers.js";
+import { SentenceSplitter, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
 import { TranscriptAssembler, type RequestCut } from "./turns.js";
 import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
+  MAX_SESSION_LABEL_CHARS,
+  MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
   cutReplyCommentary,
   droppedReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
+  reportedText,
   untrustedText,
+  voiceUser,
 } from "../openai/prompt.js";
-import { addressee, voiceAddressee, type Addressee } from "./user-name.js";
+import { addressee, type Addressee } from "./user-name.js";
 import type {
   AgentEvent,
   DeliveryState,
@@ -406,6 +410,33 @@ export const DEFAULT_REPLY_PAUSE_MS = 1_500;
 const STOP_EXCERPT_CHARS = 300;
 
 /**
+ * Longest error message set into a spoken note that a request could not be handed over: the
+ * message is the transport's, read aloud to the user, so it is kept to a clause.
+ */
+const MAX_HANDOVER_ERROR_CHARS = 160;
+
+/**
+ * Longest reason set into a spoken note that the session refused a request: the session's own
+ * words, read aloud, so kept to a clause.
+ */
+const MAX_REFUSAL_REASON_CHARS = 120;
+
+/**
+ * Longest error message set into a spoken note that stopping Claude failed: the message is the
+ * transport's, read aloud right after the user asked for the stop, so it is kept short.
+ */
+const MAX_STOP_ERROR_CHARS = 120;
+
+/**
+ * Most codewords tried for one permission before one is taken whatever the announced texts hold:
+ * more than those texts can hold between them (each is checked cut to the length it is set in at,
+ * an action at 200 code points and a tool name at 64, and a user's name is at most 40), so with
+ * the real picker, which never repeats a codeword it was told to avoid, the cap is never what ends
+ * the search.
+ */
+const MAX_CODEWORD_PICKS = 64;
+
+/**
  * How many of Claude's replies are held while a permission waits for the user's answer. Claude
  * itself waits on the permission, so a held reply is rare (a subagent, or a caller that is not
  * Claude); the bound keeps a flood from piling up behind the question. The `hold-full` result text
@@ -518,7 +549,7 @@ function stoppedFollowingNote(user: string, takenUp: boolean, sameSession: boole
  * goes in as a description only.
  */
 function movedFromNote(label: string, status: MovedRequestStatus, user: string): string {
-  const session = untrustedText(label, MAX_ACTION_DESCRIPTION_CHARS);
+  const session = reportedText(label, MAX_SESSION_LABEL_CHARS);
   const before = `Background only, nothing to say now. Before this call, ${user}'s last spoken request in another Claude Code session, ${session},`;
   const fate =
     status === "withdrawn"
@@ -541,14 +572,34 @@ const TURN_ENDED_AFTER_SAY =
  * answering "how is it going", not a line to say: it carries no status phrase to repeat, and it
  * says outright that nothing is to be spoken unless asked. The step is named in Claude's past
  * tense, which reads like an outcome, so the note also says it is a step and the work is unfinished.
- * The step carries text from outside the bridge, set in through untrustedText like every such text.
+ * The step carries text from outside the bridge, set in through reportedText like every such text.
  *
  * @see https://developers.openai.com/api/docs/guides/live-prompting (thinking appends do not request speech)
  */
 function progressNote(summary: string, userName: string): string {
-  // The step names outside text (a command, a path, a tool), so it goes in as a description only.
-  const step = untrustedText(summary, MAX_ACTION_DESCRIPTION_CHARS);
+  // The step names outside text (a command, a path, a tool), so it goes in as a report only.
+  const step = reportedText(summary, MAX_ACTION_DESCRIPTION_CHARS);
   return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${step}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
+}
+
+/**
+ * The texts a permission's announcement and question put before the voice model, for choosing a
+ * codeword none of them holds: the action, the tool name and the user's name, each as it is set in
+ * (cut, flattened and named, `reportedText` and `voiceUser`) and as it arrived, cut to the same
+ * length. As set in, because a cut can leave a codeword at its end that the whole text does not
+ * hold ("amber anchorage" cut to "amber anchor…"); as it arrived as well, so that nothing the
+ * flattening or naming changed hides one. Every text checked is bounded, so the search is too.
+ */
+function announcedTexts(toolName: string, description: string, userName: string | null): string[] {
+  const prefix = (text: string, max: number): string => Array.from(text).slice(0, max).join("");
+  return [
+    prefix(description, MAX_ACTION_DESCRIPTION_CHARS),
+    reportedText(description, MAX_ACTION_DESCRIPTION_CHARS),
+    prefix(toolName, MAX_TOOL_NAME_CHARS),
+    reportedText(toolName, MAX_TOOL_NAME_CHARS),
+    userName ?? "",
+    voiceUser(userName).name,
+  ];
 }
 
 /** Whether `state` ends a request: it is then out of flight for good. */
@@ -1044,7 +1095,7 @@ export class DelegationRouter {
         reason: "post-failed",
         why: "no path to the session accepted it",
         withdraw: false,
-        tell: `The request could not reach Claude Code: ${truncate(message, 160)}. Tell ${this.#user().name}.`,
+        tell: `The request could not reach Claude Code: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
       });
     }
   }
@@ -1858,7 +1909,7 @@ export class DelegationRouter {
       reason: "refused",
       why: "the session's plugin refused it",
       withdraw: false,
-      tell: `The request did not reach Claude Code: its session refused it (${truncate(reason, 120)}). Tell ${this.#user().name} and offer to try again.`,
+      tell: `The request did not reach Claude Code: its session refused it (${reportedText(reason, MAX_REFUSAL_REASON_CHARS)}). Tell ${this.#user().name} and offer to try again.`,
     });
   }
 
@@ -2268,7 +2319,7 @@ export class DelegationRouter {
       });
       return;
     }
-    const codeword = (this.#deps.pickCodeword ?? pickCodeword)(this.#usedCodewords);
+    const codeword = this.#codewordFor(announcedTexts(event.toolName, event.description, this.#userName));
     this.#usedCodewords.add(codeword);
     const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
@@ -2322,12 +2373,29 @@ export class DelegationRouter {
     this.#sendPermissionQuestion(this.#pending);
   }
 
+  /**
+   * A fresh codeword for a permission whose question carries `texts` (its action, its tool name,
+   * the user's name): one not given out before in this call, and one none of those texts holds. The
+   * announcement goes out before the codeword is picked and the question with it, so a codeword the
+   * action already held would let the model, reading the action aloud, say the verdict phrase.
+   */
+  #codewordFor(texts: readonly string[]): string {
+    const pick = this.#deps.pickCodeword ?? pickCodeword;
+    const avoid = new Set(this.#usedCodewords);
+    let codeword = pick(avoid);
+    for (let tries = 1; tries < MAX_CODEWORD_PICKS && texts.some((text) => containsCodeword(text, codeword)); tries++) {
+      avoid.add(codeword);
+      codeword = pick(avoid);
+    }
+    return codeword;
+  }
+
   /** What the voice model is told a permission request is: the action, and that it should ask. */
   #permissionAnnouncement(description: string, delegationId: string | null): VoiceCommand {
     return {
       kind: "commentary",
       delegationId: this.#keyFor(delegationId),
-      content: `Claude wants to ${untrustedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
+      content: `Claude wants to ${reportedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
     };
   }
 
@@ -2799,7 +2867,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "commentary",
         delegationId,
-        content: `Stopping Claude failed: ${truncate(err instanceof Error ? err.message : String(err), 120)}.`,
+        content: `Stopping Claude failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
       });
     }
   }
@@ -2814,24 +2882,58 @@ export class DelegationRouter {
     this.#deps.agent()?.answerPermission(id, decision);
   }
 
-  /** The user as texts for the voice model name them (quoted; see {@link voiceAddressee}). */
+  /** The user as texts for the voice model name them (quoted, phrases named; see {@link voiceUser}). */
   #user(): Addressee {
-    return voiceAddressee(this.#userName);
+    return voiceUser(this.#userName);
   }
 
   /**
-   * Sends an append to the voice model; false (and recorded) when no voice session took it. The
-   * event carries the kind and the request it concerns, and its message quotes the text only for
-   * commentary and thinking: instructions are the bridge's own prompts, and a permission's carry
-   * its one-time codeword.
+   * Sends an append to the voice model; false (and recorded) when no voice session took it. Every
+   * append the router makes leaves through here, so this is where the guarantee that no append
+   * spells a stop or hang-up phrase, and no commentary or thinking spells the pending permission's
+   * approval or denial phrase, is held for every frame, present or future. The event carries
+   * the kind and the request it concerns, and its message quotes the text only for commentary and
+   * thinking: instructions are the bridge's own prompts, and a permission's carry its one-time
+   * codeword.
    */
   #voice(raw: VoiceCommand): boolean {
     // The one exit to the voice model, and the backstop for its mask: Claude's text reaches it in
     // several appends (a permission's description, a progress step, a turn's excerpt), each masked
     // where it is cut, since a mask after a cut no longer finds a token the cut ran through.
-    const command: VoiceCommand = { ...raw, content: maskReplyTokens(raw.content) };
-    const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
+    const masked = maskReplyTokens(raw.content);
+    // And the backstop for trigger-phrase naming: the bridge's own appends never spell the stop or
+    // hang-up phrase (only the session instructions do, and they do not pass here), so a phrase
+    // still in an append came in with outside text that skipped `reportedText` or
+    // `quotedUserWords`. Named here all the same, after every cut, and recorded so the frame that
+    // let it through is found.
+    const named = nameTriggerPhrases(masked);
+    // While a permission is pending, its approval and denial phrases are named here, the one place
+    // that knows the codeword when the text goes out: in commentary and thinking only, since the
+    // instructions that give the model the phrases must spell them. The bridge's own notes never
+    // spell them, so any found came with outside text that held the secret codeword by chance.
+    const codeword = raw.kind === "instructions" ? null : (this.#pending?.codeword ?? null);
+    const content = codeword === null ? named : nameTriggerPhrases(named, codeword);
+    const command: VoiceCommand = { ...raw, content };
     const ids = this.#requestIds(command.delegationId);
+    if (named !== masked) {
+      this.#emit({
+        level: "warn",
+        kind: "voice.command.named",
+        msg: `an append held a trigger phrase its text had not named; named it at the exit (${command.kind})`,
+        ids,
+        data: { kind: command.kind },
+      });
+    }
+    if (content !== named) {
+      this.#emit({
+        level: "info",
+        kind: "voice.command.verdict-named",
+        msg: `an append held the pending permission's approval or denial phrase; named it at the exit (${command.kind})`,
+        ids,
+        data: { kind: command.kind },
+      });
+    }
+    const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const data = { kind: command.kind, chars: command.content.length };
     if (!this.#deps.sendVoice(command)) {
       this.#emit({ level: "warn", kind: "voice.command.dropped", msg: `voice offline; dropped ${command.kind}${quoted}`, ids, data });

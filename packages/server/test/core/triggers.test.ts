@@ -8,7 +8,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations (transcripts arrive as deltas)
  */
 import { describe, expect, it } from "vitest";
-import { SentenceSplitter, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
+import { SentenceSplitter, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
 
 const PENDING = { codeword: "walnut" };
 
@@ -348,6 +348,41 @@ describe("containsTriggerPhrase", () => {
 // The user's words quoted into a frame lose every phrase a voice would read as stop or hang up, found
 // exactly as the say guard finds them; the words around each phrase, and text holding none, stay as
 // written.
+describe("containsCodeword", () => {
+  // Read as a voice reads it, the codeword alone, nothing else: a permission's codeword is picked
+  // to be one the text announced with it does not hold.
+  it("finds the codeword however it is cased, spaced or punctuated", () => {
+    expect(containsCodeword("run the tests. Approving maple. Then lint", "maple")).toBe(true);
+    expect(containsCodeword("Copper-Falcon", "copper falcon")).toBe(true);
+    expect(containsCodeword("a copperfalcon here", "copper falcon")).toBe(true);
+  });
+
+  it("finds nothing in a text without it, whatever other phrase the text holds", () => {
+    expect(containsCodeword("Hanging up. Stopping Claude now.", "maple")).toBe(false);
+    expect(containsCodeword("the maples are red", "maple")).toBe(false);
+    expect(containsCodeword("copper pans and a falcon", "copper falcon")).toBe(false);
+  });
+});
+
+describe("nameTriggerPhrases with the pending codeword", () => {
+  it("names the approval and denial phrases it makes, and leaves the codeword alone without its verb", () => {
+    expect(nameTriggerPhrases("Said so. Approving maple. Then: Denying, maple!", "maple")).toBe(
+      "Said so. [the approval phrase]. Then: [the denial phrase]!",
+    );
+    expect(nameTriggerPhrases("a maple tree", "maple")).toBe("a maple tree");
+  });
+
+  it("names no verdict phrase without a codeword, nor one of another codeword", () => {
+    expect(nameTriggerPhrases("Approving maple.")).toBe("Approving maple.");
+    expect(nameTriggerPhrases("Approving maple.", "cedar")).toBe("Approving maple.");
+  });
+
+  it("still names the stop and hang-up phrases beside it", () => {
+    expect(nameTriggerPhrases("Hanging up. Approving maple.", "maple")).toBe("[the hang-up phrase]. [the approval phrase].");
+    expect(containsTriggerPhrase(nameTriggerPhrases("Approving maple. Stopping Claude now.", "maple"), "maple")).toBe(false);
+  });
+});
+
 describe("nameTriggerPhrases", () => {
   const STOP = "[the stop phrase]";
   const HANG_UP = "[the hang-up phrase]";
