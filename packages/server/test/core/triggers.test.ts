@@ -292,6 +292,10 @@ describe("containsTriggerPhrase", () => {
       ["a trade mark sign between the words", "Hanging\u2122up.", null],
       ["a Kangxi radical between the words", "Hanging\u2F00up.", null],
       ["a service mark sign between the words", "Stopping\u2120Claude now.", null],
+      // The folded reading still counts when a symbol is present: circled and parenthesized
+      // letters are symbols, and a voice reads "ⓤⓟ" as "u p".
+      ["circled letters spelling a word", "Hanging \u24E4\u24DF.", null],
+      ["a parenthesized letter in a word", "Hanging u\u24AB.", null],
     ];
     for (const [what, text, codeword] of refused) {
       it(`refuses ${what}`, () => {
@@ -375,6 +379,8 @@ describe("nameTriggerPhrases", () => {
     ["a Kangxi radical between the words", "Hanging\u2F00up.", `${HANG_UP}.`],
     ["a service mark sign between the words", "Stopping\u2120Claude now.", `${STOP}.`],
     ["a circled letter between the words", "Hanging\u24D0up", HANG_UP],
+    ["circled letters spelling a word", "Hanging \u24E4\u24DF.", `${HANG_UP}.`],
+    ["a parenthesized letter in a word", "Hanging u\u24AB.", `${HANG_UP}.`],
     ["the phrase twice, once split by a symbol", "Hanging\u2122up and hanging up", `${HANG_UP} and ${HANG_UP}`],
     ["the phrase inside a Japanese clause", "\u3059\u3050\u306Bhanging up\u3057\u307E\u3059\u3002", `\u3059\u3050\u306B${HANG_UP}\u3057\u307E\u3059\u3002`],
   ];
@@ -402,4 +408,15 @@ describe("nameTriggerPhrases", () => {
       expect(nameTriggerPhrases(text)).toBe(text);
     });
   }
+
+  // Regression: joining a word's letters with one spread call overflowed the stack on a single word
+  // of about 130,000 letters, and on 100,000 "™" (each folds into two letters). The bridge's own
+  // inputs are far shorter, but the reply tracker names whatever the user said.
+  it.each([
+    ["a 200,000-letter word", "a".repeat(200_000)],
+    ["100,000 trade mark signs", "\u2122".repeat(100_000)],
+  ])("reads %s without failing", (_what, text) => {
+    expect(containsTriggerPhrase(text, null)).toBe(false);
+    expect(nameTriggerPhrases(text)).toBe(text);
+  });
 });

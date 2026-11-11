@@ -305,7 +305,8 @@ function phraseSpans(readings: readonly HeardLetter[][][], phrase: string): Hear
     for (let start = 0; start < words.length; start++) {
       const joined: HeardLetter[] = [];
       for (let end = start; end < words.length && joined.length < target.length; end++) {
-        joined.push(...(words[end] ?? []));
+        // One push per letter: spreading a word into one call fails on a very long word.
+        for (const letter of words[end] ?? []) joined.push(letter);
         const first = joined[0];
         const last = joined.at(-1);
         if (first !== undefined && last !== undefined && readsAs(joined, target)) spans.push({ start: first.start, end: last.end });
