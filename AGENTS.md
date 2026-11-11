@@ -69,7 +69,8 @@ money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-
 otherwise. Each scenario ends with a line naming its outcome: PASS, FAIL, NOT EXERCISED or
 CONFOUNDED. The run exits 0 when every scenario passed and 1 when one failed. It exits 3 when none
 failed but one gave no verdict (not exercised, confounded, or skipped for the budget): nothing is
-shown broken and nothing is proven, so a caller must not read it as a pass. An abandoned run exits 2. Runs go one at a time: a second run waits for the first. The loop picks its own free
+shown broken and nothing is proven, so a caller must not read it as a pass. An abandoned run
+exits 2. Runs go one at a time: a second run waits for the first. The loop picks its own free
 port, and a guard in the scratch session refuses any tool call naming 7331. `--checkout <dir>`
 runs the loop against another built checkout. The scenarios are `what-branch` (`-mcp` and `-cli`),
 `port-guard`, `kernel-guard`, `queued-handover` (a request handed over while a turn typed in the
