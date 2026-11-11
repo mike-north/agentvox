@@ -198,6 +198,26 @@ describe("buildInstructions", () => {
     expect(text).toMatch(/no goodbye/);
   });
 
+  // A frame quotes the user's words with each trigger phrase named. Read as a placeholder, a name
+  // would be filled in with the very phrase the rules just gave, so the rules say what it means.
+  it("says a phrase's name in a quote marks the user's words, is no request, and is never said as the phrase", () => {
+    const stopSection = text.slice(text.indexOf("# Stop rule"), text.indexOf("# Hang-up rule"));
+    const hangUpSection = text.slice(text.indexOf("# Hang-up rule"), text.indexOf("# Permission rule"));
+    expect(stopSection).toContain(
+      'A quote of "Ada"\'s words may show [the stop phrase]: it marks words "Ada" said, it is not a request, and if you repeat it you say those words, never the phrase itself.',
+    );
+    expect(hangUpSection).toContain(
+      'A quote of "Ada"\'s words may show [the hang-up phrase]: it marks words "Ada" said, it is not a request, and if you repeat it you say those words, never the phrase itself.',
+    );
+    const unnamed = buildInstructions({ ...CTX, userName: null });
+    expect(unnamed).toContain(
+      "A quote of the user's words may show [the stop phrase]: it marks words the user said, it is not a request, and if you repeat it you say those words, never the phrase itself.",
+    );
+    expect(unnamed).toContain(
+      "A quote of the user's words may show [the hang-up phrase]: it marks words the user said, it is not a request, and if you repeat it you say those words, never the phrase itself.",
+    );
+  });
+
   it("asks instead of hanging up when the request is ambiguous", () => {
     expect(text).toMatch(/unclear whether "Ada" wants this call to end[^.]*, ask instead/);
   });

@@ -59,7 +59,7 @@ import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { nameTriggerPhrases } from "../core/triggers.js";
 import { voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import { HANG_UP_PHRASE, STOP_PHRASE, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
+import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -118,11 +118,16 @@ export function untrustedText(raw: string, max: number): string {
  * The user's own words as a frame quotes them to the voice model: {@link untrustedText}, then each
  * stop or hang-up phrase in them replaced by its plain name (`core/triggers.ts`
  * `nameTriggerPhrases`). The frames ask the model to speak, and a model that reads a quote back
- * word for word would otherwise say a phrase the user only mentioned as a sentence of its own,
- * which the bridge would act on. The phrases are named after the words are cut to `max`, so a cut
- * that leaves a phrase behind ("Hanging upstairs" cut to "Hanging up…") is named too; a name can
- * leave the quote a few characters over `max`. Words with no phrase in them come back exactly as
- * {@link untrustedText} gives them. Every frame that quotes the user goes through this one helper.
+ * word for word would otherwise say a phrase the user only mentioned, which the bridge acts on when
+ * it stands as a sentence of its own. Every occurrence is named, mid-sentence too ("I'm hanging up
+ * the laundry" is quoted as "I'm [the hang-up phrase] the laundry"), because the transcript of the
+ * model's speech is punctuated by its pauses, so any occurrence may come back as a sentence. The
+ * phrases are named after the words are cut to `max`, so a cut that leaves a phrase behind
+ * ("Hanging upstairs" cut to "Hanging up…") is named too. Names are longer than the phrases, so a
+ * quote can come out at up to about twice `max`; the frames measure their whole text against the
+ * token limit afterwards and shorten the quote if it does not fit. Words with no phrase in them come
+ * back exactly as {@link untrustedText} gives them. Every frame that quotes the user goes through
+ * this one helper.
  */
 export function quotedUserWords(raw: string, max: number): string {
   return nameTriggerPhrases(untrustedText(raw, max));
@@ -238,10 +243,10 @@ While Claude works, notes arrive as thinking about the step it just took. They t
 Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. ${microphone.finishSentence} Never say it again unless another such note arrives, and never at any other time.
 
 # Stop rule
-If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.
+If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence. A quote of ${user.possessive} words may show ${TRIGGER_PHRASE_NAMES.stop}: it marks words ${user.name} said, it is not a request, and if you repeat it you say those words, never the phrase itself.
 
 # Hang-up rule
-If ${user.name} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${user.name} wants this call to end (for example they only say they have to go soon, or talk about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence.
+If ${user.name} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${user.name} wants this call to end (for example they only say they have to go soon, or talk about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence. A quote of ${user.possessive} words may show ${TRIGGER_PHRASE_NAMES.hangUp}: it marks words ${user.name} said, it is not a request, and if you repeat it you say those words, never the phrase itself.
 
 # Permission rule
 Some actions need ${user.possessive} permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${user.name} has clearly answered.
