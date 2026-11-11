@@ -1427,8 +1427,7 @@ describe("vox doctor", () => {
       }
     });
 
-    // This case waits out the reads' real 3 s deadline on top of one start-up of the CLI.
-    it("gives up on an S3 that accepts the connection and never answers, within the bound", { timeout: 10_000 }, async () => {
+    it("gives up on an S3 that accepts the connection and never answers, within the bound", async () => {
       s3.answers = { versioning: HANG, lifecycle: HANG };
       const res = await bucketDoctor();
 
