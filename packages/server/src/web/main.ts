@@ -551,9 +551,18 @@ function newMuteControl(link: BridgeLink): MuteControl {
       const outcome = await link.send("call.setMuted", { muted });
       // The control handles this answer after it returns; read its view once that has happened.
       setTimeout(followMuteControl, 0);
-      return outcome.ok ? { ok: true, rev: outcome.rev } : { ok: false };
+      if (outcome.ok) return { ok: true, rev: outcome.rev };
+      return { ok: false, kind: isBridgeRefusal(outcome.reason) ? "refused" : "undelivered" };
     },
   });
+}
+
+/**
+ * Whether a failed command's reason is the bridge's standing answer rather than a fault in
+ * delivering it: only `failed` (an upstream fault) and `bridge-restarted` are worth asking again.
+ */
+function isBridgeRefusal(reason: string): boolean {
+  return reason !== "failed" && reason !== "bridge-restarted";
 }
 
 // ---------- A lost microphone ----------

@@ -88,7 +88,7 @@ function muteControlOn(client: SurfaceClient): {
       order.push("frame");
       client.send({ type: "command", id, name: "call.setMuted", args: { muted } });
       const ack = client.next("ack", (a) => a.commandId === id).then((a) => ({ ok: true as const, rev: a.rev }));
-      const rejected = client.next("rejected", (r) => r.commandId === id).then(() => ({ ok: false as const }));
+      const rejected = client.next("rejected", (r) => r.commandId === id).then(() => ({ ok: false as const, kind: "refused" as const }));
       // Whichever answer arrives settles the sync; the other one's wait is abandoned.
       ack.catch(() => undefined);
       rejected.catch(() => undefined);
