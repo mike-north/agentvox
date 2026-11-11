@@ -489,10 +489,10 @@ describe("the report's audio detail", () => {
 
 describe("awaiting the guard's SessionStart hook in the debug log", () => {
   const GUARD = "/checkout/e2e/harness/port-guard.ts";
-  const HOOK = `2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [node ${GUARD} /run/guard.json] completed`;
+  const HOOK = `2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [node ${GUARD} /run/guard.json] finished with status 0 (104ms)`;
 
   // Regression: proveBeforeCall read the log once after the guard's own record existed, but Claude
-  // Code logs the hook as completed later, so what-branch-mcp failed at random ("shows no
+  // Code logs the hook as finished later, so what-branch-mcp failed at random ("shows no
   // SessionStart hook running the guard") and passed on a rerun.
   it("passes when the hook line lands after the first read", async () => {
     const log = join(scratchDir("agentvox-e2e-debuglog-"), "claude-debug.log");
@@ -510,14 +510,14 @@ describe("awaiting the guard's SessionStart hook in the debug log", () => {
   });
 
   it("ignores a SessionStart hook that runs some other program", async () => {
-    const other = "2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [bash other.sh] completed";
-    await expect(awaitGuardHookLine(() => other, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no completed SessionStart hook/);
+    const other = "2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [bash other.sh] finished with status 0 (9ms)";
+    await expect(awaitGuardHookLine(() => other, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no finished SessionStart hook/);
   });
 
-  // Note B of the review: a SessionStart line for the guard that has not completed is not proof.
-  it("does not accept a guard SessionStart line that has not completed", async () => {
+  // Note B of the review: a SessionStart line for the guard that has not finished is not proof.
+  it("does not accept a guard SessionStart line that has not finished", async () => {
     const started = `2026-11-10T00:00:00.000Z [DEBUG] Hooks: SessionStart:startup [node ${GUARD} /run/guard.json]`;
-    await expect(awaitGuardHookLine(() => started, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no completed SessionStart hook/);
+    await expect(awaitGuardHookLine(() => started, GUARD, 200, { pollMs: 20 })).rejects.toThrow(/no finished SessionStart hook/);
   });
 
   it("keeps waiting while the log file does not exist yet", async () => {

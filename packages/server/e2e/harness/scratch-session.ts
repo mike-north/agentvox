@@ -211,8 +211,8 @@ export interface AwaitGuardHookOptions {
 
 /**
  * Waits for Claude Code's debug log to show that the `SessionStart` hook running the guard
- * completed, and returns that line. The guard records its own start the moment it runs, which is
- * before Claude Code logs the hook as completed, so a log read taken once the record exists can
+ * finished successfully, and returns that line. The guard records its own start the moment it runs, which is
+ * before Claude Code logs the hook as finished, so a log read taken once the record exists can
  * still lack the line; this polls `readLog` until the line appears or `timeoutMs` passes, then
  * fails saying so.
  */
@@ -220,10 +220,10 @@ export async function awaitGuardHookLine(readLog: () => string, guardProgram: st
   const budget = options.stageBudgetMs ?? timeoutMs;
   return pollDebugLog(
     readLog,
-    (log) => log.split("\n").find((l) => /Hooks: SessionStart:\S+ \[.*\] completed/.test(l) && l.includes(guardProgram)),
+    (log) => log.split("\n").find((l) => /Hooks: SessionStart:\S+ \[.*\] finished with status 0/.test(l) && l.includes(guardProgram)),
     timeoutMs,
     options.pollMs ?? 100,
-    () => `port guard: the debug log showed no completed SessionStart hook running the guard within the ${String(timeoutMs)} ms left of the ${String(budget)} ms pre-call budget`,
+    () => `port guard: the debug log showed no finished SessionStart hook running the guard within the ${String(timeoutMs)} ms left of the ${String(budget)} ms pre-call budget`,
   );
 }
 
