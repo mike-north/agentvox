@@ -563,9 +563,10 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
-  // The bound is the longest gap between sentences of one telling (REPLY_SENTENCE_GAP_MS): a
-  // question that comes within it can be cutting into the reply; one after it cannot.
-  it("is cut when the floor is taken as long after its last words as one telling pauses", () => {
+  // The bound is the window after a reply's last words in which the model can still be telling it
+  // (REPLY_SENTENCE_GAP_MS): a question that comes within it can be cutting into the reply; one
+  // after it cannot.
+  it("is cut when the floor is taken as long after its last words as the model can still be telling it", () => {
     const { tracker, verdicts, say, advance } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
@@ -574,13 +575,25 @@ describe("a reply spoken only in part", () => {
     expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
-  it("is heard, not cut, when the floor is taken longer after its last words than one telling pauses (bug: a reply the model had stopped telling re-offered as cut off)", () => {
+  it("is heard, not cut, when the floor is taken longer after its last words than the model can still be telling it (bug: a reply the model had stopped telling re-offered as cut off)", () => {
     const { tracker, verdicts, say, advance } = rig();
     tracker.offer(CUT_OFFER);
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
     advance(REPLY_SENTENCE_GAP_MS + 1);
     tracker.floorTaken();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
+  });
+
+  it("dates its last words by the arrival of its latest sentence, not only by the fragments before it", () => {
+    const { tracker, verdicts, say, speaking, advance } = rig();
+    tracker.offer(CUT_OFFER);
+    advance(1_000);
+    speaking("Testing live.", 1_000);
+    advance(4_000);
+    say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.");
+    advance(REPLY_SENTENCE_GAP_MS);
+    tracker.floorTaken();
+    expect(verdicts.map((v) => (v.kind === "unheard" ? v.why : v.kind))).toEqual(["cut"]);
   });
 
   it("stays followed when the floor is taken before it was begun", () => {

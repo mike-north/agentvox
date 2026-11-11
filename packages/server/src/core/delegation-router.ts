@@ -1861,8 +1861,9 @@ export class DelegationRouter {
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
     const content = stale ? staleReplyCommentary(text, saidSince, this.#user()) : text;
-    // Before the reply goes: an older one the model began and stopped is judged cut now, so its
-    // re-offer reaches the model ahead of this reply rather than being replaced by it.
+    // Before the reply goes, the older reply for this request is settled by it: replaced if the
+    // model never began it or is saying it now, voiced if it began and stopped. That holds even
+    // when the voice then refuses this reply. A cut reply's re-offer is left pending.
     this.#replies.supersede(target?.id ?? null);
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content })) return false;
     this.#supersedeHeldReoffers(target?.id ?? null);

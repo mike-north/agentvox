@@ -81,12 +81,14 @@ import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 export const DEFAULT_REPLY_HEARD_WINDOW_MS = 10_000;
 
 /**
- * How long after the model last spoke words of a reply it can still be telling it: the longest
- * silence, from one sentence of a reply arriving to the next, that a single telling holds. A
- * permission question sent later than this after the reply's last words did not cut into it; the
- * model had stopped telling it already. In the live bridge's logged calls (1,201 gaps between
- * sentences of one reply, each from its arrival to the next one's, so a sentence's own audio is
- * included) the median is 2.8 s and the 95th percentile 7.1 s; 7.5 s keeps 96 in 100.
+ * How long after the model last spoke words of a reply it can still be telling it. A permission
+ * question sent later than this after the reply's last words did not cut into it; the model had
+ * stopped telling it already. The value is the 96th percentile, in the live bridge's logged calls,
+ * of the time from one sentence of a reply arriving to the next one arriving (1,201 gaps; median
+ * 2.8 s, 95th percentile 7.1 s). That time is the silence between the sentences plus the next
+ * sentence's own audio. The silence alone, estimated by taking off the next sentence's words at
+ * speaking pace, is mostly under 2 s, so this is a deliberately generous window: it would rather
+ * offer a reply again that did not need it than miss one that was cut.
  */
 export const REPLY_SENTENCE_GAP_MS = 7_500;
 

@@ -25,8 +25,9 @@ bridge's logged calls, two in five replies never had their last words said. The 
 the bridge cutting into a reply itself: when a permission question is sent (at once, or after the
 wait, at its cap or at a pause in the reply), the reply the model began last is judged then, if it
 is short of its end, the model spoke words of it within the last 7.5 s (`REPLY_SENTENCE_GAP_MS`,
-the 96th percentile of the gaps between sentences of one reply in the logged calls; a reply it
-stopped telling longer ago was not cut by the question), and the conversation has not moved on from
+the 96th percentile, in the logged calls, of the time from one sentence of a reply arriving to the
+next, which is the silence between them plus the next sentence's audio, so a deliberately generous
+window; a reply it stopped telling longer ago was not cut by the question), and the conversation has not moved on from
 it. Moving on takes a turn of the
 user's (not a backchannel) or the model beginning a newer reply; a sentence of the model's alone
 never counts, since a connective of its own ("Let me count it out.") or a pause after one word is

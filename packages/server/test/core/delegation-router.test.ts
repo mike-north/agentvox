@@ -3519,7 +3519,6 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         h.router.onInputTranscript(inputDelta(text, at, at + 500));
       }
 
-      /** The wait runs out mid-count and the model, cut off, asks the question instead. */
       /** The model is still telling the reply when the wait's cap runs out, so the question cuts it. */
       function capCutsTheReply(h: Harness): void {
         fire(h, 700); // the count so far ends as a sentence of its own at the pause
