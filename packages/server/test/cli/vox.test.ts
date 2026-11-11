@@ -5,8 +5,9 @@
  * `vox say` runs against the real `/api/*` routes with fake dependencies; the tests check what
  * reaches the bridge (field decoding, the session tag) and what Claude sees (stdout, stderr,
  * exit status). The Node subcommands (`start`, `mcp`, `--version`) run from an installed-looking
- * copy of the package reached through a PATH symlink, whose `dist/` entries link to the
- * TypeScript sources and run through tsx, so dispatch is exercised end to end without a build.
+ * copy of the package reached through a PATH symlink, whose `dist/` entries link to the run's
+ * bundle of the current sources (`test/support/server-build.ts`), so dispatch is exercised end to
+ * end without the checkout's own build.
  *
  * @see https://curl.se/docs/manpage.html#--data-urlencode
  * @see https://url.spec.whatwg.org/#application/x-www-form-urlencoded
@@ -28,8 +29,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -85,22 +85,20 @@ import { listen, listenPrivately, type RunningServer, type RunningSocket } from 
 import { guardedPath } from "../support/no-real-claude.js";
 import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
+import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
 const OLD_VOX = fileURLToPath(new URL("../fixtures/old-clients/vox", import.meta.url));
-const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /**
- * tsx by address, and a scratch working directory: the processes run away from the repository, so
- * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
- * configuration lines `doctor` adds, and tsx is still found.
+ * A scratch working directory: the processes run away from the repository, so a `.env` kept
+ * somewhere above the checkout (a developer's own keys) is never picked up by the configuration
+ * lines `doctor` adds.
  */
-const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
 
 /** The real node binary first on PATH: a version-manager shim may not survive a stripped env. */
 const NODE_PATH = guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`);
-/** Lets `node dist/…` run the linked TypeScript sources; resolved from SERVER_ROOT, the cwd. */
 /**
  * Where every bridge and probe these tests start writes its event log: a throwaway directory, so
  * no test writes into the developer's own `~/.agentvox/events`.
@@ -112,10 +110,10 @@ const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
  * the real user's path. A child with no `HOME` would fall back to the account's real home.
  */
 const TEST_HOME = privateHome();
-const NODE_ENV_FOR_SOURCES = {
+/** The environment the Node subcommands run with, unless a case adds to it. */
+const NODE_SUBCOMMAND_ENV = {
   PATH: NODE_PATH,
   HOME: TEST_HOME,
-  NODE_OPTIONS: `--import ${TSX_URL}`,
   VOX_EVENTS_DIR: EVENTS_DIR,
 };
 interface RunResult {
@@ -995,13 +993,11 @@ describe("vox usage", () => {
  * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
  * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
  */
-// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
-// bridge guard's preload in the child; the default 5 s leaves no margin.
-describe("vox link", { timeout: 15_000 }, () => {
+describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {
       command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, ...env },
+      env: { ...NODE_SUBCOMMAND_ENV, ...env },
     });
 
   it("prints the minted link on a line of its own, then when it expires, and exits 0", async () => {
@@ -1211,7 +1207,7 @@ describe("vox link", { timeout: 15_000 }, () => {
 
 /**
  * Lays out an installed-looking package in a temp directory: a copy of `bin/vox`, and (when
- * `built`) `dist/cli.js` and `dist/mcp/voice-tools.js` as symlinks to the TypeScript sources.
+ * `built`) `dist/cli.js` and `dist/mcp/voice-tools.js` as symlinks to the run's bundle of them.
  * Returns the `vox` on a separate PATH directory: a relative symlink to the copy, as
  * `ln -s` onto PATH or a package manager's bin shim would leave it.
  */
@@ -1223,11 +1219,8 @@ function installFixture({ built }: { built: boolean }): string {
   chmodSync(join(pkg, "bin", "vox"), 0o755);
   if (built) {
     mkdirSync(join(pkg, "dist", "mcp"), { recursive: true });
-    symlinkSync(join(SERVER_ROOT, "src", "cli.ts"), join(pkg, "dist", "cli.js"));
-    symlinkSync(
-      join(SERVER_ROOT, "src", "mcp", "voice-tools.ts"),
-      join(pkg, "dist", "mcp", "voice-tools.js"),
-    );
+    symlinkSync(CLI_BUNDLE, join(pkg, "dist", "cli.js"));
+    symlinkSync(MCP_BUNDLE, join(pkg, "dist", "mcp", "voice-tools.js"));
   }
   mkdirSync(join(root, "bin"));
   const onPath = join(root, "bin", "vox");
@@ -1244,9 +1237,7 @@ function installFixture({ built }: { built: boolean }): string {
  * Exit status: 0 for a valid snapshot; 1 when no bridge answers or its answer is not a snapshot;
  * 2 for a usage error, as `vox link`'s.
  */
-// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
-// bridge guard's preload in the child; the default 5 s leaves no margin.
-describe("vox doctor", { timeout: 15_000 }, () => {
+describe("vox doctor", () => {
   const doctor = (
     args: readonly string[] = [],
     env: Record<string, string> = {},
@@ -1254,7 +1245,7 @@ describe("vox doctor", { timeout: 15_000 }, () => {
     run(["doctor", ...args], {
       command: installFixture({ built: true }),
       // The throwaway HOME the fake bridge's socket lives under; doctor reads ~/.agentvox/.env there, never the real one.
-      env: { ...NODE_ENV_FOR_SOURCES, HOME: TEST_HOME, ...env },
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, ...env },
     });
 
   // The fake bridge serves the real /api/health, so its version is this package's own.
@@ -1439,11 +1430,12 @@ describe("vox doctor", { timeout: 15_000 }, () => {
 
     it("gives up on an S3 that accepts the connection and never answers, within the bound", async () => {
       s3.answers = { versioning: HANG, lifecycle: HANG };
-      const started = Date.now();
       const res = await bucketDoctor();
 
-      // Both reads share one 3 s deadline: run one after the other they would take about 6 s.
-      expect(Date.now() - started).toBeLessThan(5_000);
+      // Both reads share one 3 s deadline, so both were waiting on S3 at once; one after the other,
+      // each with its own deadline, they would take about 6 s. Judged by what S3 saw rather than by
+      // the run's wall time, which also counts the CLI's start-up and grows with the machine's load.
+      expect(s3.peakHanging).toBe(2);
       expect(s3.requests).toHaveLength(2);
       expect(bucketLines(res)).toEqual([
         "Phone link bucket versioning: could not be read (S3 did not answer in time)",
@@ -1582,13 +1574,11 @@ describe("vox doctor", { timeout: 15_000 }, () => {
   });
 });
 
-// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
-// bridge guard's preload in the child; the default 5 s leaves no margin.
-describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_000 }, () => {
+describe("vox node subcommands, reached through a PATH symlink", () => {
   it("vox start --help reaches the bridge CLI's own help", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.code).toBe(0);
@@ -1601,7 +1591,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
   it("vox start --help says the bridge binds to a running Claude Code session and names /vox:voice", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.stdout).toMatch(/running interactive Claude Code session/);
@@ -1612,7 +1602,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
   it("vox start --help says the plugin's hooks report only to the default port", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.stdout).toMatch(/--port <n>\s+HTTP port \(default 7331\)/);
@@ -1626,7 +1616,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
     async (flag) => {
       const res = await run(["probe", flag], {
         command: installFixture({ built: true }),
-        env: NODE_ENV_FOR_SOURCES,
+        env: NODE_SUBCOMMAND_ENV,
       });
 
       expect(res.code).toBe(0);
@@ -1648,7 +1638,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
   it("vox --version prints the package.json version", async () => {
     const res = await run(["--version"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res).toEqual({ code: 0, stdout: `${readPackageVersion()}\n`, stderr: "" });
@@ -1657,7 +1647,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
   it("vox start --help describes --user as naming the user in the page address, with no default", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.stdout).toMatch(
@@ -1670,7 +1660,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
   it("vox start passes its arguments to the bridge CLI, which rejects a stray one with the vox prefix", async () => {
     const res = await run(["start", "bogus"], {
       command: installFixture({ built: true }),
-      env: NODE_ENV_FOR_SOURCES,
+      env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.code).toBe(1);
@@ -1684,7 +1674,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
         command: installFixture({ built: true }),
         args: ["mcp"],
         cwd: SCRATCH_CWD,
-        env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: "1" },
+        env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: "1" },
         stderr: "pipe",
       }),
     );
@@ -1747,9 +1737,7 @@ describe("vox node subcommands, reached through a PATH symlink", { timeout: 15_0
  *
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
-// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
-// bridge guard's preload in the child; the default 5 s leaves no margin.
-describe("vox start, naming the user in the page address", { timeout: 15_000 }, () => {
+describe("vox start, naming the user in the page address", () => {
   /** Runs `vox start` with `args` until it prints the companion page line; resolves to that address. */
   async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {
     return (await startUntilPage(args, env)).address;
@@ -1766,7 +1754,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
   ): Promise<{ address: string; stderr: string }> {
     const bridgePort = await freePort();
     // VOX_USER_NAME is set empty unless the case sets it; a case gives undefined to leave it unset.
-    const childEnv: Record<string, string> = { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" };
+    const childEnv: Record<string, string> = { ...NODE_SUBCOMMAND_ENV, VOX_USER_NAME: "" };
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) Reflect.deleteProperty(childEnv, name);
       else childEnv[name] = value;
@@ -1912,7 +1900,7 @@ describe("vox start, naming the user in the page address", { timeout: 15_000 }, 
       const res = await run([script, "session-1", work], {
         command: "bash",
         env: {
-          ...NODE_ENV_FOR_SOURCES,
+          ...NODE_SUBCOMMAND_ENV,
           HOME: home,
           PATH: `${fakeBin}:${NODE_PATH}`,
           VOX_PORT: String(bridgePort),
@@ -1970,7 +1958,7 @@ describe("vox start refusing an unsafe private socket", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
     ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const stop = async (): Promise<void> => {
@@ -2154,9 +2142,7 @@ describe("vox start refusing an unsafe private socket", () => {
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  * @see https://jsonlines.org/
  */
-// Each case here spawns `vox` through tsx, about 1-2 s per spawn on a loaded CI runner, plus the
-// bridge guard's preload in the child; the default 5 s leaves no margin.
-describe("vox start records its events", { timeout: 15_000 }, () => {
+describe("vox start records its events", () => {
   it("prints bridge.started first and writes it, with its run id, to the day's events file", async () => {
     const eventsDir = mkdtempSync(join(tmpdir(), "agentvox-start-events-"));
     const probe = createServer();
@@ -2182,7 +2168,7 @@ describe("vox start records its events", { timeout: 15_000 }, () => {
       ],
       {
         cwd: SCRATCH_CWD,
-        env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir },
+        env: { ...NODE_SUBCOMMAND_ENV, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir },
       },
     ));
     let stdout = "";
@@ -2243,7 +2229,7 @@ describe("vox log lines", () => {
     try {
       const res = await run(
         ["probe", "--socket", socketPath, "--session-id", "s-42", "--cwd", dir, "hello"],
-        { command: installFixture({ built: true }), env: NODE_ENV_FOR_SOURCES },
+        { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV },
       );
 
       expect(res.code).toBe(0);
@@ -2276,7 +2262,7 @@ describe("vox stop", () => {
   const stop = (args: readonly string[], stopPort: number, extraEnv: Record<string, string> = {}): Promise<RunResult> =>
     run(["stop", ...args], {
       command: installFixture({ built: true }),
-      env: { ...NODE_ENV_FOR_SOURCES, VOX_PORT: String(stopPort), ...extraEnv },
+      env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(stopPort), ...extraEnv },
     });
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
@@ -2307,7 +2293,7 @@ describe("vox stop", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_ENV_FOR_SOURCES, VOX_USER_NAME: "" } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, VOX_USER_NAME: "" } },
     ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const socketPath = bridgeSocketPath(TEST_HOME, bridgePort);

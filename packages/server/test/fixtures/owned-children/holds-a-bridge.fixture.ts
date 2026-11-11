@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 import { it } from "vitest";
 import { own } from "../../support/owned-children.js";
 import { privateHome } from "../../support/private-home.js";
+// The driving run's bundle: this fixture's own run has no global setup, but inherits its root.
+import { CLI_BUNDLE } from "../../support/server-build.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const CLI_ENTRY = fileURLToPath(new URL("../../../src/cli.ts", import.meta.url));
 
 /** Reads a required setting from the driving test. */
 function setting(name: string): string {
@@ -35,9 +36,7 @@ it("holds a bridge until the run ends", { timeout: Number(setting("FIXTURE_TIMEO
     spawn(
       process.execPath,
       [
-        "--import",
-        "tsx",
-        CLI_ENTRY,
+        CLI_BUNDLE,
         "start",
         "--port",
         setting("FIXTURE_BRIDGE_PORT"),

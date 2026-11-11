@@ -23,6 +23,7 @@ import { PUNCTUATION_AT_CAP } from "../say-texts.js";
 import { ALLOW_PLUGIN_TEST_ENV } from "../support/no-real-claude.js";
 import { getWithHost, postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
+import { MCP_BUNDLE } from "../support/server-build.js";
 
 const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -96,7 +97,7 @@ async function clientFor(sessionId: string): Promise<Client> {
   const client = new Client({ name: "notice-test", version: "0.0.0" });
   clients.push(client);
   await client.connect(new StdioClientTransport({ command: process.execPath,
-    args: ["--import", "tsx", join(ROOT, "src/mcp/voice-tools.ts")], cwd: ROOT,
+    args: [MCP_BUNDLE], cwd: ROOT,
     env: { VOX_PORT: new URL(base).port, CLAUDE_CODE_SESSION_ID: sessionId }, stderr: "pipe" }));
   mcpClients.set(sessionId, client);
   return client;
@@ -130,7 +131,7 @@ async function sayResult(via: "mcp" | "cli", text: string, port = new URL(base).
     client = new Client({ name: "notice-test-down", version: "0.0.0" });
     clients.push(client);
     await client.connect(new StdioClientTransport({ command: process.execPath,
-      args: ["--import", "tsx", join(ROOT, "src/mcp/voice-tools.ts")], cwd: ROOT,
+      args: [MCP_BUNDLE], cwd: ROOT,
       env: { VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER }, stderr: "pipe" }));
   }
   const result = await client.callTool({ name: "say", arguments: { text } }) as
@@ -268,12 +269,24 @@ interface EngineExample {
   readonly line: string;
 }
 
+/** The Claude Code surfaces the engine runs the plugin under. */
+const ENGINE_SURFACES = ["terminal", "desktop"] as const;
+type EngineSurface = (typeof ENGINE_SURFACES)[number];
+
 /**
- * Loads byte-for-byte current plugin modules into the real engine test dispatcher. poll
- * notices are the real bridge's, captured above; model-history recording remains the kit's, not a
- * fabricated session.messages API. No host session, transcript or live port is accessed.
+ * Loads byte-for-byte current plugin modules into the real engine test dispatcher, one engine test
+ * per example on each of `surfaces`. poll notices are the real bridge's, captured above;
+ * model-history recording remains the kit's, not a fabricated session.messages API. No host
+ * session, transcript or live port is accessed.
+ *
+ * The engine costs about 0.3 s of CPU to start and about 0.05 s per test it runs, so a case asks
+ * for one surface at a time rather than putting every surface's sessions in one test's budget.
  */
-async function runEngine(examples: readonly EngineExample[], injectModelRow = false): Promise<{ code: number; output: string }> {
+async function runEngine(
+  examples: readonly EngineExample[],
+  surfaces: readonly EngineSurface[],
+  injectModelRow = false,
+): Promise<{ code: number; output: string }> {
   const fixture = await mkdtemp(join(tmpdir(), "vox-notice-engine-"));
   try {
     await mkdir(join(fixture, ".claude-plugin"));
@@ -293,7 +306,7 @@ async function runEngine(examples: readonly EngineExample[], injectModelRow = fa
 import { expect, mock, test } from "claude-code/testing";
 import { idleState, standIn } from "./testing/fake-bridge";
 const examples = ${JSON.stringify(examples)};
-for (const surface of ["terminal", "desktop"] as const) {
+for (const surface of ${JSON.stringify(surfaces)} as const) {
   for (const sample of examples) {
     test(sample.name + " through bridge -> vox -> ui.log (" + surface + ")", async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -329,26 +342,32 @@ for (const surface of ["terminal", "desktop"] as const) {
   }
 }
 
-it("real MCP and CLI bridge outcomes reach actual vox ui.log on both engine surfaces", async () => {
-  await clientFor(CALLER);
-  const examples: EngineExample[] = [];
-  for (const via of ["mcp", "cli"] as const) {
-    await say(via);
-    examples.push({ name: `${via} refusal`, notices: (await poll()).notices, line: "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀" });
-  }
-  expect((await startCall(base, { clientId: "engine-notice-page" })).status).toBe(200);
-  for (const via of ["mcp", "cli"] as const) {
-    await say(via);
-    examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "📨 Tests passed. Ready. 😀" });
-  }
-  const result = await runEngine(examples);
-  expect(result.code, result.output).toBe(0);
+describe("real bridge outcomes through the engine", () => {
+  // The MCP host starts in the hook, as the surface cases' does: its start-up is not what is tested.
+  beforeEach(async () => {
+    await clientFor(CALLER);
+  });
+
+  it.each(ENGINE_SURFACES)("real MCP and CLI bridge outcomes reach actual vox ui.log on the %s engine surface", async (surface) => {
+    const examples: EngineExample[] = [];
+    for (const via of ["mcp", "cli"] as const) {
+      await say(via);
+      examples.push({ name: `${via} refusal`, notices: (await poll()).notices, line: "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀" });
+    }
+    expect((await startCall(base, { clientId: "engine-notice-page" })).status).toBe(200);
+    for (const via of ["mcp", "cli"] as const) {
+      await say(via);
+      examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "📨 Tests passed. Ready. 😀" });
+    }
+    const result = await runEngine(examples, [surface]);
+    expect(result.code, result.output).toBe(0);
+  });
 });
 
 it("a real-bridge engine probe rejects a mutation that adds a model-visible notice row", async () => {
   await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Done." });
   const result = await runEngine([{ name: "model-input guard", notices: (await poll()).notices,
-    line: "🔇 Not spoken (no-live-call): Done." }], true);
+    line: "🔇 Not spoken (no-live-call): Done." }], ENGINE_SURFACES, true);
   expect(result.code, result.output).toBe(1);
   expect(result.output).toContain("unexpected model row");
   expect(result.output).toContain("Expected: []");

@@ -82,6 +82,11 @@ export interface FakeS3 {
   readonly endpoint: string;
   /** Every request received, as `METHOD /path?query`. */
   readonly requests: string[];
+  /**
+   * The most requests left hanging (answered with {@link HANG}) that were open at the same time.
+   * Reads under one shared deadline leave 2; reads with a deadline each, one after the other, 1.
+   */
+  peakHanging: number;
   answers: { versioning: FakeAnswer; lifecycle: FakeAnswer };
   close(): Promise<void>;
 }
@@ -92,9 +97,11 @@ export async function startFakeS3(): Promise<FakeS3> {
   const fake: FakeS3 = {
     endpoint: "",
     requests,
+    peakHanging: 0,
     answers: { versioning: versioningAnswer(), lifecycle: NO_LIFECYCLE },
     close: () => Promise.resolve(),
   };
+  let hanging = 0;
   const server: Server = createServer((req, res) => {
     requests.push(`${req.method ?? ""} ${req.url ?? ""}`);
     const url = req.url ?? "";
@@ -103,6 +110,12 @@ export async function startFakeS3(): Promise<FakeS3> {
       res.writeHead(400).end();
     } else if ("hang" in answer) {
       // Leave the request open: the caller's own deadline is what ends it.
+      hanging += 1;
+      fake.peakHanging = Math.max(fake.peakHanging, hanging);
+      // The response is never ended, so it closes only when the caller gives up on it.
+      res.once("close", () => {
+        hanging -= 1;
+      });
     } else if ("body" in answer) {
       res.writeHead(200, { "content-type": "application/xml" }).end(answer.body);
     } else {

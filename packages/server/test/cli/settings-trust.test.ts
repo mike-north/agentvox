@@ -32,9 +32,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { own } from "../support/owned-children.js";
+import { CLI_BUNDLE } from "../support/server-build.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 
 let root: string;
 let home: string;
@@ -100,9 +100,7 @@ async function spawnBridge(shell: Record<string, string> = {}, lookup = false, o
   bridge = own(spawn(
     process.execPath,
     [
-      "--import",
-      "tsx",
-      CLI_ENTRY,
+      CLI_BUNDLE,
       "start",
       "--port",
       String(port),
@@ -328,7 +326,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     expect(existsSync(pidFile)).toBe(true);
     const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
 
-    const stop = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, "stop"], {
+    const stop = spawn(process.execPath, [CLI_BUNDLE, "stop"], {
       cwd: SERVER_ROOT,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(bridgePort) },
       stdio: ["ignore", "pipe", "pipe"],
