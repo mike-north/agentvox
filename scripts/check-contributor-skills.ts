@@ -15,7 +15,14 @@
  *   - `vox-dev/.claude-plugin/plugin.json` names the plugin `vox-dev`, the namespace every
  *     reference (AGENTS.md, rules, the skills themselves) uses;
  *   - no contributor skill shares a name, by directory or frontmatter, with a skill of the user
- *     plugin, which a user installs and a contributor sees beside these.
+ *     plugin, which a user installs and a contributor sees beside these;
+ *   - every `SKILL.md` in the repository outside the user plugin carries `metadata.internal: true`,
+ *     and the user plugin's never does. The third-party `skills` CLI (`npx skills add
+ *     mike-north/agentvox`) ignores the plugin manifest: it walks the repository for `SKILL.md`
+ *     files, `.claude/skills/` included, and offers each one except those marked internal (listed
+ *     only under `INSTALL_INTERNAL_SKILLS=1`). The mark keeps contributor skills out of what a user
+ *     is offered, and its absence on the user skill keeps that one offered. Claude Code ignores the
+ *     mark, so the contributor plugin loads unchanged.
  *
  * The other direction (the user plugin carries no contributor skill, no file the user plugin ships
  * mentions `vox-dev`, and the marketplace never offers this plugin) is
@@ -26,8 +33,11 @@
  *
  * @see https://code.claude.com/docs/en/plugins/loading (skills-directory plugins, `@skills-dir`)
  * @see https://code.claude.com/docs/en/skills (where skills load, frontmatter `name`)
+ * @see https://github.com/vercel-labs/skills (the `skills` CLI: skill discovery, `metadata.internal`,
+ *   `INSTALL_INTERNAL_SKILLS`; the `metadata?.internal === true` test in its `dist/cli.mjs`)
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 /** The contributor plugin's name: its namespace and its directory under `.claude/skills/`. */
@@ -50,6 +60,46 @@ export function skillNames(skillsDir: string): Set<string> {
     if (name !== undefined) names.add(name);
   }
   return names;
+}
+
+/** Whether a `SKILL.md`'s frontmatter has `metadata.internal: true`, the mark the `skills` CLI hides a skill by. */
+export function isMarkedInternal(skillMd: string): boolean {
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(skillMd)?.[1] ?? "";
+  const metadata = /^metadata:[ \t]*\n((?:[ \t]+\S.*(?:\n|$))*)/m.exec(frontmatter)?.[1] ?? "";
+  return /^[ \t]+internal:[ \t]*true[ \t]*$/m.test(metadata);
+}
+
+/** Directories never searched for skill files when `rootDir` is not a git checkout. */
+const UNTRACKED_DIRS = new Set([".git", "node_modules"]);
+
+/**
+ * Repository-relative paths (with `/`) of every `SKILL.md` under `rootDir`: the tracked ones when
+ * `rootDir` is itself a git checkout, otherwise every file found by walking it.
+ */
+function skillFiles(rootDir: string): string[] {
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd: rootDir,
+    encoding: "utf8",
+  });
+  if (top.status === 0 && realpathSync(top.stdout.trim()) === realpathSync(rootDir)) {
+    const listed = spawnSync("git", ["ls-files", "-z", "--", "SKILL.md", "**/SKILL.md"], {
+      cwd: rootDir,
+      encoding: "utf8",
+    });
+    return listed.stdout
+      .split("\0")
+      .filter((path) => path !== "" && existsSync(join(rootDir, path)));
+  }
+  const found: string[] = [];
+  const walk = (relativeDir: string): void => {
+    for (const entry of readdirSync(join(rootDir, relativeDir), { withFileTypes: true })) {
+      const relative = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
+      if (entry.isDirectory() && !UNTRACKED_DIRS.has(entry.name)) walk(relative);
+      else if (entry.isFile() && entry.name === "SKILL.md") found.push(relative);
+    }
+  };
+  walk("");
+  return found;
 }
 
 /** The plugin manifest's `name`, or why it cannot be read. */
@@ -100,6 +150,19 @@ export function findContributorSkillProblems(rootDir: string): string[] {
     if (userSkills.has(name))
       problems.push(
         `.claude/skills/${CONTRIBUTOR_PLUGIN}/skills: "${name}" is a skill of the user plugin (${USER_PLUGIN_DIR}); user skills never live in the contributor plugin`,
+      );
+  }
+
+  for (const path of skillFiles(rootDir)) {
+    const marked = isMarkedInternal(readFileSync(join(rootDir, path), "utf8"));
+    const isUserSkill = path.startsWith(`${USER_PLUGIN_DIR}/`);
+    if (isUserSkill && marked)
+      problems.push(
+        `${path}: the user plugin's skill is marked metadata.internal: true, so the skills CLI would not offer it to users; remove the mark`,
+      );
+    else if (!isUserSkill && !marked)
+      problems.push(
+        `${path}: not marked metadata.internal: true, so the skills CLI would offer this contributor skill to users who install the repository; add \`metadata:\` with \`internal: true\` to its frontmatter`,
       );
   }
   return problems;

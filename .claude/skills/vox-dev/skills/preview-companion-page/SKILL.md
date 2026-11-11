@@ -1,6 +1,8 @@
 ---
 name: preview-companion-page
 description: Preview the Agent Vox companion page (packages/server/public) as a static page for visual and CSS work, without a bridge, microphone or OpenAI call, and force its states (listening, replying, muted, pipeline warnings, transcript open, dark theme) from JavaScript. Use when changing the page's markup, styles or visualiser, taking screenshots of it, or checking a layout at phone width.
+metadata:
+  internal: true
 ---
 
 # Preview the companion page

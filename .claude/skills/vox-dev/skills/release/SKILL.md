@@ -1,6 +1,8 @@
 ---
 name: release
 description: Release a new version of Agent Vox through Changesets - check pending changesets, review and merge the "Version Packages" pull request that the release workflow opens, and confirm the npm publish. Use when asked to cut, ship or publish a release, or to check what the next release will contain.
+metadata:
+  internal: true
 ---
 
 # Release

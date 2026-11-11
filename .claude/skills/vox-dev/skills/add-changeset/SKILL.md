@@ -1,6 +1,8 @@
 ---
 name: add-changeset
 description: Add a Changesets entry for a user-visible change to the published `agentvox` package or the vox agent plugin (`@agtvox/plugin`), choosing the bump under the project's 0.x rule (breaking changes are minor, never major). Use when a change alters what users of `vox`, the bridge, the companion page, the MCP tool or the vox plugin see or rely on, before opening a pull request, or when asked to "add a changeset".
+metadata:
+  internal: true
 ---
 
 # Add a changeset
