@@ -18,8 +18,9 @@
  *     plugin, which a user installs and a contributor sees beside these.
  *
  * The other direction (the user plugin carries no contributor skill, no file the user plugin ships
- * mentions `vox-dev`, and the marketplace never offers this plugin) is `packages/plugin-tests/scripts/validate.mjs`. Whether Claude Code really
- * loads the plugin is checked by `contributor-plugin-load.spec.ts` in the plugin tests package.
+ * mentions `vox-dev`, and the marketplace never offers this plugin) is
+ * `packages/plugin-tests/scripts/validate.mjs`. Whether Claude Code really loads the plugin is
+ * checked by `contributor-plugin-load.spec.ts` in the plugin tests package.
  *
  * Run it with Node's native type stripping: `node scripts/check-contributor-skills.ts [rootDir]`.
  *

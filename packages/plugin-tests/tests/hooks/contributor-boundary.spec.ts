@@ -127,6 +127,18 @@ Planted.
     expect(result.stderr).toMatch(/scripts\/bridge-hook\.sh:\d+: mentions the contributor plugin "vox-dev"/);
   });
 
+  it("takes the namespace it refuses from the contributor plugin's own manifest", () => {
+    const { plugin, root } = copyOfRepo();
+    const manifestPath = join(root, ".claude", "skills", "vox-dev", ".claude-plugin", "plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, name: "renamed-dev" }));
+    const path = join(plugin, "skills", "voice-etiquette", "SKILL.md");
+    writeFileSync(path, `${readFileSync(path, "utf8")}\nTo ship, run renamed-dev:release.\n`);
+    const result = validate(plugin);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/SKILL\.md:\d+: mentions the contributor plugin "renamed-dev"/);
+  });
+
   it("rejects a marketplace that lists the contributor plugin", () => {
     const { plugin, root } = copyOfRepo();
     editMarketplace(root, (plugins) => [...plugins, { name: "vox-dev", source: "./tools/vox-dev" }]);
