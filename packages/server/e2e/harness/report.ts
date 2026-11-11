@@ -1,6 +1,7 @@
 /**
- * The call loop's report: per scenario, pass or fail, each assertion with its evidence, duration,
- * log excerpts, and in Tier B the call minutes used. Rendered as Markdown (for a PR body) and JSON.
+ * The call loop's report: per scenario, its outcome (pass, fail, or unproven: confounded or not
+ * exercised), each assertion with its evidence, duration, log excerpts, and in Tier B the call
+ * minutes used. Rendered as Markdown (for a PR body) and JSON.
  *
  * No reply token reaches a report. The scratch terminal shows the request envelope and the call's
  * start row with their reply tokens, and that text can reach any field: the screen tail, a note,
@@ -10,13 +11,38 @@
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import { formatMinutes } from "./call-budget.js";
-import type { Check, Tier } from "./scenario.js";
+import type { Check, NoVerdict, Tier } from "./scenario.js";
+
+/**
+ * A scenario's result as a whole. It passes only when every check that judged the run passed, it
+ * stopped on no error and at least one check judged it; a failed check or an error fails it.
+ * Otherwise a check that was `confounded` or `not exercised` (see {@link NoVerdict}) leaves the
+ * scenario unproven, under that name, never as a pass.
+ */
+export type ScenarioOutcome = "PASS" | "FAIL" | "CONFOUNDED" | "NOT EXERCISED";
+
+/** The outcome of a scenario that stopped with `error` (null when it did not) after `checks`. */
+export function scenarioOutcome(error: string | null, checks: readonly Check[]): ScenarioOutcome {
+  const judged = checks.filter((c) => c.noVerdict === undefined);
+  if (error !== null || judged.length === 0 || judged.some((c) => !c.ok)) return "FAIL";
+  if (checks.some((c) => c.noVerdict === "confounded")) return "CONFOUNDED";
+  if (checks.some((c) => c.noVerdict === "not exercised")) return "NOT EXERCISED";
+  return "PASS";
+}
+
+/** How a check is marked in the report: by its verdict, or by why it gave none. */
+function checkMark(check: Check): string {
+  const marks: Record<NoVerdict, string> = { "not applicable": "n/a", "not exercised": "not exercised", confounded: "confounded" };
+  return check.noVerdict === undefined ? (check.ok ? "pass" : "FAIL") : marks[check.noVerdict];
+}
 
 /** Everything the runner learned about one scenario. */
 export interface ScenarioResult {
   readonly name: string;
   readonly summary: string;
   readonly tier: Tier;
+  /** The scenario's {@link ScenarioOutcome}; `ok` is true exactly when it is "PASS". */
+  readonly outcome: ScenarioOutcome;
   readonly ok: boolean;
   readonly durationMs: number;
   readonly checks: readonly Check[];
@@ -54,12 +80,23 @@ export function maskReplyTokens(text: string): string {
 /** Event kinds worth quoting in a report: the call's and the request's milestones. */
 const EXCERPT_KINDS = /^(session\.bound|voice\.(started|ready|ended|closed|said|trigger|start-failed|error)|request\.|tool\.say\.|call\.(ended|replaced)|hooks\.received)/;
 
-/** Milliseconds of live call: from the voice session starting to its end, or the last event. */
+/**
+ * Milliseconds of live call, summed over every call the scenario placed: each from its voice
+ * session starting to its first end, and a call still up to the last event.
+ */
 export function callMs(events: readonly LoggedEvent[]): number {
-  const start = events.find((e) => e.kind === "voice.started");
-  if (start === undefined) return 0;
-  const end = events.find((e) => e.kind === "voice.ended" || e.kind === "voice.closed") ?? events[events.length - 1];
-  return end === undefined ? 0 : Date.parse(end.ts) - Date.parse(start.ts);
+  let total = 0;
+  let start: number | null = null;
+  for (const e of events) {
+    if (e.kind === "voice.started" && start === null) start = Date.parse(e.ts);
+    else if ((e.kind === "voice.ended" || e.kind === "voice.closed") && start !== null) {
+      total += Date.parse(e.ts) - start;
+      start = null;
+    }
+  }
+  const last = events.at(-1);
+  if (start !== null && last !== undefined) total += Date.parse(last.ts) - start;
+  return total;
 }
 
 function excerpt(events: readonly LoggedEvent[]): string[] {
@@ -83,8 +120,8 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
   for (const r of run.results) {
     const minutes = callMs(r.events) / 60_000;
     totalCallMs += callMs(r.events);
-    lines.push(`## ${r.name}  ${r.ok ? "PASS" : "FAIL"}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
-    for (const c of r.checks) lines.push(`- [${c.ok ? "pass" : "FAIL"}] ${c.name}: ${c.evidence}`);
+    lines.push(`## ${r.name}  ${r.outcome}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
+    for (const c of r.checks) lines.push(`- [${checkMark(c)}] ${c.name}: ${c.evidence}`);
     if (r.capEnd !== null) lines.push(`- [cap] ${r.capEnd}`);
     if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
     if (r.audio !== null) {

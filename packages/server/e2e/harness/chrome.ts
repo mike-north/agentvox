@@ -12,6 +12,7 @@
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
+import { SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
 /** How long one DevTools call may go unanswered before it fails; no call the loop makes takes close to this. */
 export const DEVTOOLS_CALL_TIMEOUT_MS = 30_000;
@@ -175,6 +176,14 @@ export class HeadlessChrome {
   async navigate(url: string): Promise<void> {
     const result = (await this.page.send("Page.navigate", { url })) as { errorText?: string };
     if (result.errorText !== undefined && result.errorText !== "") throw new Error(`chrome: navigation failed: ${result.errorText}`);
+  }
+
+  /**
+   * From the next page this tab loads on, the page's microphone is silence ({@link
+   * SILENT_MICROPHONE_SCRIPT}) rather than the run's recording; the page it holds now is unchanged.
+   */
+  async silenceMicrophoneOnNextPage(): Promise<void> {
+    await this.page.send("Page.addScriptToEvaluateOnNewDocument", { source: SILENT_MICROPHONE_SCRIPT });
   }
 
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */

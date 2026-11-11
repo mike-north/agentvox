@@ -10,8 +10,15 @@
  *
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
+ *
+ * Two kinds of text the bridge hands the model are kept from holding a phrase, since the model may
+ * read them back as a sentence of its own. Claude's `say` text is refused, and the excerpt of a
+ * turn that ended without one is left out, when {@link containsTriggerPhrase} finds one. The
+ * user's words a frame quotes have each phrase replaced by its name ({@link nameTriggerPhrases}).
+ * Both find phrases the same way, by what a voice would read aloud. The phrases themselves are
+ * worded in `openai/trigger-phrases.ts`.
  */
-import { HANG_UP_PHRASE, STOP_PHRASE, approvalPhrase, denialPhrase } from "../openai/prompt.js";
+import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../openai/trigger-phrases.js";
 
 /** An action the voice model asked for by speaking a trigger phrase. */
 export type Trigger =
@@ -105,7 +112,6 @@ const LOOKALIKES: Readonly<Record<string, string>> = {
   // Latin letters Unicode does not fold to a-z
   ı: "i", ɡ: "g", ɑ: "a", ɩ: "i",
 };
-const LOOKALIKE_RUN = new RegExp(`[${Object.keys(LOOKALIKES).join("")}]`, "gu");
 
 /** A letter a to z: what every trigger phrase and codeword is spelled with. */
 const PLAIN_LETTER = /^[a-z]$/u;
@@ -121,19 +127,75 @@ const OTHER_LATIN_LETTER = /^\p{Script=Latin}$/u;
 const NO_LOOKALIKE_SCRIPT = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Bopomofo}`;
 
 /**
- * A run of letters from {@link NO_LOOKALIKE_SCRIPT}, or a run of anything else: how a visible
- * word is cut into words, so that a Latin word inside a Japanese, Chinese or Korean clause stands
- * on its own.
+ * One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. A visible
+ * word is cut where its letters pass into or out of these scripts, so that a Latin word inside a
+ * Japanese, Chinese or Korean clause stands on its own.
  */
-const SCRIPT_RUN = new RegExp(`[${NO_LOOKALIKE_SCRIPT}]+|[^${NO_LOOKALIKE_SCRIPT}]+`, "gu");
-
-/** One letter from {@link NO_LOOKALIKE_SCRIPT}, which never stands for another letter. */
 const NO_LOOKALIKE_LETTER = new RegExp(`^[${NO_LOOKALIKE_SCRIPT}]$`, "u");
 
-/** One letter or digit as heard, and whether it may stand for any letter (see {@link heardWords}). */
+/**
+ * One letter or digit as heard, whether it may stand for any letter (see {@link heardWords}), and
+ * the written character it was read from, as UTF-16 offsets into the text: `start` to `end`.
+ */
 interface HeardLetter {
   readonly letter: string;
   readonly free: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** One character of text after folding, and the written character, `start` to `end`, it came from. */
+interface ReadChar {
+  readonly char: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A character that belongs to a word as written: a letter, a digit or an invisible format character. */
+const WORD_PART = /^[\p{L}\p{N}\p{Cf}]$/u;
+
+/** An invisible format character (zero-width space, soft hyphen, joiner). */
+const FORMAT_CHAR = /^\p{Cf}$/u;
+
+/**
+ * A written character that is neither a letter, a digit, a mark nor a format character: a symbol,
+ * punctuation or space. Some symbols fold into letters (™ to "TM", ⒜ to "(a)", ⼀ to 一), so such a
+ * character is read both ways (see {@link heardReadings}).
+ */
+const SYMBOL_CHAR = /^[^\p{L}\p{N}\p{M}\p{Cf}]$/u;
+
+/** A symbol that folds into at least one letter or digit, so its two readings differ. */
+function foldsIntoWordPart(written: string): boolean {
+  return SYMBOL_CHAR.test(written) && /[\p{L}\p{N}]/u.test(written.normalize("NFKD"));
+}
+
+/**
+ * `text` folded as {@link heardWords} reads it, one character at a time, each with its source. With
+ * `symbolsAsBreaks`, a written symbol ({@link SYMBOL_CHAR}) is read as a word break instead of
+ * being folded.
+ */
+function readChars(text: string, symbolsAsBreaks: boolean): ReadChar[] {
+  const chars: ReadChar[] = [];
+  let at = 0;
+  for (const written of text) {
+    const end = at + written.length;
+    const read = symbolsAsBreaks && SYMBOL_CHAR.test(written) ? " " : written.normalize("NFKD").replace(/\p{Mn}/gu, "");
+    for (const char of read) chars.push({ char, start: at, end });
+    at = end;
+  }
+  return chars;
+}
+
+/** `items` cut into runs of consecutive items that `kind` puts in the same group. */
+function runsOf<T>(items: readonly T[], kind: (item: T) => boolean): { readonly kind: boolean; readonly items: T[] }[] {
+  const runs: { kind: boolean; items: T[] }[] = [];
+  for (const item of items) {
+    const k = kind(item);
+    const last = runs.at(-1);
+    if (last?.kind === k) last.items.push(item);
+    else runs.push({ kind: k, items: [item] });
+  }
+  return runs;
 }
 
 /**
@@ -171,33 +233,87 @@ interface HeardLetter {
  *
  * Dropping combining marks is belt and braces: a mark left in would be a word break, and joining
  * the words around it already reads "Hangíng" as "hanging".
+ *
+ * Each letter keeps where in `text` it was written, so a match can be found again in the text as
+ * written ({@link nameTriggerPhrases}). Folding is done one written character at a time, by
+ * compatibility decomposition, so every letter it yields belongs to exactly one written character;
+ * that gives the same match as folding the whole text and then decomposing it.
+ *
+ * With `symbolsAsBreaks`, a symbol that would fold into letters is read as a break instead; see
+ * {@link heardReadings} for why both readings are needed.
  */
-function heardWords(text: string): HeardLetter[][] {
-  const written = text.normalize("NFKC").normalize("NFD").replace(/\p{Mn}/gu, "");
-  return written
-    .split(/[^\p{L}\p{N}\p{Cf}]+/u)
-    .flatMap((visible) => {
-      const mixed = /[A-Za-z]/u.test(visible);
-      return visible
-        .split(/\p{Cf}+/u)
-        .flatMap((piece) => piece.match(SCRIPT_RUN) ?? [])
+function heardWords(text: string, symbolsAsBreaks = false): HeardLetter[][] {
+  return runsOf(readChars(text, symbolsAsBreaks), (c) => WORD_PART.test(c.char))
+    .filter((run) => run.kind)
+    .flatMap(({ items: visible }) => {
+      const mixed = visible.some((c) => /^[A-Za-z]$/u.test(c.char));
+      return runsOf(visible, (c) => FORMAT_CHAR.test(c.char))
+        .filter((run) => !run.kind)
+        .flatMap(({ items: piece }) => runsOf(piece, (c) => NO_LOOKALIKE_LETTER.test(c.char)).map((run) => run.items))
         .map((word) =>
-          Array.from(word.replace(LOOKALIKE_RUN, (letter) => LOOKALIKES[letter] ?? letter).toLowerCase()).map((letter) => ({
-            letter,
-            free:
-              !PLAIN_LETTER.test(letter) &&
-              /^\p{L}$/u.test(letter) &&
-              !NO_LOOKALIKE_LETTER.test(letter) &&
-              (mixed || OTHER_LATIN_LETTER.test(letter)),
-          })),
+          word.flatMap((c) =>
+            Array.from((LOOKALIKES[c.char] ?? c.char).toLowerCase()).map((letter) => ({
+              letter,
+              free:
+                !PLAIN_LETTER.test(letter) &&
+                /^\p{L}$/u.test(letter) &&
+                !NO_LOOKALIKE_LETTER.test(letter) &&
+                (mixed || OTHER_LATIN_LETTER.test(letter)),
+              start: c.start,
+              end: c.end,
+            })),
+          ),
         );
     })
     .filter((word) => word.length > 0);
 }
 
+/**
+ * Every way `text` may be heard: {@link heardWords} as folded, and, when it holds a symbol that
+ * folds into letters or digits (™, ℠, №, ⒜, Ⓐ, ⼀, the squared CJK units), also with each such
+ * symbol read as a break. A voice may say "TM" for ™, and {@link detectTrigger} reads any
+ * character that is not a letter or digit as a break, so "Hanging™up." fires there while its folded
+ * reading, "hanging" and "tmup", holds no phrase. A phrase heard in either reading counts.
+ */
+function heardReadings(text: string): HeardLetter[][][] {
+  const folded = heardWords(text);
+  return Array.from(text).some(foldsIntoWordPart) ? [folded, heardWords(text, true)] : [folded];
+}
+
 /** Whether `heard` (one word, or words joined across a break) reads as `target`, letter by letter. */
 function readsAs(heard: readonly HeardLetter[], target: readonly string[]): boolean {
   return heard.length === target.length && heard.every((h, i) => h.letter === target[i] || h.free);
+}
+
+/** Where a phrase was heard in a text: the written span, `start` to `end`, of the words that read as it. */
+interface HeardSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Every run of whole words, in any of `readings` ({@link heardReadings}), that reads as `phrase`,
+ * joined across any breaks between them, as the span of the text it was written in; overlapping
+ * runs are all reported.
+ */
+function phraseSpans(readings: readonly HeardLetter[][][], phrase: string): HeardSpan[] {
+  const target = heardWords(phrase)
+    .flat()
+    .map((h) => h.letter);
+  const spans: HeardSpan[] = [];
+  for (const words of readings) {
+    for (let start = 0; start < words.length; start++) {
+      const joined: HeardLetter[] = [];
+      for (let end = start; end < words.length && joined.length < target.length; end++) {
+        // One push per letter: spreading a word into one call fails on a very long word.
+        for (const letter of words[end] ?? []) joined.push(letter);
+        const first = joined[0];
+        const last = joined.at(-1);
+        if (first !== undefined && last !== undefined && readsAs(joined, target)) spans.push({ start: first.start, end: last.end });
+      }
+    }
+  }
+  return spans;
 }
 
 /**
@@ -211,27 +327,47 @@ function readsAs(heard: readonly HeardLetter[], target: readonly string[]): bool
  * fullwidth letters, accents, Cyrillic or Greek lookalike letters, and a word that mixes Latin
  * letters with another script's or holds Latin letters outside a to z (see {@link heardWords}), and
  * with word breaks moved, hidden or missing ("Hang-ing up", "Hang\u200Bing up",
- * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase. The phrase's
+ * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase, and with a
+ * symbol between its words read either as the letters it folds into or as a break ("Hanging™up",
+ * see {@link heardReadings}), so that it finds every phrase {@link detectTrigger} fires on. The phrase's
  * ends must still fall on word ends, so "stopped" or "hung" never match; a phrase inside a longer
  * sentence does. Not caught: a phrase split across two separate says, and a word written wholly in
  * lookalikes from a script other than Cyrillic or Greek.
  */
 export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
-  const words = heardWords(text);
+  const readings = heardReadings(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
-  return phrases.some((phrase) => {
-    const target = heardWords(phrase)
-      .flat()
-      .map((h) => h.letter);
-    for (let start = 0; start < words.length; start++) {
-      const joined: HeardLetter[] = [];
-      for (let end = start; end < words.length && joined.length < target.length; end++) {
-        joined.push(...(words[end] ?? []));
-        if (readsAs(joined, target)) return true;
-      }
-    }
-    return false;
-  });
+  return phrases.some((phrase) => phraseSpans(readings, phrase).length > 0);
+}
+
+/**
+ * `text`, someone else's words the bridge is about to quote to the voice model, with every stop
+ * or hang-up phrase in it replaced by that phrase's plain name ({@link TRIGGER_PHRASE_NAMES}), so
+ * a model that reads the quote back says the name and never the phrase. It finds the phrases
+ * exactly as {@link containsTriggerPhrase} does, so no phrase that guard would refuse survives;
+ * the words between and around them are kept as written, and text with no phrase in it is
+ * returned unchanged. Matches that overlap (the same phrase heard in two readings, or a phrase
+ * repeated without a break) are named once, as one stretch of text, so no part of either is left.
+ */
+export function nameTriggerPhrases(text: string): string {
+  const readings = heardReadings(text);
+  const found = [
+    ...phraseSpans(readings, STOP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.stop })),
+    ...phraseSpans(readings, HANG_UP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.hangUp })),
+  ].sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: { start: number; end: number; name: string }[] = [];
+  for (const span of found) {
+    const last = merged.at(-1);
+    if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
+  }
+  let named = "";
+  let at = 0;
+  for (const span of merged) {
+    named += text.slice(at, span.start) + span.name;
+    at = span.end;
+  }
+  return named + text.slice(at);
 }
 
 /**

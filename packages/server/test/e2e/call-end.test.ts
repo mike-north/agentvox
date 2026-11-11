@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   CallCap,
   callHasEnded,
+  currentCall,
   dropCheck,
   findDrop,
   hangUp,
@@ -163,11 +164,59 @@ describe("a dropped call", () => {
   });
 });
 
+// A scenario may place a second call after ending the first (as a lost page ends it, which the
+// bridge logs as call.ended). Bug, before calls were judged one at a time: the first call's end
+// made the second call's hang-up return at once, pressing nothing, and hid a drop in the second.
+describe("a scenario that places a second call", () => {
+  const firstCall: Kind[] = [other("voice.started"), other("voice.ready"), hungUp(), ended("voice.closed", "close_requested")];
+
+  it("hangs the second call up, though the first one's end is logged", async () => {
+    const did: string[] = [];
+    const s: HangUpSteps = {
+      events: [...firstCall, other("voice.started"), other("voice.ready")],
+      capReached: () => false,
+      pressEnd: () => {
+        did.push("press End");
+        return Promise.resolve();
+      },
+      waitForEnd: () => {
+        did.push("wait for the end");
+        return Promise.resolve();
+      },
+    };
+    await expect(hangUp(s)).resolves.toBe("hung up");
+    expect(did).toEqual(["press End", "wait for the end"]);
+  });
+
+  it("finds a drop in the second call after the first call's hang-up", () => {
+    expect(findDrop([...firstCall, other("voice.started"), ended("voice.ended", "disconnected")])).toBe("disconnected");
+  });
+
+  it("still takes a close after a call's own hang-up for the run's doing", () => {
+    expect(findDrop([...firstCall, ended("voice.ended", "disconnected"), other("voice.started"), hungUp(), ended("voice.closed", "close_requested")])).toBeNull();
+  });
+
+  it("reads the latest call's events, or all of them before any call", () => {
+    const second = [other("voice.started"), other("voice.ready")];
+    expect(currentCall([...firstCall, ...second])).toEqual(second);
+    expect(callHasEnded(currentCall([...firstCall, ...second]))).toBe(false);
+    expect(currentCall([other("session.bound")])).toEqual([other("session.bound")]);
+  });
+
+  it("reports the cap's end only once the second call's end has landed", () => {
+    const cap = new CallCap(90_000);
+    cap.reach();
+    expect(cap.reportLine([...firstCall, other("voice.started")])).toBeNull();
+    expect(cap.reportLine([...firstCall, other("voice.started"), hungUp()])).toContain("ended the call");
+  });
+});
+
 describe("the call cap in the report", () => {
   const result = (capEnd: string | null): ScenarioResult => ({
     name: "s",
     summary: "",
     tier: "B",
+    outcome: "PASS",
     ok: true,
     durationMs: 1,
     checks: [{ name: "the reply was spoken", ok: true, evidence: "said" }],

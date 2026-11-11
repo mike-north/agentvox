@@ -2,11 +2,26 @@
  * Pure, bounded background for a resumed voice session. The router owns provenance and
  * lifecycle; this formatter describes its observations without inferring task success or
  * promising speech delivery. Only accepted say inputs supply agent-result quotations.
+ *
+ * The voice model may read background back, so nothing in it is a phrase the bridge acts on: the
+ * user's turns are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
+ * names a stop or hang-up phrase), and the say line, Claude's text set in as other outside text is
+ * (`untrustedText`) and accepted whole by the `say` guard, is left out when its cut holds a phrase
+ * or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
  */
+import { quotedUserWords, untrustedText } from "../openai/prompt.js";
+import { containsTriggerPhrase } from "./triggers.js";
 import type { UserTurn } from "./turns.js";
 
-/** Character ceiling for the single background append, leaving room under the API token cap. */
+/**
+ * Character ceiling for the whole background append, leaving room under the API token cap. The
+ * facts, which are counts, always fit; the newest user turn and then the say line are cut to fit
+ * what is left, and earlier turns are added while they fit whole.
+ */
 export const RECAP_MAX_CHARS = 1400;
+
+/** Longest a turn or the say line is quoted, in code points, before naming and before any cut to fit. */
+const CONTEXT_MAX_POINTS = 240;
 
 /** Numeric observations during one call gap, not a task record or a store of missed speech. */
 export interface GapFacts {
@@ -30,21 +45,42 @@ export interface RecapSource {
   readonly sayText: string | null;
   /** Endings during the latest gap, absent once successfully handed to the resumed voice. */
   readonly gap: GapFacts | null;
+  /** The pending permission's codeword, null when none is pending: a say line holding it is left out. */
+  readonly codeword: string | null;
 }
 
-/** Compact context remains visibly partial when it cannot fit in the background budget. */
-function clip(text: string, max: number): string {
-  const tidy = text.replace(/\s+/g, " ").trim();
-  return tidy.length <= max ? tidy : `${tidy.slice(0, max - 1).trimEnd()}…`;
+/**
+ * The longest line `line(max)` gives that fits in `room` characters, cutting its text to fewer
+ * code points until it does; null when none fits or `line` leaves the text out.
+ */
+function fitted(line: (max: number) => string | null, room: number): string | null {
+  for (let max = CONTEXT_MAX_POINTS; max > 0; ) {
+    const text = line(max);
+    if (text === null) return null;
+    if (text.length <= room) return text;
+    max -= Math.max(1, text.length - room);
+  }
+  return null;
+}
+
+/**
+ * Claude's say text as the recap quotes it, cut to `max` code points; null when that is empty or
+ * holds a phrase or `codeword`. The text passed the guard whole, but a cut can still leave a
+ * phrase behind ("Hanging upstairs" cut to "Hanging up…"), and the codeword may be newer than the say.
+ */
+function sayQuote(sayText: string, max: number, codeword: string | null): string | null {
+  const say = untrustedText(sayText, max);
+  return say === "" || containsTriggerPhrase(say, codeword) ? null : say;
 }
 
 /** Silent background, or null when there are no eligible facts or conversational context. */
 export function buildRecap(source: RecapSource): string | null {
-  const turns = source.turns.map((t) => clip(t.text, 240)).filter(Boolean).slice(-6);
-  const say = clip(source.sayText ?? "", 240);
+  const turns = source.turns.map((t) => t.text).filter((text) => untrustedText(text, CONTEXT_MAX_POINTS) !== "").slice(-6);
+  const sayText = source.sayText ?? "";
+  const hasSay = sayQuote(sayText, CONTEXT_MAX_POINTS, source.codeword) !== null;
   const gap = source.gap;
   const hasEndings = gap !== null && Object.values(gap).some((count) => count > 0);
-  if (turns.length === 0 && say === "" && !source.openTurn && source.waiting === 0 && source.takenUp === 0 && !hasEndings) return null;
+  if (turns.length === 0 && !hasSay && !source.openTurn && source.waiting === 0 && source.takenUp === 0 && !hasEndings) return null;
 
   const parts = [
     "Background only: resuming an interrupted conversation. Do not announce or summarize this. " +
@@ -61,13 +97,20 @@ export function buildRecap(source: RecapSource): string | null {
     );
   }
   if (gap !== null) parts.push("No stored say result from the gap; do not invent the outcome.");
+  /** Characters left for one more line under the ceiling, its line break included. */
+  const room = (): number => RECAP_MAX_CHARS - parts.join("\n").length - 1;
   // Reserve the newest user context before earlier say context; neither may displace the facts.
   const newest = turns.pop();
-  if (newest !== undefined) parts.push(`User context: ${newest}`);
-  if (say !== "") parts.push(`Claude previously supplied to say: "${say}"`);
+  const newestLine = newest === undefined ? null : fitted((max) => `User context: ${quotedUserWords(newest, max)}`, room());
+  if (newestLine !== null) parts.push(newestLine);
+  const sayLine = fitted((max) => {
+    const say = sayQuote(sayText, max, source.codeword);
+    return say === null ? null : `Claude previously supplied to say: "${say}"`;
+  }, room());
+  if (sayLine !== null) parts.push(sayLine);
   for (const turn of turns.reverse()) {
-    const line = `Earlier user context: ${turn}`;
-    if (parts.join("\n").length + 1 + line.length <= RECAP_MAX_CHARS) parts.push(line);
+    const line = `Earlier user context: ${quotedUserWords(turn, CONTEXT_MAX_POINTS)}`;
+    if (line.length <= room()) parts.push(line);
   }
   return parts.join("\n");
 }

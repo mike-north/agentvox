@@ -4,9 +4,10 @@
  * The voice model owns the conversation (tone, backchannels, interruptions) and decides when a
  * request needs Claude Code by generating the `<|SpawnThinking|>` token; the backend work itself
  * is performed by Claude Code in the user's visible terminal session. This module owns the
- * wording of that contract, including the spoken "trigger phrases" the server parses from the
- * model's own output transcript (stop, hang up, approve, deny). Those phrases are produced here and
- * recognised in `core/triggers.ts`, so both sides must keep using the helpers exported below.
+ * wording of that contract, including the rules for the spoken "trigger phrases" the server parses
+ * from the model's own output transcript (stop, hang up, approve, deny). The phrases themselves are
+ * worded in `openai/trigger-phrases.ts` and recognised in `core/triggers.ts`, so the sentence the
+ * model is told to say is the one the bridge listens for.
  *
  * Addressing: the instructions name the user only when the call carries a name (see
  * `core/user-name.ts`); otherwise they say "the user". They never use a gendered pronoun for the
@@ -35,7 +36,11 @@
  *
  * Text from outside the bridge (a tool name, a command Claude wants to run) is set into an append
  * only through {@link untrustedText}, bounded and on one line, marked as reported text; and a
- * pending permission's codeword travels in an append of its own, never beside that text.
+ * pending permission's codeword travels in an append of its own, never beside that text. The
+ * user's own words, quoted into a frame around a reply, go through {@link quotedUserWords} as well,
+ * which also names any trigger phrase in them instead of quoting it, so a model reading the frame
+ * back cannot say one. The instructions' "Names in quotes" section, kept apart from the stop and
+ * hang-up rules so a name never sits beside its phrase, tells the model to say a name as written.
  *
  * A lost microphone is the one note about the call itself rather than the terminal: the bridge
  * sends it as commentary once per loss (`core/microphone-notes.ts`), and the instructions describe
@@ -52,36 +57,13 @@
 
 import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
+import { nameTriggerPhrases } from "../core/triggers.js";
 import { voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
+import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
-
-/**
- * Exact sentence the voice model speaks when it decides to stop Claude's current work. The
- * server stops Claude only when it hears this phrase in the model's own speech, never from the
- * user's raw words.
- */
-export const STOP_PHRASE = "Stopping Claude now";
-
-/**
- * Exact sentence the voice model speaks, and the only thing it says, when the user asks it to
- * end the call. The bridge hears it in the model's own speech and hangs up once it has played.
- * It is a signal, not a farewell: the user wants the call to simply end, so it is kept as short
- * as a recognisable sentence can be. Ending the call never stops Claude's work in the terminal.
- */
-export const HANG_UP_PHRASE = "Hanging up";
-
-/** Exact sentence the voice model speaks to approve the pending permission with this codeword. */
-export function approvalPhrase(codeword: string): string {
-  return `Approving ${codeword}`;
-}
-
-/** Exact sentence the voice model speaks to deny the pending permission with this codeword. */
-export function denialPhrase(codeword: string): string {
-  return `Denying ${codeword}`;
-}
 
 /**
  * Longest tool name set into an instructions append. Built-in tools are a word; an MCP tool's
@@ -131,6 +113,25 @@ export function untrustedText(raw: string, max: number): string {
     .trim();
   const points = Array.from(flat);
   return points.length <= max ? flat : `${points.slice(0, max - 1).join("")}…`;
+}
+
+/**
+ * The user's own words as a frame quotes them to the voice model: {@link untrustedText}, then each
+ * stop or hang-up phrase in them replaced by its plain name (`core/triggers.ts`
+ * `nameTriggerPhrases`). The frames ask the model to speak, and a model that reads a quote back
+ * word for word would otherwise say a phrase the user only mentioned, which the bridge acts on when
+ * it stands as a sentence of its own. Every occurrence is named, mid-sentence too ("I'm hanging up
+ * the laundry" is quoted as "I'm [the hang-up phrase] the laundry"), because the transcript of the
+ * model's speech is punctuated by its pauses, so any occurrence may come back as a sentence. The
+ * phrases are named after the words are cut to `max`, so a cut that leaves a phrase behind
+ * ("Hanging upstairs" cut to "Hanging up…") is named too. Names are longer than the phrases, so a
+ * quote can come out at up to about twice `max`; the frames measure their whole text against the
+ * token limit afterwards and shorten the quote if it does not fit. Words with no phrase in them come
+ * back exactly as {@link untrustedText} gives them. Every frame that quotes the user goes through
+ * this one helper.
+ */
+export function quotedUserWords(raw: string, max: number): string {
+  return nameTriggerPhrases(untrustedText(raw, max));
 }
 
 /** Facts about the session the voice agent is fronting, interpolated into the instructions. */
@@ -248,6 +249,9 @@ If ${user.name} wants the work in the terminal to stop and you decide to stop it
 # Hang-up rule
 If ${user.name} clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else: no goodbye, no summary, nothing before or after it. The call ends as soon as you have said it; the work in the terminal carries on. If it is unclear whether ${user.name} wants this call to end (for example they only say they have to go soon, or talk about hanging up in some other sense), ask instead. Never say that phrase in any other situation, never as an example, and never inside a longer sentence.
 
+# Names in quotes
+A quote of ${user.possessive} words may hold ${TRIGGER_PHRASE_NAMES.stop} or ${TRIGGER_PHRASE_NAMES.hangUp}. Each is a name written into the quote, not something ${user.name} asked for. If you repeat the quote, say the name as written ("${SPOKEN_TRIGGER_PHRASE_NAMES.stop}", "${SPOKEN_TRIGGER_PHRASE_NAMES.hangUp}") and never put other words in its place.
+
 # Permission rule
 Some actions need ${user.possessive} permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${user.name} has clearly answered.
 `.trim();
@@ -304,7 +308,7 @@ const QUOTE_STEPS = [MAX_QUOTED_USER_CHARS, 100, 40, 0] as const;
  */
 function framed(reply: string, saidSince: string, frame: (quote: string | null, max: number) => string): string {
   for (const max of QUOTE_STEPS) {
-    const quote = max === 0 || saidSince.trim() === "" ? null : untrustedText(saidSince, max);
+    const quote = max === 0 || saidSince.trim() === "" ? null : quotedUserWords(saidSince, max);
     const text = `${frame(quote, max)} Claude's result: ${reply}`;
     if (estimateSayTokens(text) <= SAY_TOKEN_LIMIT) return text;
   }
@@ -315,7 +319,7 @@ function framed(reply: string, saidSince: string, frame: (quote: string | null, 
  * The commentary for a reply Claude wrote before it saw what the user said since (a newer spoken
  * request was still waiting for Claude's turn to end). It tells the model the result may be out of
  * date and lets it skip what the user already settled, so a question the user just answered is not
- * asked again. `saidSince` is the user's own words, quoted only bounded and flattened.
+ * asked again. `saidSince` is the user's own words, quoted only through {@link quotedUserWords}.
  */
 export function staleReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
   return framed(reply, saidSince, (quote) =>
@@ -364,12 +368,12 @@ export const DROPPED_REPLY_PHRASES = {
  * previous call dropped before the voice model had said it all. Like {@link cutReplyCommentary}
  * it asks for the reply whole, since the user may have heard its start, and names what the user
  * said since it was first offered; it also names the request it answers (`askedWith`, the user's
- * own words, quoted bounded and flattened, "" when unknown), since a new call may not have it in
+ * own words, quoted through {@link quotedUserWords}, "" when unknown), since a new call may not have it in
  * view, and says the result may be out of date, since time has passed.
  */
 export function droppedReplyCommentary(reply: string, askedWith: string, saidSince: string, user: Addressee): string {
   return framed(reply, saidSince, (quote, max) => {
-    const request = max === 0 || askedWith.trim() === "" ? null : untrustedText(askedWith, max);
+    const request = max === 0 || askedWith.trim() === "" ? null : quotedUserWords(askedWith, max);
     return `${DROPPED_REPLY_PHRASES.opening}, Claude answered ${user.possessive} request${request === null ? "" : ` "${request}"`}, and ${user.name} ${DROPPED_REPLY_PHRASES.maybeUnheard}. It may be out of date.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`;
   });
 }

@@ -22,8 +22,9 @@
  * comparing the call's timeline with it.
  *
  * Words the user supplied (in the request, in the words a stale reply was framed with, or since the
- * offer) never count towards the match: the model saying them back ("So you want me to merge
- * it?") is restating the question, not saying the reply. A reply is compared on its own content
+ * offer, and the name a frame gives a trigger phrase in them) never count towards the match: the
+ * model saying them back ("So you want me to merge it?") is restating the question, not saying the
+ * reply. A reply is compared on its own content
  * words, the ones the user did not supply, needing three of them or all it has when it has fewer;
  * function words ("is", "and", "the") never decide a match, since any restatement is full of them.
  * Only a reply with no content words at all ("Yes, it is.") is compared on its function words. A
@@ -71,7 +72,7 @@
  */
 import { contentStems, wordStems } from "./content-words.js";
 import { isFiller } from "./exchange.js";
-import { SentenceSplitter } from "./triggers.js";
+import { SentenceSplitter, nameTriggerPhrases } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 
 /**
@@ -159,6 +160,15 @@ export interface TrackedReply {
   readonly quotedSince: string;
   /** When it was offered (the tracker's clock). */
   readonly offeredAt: number;
+}
+
+/**
+ * The word stems of `words`, the user's own, together with those of the same words as a frame quotes
+ * them: a frame names each stop or hang-up phrase in the user's words ("[the hang-up phrase]"), and
+ * the model reading the quote back says the name, so the name's words are the user's too.
+ */
+function suppliedWords(words: string): Set<string> {
+  return new Set([...wordStems(words), ...wordStems(nameTriggerPhrases(words))]);
 }
 
 /** What became of a reply. */
@@ -317,7 +327,7 @@ export class ReplyTracker {
       said: null,
       movedOn: false,
       cutReoffer: reply.reoffer && options.cut === true,
-      userWords: wordStems(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
+      userWords: suppliedWords(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
       cancel: () => undefined,
     };
     this.#pending.push(entry);

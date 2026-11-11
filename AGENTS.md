@@ -72,7 +72,10 @@ runs the loop against another built checkout. The scenarios are `what-branch` (`
 `port-guard`, `kernel-guard`, `queued-handover` (a request handed over while a turn typed in the
 terminal runs is told to the voice model as queued, then as started), `lost-microphone` and
 `lost-microphone-at-start` (the call's microphone is lost mid-call, or before it is live, with no
-other input: one report, one note to the voice model, the shared spoken line), and `phone-link`,
+other input: one report, one note to the voice model, the shared spoken line), `quoted-phrase`
+(`-stale` and `-dropped`: the user's words quoted back with a trigger phrase named, not spoken;
+Tier B runs `-dropped`, whose second call follows one the run ends as a lost page would), and
+`phone-link`,
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in

@@ -25,7 +25,7 @@ import type {
 } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_DELIVERY_CONFIRM_MS, type HeldPermission } from "../../src/core/delegation-router.js";
-import { approvalPhrase } from "../../src/openai/prompt.js";
+import { approvalPhrase } from "../../src/openai/trigger-phrases.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 /** The recorded scenarios every agent platform replays. */

@@ -30,7 +30,7 @@ import { DelegationRouter } from "../../src/core/delegation-router.js";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
 import { Router } from "../../src/http/router.js";
-import { approvalPhrase, STOP_PHRASE } from "../../src/openai/prompt.js";
+import { approvalPhrase, STOP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { listen, postJson, type RunningServer } from "../http/helpers.js";
 import {
   describeAgentAdapter,

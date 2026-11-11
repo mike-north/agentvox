@@ -57,8 +57,8 @@ import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome 
 import { isRunRootKept, makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
-import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
-import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
+import { CallCap, callHasEnded, currentCall, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
+import { callMs, renderReport, scenarioOutcome, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
 import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type RunLockHolder } from "./harness/run-lock.js";
@@ -645,6 +645,15 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       check: (name, ok, evidence) => {
         checks.push({ name, ok, evidence });
       },
+      noVerdict: (name, why, evidence) => {
+        checks.push({ name, ok: false, evidence, noVerdict: why });
+      },
+      capReached: () => callCap?.reached ?? false,
+      endCallAsPageLost: async () => {
+        const since = bridge.events.at(-1)?.seq ?? 0;
+        await bridge.server.endVoice(null, "page-lost");
+        await waitForEvent(bridge.events, "the call to end as its page was lost", (e) => e.seq > since && isCallEnd(e), 30_000, controller.signal);
+      },
       note: (line) => {
         notes.push(line);
       },
@@ -660,7 +669,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
             void bridge.server.endVoice().catch(() => false);
             void chrome.page.evaluate("document.getElementById('end').click()").catch(() => undefined);
             hardStop = setTimeout(() => {
-              if (!callHasEnded(bridge.events)) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
+              if (!callHasEnded(currentCall(bridge.events))) controller.abort(new Error(`Tier B call cap: the call was still up ${String(TIER_B_HANG_UP_GRACE_MS / 1000)} s after hanging up; stopping the scenario so teardown ends it`));
             }, TIER_B_HANG_UP_GRACE_MS);
           }, callCap.limitMs)
         : undefined;
@@ -738,7 +747,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     name: scenario.name,
     summary: scenario.summary,
     tier,
-    ok: error === null && checks.length > 0 && checks.every((c) => c.ok),
+    outcome: scenarioOutcome(error, checks),
+    ok: scenarioOutcome(error, checks) === "PASS",
     durationMs: Date.now() - started,
     checks,
     error,

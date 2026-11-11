@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { SAY_MAX_CHARS } from "@agtvox/contracts";
 import { CODEWORD_ADJECTIVES, CODEWORD_NOUNS, CODEWORD_SPACE_SIZE, pickCodeword } from "../../src/core/codewords.js";
-import { approvalPhrase } from "../../src/openai/prompt.js";
+import { approvalPhrase } from "../../src/openai/trigger-phrases.js";
 import { detectTrigger } from "../../src/core/triggers.js";
 
 describe("permission codewords", () => {

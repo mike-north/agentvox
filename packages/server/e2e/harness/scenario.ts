@@ -65,7 +65,18 @@ export interface Check {
   readonly name: string;
   readonly ok: boolean;
   readonly evidence: string;
+  /** Set when the check could not judge the run (see {@link NoVerdict}); `ok` is then not read. */
+  readonly noVerdict?: NoVerdict;
 }
+
+/**
+ * Why a check judged nothing. `not applicable`: what it asks about did not arise for a reason the
+ * run accounts for (Tier B's cap ended the call), so it neither passes nor fails the scenario.
+ * `not exercised`: the run never reached the behavior under test (the real model never touched
+ * what the check is about), and `confounded`: something other than the behavior under test could
+ * explain what was seen. Either of these two keeps the scenario from passing without failing it.
+ */
+export type NoVerdict = "not applicable" | "not exercised" | "confounded";
 
 /** What a scenario's `run` gets: the run's parts, and helpers that wait on its telemetry. */
 export interface ScenarioContext {
@@ -113,6 +124,16 @@ export interface ScenarioContext {
   snapshot(): Promise<unknown>;
   /** Records an assertion. A failed check fails the scenario but lets it carry on collecting evidence. */
   check(name: string, ok: boolean, evidence: string): void;
+  /** Records a check that could not judge the run, and why ({@link NoVerdict}). */
+  noVerdict(name: string, why: NoVerdict, evidence: string): void;
+  /** Whether Tier B's call cap has fired and hung the call up (always false in Tier A). */
+  capReached(): boolean;
+  /**
+   * Ends the call as the bridge does when the page holding it is lost (`page-lost`), at once rather
+   * than after the bridge's grace period, and waits for the end. Like a drop, it leaves a reply the
+   * call ended on unheard for the next call; unlike one, it is the run's own doing, not a failure.
+   */
+  endCallAsPageLost(): Promise<void>;
   /** Adds a line to the report's log excerpts. */
   note(line: string): void;
 }

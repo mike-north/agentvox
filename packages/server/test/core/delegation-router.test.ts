@@ -31,7 +31,7 @@ import {
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
-import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/prompt.js";
+import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";

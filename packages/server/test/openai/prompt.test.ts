@@ -10,11 +10,7 @@ import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/co
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import { voiceAddressee, type Addressee } from "../../src/core/user-name.js";
 import {
-  HANG_UP_PHRASE,
-  STOP_PHRASE,
-  approvalPhrase,
   buildInstructions,
-  denialPhrase,
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_QUOTED_USER_CHARS,
   MAX_TOOL_NAME_CHARS,
@@ -25,8 +21,10 @@ import {
   droppedReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
+  quotedUserWords,
   untrustedText,
 } from "../../src/openai/prompt.js";
+import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
 import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
@@ -43,6 +41,34 @@ describe("trigger phrases", () => {
     expect(HANG_UP_PHRASE).toBe("Hanging up");
     expect(approvalPhrase("walnut")).toBe("Approving walnut");
     expect(denialPhrase("walnut")).toBe("Denying walnut");
+  });
+
+  // The names a quote of the user's words says instead of a phrase: plain words a voice can read,
+  // themselves no phrase the bridge acts on.
+  it("names the stop and hang-up phrases in plain words that are no phrase themselves", () => {
+    expect(TRIGGER_PHRASE_NAMES).toEqual({ stop: "[the stop phrase]", hangUp: "[the hang-up phrase]" });
+    expect(SPOKEN_TRIGGER_PHRASE_NAMES).toEqual({ stop: "the stop phrase", hangUp: "the hang-up phrase" });
+    for (const name of Object.values(TRIGGER_PHRASE_NAMES)) expect(containsTriggerPhrase(name, null)).toBe(false);
+  });
+});
+
+describe("quotedUserWords", () => {
+  it("returns words holding no phrase exactly as untrustedText gives them", () => {
+    const raw = `I'd rather "keep" the \u2014 dash,\nplease`;
+    expect(quotedUserWords(raw, MAX_QUOTED_USER_CHARS)).toBe("I'd rather 'keep' the \u2014 dash, please");
+    expect(quotedUserWords(raw, MAX_QUOTED_USER_CHARS)).toBe(untrustedText(raw, MAX_QUOTED_USER_CHARS));
+  });
+
+  it("names a phrase the user said instead of quoting it", () => {
+    expect(quotedUserWords("Is it just this? Hanging up. Or longer?", MAX_QUOTED_USER_CHARS)).toBe(
+      "Is it just this? [the hang-up phrase]. Or longer?",
+    );
+  });
+
+  // Cutting the words to their bound can leave a phrase behind: "upstairs" cut to "up".
+  it("names a phrase the cut leaves behind", () => {
+    expect(untrustedText("Hanging upstairs", 11)).toBe("Hanging up…");
+    expect(quotedUserWords("Hanging upstairs", 11)).toBe("[the hang-up phrase]…");
   });
 });
 
@@ -171,6 +197,40 @@ describe("buildInstructions", () => {
       `clearly asks you to hang up or end the call, say exactly: "${HANG_UP_PHRASE}." and nothing else`,
     );
     expect(text).toMatch(/no goodbye/);
+  });
+
+  // A frame quotes the user's words with each trigger phrase named. The instructions say what a name
+  // is and the exact words to say for it, in a section of their own: it never spells out the
+  // phrases, never calls a name a stand-in for hidden words, and keeps each name out of the rule
+  // that gives its phrase, so nothing ties the name to the phrase it replaced.
+  describe("names in quotes", () => {
+    const section = (instructions: string): string =>
+      instructions.slice(instructions.indexOf("# Names in quotes"), instructions.indexOf("# Permission rule")).trim();
+
+    it("says what a name in a quote is and the exact words to say for it", () => {
+      expect(section(text)).toBe(
+        '# Names in quotes\nA quote of "Ada"\'s words may hold [the stop phrase] or [the hang-up phrase]. Each is a name written into the quote, not something "Ada" asked for. If you repeat the quote, say the name as written ("the stop phrase", "the hang-up phrase") and never put other words in its place.',
+      );
+      expect(section(buildInstructions({ ...CTX, userName: null }))).toBe(
+        "# Names in quotes\nA quote of the user's words may hold [the stop phrase] or [the hang-up phrase]. Each is a name written into the quote, not something the user asked for. If you repeat the quote, say the name as written (\"the stop phrase\", \"the hang-up phrase\") and never put other words in its place.",
+      );
+    });
+
+    it("never spells out a phrase beside the names", () => {
+      expect(containsTriggerPhrase(section(text), null)).toBe(false);
+      expect(section(text)).not.toMatch(/stopping|hanging|claude now/i);
+    });
+
+    it("keeps the names out of the stop and hang-up rules", () => {
+      for (const instructions of [text, buildInstructions({ ...CTX, userName: null })]) {
+        const stopRule = instructions.slice(instructions.indexOf("# Stop rule"), instructions.indexOf("# Hang-up rule"));
+        const hangUpRule = instructions.slice(instructions.indexOf("# Hang-up rule"), instructions.indexOf("# Names in quotes"));
+        for (const rule of [stopRule, hangUpRule]) {
+          expect(rule).not.toContain("[");
+          expect(rule).not.toMatch(/stop phrase|hang-up phrase/);
+        }
+      }
+    });
   });
 
   it("asks instead of hanging up when the request is ambiguous", () => {
@@ -581,6 +641,22 @@ describe.each([
     expect(text.endsWith(`Claude's result: ${REPLY}`)).toBe(true);
   });
 
+  // A model that reads the frame back word for word would say the phrase as a sentence of its own,
+  // and the bridge would act on it (bug: the user's quoted words could stop Claude or hang up).
+  it("names a trigger phrase in the user's words instead of quoting it", () => {
+    const stop = frame(REPLY, `What do you say when you stop? ${STOP_PHRASE}. Is that it?`, ADA);
+    expect(quoted(stop)).toBe("What do you say when you stop? [the stop phrase]. Is that it?");
+    const hangUp = frame(REPLY, `Is it just this? ${HANG_UP_PHRASE}. Or longer?`, ADA);
+    expect(quoted(hangUp)).toBe("Is it just this? [the hang-up phrase]. Or longer?");
+    expect(containsTriggerPhrase(stop, null)).toBe(false);
+    expect(containsTriggerPhrase(hangUp, null)).toBe(false);
+  });
+
+  it("quotes words holding no phrase byte for byte as before", () => {
+    const said = `I'd rather "keep" the \u2014 dash, \u00DCn\u00EFc\u00F6d\u00E9, \u041F\u0440\u0438\u0432\u0435\u0442 and \u{1F600} as they are`;
+    expect(quoted(frame(REPLY, said, ADA))).toBe("I'd rather 'keep' the \u2014 dash, \u00DCn\u00EFc\u00F6d\u00E9, \u041F\u0440\u0438\u0432\u0435\u0442 and \u{1F600} as they are");
+  });
+
   it("names no words when the user said nothing since", () => {
     const text = frame(REPLY, "  ", ADA);
     expect(text).not.toMatch(/saying:|said:/u);
@@ -649,19 +725,23 @@ describe("droppedReplyCommentary", () => {
     expect(Array.from(request).length).toBe(MAX_QUOTED_USER_CHARS);
   });
 
+  it("names a trigger phrase in the request instead of quoting it", () => {
+    const text = droppedReplyCommentary(REPLY, `Is it just this? ${HANG_UP_PHRASE}. Or longer?`, "", ADA);
+    expect(/request "([^"]*)"/u.exec(text)?.[1]).toBe("Is it just this? [the hang-up phrase]. Or longer?");
+  });
+
   it("names no request when its words are unknown", () => {
     expect(droppedReplyCommentary(REPLY, " ", "", ADA)).toMatch(/^Before the call dropped, Claude answered "Ada"'s request, and "Ada" may not have heard/u);
   });
 
-  // The voice model is asked to say this; its own words must never read as the stop or hang-up
-  // phrase. Only the frame's wording is the bridge's: the user's quoted words are passed through
-  // as the in-call re-offer frames pass them.
+  // The voice model is asked to say this; nothing in it may read as the stop or hang-up phrase:
+  // not the frame's own wording, and not the user's words it quotes, whose phrases are named.
   it.each([
     ["no user's name", voiceAddressee(null)],
     ["a user's name", ADA],
-  ])("holds no trigger phrase of its own, with %s", (_label, user) => {
-    for (const since of ["", "and keep it short"]) {
-      for (const request of ["", "fix the parser"]) {
+  ])("holds no trigger phrase, with %s", (_label, user) => {
+    for (const since of ["", "and keep it short", `wait. ${STOP_PHRASE}. Right?`]) {
+      for (const request of ["", "fix the parser", `what does ${HANG_UP_PHRASE} do. ${HANG_UP_PHRASE}.`]) {
         expect(containsTriggerPhrase(droppedReplyCommentary(REPLY, request, since, user), null)).toBe(false);
       }
     }
