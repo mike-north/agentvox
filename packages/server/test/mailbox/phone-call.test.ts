@@ -226,6 +226,64 @@ describe("a phone's call through the mailbox", () => {
     expect(lossNotesSent()).toBe(0);
   });
 
+  // A phone left over from an earlier link is still a `remote-media` surface, but it is not the
+  // one the live mailbox dispatches as, so it holds nothing of the call the current phone holds.
+  describe("a remote-media surface that is not the phone holding the call", () => {
+    const leftOver: SurfaceIdentity = { host: "phone", role: "remote-media", id: "earlier-link-phone" };
+
+    /** Posts one command as the left-over phone over the bridge's command route. */
+    async function sendAsLeftOver(name: "call.hangUp" | "call.setMuted", args: object): Promise<unknown> {
+      const res = await fetch(`${baseUrl}/api/surface/commands`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: leftOver, command: { type: "command", id: `left-over-${name}`, name, args } }),
+      });
+      return res.json();
+    }
+
+    it("cannot hang the call up: it is refused and the call stays live", async () => {
+      await phoneOnCall();
+      expect(await sendAsLeftOver("call.hangUp", {})).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+      expect(server.stateStore.state.call.phase).toBe("live");
+      expect(events.some((e) => e.kind === "call.ended")).toBe(false);
+    });
+
+    it("cannot mute the call: it is refused and the call stays unmuted", async () => {
+      await phoneOnCall();
+      expect(await sendAsLeftOver("call.setMuted", { muted: true })).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+      expect(server.stateStore.state.muted).toBe(false);
+    });
+
+    it("refuses with a message that is true for every command it guards", async () => {
+      await phoneOnCall();
+      for (const [name, args] of [["call.hangUp", {}], ["call.setMuted", { muted: true }]] as const) {
+        expect(await sendAsLeftOver(name, args)).toMatchObject({ type: "rejected", message: "Only the device holding the call can do this." });
+      }
+    });
+
+    // A call taken from the laptop is the phone's from then on: it can mute and end it.
+    it("leaves the phone that took the call from the laptop able to mute and hang up", async () => {
+      const res = await fetch(`${baseUrl}/api/surface/commands`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+      });
+      expect(await res.json()).toMatchObject({ type: "ack" });
+      const { conn } = await phoneOnCall();
+      expect((await conn.send("call.setMuted", { muted: true })).ok).toBe(true);
+      expect(server.stateStore.state.muted).toBe(true);
+      expect((await conn.send("call.hangUp", {})).ok).toBe(true);
+      expect(server.stateStore.state.call.phase).toBe("idle");
+    });
+
+    it("leaves the holding phone able to mute and then hang up", async () => {
+      const { conn } = await phoneOnCall();
+      expect((await conn.send("call.setMuted", { muted: true })).ok).toBe(true);
+      expect(server.stateStore.state.muted).toBe(true);
+      expect((await conn.send("call.hangUp", {})).ok).toBe(true);
+      expect(server.stateStore.state.call.phase).toBe("idle");
+    });
+  });
+
   it("never puts the SDP, the link key, the reply key or the link in an event", async () => {
     const { phone, link, conn } = await phoneOnCall();
     await conn.send("call.setMuted", { muted: true });

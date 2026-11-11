@@ -1448,6 +1448,19 @@ export class AgentVoxServer {
   }
 
   /**
+   * The refusal a surface gets when it acts on a call it does not hold, or null when it may. A
+   * `remote-media` surface must be the phone holding the call, so a phone left over from an
+   * earlier link cannot report on, mute or end the call the current phone holds. With
+   * `phonesOnly`, other roles pass unchecked: a page or the terminal may mute or hang up a call
+   * it does not hold.
+   */
+  #refusalUnlessHolding(surface: SurfaceIdentity, { phonesOnly }: { readonly phonesOnly: boolean }): CommandRefusal | null {
+    if (phonesOnly && surface.role !== "remote-media") return null;
+    if (this.#holdsCallMicrophone(surface)) return null;
+    return new CommandRefusal("not-allowed-now", "Only the device holding the call can do this.");
+  }
+
+  /**
    * Where the call is: `connecting` while any set-up not cancelled is pending (including one that
    * will replace a live call), `ending` while a hang-up waits for the live session to close.
    */
@@ -1506,21 +1519,28 @@ export class AgentVoxServer {
       // The device holding the mic has already acted on its own mute, so while a call is up the
       // bridge records it and never refuses it; a mute from another surface is the same change,
       // and the mic holder applies it from state.
-      "call.setMuted": (_surface, { muted }) => {
-        if (this.#callIsUp()) this.#recordMute(muted);
+      "call.setMuted": (surface, { muted }) => {
+        if (this.#callIsUp()) {
+          const refusal = this.#refusalUnlessHolding(surface, { phonesOnly: true });
+          if (refusal !== null) return Promise.reject(refusal);
+          this.#recordMute(muted);
+        }
         else muteWithNoCall();
         return Promise.resolve(undefined);
       },
       // A report about a call that is no longer live has no one to tell, so it changes nothing.
       "call.reportMicrophone": (surface, { lost }) => {
         if (this.#callPhase() !== "live") return Promise.resolve(undefined);
-        if (!this.#holdsCallMicrophone(surface)) {
-          return Promise.reject(new CommandRefusal("not-allowed-now", "Only the device holding the call's microphone reports on it."));
-        }
+        const refusal = this.#refusalUnlessHolding(surface, { phonesOnly: false });
+        if (refusal !== null) return Promise.reject(refusal);
         this.#delegation.onMicrophoneReport(lost);
         return Promise.resolve(undefined);
       },
       "call.hangUp": async (surface) => {
+        if (this.#callPhase() !== "idle") {
+          const refusal = this.#refusalUnlessHolding(surface, { phonesOnly: true });
+          if (refusal !== null) throw refusal;
+        }
         await this.#hangUp(surface);
         return undefined;
       },
