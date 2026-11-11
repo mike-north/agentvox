@@ -1,7 +1,7 @@
 /**
- * UAT for the `say` MCP server, acting as the host: the real server process is
- * spawned over stdio (via tsx) and driven with the MCP SDK client, with a fake HTTP server
- * standing in for the Agent Vox bridge.
+ * UAT for the `say` MCP server, acting as the host: the real server process (the run's bundle of
+ * it, see `test/support/server-build.ts`) is spawned over stdio and driven with the MCP SDK
+ * client, with a fake HTTP server standing in for the Agent Vox bridge.
  *
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
@@ -9,10 +9,8 @@
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -35,16 +33,14 @@ import {
 import { bridgeTargetFromEnv, callBridge } from "../../src/mcp/voice-tools.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
+import { MCP_BUNDLE } from "../support/server-build.js";
 
 /**
- * tsx by address, and a scratch working directory: the processes run away from the repository, so
- * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
- * configuration lines `doctor` adds, and tsx is still found.
+ * A scratch working directory: the processes run away from the repository, so a `.env` kept
+ * somewhere above the checkout (a developer's own keys) is never picked up by the configuration
+ * lines `doctor` adds.
  */
-const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
-
-const ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
 interface RecordedRequest {
   readonly method: string | undefined;
@@ -109,7 +105,7 @@ async function connectHost(env: Record<string, string>): Promise<Client> {
   const client = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", TSX_URL, ENTRY],
+    args: [MCP_BUNDLE],
     cwd: SCRATCH_CWD,
     env,
     stderr: "pipe",
@@ -211,15 +207,17 @@ describe("vox MCP server", () => {
     expect(textOf(result)).toContain("Agent Vox rejected the call (403)");
   });
 
-  it("gives the hold and refusal outcomes their shared texts, as non-errors", async () => {
-    for (const outcome of ["held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
+  // One outcome per test: each starts its own server, so a loop would put three in one budget.
+  it.each(["held-for-permission", "hold-full", "contains-trigger-phrase"] as const)(
+    "gives the %s outcome its shared text, as a non-error",
+    async (outcome) => {
       const bridge = await withBridge(200, { ok: true, outcome });
       const client = await connectHost({ VOX_PORT: String(bridge.port) });
       const result = await client.callTool({ name: "say", arguments: { text: "Hi." } });
-      expect(result.isError, outcome).toBe(false);
-      expect(textOf(result), outcome).toBe(SAY_RESULT_TEXT[outcome]);
-    }
-  });
+      expect(result.isError).toBe(false);
+      expect(textOf(result)).toBe(SAY_RESULT_TEXT[outcome]);
+    },
+  );
 
   it("refuses say text that holds a reply token before calling the bridge", async () => {
     const bridge = await withBridge();

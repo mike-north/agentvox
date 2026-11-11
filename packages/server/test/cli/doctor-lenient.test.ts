@@ -20,25 +20,20 @@ import type { AddressInfo } from "node:net";
 import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readPackageVersion } from "../../src/package-version.js";
+import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 const run = promisify(execFile);
 /**
- * tsx by address, and a scratch working directory: the processes run away from the repository, so
- * a `.env` kept somewhere above the checkout (a developer's own keys) is never picked up by the
- * configuration lines `doctor` adds, and tsx is still found.
+ * A scratch working directory: the processes run away from the repository, so a `.env` kept
+ * somewhere above the checkout (a developer's own keys) is never picked up by the configuration
+ * lines `doctor` adds.
  */
-const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
-
-const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
 /** A token that must never reach either surface's output, even inside a field `vox` does not know. */
 const FAKE_TOKEN = "tok-test-not-real";
@@ -96,7 +91,7 @@ afterEach(async () => {
 /** `vox doctor`'s stdout and exit code. */
 async function cli(extraEnv: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, ["--import", TSX_URL, CLI_ENTRY, "doctor"], {
+    const { stdout, stderr } = await run(process.execPath, [CLI_BUNDLE, "doctor"], {
       cwd: SCRATCH_CWD,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", VOX_PORT: String(port), VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")), ...extraEnv },
     });
@@ -114,7 +109,7 @@ async function mcp(extraEnv: Record<string, string> = {}): Promise<{ isError: bo
   await host.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: ["--import", TSX_URL, MCP_ENTRY],
+      args: [MCP_BUNDLE],
       cwd: SCRATCH_CWD,
       env: { VOX_PORT: String(port), ...extraEnv },
       stderr: "pipe",
@@ -125,11 +120,16 @@ async function mcp(extraEnv: Record<string, string> = {}): Promise<{ isError: bo
   return { isError: result.isError === true, text };
 }
 
-/** Both surfaces' reports for the current fake bridge; the CLI's has one trailing newline. */
+/**
+ * Both surfaces' reports for the current fake bridge; the CLI's has one trailing newline. The two
+ * processes are independent readers of the same bridge, so they run side by side: one case then
+ * waits for the slower start-up, not the sum of both.
+ */
 async function both(extraEnv: Record<string, string> = {}): Promise<{ cli: Awaited<ReturnType<typeof cli>>; mcp: Awaited<ReturnType<typeof mcp>> }> {
   // An empty HOME unless the case gives one, so the developer's own settings file never reaches a report.
   const env = { HOME: mkdtempSync(join(tmpdir(), "agentvox-home-")), ...extraEnv };
-  return { cli: await cli(env), mcp: await mcp(env) };
+  const [c, m] = await Promise.all([cli(env), mcp(env)]);
+  return { cli: c, mcp: m };
 }
 
 const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured";
@@ -399,20 +399,20 @@ describe("doctor and the session's VOX_USER_NAME", () => {
     expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
   });
 
-  it("adds nothing for a usable name in the file, or a file that only mentions it in a comment", async () => {
-    for (const text of ["VOX_USER_NAME=Ada\n", '# VOX_USER_NAME="Ada [dev]"\n']) {
+  // One case per test: each starts both surfaces, so a loop would put several pairs in one budget.
+  it.each(["VOX_USER_NAME=Ada\n", '# VOX_USER_NAME="Ada [dev]"\n'])(
+    "adds nothing for a usable name in the file, or a file that only mentions it in a comment (%j)",
+    async (text) => {
       const { home } = homeWithSettings(text);
       const reports = await both({ HOME: home });
-      expect(reports.mcp.text, text).not.toContain("not used");
-      expect(reports.cli.stdout, text).toBe(`${reports.mcp.text}\n`);
-    }
-  });
+      expect(reports.mcp.text).not.toContain("not used");
+      expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
+    },
+  );
 
-  it("adds nothing for a usable or unset name", async () => {
-    for (const env of [{ VOX_USER_NAME: "Ada" }, { VOX_USER_NAME: "" }, {}]) {
-      const reports = await both(env);
-      expect(reports.mcp.text, JSON.stringify(env)).toBe(`${head(THIS_VOX)}${REPORT_BODY}`);
-      expect(reports.cli.stdout, JSON.stringify(env)).toBe(`${reports.mcp.text}\n`);
-    }
+  it.each([{ VOX_USER_NAME: "Ada" }, { VOX_USER_NAME: "" }, {}])("adds nothing for a usable or unset name (%j)", async (env) => {
+    const reports = await both(env);
+    expect(reports.mcp.text).toBe(`${head(THIS_VOX)}${REPORT_BODY}`);
+    expect(reports.cli.stdout).toBe(`${reports.mcp.text}\n`);
   });
 });

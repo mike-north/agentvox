@@ -5,8 +5,9 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
-    // Gives the claude guard one shared parent directory and removes it when the run ends.
-    globalSetup: ["test/support/claude-guard-global.ts"],
+    // Gives the claude guard one shared parent directory and removes it when the run ends, and
+    // bundles the server's entry points once per run for the tests that spawn them.
+    globalSetup: ["test/support/claude-guard-global.ts", "test/support/server-build-global.ts"],
     // Fails any test that reaches the bridge's default port 7331; see scripts/bridge-guard.
     setupFiles: [
       // First: gives the file its own temp directory, before any setup file creates one.

@@ -119,7 +119,7 @@ async function survivorsOf(ending: Ending): Promise<{ bridge: number[]; marked: 
   }
 }
 
-// Each case starts a vitest run and a bridge through tsx, then waits for both to go.
+// Each case starts a vitest run and a bridge, then waits for both to go.
 describe("a bridge a test started (the orphaned UAT bridge)", { timeout: 60_000 }, () => {
   it("does not outlive a test that times out before its finally runs", async () => {
     expect(await survivorsOf({ kind: "timeout" })).toEqual({ bridge: [], marked: [], worker: [] });

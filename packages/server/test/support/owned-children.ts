@@ -119,8 +119,8 @@ export async function reapOwnedChildren(graceMs = TERM_GRACE_MS): Promise<void> 
 }
 
 /**
- * A `vox start` command line, as `bin/vox` (which execs node on `dist/cli.js`) or a direct
- * `node --import tsx src/cli.ts start` leaves it.
+ * A `vox start` command line, as `bin/vox` (which execs node on `dist/cli.js`), a test's
+ * `node <bundle>/dist/cli.js start` or a direct `node --import tsx src/cli.ts start` leaves it.
  */
 const BRIDGE_COMMAND = String.raw`cli\.[jt]s start( |$)`;
 

@@ -11,18 +11,16 @@
  */
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { guardedPath } from "../support/no-real-claude.js";
+import { CLI_BUNDLE } from "../support/server-build.js";
 import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
 
 const VOX = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 const START_SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
-const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const TSX_URL = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 
 /** Records the URL it is given and answers as a bridge that is not running (curl exit 7). */
 const STUB_CURL = `#!/usr/bin/env bash
@@ -148,7 +146,7 @@ describe("start-bridge.sh with VOX_PORT", () => {
 
 describe("vox link, vox doctor and vox stop with VOX_PORT", () => {
   const node = (command: string, value: string): Promise<Outcome> =>
-    exec(process.execPath, ["--import", TSX_URL, CLI_ENTRY, command], env(value));
+    exec(process.execPath, [CLI_BUNDLE, command], env(value));
 
   it.each(["link", "doctor", "stop"])("%s refuses every invalid value, with the shared message", async (command) => {
     for (const { value, problem } of INVALID_PORT_CASES) {

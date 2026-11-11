@@ -18,14 +18,20 @@
 // Source maps carry no `sourcesContent`, as tsc's maps never did: the package ships no `src/`,
 // and the maps' only job is line numbers in stack traces.
 //
-// Usage: node scripts/build-server.mjs   (typechecking stays in `pnpm check`)
+// `--outdir <dir>` writes the same build somewhere other than `dist/`. The test run uses it to bundle
+// the entry points it spawns once per run, from the current sources, without replacing a `dist/`
+// that a running bridge may still load chunks from.
+//
+// Usage: node scripts/build-server.mjs [--outdir <dir>]   (typechecking stays in `pnpm check`)
 import { chmodSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const outdir = join(root, "dist");
+const { values } = parseArgs({ options: { outdir: { type: "string" } } });
+const outdir = values.outdir === undefined ? join(root, "dist") : resolve(values.outdir);
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 if (typeof pkg.version !== "string" || pkg.version.length === 0) throw new Error("agentvox package.json needs a version");
 const external = Object.keys(pkg.dependencies ?? {}).flatMap((name) => [name, `${name}/*`]);

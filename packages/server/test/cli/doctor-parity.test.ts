@@ -4,7 +4,7 @@
  *
  * The bridge here is a real {@link AgentVoxServer} bound to a session whose messaging token and
  * inbox socket path are obviously fake. Both surfaces run as real processes (the CLI entry and
- * the stdio MCP server through tsx), as Claude's Bash tool and MCP host would run them.
+ * the stdio MCP server, from the run's bundle), as Claude's Bash tool and MCP host would run them.
  *
  * Expected text is written by hand from the report's wording; the secrets must appear nowhere.
  *
@@ -15,8 +15,6 @@ import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -26,13 +24,10 @@ import { readPackageVersion } from "../../src/package-version.js";
 import { DOCTOR_HELP } from "../../src/doctor-command.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore } from "../mailbox/fake-store.js";
+import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { EXPIRE_CALLS, lifecycleAnswer, startFakeS3, versioningAnswer } from "./fake-s3.js";
 
 const run = promisify(execFile);
-/** tsx by address, since the processes run in a scratch directory where it cannot be found by name. */
-const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-const CLI_ENTRY = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const MCP_ENTRY = fileURLToPath(new URL("../../src/mcp/voice-tools.ts", import.meta.url));
 
 /** A messaging token and a socket path that must never reach either surface's output. */
 const FAKE_TOKEN = "tok-test-not-real";
@@ -73,8 +68,13 @@ afterEach(async () => {
   await server.close();
 });
 
+/**
+ * `vox doctor`'s output. A case comparing the surfaces starts this and {@link mcpReport} side by
+ * side: they are independent readers of the same bridge, so it waits for the slower start-up, not
+ * the sum of both.
+ */
 async function cliReport(extra: Record<string, string> = {}): Promise<{ stdout: string; stderr: string }> {
-  return run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+  return run(process.execPath, [CLI_BUNDLE, "doctor"], {
     cwd: workdir,
     env: {
       PATH: process.env["PATH"] ?? "/usr/bin:/bin",
@@ -92,7 +92,7 @@ async function mcpReport(extra: Record<string, string> = {}): Promise<string> {
   await host.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: ["--import", TSX, MCP_ENTRY],
+      args: [MCP_BUNDLE],
       cwd: workdir,
       env: { VOX_PORT: String(port), HOME: home, ...extra },
       stderr: "pipe",
@@ -112,7 +112,7 @@ describe("doctor on both agent surfaces", () => {
     await host.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: ["--import", TSX, MCP_ENTRY],
+        args: [MCP_BUNDLE],
         cwd: workdir,
         env: { VOX_PORT: String(port), HOME: home },
         stderr: "pipe",
@@ -123,8 +123,7 @@ describe("doctor on both agent surfaces", () => {
   });
 
   it("gives the same report from vox doctor and the MCP tool", async () => {
-    const cli = await cliReport();
-    const mcp = await mcpReport();
+    const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
 
     expect(cli.stderr).toBe("");
     expect(cli.stdout).toBe(`${mcp}\n`);
@@ -140,8 +139,7 @@ describe("doctor on both agent surfaces", () => {
   });
 
   it("prints neither the messaging token nor the inbox socket path, on either surface", async () => {
-    const cli = await cliReport();
-    const mcp = await mcpReport();
+    const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
 
     for (const output of [cli.stdout, cli.stderr, mcp]) {
       expect(output).not.toContain(FAKE_TOKEN);
@@ -161,8 +159,7 @@ describe("doctor on both agent surfaces", () => {
       `Agent Vox could not be reached on port ${String(p)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running.`;
 
     it("says the sandbox is on, identically on both surfaces, when SANDBOX_RUNTIME=1", async () => {
-      const cli = await cliReport({ SANDBOX_RUNTIME: "1" });
-      const mcp = await mcpReport({ SANDBOX_RUNTIME: "1", PATH: process.env["PATH"] ?? "/usr/bin:/bin" });
+      const [cli, mcp] = await Promise.all([cliReport({ SANDBOX_RUNTIME: "1" }), mcpReport({ SANDBOX_RUNTIME: "1", PATH: process.env["PATH"] ?? "/usr/bin:/bin" })]);
 
       expect(cli.stdout).toBe(`${mcp}\n`);
       expect(mcp.split("\n")).toContain(SANDBOX_LINE);
@@ -177,8 +174,7 @@ describe("doctor on both agent surfaces", () => {
 
     it("says hooks can not reach the bridge when curl is missing, identically on both surfaces", async () => {
       const empty = mkdtempSync(join(tmpdir(), "agentvox-nopath-"));
-      const cli = await cliReport({ PATH: empty });
-      const mcp = await mcpReport({ PATH: empty });
+      const [cli, mcp] = await Promise.all([cliReport({ PATH: empty }), mcpReport({ PATH: empty })]);
 
       expect(cli.stdout).toBe(`${mcp}\n`);
       expect(mcp.split("\n")).toContain(NO_CURL_LINE);
@@ -193,7 +189,7 @@ describe("doctor on both agent surfaces", () => {
     it("keeps both lines, and leads with the sandbox as the likely cause, when no bridge answers", async () => {
       await server.close();
       const empty = mkdtempSync(join(tmpdir(), "agentvox-nopath-"));
-      const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+      const failed = await run(process.execPath, [CLI_BUNDLE, "doctor"], {
         cwd: workdir,
         env: { PATH: empty, HOME: home, VOX_PORT: String(port), SANDBOX_RUNTIME: "1" },
       }).catch((error: unknown) => error as { stderr: string; code: number });
@@ -208,7 +204,7 @@ describe("doctor on both agent surfaces", () => {
 
     it("still says the bridge is not running when no bridge answers outside the sandbox", async () => {
       await server.close();
-      const failed = await run(process.execPath, ["--import", TSX, CLI_ENTRY, "doctor"], {
+      const failed = await run(process.execPath, [CLI_BUNDLE, "doctor"], {
         cwd: workdir,
         env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(port) },
       }).catch((error: unknown) => error as { stderr: string; code: number });
@@ -262,8 +258,7 @@ describe("doctor on both agent surfaces", () => {
         AWS_SECRET_ACCESS_KEY: "not-real",
       };
       try {
-        const cli = await cliReport(bucketEnv);
-        const mcp = await mcpReport(bucketEnv);
+        const [cli, mcp] = await Promise.all([cliReport(bucketEnv), mcpReport(bucketEnv)]);
 
         expect(cli.stdout).toBe(`${mcp}\n`);
         expect(mcp.split("\n").filter((l) => l.startsWith("Phone link bucket"))).toEqual([
