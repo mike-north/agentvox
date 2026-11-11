@@ -20,8 +20,10 @@ through Agent Vox, possibly while you work on Agent Vox itself.
 4. **A failed or unspoken `say` is not a bug to chase mid-task.** If the bridge is down or `say`
    reports `no-live-call` ("Not spoken: no live call could accept this reply"), give the reply in
    the terminal. Do not retry `say` or investigate the result as a bug. Debug `say` only when
-   that is the task. A `held-for-permission` result needs no terminal copy either: if the call drops
-   first, the reply may be offered on the next call.
+   that is the task. A `held-for-permission` result is final: if the call drops first the reply may be offered
+   on the next call, and after any other ending nobody hears it. You get no later result, so do not
+   send it again; where the vox plugin is enabled the session shows the user a one-line "Not spoken"
+   notice when a held reply is dropped.
 5. **Do not test `vox say` against the live call.** Speak test phrases through a bridge on another
    port, or through the UAT, not into the user's conversation.
 

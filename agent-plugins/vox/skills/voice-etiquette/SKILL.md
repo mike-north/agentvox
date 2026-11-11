@@ -82,8 +82,9 @@ started, not a repeat of what the user said.
 9. **Read what `say` reports, and do not fight it.**
    - `held-for-permission`: a permission question is waiting for the user's spoken answer. Your
      reply plays once the question is settled; if the call drops first, it may be offered on the
-     user's next call. Do not send it again or rephrase it, and do not repeat it in the terminal
-     for that reason alone.
+     user's next call, and if the call ends any other way nobody hears it. You get no later
+     result, so you cannot tell which. Do not send it again or rephrase it. Where this plugin is
+     enabled, the session shows the user a one-line "Not spoken" notice if the reply is dropped.
    - `contains-trigger-phrase`: the text has a phrase the voice agent acts on, such as "hanging
      up". Say the same thing in other words.
    - `hold-full`: several replies are already waiting behind a permission question. Give this

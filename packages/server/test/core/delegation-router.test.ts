@@ -4364,6 +4364,25 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
           expect(said[0]?.endsWith("Claude's result: Second held reply.")).toBe(true);
         });
 
+        it("is the one kept, not an earlier reply the same drop left unheard (bug: the earlier one could be picked)", async () => {
+          const h = harness();
+          await speak(h, "d_a");
+          await speak(h, "d_b");
+          h.router.onAgentEvent(takenUp("d_a"));
+          h.nowMs += 10_000;
+          h.router.acceptSay("Looking into the parser now.");
+          h.router.onAgentEvent(stop());
+          h.router.onAgentEvent(takenUp("d_b"));
+          h.nowMs += 3_000;
+          h.router.onAgentEvent(permissionEvent("abcde", []));
+          expect(h.router.acceptSay("The docs are updated.")).toBe("held-for-permission");
+          dropThenCallAgain(h);
+          expect(kinds(h, "request.reply-unheard").map((e) => e.ids?.request)).toEqual(["d_a"]);
+          const said = commentary(h);
+          expect(said).toHaveLength(1);
+          expect(said[0]?.endsWith("Claude's result: The docs are updated.")).toBe(true);
+        });
+
         it("is not offered once the bridge is bound to another session", async () => {
           const h = harness();
           await heldBehindPermission(h);
