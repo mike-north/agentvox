@@ -12,7 +12,7 @@
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
-import { SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
+import { PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
 /** How long one DevTools call may go unanswered before it fails; no call the loop makes takes close to this. */
 export const DEVTOOLS_CALL_TIMEOUT_MS = 30_000;
@@ -184,6 +184,17 @@ export class HeadlessChrome {
    */
   async silenceMicrophoneOnNextPage(): Promise<void> {
     await this.page.send("Page.addScriptToEvaluateOnNewDocument", { source: SILENT_MICROPHONE_SCRIPT });
+  }
+
+  /**
+   * Plays `clip` (a WAV file's bytes) into the silent microphone of the page the tab holds, which
+   * must have been loaded after {@link silenceMicrophoneOnNextPage} and have opened its microphone.
+   * Resolves once the clip has started, to its length in seconds.
+   */
+  async playIntoMicrophone(clip: Buffer): Promise<number> {
+    const seconds = await this.page.evaluate(`globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}](${JSON.stringify(clip.toString("base64"))})`);
+    if (typeof seconds !== "number" || seconds <= 0) throw new Error("page: no silent microphone to play into");
+    return seconds;
   }
 
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */

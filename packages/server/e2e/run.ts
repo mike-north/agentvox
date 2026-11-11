@@ -60,6 +60,7 @@ import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, currentCall, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, scenarioOutcome, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
+import { runExitCode, scenarioLine } from "./harness/run-exit.js";
 import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
 import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
@@ -882,7 +883,7 @@ async function main(): Promise<void> {
       runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir, deadline),
     );
     usedMinutes += callMs(result.events) / 60_000;
-    process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
+    process.stdout.write(`${scenarioLine(scenario.name, result.outcome, result.durationMs)}\n`);
     results.push(result);
   }
   if (results.length === 0) throw new Error("no scenario ran");
@@ -900,7 +901,10 @@ async function main(): Promise<void> {
   writeFileSync(join(outDir, "report.md"), markdown);
   writeFileSync(join(outDir, "report.json"), json);
   process.stdout.write(`\n${markdown}\nreport: ${join(outDir, "report.md")}\n`);
-  process.exitCode = results.every((r) => r.ok) && results.length === scenarios.length ? 0 : 1;
+  process.exitCode = runExitCode(
+    results.map((r) => r.outcome),
+    scenarios.length - results.length,
+  );
 }
 
 main().then(

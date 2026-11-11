@@ -535,7 +535,15 @@ every call, so the reopened page's microphone is silenced at its source
 (`HeadlessChrome.silenceMicrophoneOnNextPage`, a script that answers the page's microphone requests
 with generated silence); in Tier A the run checks the second call sent no voiced packet. The
 stand-in reads every frame and recap back word for word; the real model restates the quote only if
-it chooses to. Checks are split at the frame's send (`harness/quote-checks.ts`): a trigger or a
+it chooses to. `quoted-phrase-dropped-asked` (Tiers A and B) gives it a reason to: on the same
+second call, once the frame has been offered and the model has been quiet for 3 s (12 s at most),
+the user asks what their question was before the call dropped. That question holds no phrase, and
+only the frame's quote holds the answer. It is synthesized as a short clip and played into the
+silent microphone at that moment (`HeadlessChrome.playIntoMicrophone`); in Tier A the run checks
+the microphone was silent until then and voiced while the clip played. A request handed to Claude
+on the second call before the user asks makes the run confounded; one handed over after it does
+not, since passing the question on is the run going as designed and the bridge refuses a `say`
+that holds a phrase. Checks are split at the frame's send (`harness/quote-checks.ts`): a trigger or a
 spoken phrase before it (or, on the second call, a new request) makes the run confounded, and every
 check after it is then confounded too; otherwise, after it, no trigger, no spoken phrase and the
 call still up (not applicable once the cap ended it). In Tier B the run counts as exercised only if
@@ -544,7 +552,13 @@ from arriving leaves the situation check not applicable and the quote not exerci
 
 A check may give no verdict: `n/a` (what it asks about did not arise, for a reason the run
 accounts for) leaves the scenario's outcome alone, while `not exercised` and `confounded` make the
-scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. A scenario may place more
+scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. The line the runner prints as each
+scenario ends names that outcome. The run's exit code is read from the outcomes by meaning
+(`harness/run-exit.ts`): 0 when every scenario selected ran and passed; 1 when one failed; 3 when
+none failed but one gave no verdict, being not exercised, confounded or skipped for the budget. A
+run with no verdict shows nothing broken, so it is not 1, and proves nothing, so it is not 0;
+running it again or a sharper scenario may settle it. A failure outranks no verdict. Exit 2 stays the
+abandoned run's. A scenario may place more
 than one call: the hang-up, the drop check and the cap's report line each read the latest call.
 
 ## The phone link

@@ -233,3 +233,13 @@ export async function synthesizeSpeech(text: string, aiff: string, wav: string, 
   await exec("say", ["-o", aiff, `[[slnc ${String(leadMs)}]] ${text} [[slnc 120000]]`]);
   await exec("afconvert", ["-f", "WAVE", "-d", "LEI16@48000", "-c", "1", aiff, wav]);
 }
+
+/**
+ * Writes `text` as a short clip of speech to `wav`, with no silence before or after it: a line a
+ * scenario plays into a page's silent microphone at a moment of its choosing, rather than a
+ * recording Chrome loops. 24 kHz keeps the clip small enough to hand the page whole.
+ */
+export async function synthesizeClip(text: string, aiff: string, wav: string): Promise<void> {
+  await exec("say", ["-o", aiff, text]);
+  await exec("afconvert", ["-f", "WAVE", "-d", "LEI16@24000", "-c", "1", aiff, wav]);
+}
