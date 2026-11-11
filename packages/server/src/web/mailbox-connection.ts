@@ -128,6 +128,8 @@ export class MailboxConnection {
   #run: string | null = null;
   #rev = -1;
   #greeted = false;
+  /** Whether an accepted object of the current run has shown the call up (not `idle`). */
+  #callWasUp = false;
   #link: LinkState | null = null;
   /** The last sealed body read that opened, and when a different one was last read. */
   #lastBody: Uint8Array | null = null;
@@ -318,6 +320,8 @@ export class MailboxConnection {
     if (newRun) this.#dropStatementsNotFor(object.run);
     if (!this.#greeted || newRun || object.rev > this.#rev) {
       this.#greeted = true;
+      if (newRun) this.#callWasUp = false;
+      if (object.state.call.phase !== "idle") this.#callWasUp = true;
       this.#run = object.run;
       this.#rev = object.rev;
       this.#latest = object;
@@ -370,15 +374,16 @@ export class MailboxConnection {
   }
 
   /**
-   * Whether the newest accepted object shows this run's call over for good. `idle` is the final
-   * state: the service writes it from the same synchronous turn in which `noteCallEnded` stops its
+   * Whether the newest accepted object shows this run's call over for good: an earlier accepted
+   * object of the run showed it up, and now it reads `idle`. An `idle` object before the call was
+   * ever up is a setup window, not an ending. `idle` is the final state: the service writes it from the same synchronous turn in which `noteCallEnded` stops its
    * read of the phone's desired state, so nothing it says can be read after that. `ending` is not
    * final, since the bridge still reads and answers the phone's statements while a hang-up waits
    * for the session to close.
    */
   #callIsOver(): boolean {
     const latest = this.#latest;
-    return latest !== null && latest.run === this.#run && latest.state.call.phase === "idle";
+    return this.#callWasUp && latest !== null && latest.run === this.#run && latest.state.call.phase === "idle";
   }
 
   /**

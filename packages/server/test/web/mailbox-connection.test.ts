@@ -407,12 +407,14 @@ describe("stating what the phone wants", () => {
 
     it("a press made after the final idle object ends at once, without a write", async () => {
       const h = connected();
-      await h.mailbox.writeState(object(1, [], "r_1", OVER));
+      await h.mailbox.writeState(object(1));
       h.connection.start();
       await h.connection.settled();
+      await h.mailbox.writeState(object(2, [], "r_1", OVER));
+      await h.poll();
       const puts = (): number => h.mailbox.requests.filter((r) => r.method === "PUT").length;
       await expect(h.connection.send("call.setMuted", { muted: true })).resolves.toMatchObject({ ok: false, reason: "not-allowed-now" });
-      await expect(h.connection.send("call.hangUp", {})).resolves.toMatchObject({ ok: true, rev: 1 });
+      await expect(h.connection.send("call.hangUp", {})).resolves.toMatchObject({ ok: true, rev: 2 });
       expect(puts()).toBe(0);
     });
 
@@ -442,6 +444,24 @@ describe("stating what the phone wants", () => {
       await h.mailbox.writeState(object(2));
       await h.poll();
       expect(settled).toBe(false);
+    });
+
+    it("an idle object before the call was ever up is a setup window: a press stays pending, is written, and settles once live arrives", async () => {
+      const h = connected();
+      await h.mailbox.writeState(object(1, [], "r_1", OVER));
+      h.connection.start();
+      await h.connection.settled();
+      let outcome: unknown = null;
+      void h.connection.send("call.setMuted", { muted: true }).then((o) => {
+        outcome = o;
+      });
+      await vi.waitFor(async () => {
+        expect(await h.mailbox.desired()).toMatchObject({ seq: 1, muted: true });
+      });
+      expect(outcome).toBeNull();
+      await h.mailbox.writeState(object(2, [{ seq: 1, rev: 2, outcomes: [] }]));
+      await h.poll();
+      expect(outcome).toMatchObject({ ok: true, rev: 2 });
     });
 
     it("ends a mute control's sync after one write, with no retry timer and the cue off", async () => {
