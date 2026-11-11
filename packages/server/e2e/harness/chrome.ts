@@ -69,6 +69,11 @@ export class PageSession {
       });
       ws.once("error", reject);
     });
+    return PageSession.over(ws, callTimeoutMs);
+  }
+
+  /** A session over `ws`, a DevTools socket that is already open. */
+  static over(ws: WebSocket, callTimeoutMs = DEVTOOLS_CALL_TIMEOUT_MS): PageSession {
     return new PageSession(ws, callTimeoutMs);
   }
 

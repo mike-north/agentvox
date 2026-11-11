@@ -6,7 +6,7 @@
  * names the command.
  */
 import { describe, expect, it } from "vitest";
-import { exec } from "../../e2e/harness/system.js";
+import { exec, isRunning, killRunningCommands } from "../../e2e/harness/system.js";
 
 describe("exec", () => {
   it("regression: kills a child that outlives its timeout and names it", async () => {
@@ -21,5 +21,32 @@ describe("exec", () => {
 
   it("still rejects with the command's own failure when it exits non-zero", async () => {
     await expect(exec(process.execPath, ["-e", "process.exit(3)"])).rejects.not.toThrow(/timed out/);
+  });
+});
+
+describe("killRunningCommands", () => {
+  // Bug: a hung child alive when the run's deadline passed was not recorded anywhere, and its
+  // exec timer died with the process, so it outlived the run.
+  it("regression: kills a command still running by pid, and its exec says the run was abandoned", async () => {
+    const hung = exec(process.execPath, ["-e", "setTimeout(()=>{}, 60000)"]);
+    const settled = hung.then(
+      () => "resolved",
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    const killed = killRunningCommands();
+    expect(killed).toHaveLength(1);
+    expect(killed[0]).toMatch(/^pid \d+ \(.*node -e setTimeout/);
+    expect(await settled).toMatch(/was killed: the run was abandoned/);
+    const pid = Number(/^pid (\d+)/.exec(killed[0] ?? "")?.[1]);
+    expect(isRunning(pid)).toBe(false);
+    expect(killRunningCommands()).toEqual([]);
+  });
+
+  // Bug: the abandoned run's retry loop started a new `hc read` while teardown ran; one started
+  // after the last kill would have outlived the process.
+  it("regression: after the final kill, starts no further command", async () => {
+    killRunningCommands({ refuseNew: true });
+    await expect(exec(process.execPath, ["-e", "1"])).rejects.toThrow(/was not started: the run was abandoned/);
   });
 });

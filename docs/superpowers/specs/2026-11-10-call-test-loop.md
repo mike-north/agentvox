@@ -341,6 +341,16 @@ killed outright) is stale and the next run takes it over; release removes the lo
 still holds the run's own token. `VOX_E2E_SKIP_RUN_LOCK=1` runs without the lock, only to
 reproduce what overlapping runs do to each other.
 
+**No stall holds the lock.** Each scenario has a deadline of 10 minutes, re-armed for every
+scenario, and the clean-up after a dead run has one of 5 minutes. When one passes, the run is
+abandoned: no stage of it and no later scenario starts, and nothing new is started (a terminal,
+Chrome, a bucket). What was already being started gets up to 70 s to finish starting, so its pid or
+terminal name is recorded. The commands still running (a hung `hc read`) are killed by pid, and
+teardown runs, bounded at 3 minutes. Then the lock is released and the run exits at once with code
+2, naming the stage it was in. A stalled scenario thus frees the lock within about 14.5 minutes of
+starting, inside the 15 minutes a waiting run waits. `VOX_E2E_SCENARIO_DEADLINE_MS` shortens the
+per-scenario deadline, only to force an expiry.
+
 **A run killed outright** (SIGKILL, or a crash of its Node) never reaches its teardown. So a run
 keeps every scenario's run directory in one runs directory of its own
 (`<temp>/agentvox-e2e-run-<random>/`, named in the lock), and each run directory holds a manifest

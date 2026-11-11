@@ -2,7 +2,7 @@
  * The loop's small dealings with the machine: a free test port, the request audio, whether a
  * process still runs, and running a command to completion. Each keeps to what the run itself owns.
  */
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { createServer, connect } from "node:net";
 import { promisify } from "node:util";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
@@ -12,10 +12,18 @@ const run = promisify(execFile);
 /** How long a command the loop runs may take before it is killed; none of them runs near this long. */
 export const EXEC_TIMEOUT_MS = 60_000;
 
+/** The commands {@link exec} has running now, each with what it runs, so an abandoned run can kill them by pid. */
+const running = new Map<ChildProcess, string>();
+/** Why {@link exec} starts no more commands, once an abandoned run's teardown is over; null until then. */
+let refusing: string | null = null;
+/** Those {@link killRunningCommands} killed, so their failure says why rather than "timed out". */
+const killedByRun = new WeakSet<ChildProcess>();
+
 /**
  * Runs `file` with `args` and returns its stdout; rejects with its stderr on a non-zero exit.
  * A command still running after `timeoutMs` is killed and the rejection names it, so a hung
- * child fails the step that awaits it.
+ * child fails the step that awaits it. Each command counts as running (for
+ * {@link killRunningCommands}) until it exits.
  */
 export async function exec(
   file: string,
@@ -23,15 +31,40 @@ export async function exec(
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
 ): Promise<string> {
   const { timeoutMs = EXEC_TIMEOUT_MS, ...rest } = opts;
+  const what = `${file} ${args.slice(0, 2).join(" ")}`;
+  if (refusing !== null) throw new Error(`${what} was not started: ${refusing}`);
+  const pending = run(file, [...args], { ...rest, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+  const child = pending.child;
+  running.set(child, what);
   try {
-    const { stdout } = await run(file, [...args], { ...rest, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+    const { stdout } = await pending;
     return stdout;
   } catch (err) {
-    if ((err as { killed?: boolean }).killed === true) {
-      throw new Error(`${file} ${args.slice(0, 2).join(" ")} timed out after ${String(timeoutMs)} ms and was killed`);
-    }
+    if (killedByRun.has(child)) throw new Error(`${what} was killed: the run was abandoned`);
+    if ((err as { killed?: boolean }).killed === true) throw new Error(`${what} timed out after ${String(timeoutMs)} ms and was killed`);
     throw err;
+  } finally {
+    running.delete(child);
   }
+}
+
+/**
+ * Kills (SIGKILL, by pid) every command {@link exec} still has running, for a run that has been
+ * abandoned: their timers would die with the process and leave them behind. With `refuseNew`
+ * (once the run's teardown is over), {@link exec} also starts no command from then on, so the
+ * abandoned work cannot start one between this kill and the exit. Returns each as
+ * `pid <n> (<command>)`.
+ */
+export function killRunningCommands(opts: { refuseNew?: boolean } = {}): string[] {
+  if (opts.refuseNew === true) refusing = "the run was abandoned";
+  const killed: string[] = [];
+  for (const [child, what] of running) {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) continue;
+    killedByRun.add(child);
+    child.kill("SIGKILL");
+    killed.push(`pid ${String(child.pid)} (${what})`);
+  }
+  return killed;
 }
 
 /**
