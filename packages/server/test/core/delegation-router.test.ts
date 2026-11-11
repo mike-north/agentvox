@@ -4072,9 +4072,9 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
      * next call to the same session, the latest only, and never more than twice in all.
      */
     describe("a reply a dropped call left unheard (bug: the reply was lost with the call)", () => {
-      /** The drop framing, written by hand from the decision: the request, unheard, possibly out of date. */
+      /** The drop framing, written by hand: the request, perhaps heard only in part, possibly out of date, asked for whole. */
       const dropFramed = (reply: string, since = ""): string =>
-        `Before the call dropped, Claude answered the user's request "fix the parser", and the user has not heard the answer yet. It may be out of date.${since === "" ? "" : ` Since then, the user said: "${since}".`} Say it now, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${reply}`;
+        `Before the call dropped, Claude answered the user's request "fix the parser", and the user may not have heard all of it. It may be out of date.${since === "" ? "" : ` Since then, the user said: "${since}".`} Say it now, whole, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${reply}`;
 
       /** What the voice model was sent to say, in order. */
       function commentary(h: Harness): string[] {
@@ -4172,17 +4172,69 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
         expect(said[0]?.endsWith("Claude's result: The docs are updated.")).toBe(true);
       });
 
-      it("offers nothing when Claude sends a newer reply before the next call", async () => {
+      // With no call up the bridge answers `say` itself and only tells the router a reply came.
+      it("offers nothing when Claude sends a reply while no call is up, before the next call", async () => {
         const h = harness();
         await aTakenUp(h);
         h.router.acceptSay(REPLY);
         h.router.onVoiceEnded({ dropped: true });
-        h.voiceUp = false;
-        expect(h.router.acceptSay("And the docs are updated too.")).toBe("no-live-call");
-        h.voiceUp = true;
+        h.router.onSayWithoutCall();
         callAgain(h);
         expect(commentary(h)).toEqual([]);
+        expect(kinds(h, "request.reply-released").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "newer-reply" }]]);
+      });
+
+      it("offers nothing when the next call has a newer reply before it is ready", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.nowMs += 60_000;
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.router.acceptSay("And the docs are updated too.");
+        h.voice.length = 0;
+        h.router.onVoiceReady();
+        expect(commentary(h)).toEqual([]);
         expect(kinds(h, "request.reply-released").map((e) => e.data)).toEqual([{ why: "newer-reply" }]);
+      });
+
+      // The offer was held behind a permission at the next call's start, and a newer reply for no
+      // request (or another one) did not supersede it: it played before the newer reply.
+      it("lets a held offer go when Claude sends any newer reply while the permission waits (bug: the older reply played first)", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.nowMs += 60_000;
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.router.onVoiceReady();
+        expect(h.router.acceptSay("The docs are updated.")).toBe("held-for-permission");
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentary(h).filter((c) => c.startsWith("Before the call dropped"))).toEqual([]);
+        expect(commentary(h).filter((c) => c.endsWith("The docs are updated."))).toHaveLength(1);
+        expect(kinds(h, "request.reply-released").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "newer-reply" }]]);
+      });
+
+      it("records the kept reply let go when the next call's voice session does not take its offer", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceEnded({ dropped: true });
+        h.nowMs += 60_000;
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.voiceUp = false;
+        h.router.onVoiceReady();
+        h.voiceUp = true;
+        expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([
+          { why: "call-ended", reoffered: false },
+          { why: "quiet", reoffered: false },
+        ]);
+        expect(kinds(h, "request.reply-released").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "voice-refused" }]]);
+        h.voice.length = 0;
+        h.router.onVoiceReady();
+        expect(commentary(h)).toEqual([]);
       });
 
       it("offers nothing after the user ends the conversation", async () => {

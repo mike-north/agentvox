@@ -40,18 +40,28 @@ request replaces one the model never began or is saying at that moment. A cut re
 never replaced, so the user hears the rest of the cut reply before Claude's follow-up.
 
 A reply the call ended on before it was spoken is recorded `request.reply-unheard` with
-`why: "call-ended"`. When the call dropped (its connection was lost or it expired, with nobody
-asking), the latest such reply is kept (`request.reply-kept`), in memory only, and offered when the
-next call on the same session is ready, after the recap: as commentary opening "Before the call
-dropped, Claude answered the user's request …", saying it has not been heard and may be out of date,
-with what the user said since it was first offered, then the reply whole
-(`request.reply-reoffered` with `afterDrop: true`). That offer is its second, so it is followed like
-any re-offer and never offered again; a reply already offered twice before the drop is not kept, and
-no reply is offered more than twice across drops. Only the latest reply is kept. A newer reply from
-Claude, a bind to another session, or the user ending the conversation lets it go unoffered
-(`request.reply-released`), and so does the bridge stopping. Binding the same session again keeps it.
-A call ended on request (a hang-up, a replacement call or a handoff to the phone) keeps nothing: the
-reply it ended on is recorded and not offered again.
+`why: "call-ended"`. When the call dropped, the latest such reply is kept (`request.reply-kept`),
+in memory only, and offered when the next call on the same session is ready, after the recap. A
+call counts as dropped when it ended in a way the bridge or the user did not request: the service
+closed it or its connection was lost (any reason), the page holding it vanished and did not come
+back within the grace period, or the phone it was set up for never received its answer. A hang-up
+by anyone (the page, the terminal, the phone, or the voice agent at the user's request), a
+replacement call, a handoff to the phone and the bridge stopping are not drops, and keep nothing.
+A hang-up stays a hang-up when the service never answers it and its socket closes only after the
+bridge stopped waiting. One place in the bridge (`ENDING_LEAVES_REPLY` in `server.ts`) decides
+which endings count.
+
+The offer is commentary opening "Before the call dropped, Claude answered the user's request …",
+saying the user may not have heard all of it (the call may have dropped part-way through it) and
+that it may be out of date, with what the user said since it was first offered, then the reply,
+asked for whole (`request.reply-reoffered` with `afterDrop: true`). That offer is its second, so it
+is followed like any re-offer and never offered again; a reply already offered twice before the
+drop is not kept, and no reply is offered more than twice across drops. Only the latest reply is
+kept. A newer reply from Claude, whether sent during a call or while none is up, lets it go
+unoffered, as it does an offer held behind a permission at the next call's start; so do a bind to
+another session and the user ending the conversation (`request.reply-released`), and the bridge
+stopping. Binding the same session again keeps it. If the next call's voice session does not take
+the offer, the reply is recorded unheard and released (`why: "voice-refused"`).
 The mod draws `🔇 Not spoken (no-live-call): <text>` when no call could accept the reply. Nothing else
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result

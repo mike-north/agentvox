@@ -90,11 +90,13 @@
  *    permission question cut into, sent while the model was still telling it short of its end,
  *    is offered once more framed as cut, unless the user had spoken over it. A reply replaced by
  *    a newer one for the same request is never offered again. A reply a dropped call ended on
- *    (the connection lost, not a hang-up, a replacement or a handoff) is kept, the latest only and
- *    in memory, and offered on the next call to the same session once it is ready, framed as left
- *    by the drop and possibly out of date; that offer counts as its second, so no reply is offered
- *    more than twice across drops. A newer reply, a bind to another session or the user ending
- *    the conversation lets it go. The verdicts are recorded at debug level, never shown or spoken.
+ *    (an end the user did not choose, as the bridge classifies it; not a hang-up, a replacement
+ *    or a handoff) is kept, the latest only and in memory, and offered on the next call to the
+ *    same session once it is ready, framed as left by the drop, perhaps heard only in part and
+ *    possibly out of date; that offer counts as its second, so no reply is offered more than
+ *    twice across drops. A newer reply (sent during a call or between calls), a bind to another
+ *    session or the user ending the conversation lets it go. The verdicts are recorded at debug
+ *    level, never shown or spoken.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and Claude name the user only by the name the current call
  *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
@@ -1201,9 +1203,10 @@ export class DelegationRouter {
    * in flight stay tracked until the agent finishes them: hanging up leaves Claude working, and
    * the user spoke them before they hung up. Their progress appends stay suppressed; a new call
    * can receive numeric lifecycle facts as silent background for catch-up when asked.
-   * `dropped`: the call ended without anyone asking (its connection was lost or it expired), as
-   * opposed to a hang-up, a replacement or a handoff; only then is the latest reply it ended on
-   * unheard kept for the next call ({@link #leftByDrop}).
+   * `dropped`: the call ended without the user choosing to end it (which endings count is the
+   * bridge's decision, made in one place in `server.ts`), as opposed to a hang-up, a replacement
+   * or a handoff; only then is the latest reply it ended on unheard kept for the next call
+   * ({@link #leftByDrop}).
    */
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
@@ -1263,15 +1266,42 @@ export class DelegationRouter {
     });
   }
 
+  /**
+   * Claude sent a reply that no call could take, because none is live: it is neither spoken nor
+   * kept, but it is newer than a reply kept from a dropped call, which therefore is not offered.
+   */
+  onSayWithoutCall(): void {
+    this.#newerReplySent();
+  }
+
+  /**
+   * Claude sent a newer reply: only the latest reply is offered after a drop, so a reply kept from
+   * one, or its offer held behind a permission at the next call's start, is let go, whatever
+   * request either answers.
+   */
+  #newerReplySent(): void {
+    this.#releaseLeftByDrop("newer-reply");
+    const held = this.#heldReoffers.filter((h) => h.reason === "dropped");
+    if (held.length === 0) return;
+    this.#heldReoffers = this.#heldReoffers.filter((h) => h.reason !== "dropped");
+    for (const { reply } of held) this.#emitReleased(reply, "newer-reply");
+  }
+
   /** Lets the kept reply go unoffered, because of `why`. */
   #releaseLeftByDrop(why: "newer-reply" | "re-bound" | "conversation-ended"): void {
     const reply = this.#leftByDrop;
     if (reply === null) return;
     this.#leftByDrop = null;
+    this.#emitReleased(reply, why);
+  }
+
+  /** Records that `reply`, kept from a dropped call, will not be offered, because of `why`. */
+  #emitReleased(reply: TrackedReply, why: "newer-reply" | "re-bound" | "conversation-ended" | "voice-refused"): void {
     const reasons = {
       "newer-reply": "Claude sent a newer reply",
       "re-bound": "the bridge was bound to another session",
       "conversation-ended": "the conversation was ended",
+      "voice-refused": "the voice session did not take it",
     } as const;
     this.#emit({
       level: "debug",
@@ -1855,7 +1885,7 @@ export class DelegationRouter {
       return "contains-trigger-phrase";
     }
     // Only the latest reply is offered after a drop; this one is newer.
-    this.#releaseLeftByDrop("newer-reply");
+    this.#newerReplySent();
     const pending = this.#pending;
     if (pending !== null) {
       // A newer reply for its request makes an older one out of date, whether pending or held,
@@ -2090,6 +2120,7 @@ export class DelegationRouter {
         : reofferedReplyCommentary(reply.text, saidSince, this.#user());
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
       this.#replyUnheard(reply, "quiet");
+      if (afterDrop) this.#emitReleased(reply, "voice-refused");
       return;
     }
     // The frame quotes what the user said since the first offer; the model may say it back.

@@ -307,17 +307,19 @@ export interface EventCatalogue {
    */
   "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
   /**
-   * The call dropped (it was not hung up, replaced or handed off) on this reply before it was
-   * spoken, and it was the latest such reply, offered only once: it is kept in memory to offer
-   * when the next call on the same session is ready.
+   * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
+   * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
+   * once: it is kept in memory to offer when the next call on the same session is ready.
    */
   "request.reply-kept": NoData;
   /**
-   * The reply kept from a dropped call will not be offered: Claude sent a newer reply
-   * (`newer-reply`), the bridge was bound to another session (`re-bound`), or the user ended the
-   * conversation (`conversation-ended`).
+   * The reply kept from a dropped call will not be offered, or offered again after the voice session
+   * refused its offer: Claude sent a newer reply, during a call or between calls (`newer-reply`),
+   * the bridge was bound to another session (`re-bound`), the user ended the conversation
+   * (`conversation-ended`), or the next call's voice session did not take the offer
+   * (`voice-refused`).
    */
-  "request.reply-released": { readonly why: "newer-reply" | "re-bound" | "conversation-ended" };
+  "request.reply-released": { readonly why: "newer-reply" | "re-bound" | "conversation-ended" | "voice-refused" };
   /**
    * The voice model began the reply and the user spoke over it before its end: stopping was their
    * choice, so it is not offered again (`reoffer`: it was already its re-offer).
