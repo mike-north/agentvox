@@ -21,6 +21,9 @@
  * even under `--keep`; it runs only when `VOX_E2E_LOCALSTACK_ENDPOINT` names LocalStack, and is
  * skipped otherwise. `--expect-unpinned` waives its pin check for a checkout older than the pin.
  * One run at a time: a run takes the machine-wide run lock first and waits for a run holding it. The report goes to `scratch/call-loop-reports/<stamp>/` in this checkout.
+ * Each scenario has a deadline (10 min, re-armed per scenario): past it the run starts nothing more,
+ * kills the commands still running, tears down what it started, releases the lock and exits 2,
+ * naming the stage it was in. `VOX_E2E_SCENARIO_DEADLINE_MS=<ms>` shortens it, only to force that.
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
@@ -56,11 +59,12 @@ import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
+import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
 import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
-import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
+import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -81,6 +85,22 @@ const SESSION_READY_MS = 60_000;
 const TEARDOWN_STEP_MS = 15_000;
 /** How long a run waits for another run's lock before refusing; a long run of scenarios fits. */
 const RUN_LOCK_WAIT_MS = 15 * 60_000;
+
+/**
+ * Longest one scenario may hold the run lock: its own cap (240 s in Tier A), setup and the checks
+ * after it, and teardown, with room to spare. Re-armed for every scenario, so a stall is cut
+ * wherever it falls. With {@link DEADLINE_SETTLE_MS} and {@link DEADLINE_TEARDOWN_MS} after it, a
+ * stalled scenario frees the lock within about 14.5 minutes of starting, inside the 15 minutes
+ * ({@link RUN_LOCK_WAIT_MS}) a waiting run gives the holder. `VOX_E2E_SCENARIO_DEADLINE_MS`
+ * shortens it, only to force an expiry.
+ */
+const SCENARIO_DEADLINE_MS = 10 * 60_000;
+/** Longest the clean-up after a dead run (a stale lock taken over) may hold the lock. */
+const STALE_CLEANUP_DEADLINE_MS = 5 * 60_000;
+/** Once a deadline passes: how long what was being started may take to finish starting, so teardown sees it. */
+const DEADLINE_SETTLE_MS = 70_000;
+/** Once a deadline passes: how long teardown may take before the lock is released anyway. */
+const DEADLINE_TEARDOWN_MS = 3 * 60_000;
 
 /** What the runner started for one scenario, recorded the moment each thing exists. */
 interface Owned {
@@ -197,7 +217,14 @@ function finish(owned: Owned): Promise<Finished> {
       await bounded(notes, "delete the run's LocalStack bucket", () => mailbox.destroy());
       let gone: boolean | string;
       try {
-        gone = await mailbox.gone();
+        gone = await Promise.race([
+          mailbox.gone(),
+          new Promise<string>((resolve) => {
+            setTimeout(() => {
+              resolve(`HeadBucket gave no answer in ${String(TEARDOWN_STEP_MS)} ms`);
+            }, TEARDOWN_STEP_MS).unref();
+          }),
+        ]);
       } catch (err) {
         gone = err instanceof Error ? err.message : String(err);
       }
@@ -403,7 +430,12 @@ interface RunOptions {
   readonly expectUnpinned: boolean;
 }
 
-async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string): Promise<ScenarioResult> {
+/**
+ * Runs one scenario and its teardown. `deadline` names each stage and refuses every stage and
+ * every start once the run is abandoned, so a scenario cut off by its deadline starts nothing more.
+ */
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string, deadline: RunDeadline): Promise<ScenarioResult> {
+  deadline.enter(`${scenario.name}: setup`);
   const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
   const sessionCwd = join(runDir, "session");
   // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
@@ -440,6 +472,9 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   const notes: string[] = [];
   const started = Date.now();
   const controller = new AbortController();
+  const stopAborting = deadline.onAbandon(() => {
+    controller.abort(new RunAbandoned(deadline.abandoned ?? "the run was abandoned"));
+  });
   let error: string | null = null;
   const callCap = tier === "B" ? new CallCap(TIER_B_CALL_CAP_MS) : null;
   let screen = "";
@@ -462,36 +497,40 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     if (scenario.caller === "phone-link") {
       const endpoint = localstackEndpoint(process.env);
       if (endpoint === null) throw new Error(`${scenario.name} places its call from a phone link: export ${LOCALSTACK_ENDPOINT_ENV}`);
-      owned.mailbox = await LocalstackMailbox.create(checkout, endpoint);
+      owned.mailbox = await deadline.create("the run's LocalStack bucket", () => LocalstackMailbox.create(checkout, endpoint));
       notes.push(`mailbox: LocalStack bucket ${owned.mailbox.bucket} at ${endpoint.host}, the ${owned.mailbox.storeKind === "product" ? "checkout's own store" : "harness's store (the checkout's takes no client)"}`);
       const { swept, failed } = owned.mailbox.sweep;
       notes.push(`mailbox: swept ${swept.length === 0 ? "no stale run bucket" : `stale run buckets ${swept.join(", ")}`}${failed.length === 0 ? "" : `; could not sweep ${failed.join("; ")}`}`);
     }
     const mailbox = owned.mailbox;
-    owned.bridge = await startBridge({
-      checkout,
-      port,
-      eventsDir: join(runDir, "events"),
-      home: bridgeHome,
-      liveSessionDeps: owned.standIn?.deps ?? null,
-      ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
-    });
+    owned.bridge = await deadline.create("the bridge", () =>
+      startBridge({
+        checkout,
+        port,
+        eventsDir: join(runDir, "events"),
+        home: bridgeHome,
+        liveSessionDeps: owned.standIn?.deps ?? null,
+        ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
+      }),
+    );
     const bridge = owned.bridge;
 
-    owned.session = await ScratchSession.start({
-      checkout,
-      cwd: sessionCwd,
-      port,
-      guardedPorts: [probe.port],
-      guardedSocketDirs: [dirname(probeSocket.path)],
-      runDir,
-      allowedTools: scenario.allowedTools,
-      say: scenario.say,
-      onTerminal: (terminal, sessionId) => {
-        owned.terminal = terminal.id ?? terminal.name;
-        manifest.update({ terminal, session: { id: sessionId, pid: null } });
-      },
-    });
+    owned.session = await deadline.create("the scratch session", () =>
+      ScratchSession.start({
+        checkout,
+        cwd: sessionCwd,
+        port,
+        guardedPorts: [probe.port],
+        guardedSocketDirs: [dirname(probeSocket.path)],
+        runDir,
+        allowedTools: scenario.allowedTools,
+        say: scenario.say,
+        onTerminal: (terminal, sessionId) => {
+          owned.terminal = terminal.id ?? terminal.name;
+          manifest.update({ terminal, session: { id: sessionId, pid: null } });
+        },
+      }),
+    );
     const session = owned.session;
     for (const line of await session.waitUntilReady(SESSION_READY_MS)) notes.push(line);
     for (const line of await session.proveBeforeCall()) notes.push(`isolation: ${line}`);
@@ -504,16 +543,18 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     const attached = await waitForEvent(bridge.events, "the session's plugin to poll for requests", (e) => e.kind === "request.plugin-attached", SESSION_READY_MS);
     notes.push(`plugin: ${attached.msg}`);
 
-    owned.chrome = await HeadlessChrome.launch({
-      profileDir: join(runDir, "chrome"),
-      wav,
-      // A phone-link scenario opens its link in this tab once it has minted one.
-      url: scenario.caller === "phone-link" ? "about:blank" : `http://127.0.0.1:${String(port)}/`,
-      onSpawn: (pid) => {
-        owned.chromePid = pid;
-        manifest.update({ chrome: { pid, executable: CHROME_PATH, profileDir: join(runDir, "chrome") } });
-      },
-    });
+    owned.chrome = await deadline.create("Chrome", () =>
+      HeadlessChrome.launch({
+        profileDir: join(runDir, "chrome"),
+        wav,
+        // A phone-link scenario opens its link in this tab once it has minted one.
+        url: scenario.caller === "phone-link" ? "about:blank" : `http://127.0.0.1:${String(port)}/`,
+        onSpawn: (pid) => {
+          owned.chromePid = pid;
+          manifest.update({ chrome: { pid, executable: CHROME_PATH, profileDir: join(runDir, "chrome") } });
+        },
+      }),
+    );
     const chrome = owned.chrome;
 
     const phone: PhoneContext | null =
@@ -619,6 +660,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
           }, callCap.limitMs)
         : undefined;
     try {
+      deadline.enter(`${scenario.name}: scenario`);
       await within(scenario.name, cap, controller, scenario.run(ctx));
     } finally {
       clearTimeout(capTimer);
@@ -628,9 +670,12 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     error = err instanceof Error ? err.message : String(err);
   }
   controller.abort(new Error("the scenario is over"));
+  stopAborting();
   // Every path reaches here (the catch above takes any failure), so teardown always runs.
+  deadline.enter(`${scenario.name}: reading the session's screen after the scenario`);
   screen = owned.session === null ? "" : await owned.session.read().catch(() => "");
   // The page's captions are what the voice model heard and said, as the user would read them.
+  deadline.enter(`${scenario.name}: reading the page's captions after the scenario`);
   const captions = owned.chrome === null ? "" : await owned.chrome.page.evaluate("document.getElementById('transcript')?.innerText ?? ''").catch(() => "");
   if (typeof captions === "string" && captions.trim() !== "") notes.push(`page captions: ${captions.replace(/\s+/g, " ").slice(0, 600)}`);
 
@@ -646,6 +691,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       });
     }
   }
+  deadline.enter(`${scenario.name}: proving the session after the run`);
   if (owned.session !== null) {
     const name = "every tool call passed the port guard, and the session's Bash runs the checkout's vox on the run's port";
     try {
@@ -667,6 +713,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   // A call that fell away is a failure, whenever it happened; teardown's own hang-up comes after this.
   const dropped = dropCheck(events);
   if (dropped !== null) checks.push(dropped);
+  deadline.enter(`${scenario.name}: teardown`);
   const finished = await finish(owned);
   pending.delete(owned);
   notes.push(...finished.notes);
@@ -780,8 +827,20 @@ async function main(): Promise<void> {
     acquired?.lock.release();
     if (!values.keep) rmSync(runsDir, { recursive: true, force: true });
   });
+  // Bounds every stretch of the run from here on; past one, the run is torn down and unlocked, and
+  // `main()`'s caller exits at once.
+  const deadline = new RunDeadline({
+    teardown: () => Promise.all([...pending].map(finish)),
+    killCommands: (final) => killRunningCommands({ refuseNew: final }),
+    release: () => acquired?.lock.release(),
+    settleMs: DEADLINE_SETTLE_MS,
+    teardownMs: DEADLINE_TEARDOWN_MS,
+  });
+  const perScenarioMs = scenarioDeadlineMs(process.env, SCENARIO_DEADLINE_MS);
+  if (perScenarioMs !== SCENARIO_DEADLINE_MS) process.stdout.write(`${SCENARIO_DEADLINE_ENV}=${String(perScenarioMs)}: each scenario's deadline is shortened, to force an expiry\n`);
   for (const stale of acquired?.tookOverFrom ?? []) {
-    for (const line of await cleanUpAfter(stale)) process.stdout.write(`${line}\n`);
+    deadline.enter("cleaning up after a dead run");
+    for (const line of await deadline.within(STALE_CLEANUP_DEADLINE_MS, "the clean-up after a dead run", () => cleanUpAfter(stale))) process.stdout.write(`${line}\n`);
   }
 
   const results: ScenarioResult[] = [];
@@ -793,7 +852,10 @@ async function main(): Promise<void> {
       continue;
     }
     process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
-    const result = await runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir);
+    // A deadline that passes throws out of this loop, so no later scenario starts.
+    const result = await deadline.within(perScenarioMs, `scenario ${scenario.name}`, () =>
+      runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir, deadline),
+    );
     usedMinutes += callMs(result.events) / 60_000;
     process.stdout.write(`${result.ok ? "PASS" : "FAIL"} ${scenario.name} (${(result.durationMs / 1000).toFixed(1)} s)\n`);
     results.push(result);
@@ -823,6 +885,9 @@ main().then(
   (err: unknown) => {
     process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 2;
+    // A run past its deadline has had its bounded teardown, its commands killed (none can start
+    // again) and its lock released; nothing is left for the grace to wait for, so it exits now.
+    if (err instanceof RunDeadlineExceeded) process.exit(2);
     exitAfterReport(2);
   },
 );

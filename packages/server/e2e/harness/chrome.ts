@@ -13,16 +13,32 @@ import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
 
-/** One DevTools protocol connection to a page target. */
-class PageSession {
+/** How long one DevTools call may go unanswered before it fails; no call the loop makes takes close to this. */
+export const DEVTOOLS_CALL_TIMEOUT_MS = 30_000;
+
+/**
+ * One DevTools protocol connection to a page target. Every call settles: with Chrome's answer,
+ * with a timeout naming the call, or, when the socket closes or errors, with that failure for
+ * every call still waiting. A stalled or vanished Chrome therefore fails the awaiting step
+ * instead of leaving it, and the run's lock, held forever.
+ */
+export class PageSession {
   readonly #ws: WebSocket;
+  readonly #callTimeoutMs: number;
   #nextId = 0;
   readonly #pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   /** Console lines the page logged, for the report. */
   readonly console: string[] = [];
 
-  private constructor(ws: WebSocket) {
+  private constructor(ws: WebSocket, callTimeoutMs: number) {
     this.#ws = ws;
+    this.#callTimeoutMs = callTimeoutMs;
+    ws.on("close", () => {
+      this.#rejectAll(new Error("devtools: the socket closed"));
+    });
+    ws.on("error", (err: Error) => {
+      this.#rejectAll(new Error(`devtools: socket error: ${err.message}`));
+    });
     ws.on("message", (raw: Buffer) => {
       const message = JSON.parse(raw.toString("utf8")) as {
         id?: number;
@@ -45,23 +61,57 @@ class PageSession {
     });
   }
 
-  static async open(url: string): Promise<PageSession> {
-    const ws = new WebSocket(url);
+  static async open(url: string, callTimeoutMs = DEVTOOLS_CALL_TIMEOUT_MS): Promise<PageSession> {
+    const ws = new WebSocket(url, { handshakeTimeout: callTimeoutMs });
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => {
         resolve();
       });
       ws.once("error", reject);
     });
-    return new PageSession(ws);
+    return PageSession.over(ws, callTimeoutMs);
+  }
+
+  /** A session over `ws`, a DevTools socket that is already open. */
+  static over(ws: WebSocket, callTimeoutMs = DEVTOOLS_CALL_TIMEOUT_MS): PageSession {
+    return new PageSession(ws, callTimeoutMs);
+  }
+
+  #rejectAll(reason: Error): void {
+    for (const [id, call] of [...this.#pending]) {
+      this.#pending.delete(id);
+      call.reject(reason);
+    }
   }
 
   send(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     this.#nextId += 1;
     const id = this.#nextId;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
-      this.#ws.send(JSON.stringify({ id, method, params }));
+      if (this.#ws.readyState !== WebSocket.OPEN) {
+        reject(new Error(`devtools: ${method}: the socket is not open`));
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.#pending.delete(id);
+        reject(new Error(`devtools: ${method} got no answer in ${String(this.#callTimeoutMs)} ms`));
+      }, this.#callTimeoutMs);
+      this.#pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.#ws.send(JSON.stringify({ id, method, params }), (err?: Error | null) => {
+        if (err === undefined || err === null) return;
+        this.#pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error(`devtools: ${method}: ${err.message}`));
+      });
     });
   }
 
