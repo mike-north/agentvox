@@ -35,7 +35,7 @@ and cannot be undone.
    `~/.agentvox/run/<port>.sock`; never remove `7331.sock`, which is the live bridge's, and give
    tests a throwaway `HOME` so their bridges' sockets live under it.
 5. **Page-only changes need no restart.** Rebuild and reload the page instead (see the
-   `run-agentvox-locally` skill).
+   `vox-dev:run-agentvox-locally` skill).
 
 ## Running tests
 

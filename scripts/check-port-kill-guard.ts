@@ -46,7 +46,7 @@ const SELF = /^scripts\/check-port-kill-guard(\.test)?\.ts$/;
 
 /** The documents that say how to stop the bridge, each of which must name `vox stop`. */
 export const STOP_GUIDANCE_DOCS: readonly string[] = [
-  ".claude/skills/run-agentvox-locally/SKILL.md",
+  ".claude/skills/vox-dev/skills/run-agentvox-locally/SKILL.md",
   ".claude/rules/live-bridge.md",
   "README.md",
   "packages/server/README.md",

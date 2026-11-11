@@ -54,4 +54,4 @@ prefer states that view can actually produce.
 - Phone width (375px) as well as desktop, and both themes.
 - Structural page tests (`test/web/*-page.test.ts`) still pass: `pnpm test`.
 - Real audio behavior (meters, speaking detection) needs a real call; use the
-  `run-agentvox-locally` skill for that.
+  `vox-dev:run-agentvox-locally` skill for that.

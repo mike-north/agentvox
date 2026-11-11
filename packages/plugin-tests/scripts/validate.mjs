@@ -208,9 +208,55 @@ function walkInstalled(dir, relativeDir = "") {
 }
 walkInstalled(pluginRoot);
 
+// --- user skills only ----------------------------------------------------------------------
+// The plugin's skills are the ones a user of Agent Vox needs. Skills for working on Agent Vox
+// itself belong to the contributor plugin, `vox-dev`, which loads from a checkout's
+// `.claude/skills/vox-dev/` and is never published; none of them may reach an install, and no
+// user skill may share a name with one (the name would then mean two things in a contributor's
+// session). `scripts/check-contributor-skills.ts` at the repo root guards the other direction.
+const USER_SKILLS = new Set(["voice-etiquette"]);
+const CONTRIBUTOR_PLUGIN = join(repoRoot, ".claude", "skills", "vox-dev");
+
+/** Directory and frontmatter names of every skill under `skillsDir`. */
+function skillNames(skillsDir) {
+  const names = new Set();
+  if (!existsSync(skillsDir)) return names;
+  for (const dir of readdirSync(skillsDir)) {
+    if (dir.startsWith(".") || !statSync(join(skillsDir, dir)).isDirectory()) continue;
+    names.add(dir);
+    const skillFile = join(skillsDir, dir, "SKILL.md");
+    if (!existsSync(skillFile)) continue;
+    const name = /^name:\s*(\S+)\s*$/m.exec(frontmatter(skillFile))?.[1];
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+const userSkillsDir = join(pluginRoot, "skills");
+for (const dir of existsSync(userSkillsDir) ? readdirSync(userSkillsDir) : []) {
+  if (dir.startsWith(".")) continue;
+  if (!USER_SKILLS.has(dir))
+    fail(
+      `skills/${dir}: not a user skill; the plugin ships only ${[...USER_SKILLS].join(", ")}, and skills for working on Agent Vox belong in .claude/skills/vox-dev/skills/`,
+    );
+}
+const contributorNames = skillNames(join(CONTRIBUTOR_PLUGIN, "skills"));
+for (const name of skillNames(userSkillsDir)) {
+  if (contributorNames.has(name))
+    fail(`skills: "${name}" is also a contributor skill in .claude/skills/vox-dev/skills/; give each its own name`);
+}
+
 // --- repo-level marketplace ----------------------------------------------------------------
 const marketplace = readJson(join(repoRoot, ".claude-plugin", "marketplace.json"));
 if (marketplace) {
+  // The marketplace is what users install from, so it never offers the contributor plugin.
+  for (const plugin of marketplace.plugins ?? []) {
+    const source = typeof plugin.source === "string" ? plugin.source : JSON.stringify(plugin.source);
+    if (plugin.name === "vox-dev")
+      fail("marketplace.json: lists vox-dev, the contributor plugin, which is never published");
+    if (/(^|[/"])\.claude\//.test(String(source)))
+      fail(`marketplace.json: ${plugin.name} has a source under .claude/ (${source}); contributor tooling is never published`);
+  }
   if (marketplace.name !== "agentvox") fail("marketplace.json: name must be agentvox");
   if (typeof marketplace.owner?.name !== "string") fail("marketplace.json: owner.name is required");
   const entry = (marketplace.plugins ?? []).find((p) => p.name === manifest?.name);
