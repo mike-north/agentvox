@@ -76,7 +76,9 @@ other input: one report, one note to the voice model, the shared spoken line), a
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in
-`packages/server/e2e/scenarios/`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
+`packages/server/e2e/scenarios/`. A run keeps everything it creates in one root under `/tmp` and points
+`TMPDIR` at a directory inside it, so a scenario's `os.tmpdir()` directories need no clean-up;
+`pnpm e2e:temp-leaks` proves a run leaves nothing behind. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
 

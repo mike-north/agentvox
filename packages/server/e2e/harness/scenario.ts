@@ -11,6 +11,11 @@
  * A scenario also says who places the call: the companion page the bridge serves, or a phone that
  * opened a link minted through the bridge's mailbox. A phone-link run gets a LocalStack bucket of
  * its own (`localstack.ts`), which the runner creates, hands the bridge and deletes.
+ *
+ * Temporary files: the runner points `TMPDIR` at a directory inside the run's root (`run-root.ts`),
+ * so a scenario that needs a scratch directory just calls `mkdtempSync(join(tmpdir(), ...))`. The
+ * root is removed when the run ends, however it ends, so the scenario never removes what it made
+ * there (and `--keep` keeps it). A directory made anywhere else is the scenario's to remove.
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { RunningBridge } from "./bridge.js";
