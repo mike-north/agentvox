@@ -8,7 +8,7 @@
  *   pnpm e2e:call --tier B what-branch-mcp     the real voice model: named scenarios only, local only, costs money
  *   pnpm e2e:call --tier B --budget-minutes 6 …  allow more than the default 3 call-minutes for the run
  *   pnpm e2e:call --checkout <repo root>       another checkout's bridge, page, plugin and `vox`
- *   pnpm e2e:call --keep                       keep each run directory (logs, plugin copy, audio)
+ *   pnpm e2e:call --keep                       keep the run's root, in /tmp (logs, plugin copy, audio); later runs never sweep it
  *   pnpm e2e:call --expect-unpinned phone-link  a checkout older than the pin: the pin check is waived, and says so
  *
  * For each scenario the runner owns, starts and tears down: a probe listener, a bridge on a fresh
@@ -29,7 +29,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -54,13 +54,14 @@ import {
   type ClaudeHome,
 } from "./harness/claude-traces.js";
 import { bridgeHomeTraces, makeBridgeHome, makeProbeSocketDir, removeBridgeHome } from "./harness/bridge-home.js";
+import { isRunRootKept, makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStaleRunRoots } from "./harness/run-root.js";
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
 import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
-import { acquireRunLockTakingOver, describeHolder, type RunLockHolder } from "./harness/run-lock.js";
+import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
@@ -174,7 +175,7 @@ function finish(owned: Owned): Promise<Finished> {
       await bounded(notes, "close the bridge", () => bridge.close());
     }
     // Once the bridge has closed, nothing listens on its socket any more.
-    removeBridgeHome(owned.bridgeHome);
+    removeBridgeHome(owned.bridgeHome, dirname(owned.runDir));
     const socketPath = bridge?.socketPath ?? null;
     const leftByBridge = bridgeHomeTraces({ bridgeHome: owned.bridgeHome, userHome: homedir(), port: bridge?.port ?? null, socketPath });
     const listened = socketPath === null ? "its bridge has no private socket" : `its bridge listened privately at ${socketPath}`;
@@ -375,12 +376,13 @@ async function makeSessionCwd(runDir: string, checkout: string): Promise<string>
 }
 
 /** The prefix of the directory a whole `pnpm e2e:call` run keeps its run directories in. */
-const RUNS_DIR_PREFIX = "agentvox-e2e-run-";
+const RUNS_DIR_PREFIX = RUN_ROOT_PREFIX;
 
 /** Clean-up after a dead run, through the real machine: hc, ps, signals and `claude purge`. */
-function cleanupDeps(home: ClaudeHome): CleanupDeps {
+function cleanupDeps(home: ClaudeHome, bridgeHomeParent?: string): CleanupDeps {
   return {
     home,
+    ...(bridgeHomeParent === undefined ? {} : { bridgeHomeParent }),
     groupMembers: processGroupMembers,
     isRunning,
     signal: (pid, signal) => {
@@ -403,7 +405,7 @@ function cleanupDeps(home: ClaudeHome): CleanupDeps {
 
 /**
  * Cleans up after a run whose stale lock this run took over, from the manifests in its runs
- * directory, then removes that directory. Returns what it did, for the person running the loop.
+ * directory, then removes that directory unless it was kept (`--keep`). Returns what it did, for the person running the loop.
  */
 async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
   if (stale === null) return ["took over an unreadable stale run lock; nothing in it names a run to clean up after"];
@@ -413,9 +415,11 @@ async function cleanUpAfter(stale: RunLockHolder | null): Promise<string[]> {
   if (manifests.length === 0) lines.push(`no manifest in ${stale.runsDir}: it had started nothing`);
   for (const manifest of manifests) {
     lines.push(`its run of ${manifest.scenario} (${manifest.runDir}):`);
-    for (const line of await cleanUpDeadRun(manifest, cleanupDeps(userClaudeHome()))) lines.push(`  ${line}`);
+    for (const line of await cleanUpDeadRun(manifest, cleanupDeps(userClaudeHome(), stale.runsDir))) lines.push(`  ${line}`);
   }
-  if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
+  if (isRunRootKept(stale.runsDir)) {
+    lines.push(`left its runs directory ${stale.runsDir} in place: it was run with --keep`);
+  } else if (basename(stale.runsDir).startsWith(RUNS_DIR_PREFIX)) {
     rmSync(stale.runsDir, { recursive: true, force: true });
     lines.push(`removed its runs directory ${stale.runsDir}`);
   }
@@ -439,12 +443,12 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
   const sessionCwd = join(runDir, "session");
   // Written before anything starts, and updated as each thing does, for a run that cleans up after this one.
-  const bridgeHome = makeBridgeHome();
+  const bridgeHome = makeBridgeHome(runsDir);
   const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
   try {
     await makeSessionCwd(runDir, checkout);
   } catch (err) {
-    removeBridgeHome(bridgeHome);
+    removeBridgeHome(bridgeHome, runsDir);
     throw err;
   }
   const home = userClaudeHome();
@@ -808,41 +812,51 @@ async function main(): Promise<void> {
 
   // Only for reproducing what overlapping runs do to each other; never for an ordinary run.
   const unlocked = process.env["VOX_E2E_SKIP_RUN_LOCK"] === "1";
-  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: running without the run lock, to reproduce overlapping runs; other runs may fail this one\n");
+  if (unlocked) process.stdout.write("VOX_E2E_SKIP_RUN_LOCK=1: not taking the run lock (its caller holds it, or this reproduces overlapping runs, which may fail other runs)\n");
   // Every run directory of this run goes in here, which the lock names, so that a run taking over
   // this one's lock after it was killed finds the manifests of what it started.
-  const runsDir = realpathSync(mkdtempSync(join(tmpdir(), RUNS_DIR_PREFIX)));
-  const acquired = unlocked
-    ? null
-    : await acquireRunLockTakingOver({
-        checkout,
-        scenarios: scenarios.map((s) => s.name),
-        runsDir,
-        waitMs: RUN_LOCK_WAIT_MS,
-        onWait: (holder) => {
-          process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
-        },
-      });
-  // Released however the process ends; a run killed outright leaves a lock the next run sees is stale.
+  const { root: runsDir, tmp: runTmp } = makeRunRoot();
+  // Everything the run creates, scenarios' and Chrome's own temp directories included, lands in this one root.
+  process.env["TMPDIR"] = runTmp;
+  if (values.keep) markRunRootKept(runsDir);
+  // Registered before the lock wait, so an interrupt or a timeout while queued behind another run
+  // removes the root too. The lock is released only if this run took it.
+  let acquired: AcquiredRunLock | null = null;
   process.once("exit", () => {
     acquired?.lock.release();
     if (!values.keep) rmSync(runsDir, { recursive: true, force: true });
   });
+  if (!unlocked) {
+    acquired = await acquireRunLockTakingOver({
+      checkout,
+      scenarios: scenarios.map((s) => s.name),
+      runsDir,
+      waitMs: RUN_LOCK_WAIT_MS,
+      onWait: (holder) => {
+        process.stdout.write(`waiting for ${describeHolder(holder)} to finish; one call loop run at a time\n`);
+      },
+    });
+  }
+  const held = acquired;
   // Bounds every stretch of the run from here on; past one, the run is torn down and unlocked, and
   // `main()`'s caller exits at once.
   const deadline = new RunDeadline({
     teardown: () => Promise.all([...pending].map(finish)),
     killCommands: (final) => killRunningCommands({ refuseNew: final }),
-    release: () => acquired?.lock.release(),
+    release: () => held?.lock.release(),
     settleMs: DEADLINE_SETTLE_MS,
     teardownMs: DEADLINE_TEARDOWN_MS,
   });
   const perScenarioMs = scenarioDeadlineMs(process.env, SCENARIO_DEADLINE_MS);
   if (perScenarioMs !== SCENARIO_DEADLINE_MS) process.stdout.write(`${SCENARIO_DEADLINE_ENV}=${String(perScenarioMs)}: each scenario's deadline is shortened, to force an expiry\n`);
-  for (const stale of acquired?.tookOverFrom ?? []) {
+  for (const stale of held?.tookOverFrom ?? []) {
     deadline.enter("cleaning up after a dead run");
     for (const line of await deadline.within(STALE_CLEANUP_DEADLINE_MS, "the clean-up after a dead run", () => cleanUpAfter(stale))) process.stdout.write(`${line}\n`);
   }
+
+  // Roots left by runs killed outright, which no live run owns and which are older than any run can last.
+  const swept = sweepStaleRunRoots({ now: Date.now(), minAgeMs: SCENARIO_DEADLINE_MS, isRunning, keep: [runsDir] });
+  if (swept.length > 0) process.stdout.write(`removed ${String(swept.length)} stale run root${swept.length === 1 ? "" : "s"}: ${swept.join(", ")}\n`);
 
   const results: ScenarioResult[] = [];
   let usedMinutes = 0;

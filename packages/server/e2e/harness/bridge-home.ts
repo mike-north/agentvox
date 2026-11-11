@@ -14,17 +14,17 @@
  * `~/.agentvox/run/`, and leaves the run's own bridge folder alone. Keeping it in the home gives it
  * the same short path and the same cleanup.
  *
- * It lives under `/tmp`, not inside the run directory: a Unix socket's path must fit in 104 bytes
- * on macOS, and a run directory under `$TMPDIR` is longer than that before the socket's own part
- * is added. The bridge refuses to start on a path that does not fit, so the home is checked here
- * first, with the longest port.
+ * It lives in the run's root (see `run-root.ts`), beside the run directories rather than inside
+ * one: the root is under `/tmp`, and a run directory under `$TMPDIR` would be longer than a Unix
+ * socket's 104 bytes on macOS before the socket's own part is added. The bridge refuses to start
+ * on a path that does not fit, so the home is checked here first, with the longest port.
  *
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h (sun_path, 104 bytes on macOS)
  */
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-/** Where every run's bridge home is made: a fixed, short directory, whatever `TMPDIR` says. */
+/** Where a bridge home is made when no run root is named: a fixed, short directory, whatever `TMPDIR` says. */
 export const BRIDGE_HOME_PARENT = "/tmp";
 
 /** The name every run's bridge home starts with, which is how cleanup knows one. */

@@ -16,7 +16,7 @@
  */
 import type { BridgeEnvelope, SurfaceEnvelope, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MuteControl, type MuteSyncResult } from "../../src/web/mute-control.js";
+import { MuteControl, muteSyncFailureKind, type MuteSyncResult } from "../../src/web/mute-control.js";
 
 /** One surface's end of a transport, as the suite sees it. */
 export interface SurfaceClient {
@@ -58,9 +58,16 @@ export interface TransportTraits {
    * all; its counterpart, a stale object read late, is one of the mailbox's own cases.
    */
   readonly ownerCommandIds?: boolean;
+  /**
+   * Whether a phone that does not hold the call can send over this transport and be answered
+   * (true by default). The mailbox reads desired state only from the live phone, so a leftover
+   * phone's write there is never answered; its refusal is covered by the mailbox's own tests.
+   */
+  readonly leftoverPhoneAnswered?: boolean;
 }
 
 const OTHER_PAGE: SurfaceIdentity = { host: "page", role: "media", id: "other-page" };
+const LEFTOVER_PHONE: SurfaceIdentity = { host: "page", role: "remote-media", id: "leftover-phone" };
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
 
 /** How long "a second state never arrives" waits. */
@@ -72,15 +79,22 @@ function muteControlOn(client: SurfaceClient): {
   mic: boolean[];
   order: string[];
   acks: number[];
+  /** Retry timers the control armed. */
+  timers: number[];
 } {
   const mic: boolean[] = [];
   const order: string[] = [];
   const acks: number[] = [];
+  const timers: number[] = [];
   let nextId = 0;
   const control = new MuteControl({
     applyToMic: (muted) => {
       mic.push(muted);
       order.push(`mic:${String(muted)}`);
+    },
+    setTimer: (_fn, ms) => {
+      timers.push(ms);
+      return () => undefined;
     },
     sendCommand: async (muted): Promise<MuteSyncResult> => {
       nextId += 1;
@@ -88,7 +102,7 @@ function muteControlOn(client: SurfaceClient): {
       order.push("frame");
       client.send({ type: "command", id, name: "call.setMuted", args: { muted } });
       const ack = client.next("ack", (a) => a.commandId === id).then((a) => ({ ok: true as const, rev: a.rev }));
-      const rejected = client.next("rejected", (r) => r.commandId === id).then(() => ({ ok: false as const }));
+      const rejected = client.next("rejected", (r) => r.commandId === id).then((r) => ({ ok: false as const, kind: muteSyncFailureKind(r.reason) }));
       // Whichever answer arrives settles the sync; the other one's wait is abandoned.
       ack.catch(() => undefined);
       rejected.catch(() => undefined);
@@ -97,7 +111,7 @@ function muteControlOn(client: SurfaceClient): {
       return result;
     },
   });
-  return { control, mic, order, acks };
+  return { control, mic, order, acks, timers };
 }
 
 /** Defines the conformance cases for the transport `name`. */
@@ -108,6 +122,7 @@ export function describeSurfaceTransport(
 ): void {
   const owner = traits.callOwner ?? CALL_OWNER;
   const ownerCommandIds = traits.ownerCommandIds ?? true;
+  const leftoverPhoneAnswered = traits.leftoverPhoneAnswered ?? true;
   describe(`surface transport conformance: ${name}`, () => {
     let harness: TransportHarness;
 
@@ -168,6 +183,21 @@ export function describeSurfaceTransport(
       const observer = await harness.connect(BAND);
       const state = await observer.next("state");
       expect(state.state.call.phase).toBe("live");
+    });
+
+    it.runIf(leftoverPhoneAnswered)("refused mute: a phone that does not hold the call presses mute, is refused, and the control stops", async () => {
+      await harness.startCall();
+      const page = await harness.connect(LEFTOVER_PHONE);
+      const first = await page.next("state");
+      const { control, order, timers } = muteControlOn(page);
+      control.onConfirmedState(first.state.muted, first.rev);
+
+      control.press();
+      await vi.waitFor(() => {
+        expect(control.view()).toEqual({ muted: false, syncing: false });
+      });
+      expect(order.filter((o) => o === "frame")).toHaveLength(1);
+      expect(timers).toEqual([]);
     });
 
     it("disallowed command: a control surface may not mint a remote link", async () => {

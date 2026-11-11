@@ -1,13 +1,15 @@
 /**
  * The page's mute control. The device holding the mic is authoritative for its own mic: a press
  * mutes or unmutes the mic at once, in both directions, and syncs the new value to the bridge in
- * the background, retried until the bridge has recorded it. The bridge records the change and
- * never rejects or reverts it; a mute set from another surface (the band) reaches this mic through
- * the bridge's confirmed state.
+ * the background, retried until the bridge has recorded it. The bridge records a mute from the
+ * surface holding the call and never reverts it; a mute set from another surface (the band) reaches this mic through
+ * the bridge's confirmed state. A bridge that refuses the mute outright ends the sync instead: the
+ * button then shows the mute the bridge holds, and a later press tries again.
  *
  * Invariants:
  *  - only a press, or a confirmed state the rules below accept, ever calls `applyToMic`; nothing
- *    that happens to a sync (slow, rejected, failed, thrown) does;
+ *    that happens to a sync (slow, failed, thrown) does; a refusal ends the sync and only then
+ *    brings the mic to the bridge's confirmed state;
  *  - a sync has landed once its ack has arrived and a confirmed state at the ack's `rev` or later
  *    has arrived, in either order; `view().syncing` is true exactly while one is outstanding,
  *    which drives the button's syncing cue;
@@ -19,11 +21,44 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Decided": mute)
  */
 
+import type { RejectReason } from "@agtvox/contracts";
+
 /** How long to wait before each retry of a failed sync; the last delay repeats. */
 export const DEFAULT_MUTE_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 5000];
 
-/** What one sync attempt came to: acked at a state revision, or not applied. */
-export type MuteSyncResult = { readonly ok: true; readonly rev: number } | { readonly ok: false };
+/**
+ * What one sync attempt came to: acked at a state revision, or not applied. A failure is either a
+ * `refused` one (the bridge answered and will not record this mute, so asking again changes
+ * nothing) or an `undelivered` one (no answer worth trusting: the link dropped, the bridge
+ * restarted, or it hit a transient fault), which is worth asking again.
+ */
+export type MuteSyncResult =
+  | { readonly ok: true; readonly rev: number }
+  | { readonly ok: false; readonly kind: "refused" | "undelivered" };
+
+/** Why a mute command came back unanswered: the bridge's reason, or a restart that outdated it. */
+export type MuteFailureReason = RejectReason | "bridge-restarted";
+
+/**
+ * Whether a failed mute command is worth asking again, by the reason it failed. Written as a
+ * table over every reason so that a new one fails to compile until its kind is decided.
+ * `failed` (an upstream fault) and `bridge-restarted` (the command belonged to a run that is
+ * gone) say nothing about the next attempt; every other reason is the bridge's standing answer.
+ */
+const MUTE_FAILURE_KINDS: Record<MuteFailureReason, "refused" | "undelivered"> = {
+  "unknown-command": "refused",
+  "invalid-args": "refused",
+  "not-allowed": "refused",
+  "not-allowed-now": "refused",
+  unavailable: "refused",
+  failed: "undelivered",
+  "bridge-restarted": "undelivered",
+};
+
+/** The kind of failure a mute command that came back with `reason` is. */
+export function muteSyncFailureKind(reason: MuteFailureReason): "refused" | "undelivered" {
+  return MUTE_FAILURE_KINDS[reason];
+}
 
 export interface MuteControlDeps {
   /** Mutes or unmutes the device's mic track. */
@@ -115,7 +150,7 @@ export class MuteControl {
     try {
       pending = this.#sendCommand(this.#muted);
     } catch {
-      this.#onResult(sync, { ok: false });
+      this.#onResult(sync, { ok: false, kind: "undelivered" });
       return;
     }
     pending.then(
@@ -123,7 +158,7 @@ export class MuteControl {
         this.#onResult(sync, result);
       },
       () => {
-        this.#onResult(sync, { ok: false });
+        this.#onResult(sync, { ok: false, kind: "undelivered" });
       },
     );
   }
@@ -134,6 +169,12 @@ export class MuteControl {
     if (result.ok) {
       sync.ackRev = result.rev;
       if (this.#confirmed !== null && this.#confirmed.rev >= result.rev) this.#land(sync);
+      return;
+    }
+    if (result.kind === "refused") {
+      // Asking again cannot change the answer: stop, and show what the bridge actually holds.
+      this.#sync = null;
+      if (this.#confirmed !== null) this.#applyRemoteChange(this.#confirmed.muted);
       return;
     }
     const delay = this.#retryDelaysMs[Math.min(sync.failures, this.#retryDelaysMs.length - 1)] ?? 0;

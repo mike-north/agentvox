@@ -11,7 +11,14 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 15; review focus 3)
  */
 import { describe, expect, it } from "vitest";
-import { DEFAULT_MUTE_RETRY_DELAYS_MS, MuteControl, type MuteSyncResult } from "../../src/web/mute-control.js";
+import { REJECT_REASONS } from "@agtvox/contracts";
+import {
+  DEFAULT_MUTE_RETRY_DELAYS_MS,
+  MuteControl,
+  muteSyncFailureKind,
+  type MuteFailureReason,
+  type MuteSyncResult,
+} from "../../src/web/mute-control.js";
 
 /** A sync the test settles by hand. */
 interface PendingSync {
@@ -86,6 +93,28 @@ function lastSync(h: Harness): PendingSync {
   if (sync === undefined) throw new Error("no sync was sent");
   return sync;
 }
+
+describe("muteSyncFailureKind", () => {
+  // Hand-written from the reason docs in contracts `surface-commands.ts`: a fault upstream of the
+  // bridge, or a restart, says nothing about the next attempt; the rest are the bridge's answer.
+  const expected: Record<MuteFailureReason, "refused" | "undelivered"> = {
+    "unknown-command": "refused",
+    "invalid-args": "refused",
+    "not-allowed": "refused",
+    "not-allowed-now": "refused",
+    unavailable: "refused",
+    failed: "undelivered",
+    "bridge-restarted": "undelivered",
+  };
+  for (const [reason, kind] of Object.entries(expected)) {
+    it(`${reason} is ${kind}`, () => {
+      expect(muteSyncFailureKind(reason as MuteFailureReason)).toBe(kind);
+    });
+  }
+  it("covers every reason the contract defines", () => {
+    expect(Object.keys(expected).sort()).toEqual([...REJECT_REASONS, "bridge-restarted"].sort());
+  });
+});
 
 describe("MuteControl", () => {
   it("retries after 500, 1000, 2000 and 5000 ms by default, the last repeating", () => {
@@ -194,7 +223,7 @@ describe("MuteControl", () => {
       expect(h.control.view()).toEqual({ muted: true, syncing: false });
 
       h.control.press();
-      lastSync(h).resolve({ ok: false });
+      lastSync(h).resolve({ ok: false, kind: "undelivered" });
       await settle();
       expect(h.mic).toEqual([true, false]);
       expect(h.control.view()).toEqual({ muted: false, syncing: true });
@@ -206,6 +235,39 @@ describe("MuteControl", () => {
       h.control.onConfirmedState(false, 4);
       expect(h.control.view()).toEqual({ muted: false, syncing: false });
       expect(h.mic).toEqual([true, false]);
+    });
+
+    it("bug: a refused sync is not retried forever; it stops after one attempt and shows the bridge's state", async () => {
+      const h = harness();
+      h.control.onConfirmedState(false, 2);
+      h.control.press();
+      expect(h.control.view()).toEqual({ muted: true, syncing: true });
+      lastSync(h).resolve({ ok: false, kind: "refused" });
+      await settle();
+      expect(h.timers.filter((t) => !t.cancelled)).toHaveLength(0);
+      expect(h.syncs).toHaveLength(1);
+      expect(h.control.view()).toEqual({ muted: false, syncing: false });
+      expect(h.mic).toEqual([true, false]);
+    });
+
+    it("a refusal before any confirmed state ends the sync and leaves the mic as pressed", async () => {
+      const h = harness();
+      h.control.press();
+      lastSync(h).resolve({ ok: false, kind: "refused" });
+      await settle();
+      expect(h.timers).toHaveLength(0);
+      expect(h.control.view()).toEqual({ muted: true, syncing: false });
+    });
+
+    it("a newer press after a refusal sends again", async () => {
+      const h = harness();
+      h.control.onConfirmedState(false, 2);
+      h.control.press();
+      lastSync(h).resolve({ ok: false, kind: "refused" });
+      await settle();
+      h.control.press();
+      expect(h.syncs.map((s) => s.muted)).toEqual([true, true]);
+      expect(h.control.view()).toEqual({ muted: true, syncing: true });
     });
 
     it("retries a sync whose promise rejects, at 500 then 1000 ms", async () => {
@@ -238,7 +300,7 @@ describe("MuteControl", () => {
       h.control.press();
       const delays: number[] = [];
       for (let i = 0; i < 6; i += 1) {
-        lastSync(h).resolve({ ok: false });
+        lastSync(h).resolve({ ok: false, kind: "undelivered" });
         await settle();
         delays.push(h.fireTimer());
       }
@@ -248,7 +310,7 @@ describe("MuteControl", () => {
     it("a press while a retry waits cancels that retry and sends only the newer value", async () => {
       const h = harness();
       h.control.press();
-      lastSync(h).resolve({ ok: false });
+      lastSync(h).resolve({ ok: false, kind: "undelivered" });
       await settle();
       const waiting = h.timers.filter((t) => !t.cancelled);
       expect(waiting).toHaveLength(1);
@@ -263,7 +325,7 @@ describe("MuteControl", () => {
     it("cancels a waiting retry, and then applies a confirmed state as a remote change", async () => {
       const h = harness();
       h.control.press();
-      lastSync(h).resolve({ ok: false });
+      lastSync(h).resolve({ ok: false, kind: "undelivered" });
       await settle();
       h.control.reset();
       expect(h.timers.every((t) => t.cancelled)).toBe(true);
@@ -278,7 +340,7 @@ describe("MuteControl", () => {
       h.control.press();
       const before = lastSync(h);
       h.control.reset();
-      before.resolve({ ok: false });
+      before.resolve({ ok: false, kind: "undelivered" });
       await settle();
       expect(h.timers.filter((t) => !t.cancelled)).toHaveLength(0);
       expect(h.control.view().syncing).toBe(false);

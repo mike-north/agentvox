@@ -51,7 +51,7 @@ import { peerTransitionReporter } from "./peer-report.js";
 import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MicrophoneLossReport } from "./microphone-report.js";
-import { MuteControl } from "./mute-control.js";
+import { MuteControl, muteSyncFailureKind } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
 import type { BridgeState, CommandEnvelope, ReceivedCallEndedBy, ReceivedSurfaceEventBody } from "@agtvox/contracts";
@@ -551,7 +551,8 @@ function newMuteControl(link: BridgeLink): MuteControl {
       const outcome = await link.send("call.setMuted", { muted });
       // The control handles this answer after it returns; read its view once that has happened.
       setTimeout(followMuteControl, 0);
-      return outcome.ok ? { ok: true, rev: outcome.rev } : { ok: false };
+      if (outcome.ok) return { ok: true, rev: outcome.rev };
+      return { ok: false, kind: muteSyncFailureKind(outcome.reason) };
     },
   });
 }

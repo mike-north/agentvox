@@ -76,7 +76,17 @@ other input: one report, one note to the voice model, the shared spoken line), a
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in
-`packages/server/e2e/scenarios/`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
+`packages/server/e2e/scenarios/`. A run keeps what it creates in one root under `/tmp`
+and points `TMPDIR` at a directory inside it, so a scenario's `os.tmpdir()` directories need no
+clean-up. The root is removed when the run ends, including when it is interrupted while waiting for
+the run lock; `--keep` keeps it (in `/tmp`, marked so a later run never sweeps it). `pnpm
+e2e:temp-leaks` takes the run lock, runs a scenario with an empty root parent and `TMPDIR` and fails if either holds
+anything afterwards, or if an `agentvox-e2e-*` or `vox-e2e-*` entry that was not in `/tmp` before is
+still there; a directory made elsewhere under another name is not seen.
+Two overrides exist for tests of the loop and for that proof only, never for a real run:
+`VOX_E2E_RUN_LOCK_PATH` names a lock file to use instead of the per-user one, and
+`VOX_E2E_RUN_ROOT_PARENT` names a directory (short enough for the bridge's socket path) to make the
+run's root in instead of `/tmp`. See `docs/superpowers/specs/2026-11-10-call-test-loop.md`.
 
 ## Rules
 

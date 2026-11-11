@@ -8,6 +8,11 @@
  * renamed into place, so concurrent runs (other worktrees) can rewrite it safely. Per-file call
  * logs are not shared: each run keeps them in its own root, removed when the run ends.
  *
+ * The root is removed by the teardown when the run ends normally. An interrupted run (SIGINT or
+ * SIGTERM to the runner) skips the teardown, so the setup also removes the root from its own signal
+ * and exit handlers, synchronously. The guard stays where it is, so processes that outlive the run
+ * still meet it. A SIGKILL of the runner is the one ending nothing here can observe.
+ *
  * After the run, the teardown checks the one straggler the guard's own tests start on purpose,
  * removes the root, and then starts a process the way a late straggler would, to confirm it still
  * meets the guard.
@@ -93,6 +98,14 @@ export default function setup(): () => Promise<void> {
   if (real !== null) process.env[REAL_CLAUDE_ENV] = real;
   ensureGuardScript();
   process.env["PATH"] = `${CLAUDE_GUARD_DIR}${delimiter}${original}`;
+  // Backstop for the ways the runner ends without reaching the teardown: only synchronous work runs here.
+  const removeRoot = (): void => {
+    rmSync(root, { recursive: true, force: true });
+  };
+  // Prepended: the runner's own handlers end the process with `process.exit()` from inside theirs,
+  // which skips every listener queued behind them, so these must run first. They only remove the root.
+  process.prependOnceListener("exit", removeRoot);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.prependOnceListener(signal, removeRoot);
   return async () => {
     try {
       if (existsSync(join(root, STRAGGLER_FILES.started))) {
