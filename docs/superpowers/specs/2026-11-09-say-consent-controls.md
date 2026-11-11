@@ -71,7 +71,9 @@ user has spoken since the question (or the call's start). Two holes stay open:
    - the bridge is re-bound: the replies were the previous session's;
    - the voice transport refuses one when it is due.
 
-   They are never replayed into a later call.
+   A call that dropped (an end the user did not choose) keeps the latest held reply for the next call,
+   offered like a reply the drop left unheard (see the spoken reply notices spec). No other ending
+   replays a held reply into a later call.
 
 4. **A fifth reply is refused.** Claude waits on the permission itself, so a held reply is rare: a
    subagent, a background process or another local caller. The cap keeps such a flood from piling
@@ -82,12 +84,12 @@ user has spoken since the question (or the call's start). Two holes stay open:
 Each case is a `say` outcome, shared by the MCP tool and `vox say` (`tools.ts`). Names describe
 the situation, like `no-live-call` and `not-bound-session`.
 
-| Outcome                   | Result text                                                                                                                                                                                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `held-for-permission`     | Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it.                           |
-| `hold-full`               | Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.                                                                                                                |
-| `contains-trigger-phrase` | Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer). Rephrase it without that phrase.                                                                                           |
-| `reply-token-refused`     | Not spoken: the reply did not carry the current call's reply token (HTTP 403). The text says to use the token from the latest Agent Vox message, that subagents report to the main agent, and to update and restart when every reply is refused. |
+| Outcome                   | Result text                                                                                                                                                                                                                                                                      |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `held-for-permission`     | Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. |
+| `hold-full`               | Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.                                                                                                                                                |
+| `contains-trigger-phrase` | Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer). Rephrase it without that phrase.                                                                                                                           |
+| `reply-token-refused`     | Not spoken: the reply did not carry the current call's reply token (HTTP 403). The text says to use the token from the latest Agent Vox message, that subagents report to the main agent, and to update and restart when every reply is refused.                                 |
 
 A held reply is never reported as spoken unless it was handed to the voice model. Its single
 notice in the calling session comes at its final fate:

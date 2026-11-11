@@ -39,6 +39,13 @@ is sent, it cannot be affected by the user answering the question. A newer reply
 request replaces one the model never began or is saying at that moment. A cut reply's re-offer is
 never replaced, so the user hears the rest of the cut reply before Claude's follow-up.
 
+A reply still held behind a permission question when a call drops is kept the same way: in the same
+slot, offered under the same rules and framing, and let go by the same events. It had not been
+offered to the voice model, so the next call's offer is its first. A held reply when a call ends on
+request (a hang-up, replacement or handoff), or when the bridge is re-bound, keeps nothing. Claude
+is told when the reply is held, before any drop can happen, so its result says only that a drop may
+lead to an offer on the next call.
+
 A reply the call ended on before it was spoken is recorded `request.reply-unheard` with
 `why: "call-ended"`. When the call dropped, the latest such reply is kept (`request.reply-kept`),
 in memory only, and offered when the next call on the same session is ready, after the recap. A

@@ -93,7 +93,10 @@ export const sayInputSchema = z.object(sayShape);
  * registered.
  * `held-for-permission`: a permission question is waiting for the user's spoken answer, and a
  * reply beside it could steer that answer, so the text waits and plays once the question is
- * settled; if the call ends or the bridge is re-bound first, it is dropped unspoken.
+ * settled; if the call ends or the bridge is re-bound first, it is dropped unspoken, except that a
+ * call that dropped (an end the user did not choose) keeps it to be offered on the next call, as
+ * the bridge keeps the reply a drop left unheard. The answer is given when the reply is held, before
+ * its fate is known and with no later result, so its text covers a drop and every other ending.
  * `hold-full`: as many replies as the bridge holds behind a question already wait, so this one
  * was not spoken. `contains-trigger-phrase`: the text holds a phrase the bridge acts on when the
  * voice agent speaks it (stopping Claude, hanging up, or the pending permission's answer), so it
@@ -127,7 +130,7 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.",
   "held-for-permission":
-    "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute; if the call ends first, it is dropped and nobody hears it. Do not send it again.",
+    "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
   "hold-full":
     "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
   "contains-trigger-phrase":

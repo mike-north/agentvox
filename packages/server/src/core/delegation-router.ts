@@ -25,7 +25,8 @@
  *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
  *    `say`, never contains a trigger phrase or the pending codeword, and while a permission
  *    waits for the user's answer Claude's replies are held, not spoken; they play in order once
- *    it is settled, and are dropped if the call or the binding ends first. A held reply is never
+ *    it is settled, and are dropped if the call or the binding ends first (a reply held when a call
+ *    dropped is kept for the next call, like one the model never began). A held reply is never
  *    reported spoken unless it was handed to the voice model.
  *  - Text from outside the bridge (a tool name, a command, Claude's final text) enters an append
  *    to the voice model only bounded and flattened to one line, and never in the append that
@@ -91,7 +92,8 @@
  *    is offered once more framed as cut, unless the user had spoken over it. A reply replaced by
  *    a newer one for the same request is never offered again. A reply a dropped call ended on
  *    (an end the user did not choose, as the bridge classifies it; not a hang-up, a replacement
- *    or a handoff) is kept, the latest only and in memory, and offered on the next call to the
+ *    or a handoff), whether the model had been sent it or it was still held behind a permission
+ *    question, is kept, the latest only and in memory, and offered on the next call to the
  *    same session once it is ready, framed as left by the drop, perhaps heard only in part and
  *    possibly out of date; that offer counts as its second, so no reply is offered more than
  *    twice across drops. A newer reply (sent during a call or between calls), a bind to another
@@ -280,6 +282,14 @@ export type HeldSayFate =
 /** A reply held while a permission waits, and who is told how it ended. */
 interface HeldSay {
   readonly text: string;
+  /**
+   * What a reply kept from a dropped call needs to be offered on the next one, taken when it was
+   * held: the request it answers and that request's words (see {@link TrackedReply}), and when it
+   * was held, which orders it against the replies the same drop left unheard.
+   */
+  readonly requestId: string | null;
+  readonly askedWith: string;
+  readonly heldAt: number;
   readonly settled: ((fate: HeldSayFate) => void) | undefined;
 }
 
@@ -1897,7 +1907,13 @@ export class DelegationRouter {
         this.#sayRefused(text, "hold-full");
         return "hold-full";
       }
-      this.#heldSays.push({ text, settled });
+      this.#heldSays.push({
+        text,
+        requestId: target,
+        askedWith: target === null ? "" : (this.#requestWords.get(target) ?? ""),
+        heldAt: this.#now(),
+        settled,
+      });
       this.#emit({
         level: "info",
         kind: "request.say-held",
@@ -1939,13 +1955,20 @@ export class DelegationRouter {
   /**
    * Drops the held replies unspoken, because `reason` left nobody they were meant for. A held
    * re-offer ends unheard when the call ends (and may be kept, if the call dropped); at a re-bind
-   * it is forgotten, like every reply followed for the previous session.
+   * it is forgotten, like every reply followed for the previous session. A held reply that a
+   * dropped call ends is dropped from the hold and kept for the next call, in the same slot as a
+   * reply the call left unheard; at a requested close or a re-bind nothing is kept.
    */
   #dropHeldSays(reason: "call-ended" | "re-bound"): void {
     for (const { reply } of this.#heldReoffers.splice(0)) {
       if (reason === "call-ended") this.#replyEndedWithCall(reply);
     }
-    for (const held of this.#heldSays.splice(0)) this.#sayDropped(held, reason);
+    for (const held of this.#heldSays.splice(0)) {
+      this.#sayDropped(held, reason);
+      // A reply held when a call dropped is left unheard like one the model never began: the
+      // same kept-reply slot and release rules apply. A requested close or a re-bind keeps nothing.
+      if (reason === "call-ended") this.#endedByDrop?.push(heldSayAsReply(held));
+    }
   }
 
   /**
@@ -2840,6 +2863,15 @@ export class DelegationRouter {
   #setTimer(fn: () => void, ms: number): () => void {
     return (this.#deps.setTimer ?? defaultSetTimer)(fn, ms);
   }
+}
+
+/**
+ * A reply held behind a permission when its call dropped, as the reply the call left unheard: it
+ * was never offered to the voice model, so it has had no offer yet and the next call's offer is
+ * its first, and it was written for the request it was attributed to when it was held.
+ */
+function heldSayAsReply(held: HeldSay): TrackedReply {
+  return { requestId: held.requestId, text: held.text, reoffer: false, staleSince: null, askedWith: held.askedWith, quotedSince: "", offeredAt: held.heldAt };
 }
 
 /**
