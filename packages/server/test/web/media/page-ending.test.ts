@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { beforeAll, expect, it, vi } from "vitest";
-import type { BridgeState, SurfaceEventBody } from "@agtvox/contracts";
+import type { BridgeState, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 import type { CallFacts, CallView } from "../../../src/web/call-view.js";
 import type { VoiceClient } from "../../../src/web/voice-client.js";
 import { seal } from "../../../src/mailbox/crypto.js";
@@ -21,7 +21,7 @@ interface Page {
   readonly view: CallView;
   readonly voice: VoiceClient;
   readonly onBridgeState: (state: BridgeState, rev: number, run: string) => void;
-  readonly onBridgeEvent: (event: SurfaceEventBody) => void;
+  readonly onBridgeEvent: (event: ReceivedSurfaceEventBody) => void;
 }
 
 /** Only the DOM behavior used by the page is represented; close is deliberately not simulated. */
@@ -216,14 +216,22 @@ it.each([
   ["terminal", "Disconnected from the terminal. You can close this tab."],
   ["page", "You ended the call. You can close this tab."],
   ["phone", "The call was ended from your phone. You can close this tab."],
+  ["agent", "Claude hung up. You can close this tab."],
   ["page-lost", "You can close this tab."],
   ["phone-link-failed", "You can close this tab."],
-  ["a-reason-from-a-newer-bridge", "You can close this tab."],
+  ["unrecognised", "You can close this tab."],
 ] as const)("regression: a call ended by %s says %j under Call ended, never another party's reason", async (by, detail) => {
   const h = await openCall();
-  h.page.onBridgeEvent({ kind: "call.ended", by } as unknown as SurfaceEventBody);
+  h.page.onBridgeEvent({ kind: "call.ended", by });
   h.page.onBridgeState(IDLE, 4, "run");
   expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended", detail });
+});
+
+it("a call taken over by a phone says it moved, under its own title", async () => {
+  const h = await openCall();
+  h.page.onBridgeEvent({ kind: "call.ended", by: "moved-to-phone" });
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call moved to your phone", detail: "You can close this tab." });
 });
 
 it("keeps a genuine laptop drop visible when no intentional ending supersedes it", async () => {

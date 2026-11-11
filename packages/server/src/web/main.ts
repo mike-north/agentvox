@@ -54,7 +54,7 @@ import { MicrophoneLossReport } from "./microphone-report.js";
 import { MuteControl } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
-import type { BridgeState, CommandEnvelope, SurfaceEventBody } from "@agtvox/contracts";
+import type { BridgeState, CommandEnvelope, ReceivedCallEndedBy, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 
 // ---------- Elements ----------
 
@@ -601,7 +601,7 @@ function onBridgeLink(link: LinkState): void {
   update({ bridge: { ...facts.bridge, stream: link === "connecting" ? "waiting" : link } });
 }
 
-function onBridgeEvent(event: SurfaceEventBody): void {
+function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
   switch (event.kind) {
     case "caption":
       // While this page holds the call it already receives timed fragments over the data
@@ -724,10 +724,10 @@ function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
 
 /**
  * The bridge says the call ended and why: drop the call and close, naming only who it knows
- * did it. A reason this page does not know (a newer bridge's) gets the generic wording, never
- * another party's.
+ * did it. The bridge's own causes and an `unrecognised` origin (one a newer bridge named) get the
+ * generic wording, never another party's.
  */
-function endedBy(by: string): void {
+function endedBy(by: ReceivedCallEndedBy): void {
   switch (by) {
     case "moved-to-phone":
       movedToPhone();
@@ -744,8 +744,11 @@ function endedBy(by: string): void {
     case "phone":
       endedByDetail("The call was ended from your phone. You can close this tab.");
       break;
-    default:
+    case "page-lost":
+    case "phone-link-failed":
+    case "unrecognised":
       endedByDetail("You can close this tab.");
+      break;
   }
 }
 

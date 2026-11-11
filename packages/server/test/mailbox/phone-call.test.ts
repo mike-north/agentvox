@@ -325,6 +325,19 @@ it("regression: a hang-up from the phone tells laptop pages it was the phone, no
   expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "phone" }]);
 });
 
+it("a laptop call taken over by a phone is told to the laptop page as moved to the phone, with no hang-up logged", async () => {
+  const ended = await watchForCallEnded();
+  const res = await fetch(`${baseUrl}/api/surface/commands`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+  });
+  expect(await res.json()).toMatchObject({ type: "ack" });
+  await phoneOnCall();
+  expect(await ended()).toEqual({ kind: "call.ended", by: "moved-to-phone" });
+  expect(events.some((e) => e.kind === "call.moved-to-phone")).toBe(true);
+  expect(events.filter((e) => e.kind === "call.ended")).toEqual([]);
+});
+
 it("regression: ending a phone call whose answer could not be stored is the bridge's doing, not the terminal's", async () => {
   const ended = await watchForCallEnded();
   const link = await mint();
