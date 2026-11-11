@@ -6,3 +6,5 @@ packages:
   - agent-plugins/*
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - skills@1.8.1

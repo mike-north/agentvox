@@ -1,6 +1,8 @@
 ---
 name: run-agentvox-locally
 description: Build Agent Vox from this checkout and run it end to end against a Claude Code session - put `vox` on PATH, start the bridge and the call with Call (or /vox:voice) or `vox start`, open the companion page, read the bridge log, and pick up changes (reload the page vs restart the bridge vs reinstall the plugin). Use when asked to run, try, smoke-test or debug Agent Vox locally, or when a change needs checking in the real app.
+metadata:
+  internal: true
 ---
 
 # Run Agent Vox locally

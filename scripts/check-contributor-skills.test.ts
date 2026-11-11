@@ -11,11 +11,19 @@
  * @see https://code.claude.com/docs/en/skills (where skills load)
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findContributorSkillProblems } from "./check-contributor-skills.ts";
+import { findContributorSkillProblems, isMarkedInternal } from "./check-contributor-skills.ts";
 
 const md = String.raw;
 
@@ -26,9 +34,13 @@ const SCRIPT = resolve(import.meta.dirname, "check-contributor-skills.ts");
 function copyOfRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "vox-contributor-skills-"));
   cpSync(join(REPO, ".claude", "skills"), join(root, ".claude", "skills"), { recursive: true });
-  cpSync(join(REPO, "agent-plugins", "vox", "skills"), join(root, "agent-plugins", "vox", "skills"), {
-    recursive: true,
-  });
+  cpSync(
+    join(REPO, "agent-plugins", "vox", "skills"),
+    join(root, "agent-plugins", "vox", "skills"),
+    {
+      recursive: true,
+    },
+  );
   return root;
 }
 
@@ -38,11 +50,12 @@ function plant(root: string, relativePath: string, text: string): void {
   writeFileSync(path, text);
 }
 
-function skill(name: string): string {
+/** A planted skill; `internal` is the mark the `skills` CLI hides a skill by (contributor skills carry it). */
+function skill(name: string, internal = true): string {
   return md`---
 name: ${name}
 description: A planted skill.
----
+${internal ? "metadata:\n  internal: true\n" : ""}---
 
 Planted.
 `;
@@ -73,7 +86,10 @@ describe("findContributorSkillProblems", () => {
 
   it("names a contributor skill moved back out of the plugin", () => {
     const root = copyOfRepo();
-    renameSync(join(root, ".claude/skills/vox-dev/skills/release"), join(root, ".claude/skills/release"));
+    renameSync(
+      join(root, ".claude/skills/vox-dev/skills/release"),
+      join(root, ".claude/skills/release"),
+    );
     expect(findContributorSkillProblems(root)).toEqual([
       ".claude/skills/release: would load as a plain, unprefixed skill; contributor skills go in .claude/skills/vox-dev/skills/",
     ]);
@@ -89,7 +105,11 @@ describe("findContributorSkillProblems", () => {
 
   it("names a manifest whose name is not vox-dev", () => {
     const root = copyOfRepo();
-    plant(root, ".claude/skills/vox-dev/.claude-plugin/plugin.json", JSON.stringify({ name: "vox-tools" }));
+    plant(
+      root,
+      ".claude/skills/vox-dev/.claude-plugin/plugin.json",
+      JSON.stringify({ name: "vox-tools" }),
+    );
     expect(findContributorSkillProblems(root)).toEqual([
       '.claude/skills/vox-dev/.claude-plugin/plugin.json: name is "vox-tools", must be "vox-dev" (the namespace every reference uses)',
     ]);
@@ -106,16 +126,25 @@ describe("findContributorSkillProblems", () => {
   it("names a missing contributor plugin", () => {
     const root = copyOfRepo();
     rmSync(join(root, ".claude/skills/vox-dev"), { recursive: true });
-    expect(findContributorSkillProblems(root)).toEqual([".claude/skills/vox-dev/ is missing (the contributor plugin)"]);
+    expect(findContributorSkillProblems(root)).toEqual([
+      ".claude/skills/vox-dev/ is missing (the contributor plugin)",
+    ]);
   });
 
   it("names a user skill copied into the contributor plugin", () => {
     const root = copyOfRepo();
-    cpSync(join(root, "agent-plugins/vox/skills/voice-etiquette"), join(root, ".claude/skills/vox-dev/skills/voice-etiquette"), {
-      recursive: true,
-    });
+    cpSync(
+      join(root, "agent-plugins/vox/skills/voice-etiquette"),
+      join(root, ".claude/skills/vox-dev/skills/voice-etiquette"),
+      {
+        recursive: true,
+      },
+    );
     expect(findContributorSkillProblems(root)).toEqual([
       '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/vox); user skills never live in the contributor plugin',
+      expect.stringContaining(
+        ".claude/skills/vox-dev/skills/voice-etiquette/SKILL.md: not marked metadata.internal: true",
+      ),
     ]);
   });
 
@@ -125,6 +154,63 @@ describe("findContributorSkillProblems", () => {
     expect(findContributorSkillProblems(root)).toEqual([
       '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/vox); user skills never live in the contributor plugin',
     ]);
+  });
+});
+
+describe("the skills CLI's view of the repository (metadata.internal)", () => {
+  /** Regression: the skills CLI offered every contributor skill beside the user's `voice-etiquette`. */
+  it("names a contributor skill without metadata.internal: true", () => {
+    const root = copyOfRepo();
+    plant(root, ".claude/skills/vox-dev/skills/unmarked/SKILL.md", skill("unmarked", false));
+    expect(findContributorSkillProblems(root)).toEqual([
+      expect.stringMatching(
+        /^\.claude\/skills\/vox-dev\/skills\/unmarked\/SKILL\.md: not marked metadata\.internal: true/,
+      ),
+    ]);
+  });
+
+  it("names a SKILL.md outside the contributor plugin, anywhere in the repository, without the mark", () => {
+    const root = copyOfRepo();
+    plant(root, "docs/examples/SKILL.md", skill("example", false));
+    expect(findContributorSkillProblems(root)).toEqual([
+      expect.stringMatching(/^docs\/examples\/SKILL\.md: not marked metadata\.internal: true/),
+    ]);
+  });
+
+  it("names the user plugin's skill when it is marked internal, which would hide it from users", () => {
+    const root = copyOfRepo();
+    const path = join(root, "agent-plugins/vox/skills/voice-etiquette/SKILL.md");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace(
+        "user-invocable: false\n",
+        "user-invocable: false\nmetadata:\n  internal: true\n",
+      ),
+    );
+    expect(findContributorSkillProblems(root)).toEqual([
+      expect.stringMatching(
+        /^agent-plugins\/vox\/skills\/voice-etiquette\/SKILL\.md: the user plugin's skill is marked metadata\.internal: true/,
+      ),
+    ]);
+  });
+
+  it.each([
+    ["a string", 'metadata:\n  internal: "true"'],
+    ["false", "metadata:\n  internal: false"],
+    ["a different metadata key", "metadata:\n  author: someone"],
+    ["a top-level internal key", "internal: true"],
+  ])("does not take %s for the mark", (_label, frontmatterLine) => {
+    expect(
+      isMarkedInternal(`---\nname: x\ndescription: y\n${frontmatterLine}\n---\n\nBody\n`),
+    ).toBe(false);
+  });
+
+  it("takes metadata.internal: true, even among other metadata keys, for the mark", () => {
+    expect(
+      isMarkedInternal(
+        "---\nname: x\ndescription: y\nmetadata:\n  author: someone\n  internal: true\nlicense: MIT\n---\n",
+      ),
+    ).toBe(true);
   });
 });
 
@@ -140,6 +226,8 @@ describe("node scripts/check-contributor-skills.ts", () => {
     plant(root, ".claude/skills/debug-the-bridge/SKILL.md", skill("debug-the-bridge"));
     const result = spawnSync(process.execPath, [SCRIPT, root], { encoding: "utf8" });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("- .claude/skills/debug-the-bridge: would load as a plain, unprefixed skill");
+    expect(result.stderr).toContain(
+      "- .claude/skills/debug-the-bridge: would load as a plain, unprefixed skill",
+    );
   });
 });
