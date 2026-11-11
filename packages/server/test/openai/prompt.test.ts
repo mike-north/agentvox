@@ -19,6 +19,7 @@ import {
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
+  cutReplyCommentary,
   reofferedReplyCommentary,
   staleReplyCommentary,
   untrustedText,
@@ -562,6 +563,7 @@ describe("one topic at a time", () => {
 describe.each([
   ["staleReplyCommentary", staleReplyCommentary],
   ["reofferedReplyCommentary", reofferedReplyCommentary],
+  ["cutReplyCommentary", cutReplyCommentary],
 ])("%s", (_name, frame) => {
   const ADA = voiceAddressee("Ada");
   const REPLY = "The parser is fixed, and its tests pass.";
@@ -615,5 +617,15 @@ describe.each([
     while (estimateSayTokens("字".repeat(n + 1)) <= SAY_TOKEN_BUDGET) n += 1;
     const reply = "字".repeat(n);
     expect(frame(reply, "then update the docs", ADA)).toBe(reply);
+  });
+});
+
+describe("cutReplyCommentary", () => {
+  // A reply cut off mid-way was treated as given; the re-offer must say only its start was heard,
+  // or the model takes it as already said and skips it.
+  it("tells the model only the start was heard and asks for the whole reply again", () => {
+    const text = cutReplyCommentary("Here's the count: one to fifteen.", "", voiceAddressee("Ada"));
+    expect(text).toMatch(/heard only the start/u);
+    expect(text).toMatch(/whole/u);
   });
 });

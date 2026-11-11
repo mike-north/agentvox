@@ -250,6 +250,9 @@ function harness(
     replyHeardWindowMs: REPLY_WINDOW_MS,
     toolProgressThrottleMs: 5_000,
     permissionHoldMs: 20_000,
+    // Distinct from every other timer, so a test can fire the wait's end by duration.
+    permissionQuestionWaitMs: 9_000,
+    replyPauseMs: 1_500,
     ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
   });
   // The voice is up from the start, so its session timeline starts now too: offsets in these
@@ -3164,7 +3167,7 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
           content: `The user has spoken since Claude wrote this result, saying: "then update the docs". Say only what still applies, in your own words, and skip anything the user already answered or changed. Claude's result: ${REPLY}`,
         },
       ]);
-      expect(kinds(h, "request.reply-reoffered").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { stale: true }]]);
+      expect(kinds(h, "request.reply-reoffered").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { stale: true, cut: false }]]);
       replyWindowRunsOut(h);
       expect(h.voice).toHaveLength(1);
       expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([{ why: "quiet", reoffered: true }]);
@@ -3222,6 +3225,682 @@ describe("queued spoken requests (Mike's Q2 answer: queue)", () => {
       const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
       expect(said.filter((c) => c.startsWith("The user has not heard this result yet") && c.endsWith(REPLY))).toHaveLength(1);
       expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    });
+
+    // The voice model spoke the reply's first sentence and a half, a permission question took the
+    // floor, and the rest of the reply was never spoken. Its opening carried enough of its words to
+    // count as heard, so it was never offered again. The question now waits for the reply; when the
+    // wait runs out first, the reply it cuts into is offered again.
+    it("offers again, whole, a reply the question cut into (bug: a reply cut mid-way was taken as heard and lost)", async () => {
+      const cutReply =
+        "Testing live. I'm speaking first, because the permission prompt appears the moment I run a command. Here's the count: one, two, three, four, five, six, seven, eight, nine, ten.";
+      const h = harness();
+      await aTakenUp(h);
+      expect(h.router.acceptSay(cutReply)).toBe("sent");
+      h.router.onOutputTranscript(outputDelta("Okay, testing live. ", 4_000, 5_000));
+      h.router.onOutputTranscript(outputDelta("I'm speaking first, because the permission prompt appears", 5_000, 7_000));
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      // The model stops mid-sentence; the quiet flush ends the sentence it was in.
+      const flush = h.timers.filter((t) => t.ms === 700 && !t.cancelled).at(-1);
+      if (flush === undefined) throw new Error("no quiet flush armed");
+      flush.cancelled = true;
+      flush.fn();
+      // The model stays on the floor until the wait runs out, and the question goes.
+      const cap = h.timers.filter((t) => t.ms === 9_000 && !t.cancelled).at(-1);
+      if (cap === undefined) throw new Error("no wait cap armed");
+      cap.cancelled = true;
+      cap.fn();
+      h.router.onOutputTranscript(outputDelta("May I run the tests? ", 12_000, 14_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      h.voice.length = 0;
+      h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+      const said = h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      expect(said).toEqual([
+        `The user heard only the start of this result: you were cut off before its end. Say it again now, whole, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${cutReply}`,
+      ]);
+      expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+    });
+
+    // Bug: a reply heard whole was judged cut off and offered again, so the user heard it twice,
+    // when the user backchanneled before its last sentence or the model paused before it.
+    describe("a reply heard whole, its end told after a break (bug: a whole reply was offered again as cut)", () => {
+      const ASKS = "The parser is fixed and its tests pass on main. Want me to commit it?";
+
+      function heardWhole(h: Harness): void {
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+        expect(h.voice).toEqual([]);
+      }
+
+      it("is heard when the user backchannels before its last sentence", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(ASKS);
+        h.voice.length = 0;
+        h.router.onOutputTranscript(outputDelta("The parser is fixed and its tests pass on main. ", 4_000, 6_000));
+        h.router.onInputTranscript(inputDelta("mm-hmm", 6_100, 6_400));
+        h.router.onOutputTranscript(outputDelta("Want me to commit it? ", 6_500, 7_500));
+        heardWhole(h);
+      });
+
+      it("is heard when the model pauses before a short last sentence", async () => {
+        const h = harness();
+        await aTakenUp(h);
+        h.router.acceptSay(ASKS);
+        h.voice.length = 0;
+        h.router.onOutputTranscript(outputDelta("The parser is fixed and its tests pass on main. ", 4_000, 6_000));
+        h.router.onOutputTranscript(outputDelta("Want me to commit it? ", 7_200, 8_200));
+        heardWhole(h);
+      });
+    });
+
+    it("does not offer again a reply the user spoke over before its end", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The parser is fixed. Its tests pass on every branch, and the docs are updated too.");
+      h.router.onOutputTranscript(outputDelta("Its tests pass on every branch now. ", 4_000, 5_000));
+      h.router.onInputTranscript(inputDelta("great, that's all I needed", 5_200, 6_500));
+      h.voice.length = 0;
+      replyWindowRunsOut(h);
+      expect(h.voice).toEqual([]);
+      expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+    });
+
+    it("keeps the reply window open while the model speaks a sentence not yet ended", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay(REPLY);
+      const before = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
+      expect(before).toHaveLength(1);
+      h.router.onOutputTranscript(outputDelta("So, about the parser, ", 4_000, 5_000)); // no sentence end yet
+      const after = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
+      expect(after).toHaveLength(1);
+      expect(after[0]).not.toBe(before[0]);
+    });
+
+    // The live bridge's logged calls: the model condenses most long replies in its own words and
+    // drops their last ones. Judged cut, two in five replies were repeated on ordinary calls.
+    it("does not offer again a reply the model condensed, short of its last words (bug: ordinary replies offered again as cut)", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The parser is fixed. Its tests pass on every branch, and the docs are updated too.");
+      h.router.onOutputTranscript(outputDelta("Its tests pass on every branch now. ", 4_000, 6_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]); // still being followed to its end
+      h.voice.length = 0;
+      replyWindowRunsOut(h);
+      expect(h.voice).toEqual([]);
+      expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
+    });
+
+    /**
+     * A permission request that arrives while the voice model is speaking one of Claude's replies. On
+     * a real call the bridge sent the question at once, the model dropped the reply mid-count to ask
+     * it, and the rest was never spoken. The question now waits for the reply to finish, for at most
+     * the wait (9 s in this harness), and the terminal dialog is Claude Code's own throughout.
+     */
+    describe("a permission request while a reply is being spoken", () => {
+      const REPLY = "A permission prompt asks before an action runs. One, two, three, four, five, six, seven, eight, nine, ten.";
+
+      /** Fires every live timer armed for `ms`, oldest first. */
+      function fire(h: Harness, ms: number): void {
+        for (const t of h.timers.filter((x) => x.ms === ms && !x.cancelled)) {
+          t.cancelled = true;
+          t.fn();
+        }
+      }
+
+      /**
+       * The model's words, in a fragment whose second of audio starts as it arrives (the harness
+       * clock is the session's from 1_000_000), so the model is heard until a second from now. A
+       * gap between fragments longer than a turn gap starts a new stretch of speech, so each test
+       * moves the clock a second between the fragments of one stretch.
+       */
+      function modelSays(h: Harness, text: string): void {
+        const at = h.nowMs - 1_000_000;
+        h.router.onOutputTranscript(outputDelta(text, at, at + 1_000));
+      }
+
+      function questionSent(h: Harness): boolean {
+        return h.voice.some((c) => c.kind === "commentary" && c.content.startsWith("Claude wants to"));
+      }
+
+      /** Request A taken up, its reply sent, and the model part-way through speaking it. */
+      async function replyBeingSpoken(h: Harness): Promise<void> {
+        await speak(h, "d_a");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+        h.nowMs += 1_000;
+        modelSays(h, "A permission prompt asks before an action runs. ");
+        h.nowMs += 1_000;
+        modelSays(h, "One, two, three, four, five, ");
+        h.voice.length = 0;
+      }
+
+      // Bug: a permission request landing mid-reply cut the reply off, and the rest was never spoken.
+      it("holds the question while the reply is spoken and asks it once the reply is over (bug: a permission request cut a reply off mid-way)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        expect(h.voice).toEqual([]);
+        expect(h.events.find((e) => e.kind === "permission.held")).toBeDefined();
+        expect(h.events.filter((e) => e.kind === "permission.question-deferred").map((e) => e.data)).toEqual([{ maxWaitMs: 9_000 }]);
+        expect(decisions).toEqual([]); // still held for a voice verdict, not passed to the terminal
+        h.nowMs += 1_000;
+        modelSays(h, "six, seven, eight, nine, ten. ");
+        expect(questionSent(h)).toBe(false);
+        // The reply is heard to its end; its last second of audio plays, the model goes quiet, and
+        // the question goes.
+        h.nowMs += 1_700;
+        fire(h, 1_700);
+        expect(h.voice.map((c) => c.kind)).toEqual(["commentary", "instructions", "instructions"]);
+        expect(h.voice[0]?.content).toBe("Claude wants to run 'pnpm test'. Ask the user whether to allow it.");
+        expect(h.voice[2]?.content).toContain("maple");
+        expect(h.events.filter((e) => e.kind === "permission.question-asked").map((e) => e.data)).toEqual([{ waitedMs: 2_700, capped: false }]);
+      });
+
+      it("waits for the end of the model's audio when a fragment arrives before its words are played", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        const at = h.nowMs - 1_000_000;
+        // The last words arrive now and play for another 1.2 s.
+        h.router.onOutputTranscript(outputDelta("six, seven, eight, nine, ten. ", at, at + 1_200));
+        expect(h.timers.filter((t) => t.ms === 700 && !t.cancelled).length).toBeGreaterThan(0); // the sentence flush only
+        fire(h, 700);
+        expect(questionSent(h)).toBe(false);
+        h.nowMs += 1_900;
+        fire(h, 1_900);
+        expect(questionSent(h)).toBe(true);
+      });
+
+      it("asks at once when the reply has been sent but its speech has not begun", async () => {
+        // The real model, given both before it spoke, said the whole reply and then asked.
+        const h = harness();
+        await speak(h, "d_a");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        h.router.acceptSay(REPLY);
+        h.voice.length = 0;
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+        expect(h.events.filter((e) => e.kind === "permission.question-deferred")).toEqual([]);
+      });
+
+      it("asks at once when the model is speaking but no reply of Claude's is being followed", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        modelSays(h, "Sure, I'll ask Claude. ");
+        h.voice.length = 0;
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+      });
+
+      it("asks when the model pauses for the reply pause with the reply still unfinished", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        fire(h, 700); // the quiet flush alone is a pause between sentences, not the reply's end
+        expect(questionSent(h)).toBe(false);
+        // The last fragment's second of audio, then the reply pause.
+        h.nowMs += 2_500;
+        fire(h, 2_500);
+        expect(questionSent(h)).toBe(true);
+      });
+
+      it("asks when the wait runs out, however long the reply runs", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.nowMs += 9_000;
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(true);
+        expect(h.events.filter((e) => e.kind === "permission.question-asked").map((e) => e.data)).toEqual([{ waitedMs: 9_000, capped: true }]);
+      });
+
+      it("never asks, or withdraws, a question answered in the terminal while it waited", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        fire(h, 9_000);
+        fire(h, 1_500);
+        fire(h, 700);
+        expect(h.voice).toEqual([]);
+        expect(h.events.filter((e) => e.kind === "permission.question-asked")).toEqual([]);
+      });
+
+      it("holds Claude's next reply behind the waiting question, and plays it after the answer", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(h.router.acceptSay("All done, the tests pass.")).toBe("held-for-permission");
+        modelSays(h, "six, seven, eight, nine, ten. ");
+        h.nowMs += 1_700;
+        fire(h, 1_700);
+        expect(questionSent(h)).toBe(true);
+        expect(h.voice.some((c) => c.content === "All done, the tests pass.")).toBe(false);
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_a", content: "All done, the tests pass." });
+      });
+
+      it("releases a waiting question to the terminal without a word to the model when the call ends", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onVoiceEnded();
+        fire(h, 9_000);
+        expect(decisions).toEqual([{ behavior: "passthrough" }]);
+        expect(h.voice.filter((c) => c.kind !== "thinking")).toEqual([]);
+      });
+
+      it("sends the question to the terminal when no voice session takes it after the wait", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.voiceUp = false;
+        h.nowMs += 9_000;
+        fire(h, 9_000);
+        expect(decisions).toEqual([{ behavior: "passthrough" }]);
+        expect(h.events.filter((e) => e.kind === "permission.released").map((e) => e.data)).toEqual([{ why: "no voice session took the question" }]);
+      });
+
+      /** The user's words, beginning now and lasting half a second (the clock moves to their end). */
+      function userSays(h: Harness, text: string): void {
+        const at = h.nowMs - 1_000_000;
+        h.nowMs += 500;
+        h.router.onInputTranscript(inputDelta(text, at, at + 500));
+      }
+
+      /** The model is still telling the reply when the wait's cap runs out, so the question cuts it. */
+      function capCutsTheReply(h: Harness): void {
+        fire(h, 700); // the count so far ends as a sentence of its own at the pause
+        h.nowMs += 8_000;
+        modelSays(h, "six, seven, eight, ");
+        h.nowMs += 1_000;
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(true);
+        h.nowMs += 1_000;
+        modelSays(h, "Claude wants to run the tests. ");
+        h.nowMs += 1_000;
+        modelSays(h, "May I go ahead? ");
+      }
+
+      const CUT_REOFFER = `The user heard only the start of this result: you were cut off before its end. Say it again now, whole, in your own words, if it still applies, and skip anything the user already answered or changed. Claude's result: ${REPLY}`;
+
+      function commentaries(h: Harness): string[] {
+        return h.voice.filter((c) => c.kind === "commentary").map((c) => c.content);
+      }
+
+      // Bug: the user's spoken answer to the question that cut a reply off was taken for the user
+      // talking over the reply, so the reply was never offered again.
+      it("offers again a reply the question cut off, after the user answers the question aloud (bug: answering the question counted as cutting the reply short)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        capCutsTheReply(h);
+        h.voice.length = 0;
+        userSays(h, "yes, go ahead");
+        h.nowMs += 500;
+        modelSays(h, `${approvalPhrase("maple")}. `);
+        await flushMicrotasks();
+        expect(decisions.map((d) => d.behavior)).toEqual(["allow"]);
+        expect(commentaries(h)).toEqual([expect.stringMatching(/^The user heard only the start of this result: you were cut off before its end\./u)]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+        expect(kinds(h, "request.reply-cut-by-user")).toEqual([]);
+      });
+
+      // Bug: Claude's follow-up reply ("All done") replaced the reply the question had cut off, so
+      // the rest of that reply was never spoken.
+      it("offers a cut reply again before Claude's follow-up reply, not replaced by it (bug: the follow-up swallowed the cut reply)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        capCutsTheReply(h);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        h.nowMs += 3_000;
+        expect(h.router.acceptSay("All done, the file is created.")).toBe("sent");
+        expect(commentaries(h)).toEqual([CUT_REOFFER, "All done, the file is created."]);
+        expect(kinds(h, "request.reply-superseded")).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      it("offers a cut reply again before a follow-up reply held during the wait, once the question that cut it is answered", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(h.router.acceptSay("All done, the file is created.")).toBe("held-for-permission");
+        fire(h, 700); // a pause between sentences
+        h.nowMs += 2_500;
+        fire(h, 2_500); // the last second of audio and the reply pause: the question goes, and the reply is cut
+        expect(questionSent(h)).toBe(true);
+        h.nowMs += 1_000;
+        modelSays(h, "May I go ahead? ");
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([CUT_REOFFER, "All done, the file is created."]);
+        expect(kinds(h, "request.reply-superseded")).toEqual([]);
+      });
+
+      it("keeps a cut reply's held re-offer when Claude's follow-up reply is held after it", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        capCutsTheReply(h); // judged cut while the permission is pending: its re-offer is held
+        expect(h.router.acceptSay("All done, the file is created.")).toBe("held-for-permission");
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([CUT_REOFFER, "All done, the file is created."]);
+      });
+
+      it("holds the question while the audio of a reply still being followed plays past the reply pause", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.nowMs += 1_000;
+        const at = h.nowMs - 1_000_000;
+        h.router.onOutputTranscript(outputDelta("six, seven, eight, ", at, at + 3_000)); // three seconds of audio
+        h.nowMs += 2_000; // past the reply pause from its arrival, within its audio
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(false);
+        expect(kinds(h, "permission.question-deferred")).toHaveLength(1);
+      });
+
+      // The question names the action the reply described, so its fragments share the reply's
+      // words, and the user answers within a turn gap of them.
+      it("offers again a reply the question cut into, when the question shares its words and the user answers at once (bug: the answer counted as cutting the reply short)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        fire(h, 700);
+        h.nowMs += 8_000;
+        modelSays(h, "six, seven, eight, "); // still telling the reply as the cap runs out
+        h.nowMs += 1_000;
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(true);
+        h.nowMs += 1_000;
+        modelSays(h, "Claude wants to run an action. ");
+        h.nowMs += 1_000;
+        modelSays(h, "May I run that action ");
+        h.nowMs += 300;
+        userSays(h, "yes, go ahead");
+        h.nowMs += 1_000;
+        modelSays(h, "Okay. ");
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        replyWindowRunsOut(h);
+        expect(kinds(h, "request.reply-cut-by-user")).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      it("does not offer again a reply the user spoke over before the question cut into it", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.nowMs += 200;
+        userSays(h, "okay, that's enough counting");
+        h.nowMs += 9_000;
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(true);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([]);
+        expect(kinds(h, "request.reply-cut-by-user").map((e) => e.ids?.request)).toEqual(["d_a"]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      });
+
+      it("gives a cut reply that was also out of date the cut framing", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        await speak(h, "d_b"); // a newer request waits: A's reply is out of date
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+        expect(kinds(h, "request.reply-stale")).toHaveLength(1);
+        h.nowMs += 1_000;
+        modelSays(h, "A permission prompt asks before an action runs. ");
+        h.nowMs += 1_000;
+        modelSays(h, "One, two, three, four, five, ");
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        capCutsTheReply(h);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([expect.stringMatching(/^The user heard only the start of this result: you were cut off before its end\./u)]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: true, cut: true }]);
+      });
+
+      // The model paused mid-reply for longer than the reply pause, so no wait ran, and the
+      // question sent at once cut the reply off; nothing judged it cut.
+      it("offers again a reply a question sent at once cut into, in a long pause (bug: the reply was judged heard)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700); // the count so far ends as a sentence at the pause
+        h.nowMs += 2_600; // the last fragment's second of audio, then 1.6 s of silence
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true); // asked at once: no wait
+        h.nowMs += 1_000;
+        modelSays(h, "Claude wants to run the tests. ");
+        h.nowMs += 1_000;
+        modelSays(h, "May I go ahead? ");
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([CUT_REOFFER]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      it("offers again a reply the held question cut into at the reply pause, when the request came within it", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700);
+        h.nowMs += 2_000; // the last fragment's second of audio, then 1 s of silence: within the reply pause
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(false);
+        h.nowMs += 600;
+        fire(h, 500);
+        expect(questionSent(h)).toBe(true);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([CUT_REOFFER]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      // A question sent at once was taken to cut a reply the model had stopped telling long before,
+      // so a reply told in fewer words was offered again as cut off.
+      it("does not offer again a reply the model stopped telling 8 s before a question sent at once (bug: re-offered as cut off)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700);
+        h.nowMs += 1_000 + 8_000; // the last fragment's second of audio, then 8 s of silence
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      });
+
+      it("does not offer again a reply the model stopped telling, when its own speech since kept the conversation going (bug: re-offered as cut off)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        fire(h, 700);
+        // Speech of the model's own that carries none of the reply, as a progress note would.
+        for (const sentence of ["Claude is still working on it. ", "It is reading the logs now. "]) {
+          h.nowMs += 9_000;
+          modelSays(h, sentence);
+          fire(h, 700);
+        }
+        h.nowMs += 4_000; // about 22 s after the reply's last words
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(true);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([]);
+        expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+      });
+
+      // The model's own connective before a pause was read as it having moved on from the reply.
+      it("offers again a reply the question cut into at a pause after the model's own connective sentence (bug: the reply was judged heard)", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+        h.nowMs += 1_000;
+        modelSays(h, "A permission prompt asks before an action runs. ");
+        h.nowMs += 1_000;
+        modelSays(h, "Let me count it out for you. ");
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        fire(h, 700);
+        h.nowMs += 2_500;
+        fire(h, 2_500);
+        expect(questionSent(h)).toBe(true);
+        h.voice.length = 0;
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(commentaries(h)).toEqual([CUT_REOFFER]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([{ stale: false, cut: true }]);
+      });
+
+      // An earlier reply, told in fewer words and still followed, shared words with a later one
+      // the question cut; both were judged cut.
+      it("does not offer again an earlier reply heard in fewer words when the question cuts a later one (bug: the earlier reply offered again as cut)", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        expect(h.router.acceptSay("The tests pass and the build is green. I also tidied the fixtures and updated the changelog.")).toBe("sent");
+        h.nowMs += 1_000;
+        modelSays(h, "The tests pass and the build is green. ");
+        h.nowMs += 2_500;
+        const uat = h.nowMs - 1_000_000;
+        h.router.onInputTranscript(inputDelta("then update the docs", uat, uat + 500));
+        h.nowMs += 600;
+        await h.router.onDelegation(delegation("d_b", uat + 600));
+        h.router.onAgentEvent(takenUp("d_b"));
+        h.nowMs += 1_000;
+        expect(h.router.acceptSay("The docs are updated. The docs build is green and the docs tests pass, so next I publish the site and tag the release.")).toBe("sent");
+        h.nowMs += 1_000;
+        modelSays(h, "The docs are updated. ");
+        h.nowMs += 1_000;
+        modelSays(h, "The docs build is green and the docs tests pass, ");
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.nowMs += 9_000;
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(true);
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.ids?.request)).not.toContain("d_a");
+        expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toContain("d_a");
+      });
+
+      it("still lets a follow-up reply replace one the model never began", async () => {
+        const h = harness();
+        await speak(h, "d_a");
+        h.router.onAgentEvent(takenUp("d_a"));
+        h.nowMs += 3_000;
+        h.router.acceptSay(REPLY);
+        h.nowMs += 3_000;
+        h.voice.length = 0;
+        h.router.acceptSay("All done, the file is created.");
+        expect(commentaries(h)).toEqual(["All done, the file is created."]);
+        expect(kinds(h, "request.reply-superseded").map((e) => e.ids?.request)).toEqual(["d_a"]);
+      });
+
+      // Bug: a reply held during the wait replaced the reply being spoken, so the wait ended at the
+      // first pause between sentences and the question cut the reply off.
+      it("keeps waiting for the reply being spoken when Claude's next reply arrives during the wait (bug: a say during the wait cut the wait short)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(h.router.acceptSay("All done, the file is created.")).toBe("held-for-permission");
+        fire(h, 700);
+        // The quiet after a heard reply (its audio, then 700 ms) is not enough while it is unfinished.
+        h.nowMs += 1_700;
+        fire(h, 1_700);
+        expect(questionSent(h)).toBe(false);
+        h.nowMs += 800;
+        fire(h, 2_500);
+        expect(questionSent(h)).toBe(true);
+      });
+
+      // Bug: a permission arriving just after a reply's last words arrived, with their audio still
+      // playing, was asked at once and cut the end of the reply off.
+      it("waits for a heard reply's audio to finish before asking (bug: a question cut off the end of a reply still playing)", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const at = h.nowMs - 1_000_000;
+        h.router.onOutputTranscript(outputDelta("six, seven, eight, nine, ten. ", at, at + 2_500));
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.nowMs += 300;
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        expect(questionSent(h)).toBe(false);
+        expect(kinds(h, "permission.question-deferred")).toHaveLength(1);
+        h.nowMs += 2_900;
+        fire(h, 2_900); // the audio's end, then the pause after a heard reply
+        expect(questionSent(h)).toBe(true);
+      });
+
+      it("never takes the user's speech during the wait as the answer to the question asked after it", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        userSays(h, "yes, go ahead");
+        h.nowMs += 500;
+        modelSays(h, "six, seven, eight, nine, ten. ");
+        h.nowMs += 1_700;
+        fire(h, 1_700);
+        expect(questionSent(h)).toBe(true);
+        h.nowMs += 1_000;
+        modelSays(h, `${approvalPhrase("maple")}. `);
+        await flushMicrotasks();
+        expect(decisions).toEqual([]);
+        expect(h.router.pendingPermission()).not.toBeNull();
+      });
+
+      function terminalNotices(h: Harness): string[] {
+        return h.voice.filter((c) => c.kind === "instructions" && c.content.includes("now shown in Claude's terminal")).map((c) => c.content);
+      }
+
+      it("tells the voice model nothing of a question it was never asked when the bridge is re-bound during the wait", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        h.router.onSessionBound(anotherSession(h));
+        expect(terminalNotices(h)).toEqual([]);
+        expect(h.events.filter((e) => e.kind === "permission.released").map((e) => e.data)).toEqual([{ why: "the bridge was re-bound" }]);
+      });
+
+      it("tells the voice model nothing of a question it was never asked when the session becomes unreachable during the wait", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        h.router.onAgentEvent(permissionEvent("abcde", []));
+        goneAway(h);
+        expect(terminalNotices(h)).toEqual([]);
+        expect(h.events.filter((e) => e.kind === "permission.released").map((e) => e.data)).toEqual([{ why: "the session is no longer reachable" }]);
+      });
+
+      it("tells the voice model nothing of a question it was never asked when the hold runs out during the wait", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        fire(h, 20_000);
+        // Claude Code's own hold answers it from the terminal; the router only lets it go.
+        expect(h.events.filter((e) => e.kind === "permission.expired")).toHaveLength(1);
+        expect(h.router.pendingPermission()).toBeNull();
+        expect(terminalNotices(h)).toEqual([]);
+        fire(h, 9_000);
+        expect(questionSent(h)).toBe(false);
+      });
     });
 
     it("drops a held re-offer once Claude's newer reply for the request arrives, and plays only the newer one", async () => {

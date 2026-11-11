@@ -528,6 +528,14 @@ export class ScratchSession {
     await exec("hc", ["send", this.terminal, text]);
   }
 
+  /**
+   * Presses `keys` in the session's terminal (`hc keys` names: `enter`, `down`, …), as the user at
+   * the screen would; a scenario answers Claude Code's own permission dialog this way.
+   */
+  async pressKeys(...keys: string[]): Promise<void> {
+    await exec("hc", ["keys", this.terminal, ...keys]);
+  }
+
   /** Waits until the terminal's screen matches `pattern`, failing with `what` after `timeoutMs`. */
   async waitForScreen(what: string, pattern: { test(screen: string): boolean }, timeoutMs = 60_000, signal?: AbortSignal): Promise<string> {
     const deadline = Date.now() + timeoutMs;

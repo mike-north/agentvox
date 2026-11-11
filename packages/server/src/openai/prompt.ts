@@ -324,6 +324,18 @@ export function staleReplyCommentary(reply: string, saidSince: string, user: Add
 }
 
 /**
+ * The commentary that offers a reply again after the model began it and was cut off before its end
+ * with nobody speaking over it (a permission question took the floor). It says only the start was heard,
+ * so the model gives the whole of it again rather than treating it as given, and names what the user
+ * said since, as {@link reofferedReplyCommentary} does.
+ */
+export function cutReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
+  return framed(reply, saidSince, (quote) =>
+    `${user.nameAtStart} heard only the start of this result: you were cut off before its end.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it again now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`,
+  );
+}
+
+/**
  * The commentary that offers a reply again after it reached the model while the user was talking
  * and was never spoken. It names what the user said since, so the model can drop what no longer
  * applies, and says the reply has not been heard, so the model does not treat it as already given.
