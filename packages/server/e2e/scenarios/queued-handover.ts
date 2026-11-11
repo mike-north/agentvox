@@ -17,6 +17,7 @@
  * Tier A only: the question for the real model is its wording, and this scenario does not ask it.
  */
 import { loadHandoverPhrases, type HandoverNotePhrases } from "../harness/handover-phrases.js";
+import { noteHas as has, noWorkingNoteCheck, queuedNoteCheck, startedNoteChecks } from "../harness/queued-handover.js";
 import { requestAudioCheck } from "../harness/run-checks.js";
 import { exec } from "../harness/system.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
@@ -36,11 +37,6 @@ const THINKING = "session.thinking.append";
 /** The notes (thinking appends) the voice model received for one request, in order. */
 function notesFor(ctx: ScenarioContext, request: string): RecordedCommand[] {
   return (ctx.standIn?.record.commands ?? []).filter((c) => c.type === THINKING && c.delegationId === request);
-}
-
-/** Whether a note holds a phrase; a missing phrase table matches nothing (checks of absence also require the table). */
-function has(note: RecordedCommand, phrase: string | undefined): boolean {
-  return phrase !== undefined && note.content?.includes(phrase) === true;
 }
 
 /**
@@ -96,8 +92,7 @@ const queuedHandover: Scenario = {
     standIn.userSays(SECOND_UTTERANCE);
     const queued = standIn.delegate();
     const queuedNote = await standIn.waitFor("a hand-over note for the queued request", () => notesFor(ctx, queued)[0]);
-    ctx.check("the queued request's note says it is queued", has(queuedNote, phrases?.queued), JSON.stringify(queuedNote.content));
-    ctx.check("no \"working on it\" note was sent for the queued request", phrases !== null && !notesFor(ctx, queued).some((n) => has(n, phrases.working)), `phrase: ${phrases?.working ?? "(unknown)"}`);
+    for (const check of [queuedNoteCheck(queuedNote, phrases), noWorkingNoteCheck(notesFor(ctx, queued), phrases)]) ctx.check(check.name, check.ok, check.evidence);
     const queuedAck = acknowledgementFor(queuedNote, phrases);
     ctx.check("the line the model would speak is the queued line", phrases !== null && queuedAck === phrases.queuedAcknowledgement, JSON.stringify(queuedAck));
     standIn.voiceSays(queuedAck);
@@ -107,15 +102,13 @@ const queuedHandover: Scenario = {
     const behind = await ctx.waitForEvent("the request to be queued behind the typed turn", (e) => e.kind === "request.queued-behind-turn" && e.request === queued, 90_000);
     const entered = await ctx.waitForEvent("the queued request to enter", (e) => e.kind === "request.entered" && e.request === queued, 90_000);
     ctx.check("the request entered only after the typed turn's Stop", behind.seq < entered.seq && typed.seq < behind.seq, `prompt-submitted #${String(typed.seq)}, queued-behind-turn #${String(behind.seq)}, entered #${String(entered.seq)}`);
-    const started = await standIn.waitFor("the started note", () => notesFor(ctx, queued).find((n) => has(n, phrases?.started)));
-    ctx.check("the started note followed the queued note", notesFor(ctx, queued).indexOf(started) > notesFor(ctx, queued).indexOf(queuedNote), `notes: ${String(notesFor(ctx, queued).length)}`);
+    await standIn.waitFor("the started note", () => notesFor(ctx, queued).find((n) => has(n, phrases?.started)));
 
     const reply = await standIn.waitForCommand("the queued request's reply to speak", (c) => c.type === "session.commentary.append" && c.delegationId === queued);
     ctx.check("Claude's reply to the queued request was voiced", reply.content?.includes(branch) === true, `commentary for ${queued}: ${JSON.stringify(reply.content)}`);
     standIn.voiceSays(reply.content ?? "");
     await ctx.waitForEvent("the queued request's turn to end", (e) => e.kind === "request.answered" && e.request === queued);
-    const startedCount = notesFor(ctx, queued).filter((n) => has(n, phrases?.started)).length;
-    ctx.check("the started note was sent exactly once", startedCount === 1, `${String(startedCount)} started notes`);
+    for (const check of startedNoteChecks(notesFor(ctx, queued), phrases)) ctx.check(check.name, check.ok, check.evidence);
     await ctx.hangUp();
   },
 };
