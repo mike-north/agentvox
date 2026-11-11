@@ -327,6 +327,56 @@ describe("the surface socket on the assembled bridge", () => {
     await server.endVoice(null);
     const event = await owner.next("event");
     expect(event.event).toEqual({ kind: "call.ended", by: "terminal" });
+    expect(endedLog()).toEqual([{ by: "terminal" }]);
+  });
+
+  /** The `by` of every `call.ended` the bridge logged. */
+  function endedLog(): unknown[] {
+    return events.filter((e) => e.kind === "call.ended").map((e) => e.data);
+  }
+
+  it("regression: a hang-up pressed on the page tells every page it was the page, as the log does", async () => {
+    await startBridge();
+    const owner = await connect(P1);
+    const watcher = await connect(P2);
+    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await owner.next("ack");
+    owner.command("c2", "call.hangUp");
+    expect((await watcher.next("event")).event).toEqual({ kind: "call.ended", by: "page" });
+    expect((await owner.next("event")).event).toEqual({ kind: "call.ended", by: "page" });
+    expect(endedLog()).toEqual([{ by: "page" }]);
+  });
+
+  it("a hang-up pressed from the terminal's control surface is told to pages as the terminal", async () => {
+    await startBridge();
+    const owner = await connect(P1);
+    const band = await connect({ host: "claude-code", role: "control", id: "band-1" });
+    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await owner.next("ack");
+    band.command("c2", "call.hangUp");
+    expect((await owner.next("event")).event).toEqual({ kind: "call.ended", by: "terminal" });
+    expect(endedLog()).toEqual([{ by: "terminal" }]);
+  });
+
+  it("regression: a call ended because its page was lost is not attributed to the terminal", async () => {
+    await startBridge();
+    // Own ids: an earlier test's page closing late is logged here too, and must not stand in for this one's.
+    const owner = await connect({ host: "page", role: "media", id: "lost-owner" });
+    const watcher = await connect({ host: "page", role: "media", id: "lost-watcher" });
+    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await owner.next("ack");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    owner.close();
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === "lost-owner")).toBe(true);
+    });
+    vi.advanceTimersByTime(5_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => {
+      expect(endedLog()).toEqual([{ by: "page-lost" }]);
+    });
+    expect((await watcher.next("event")).event).toEqual({ kind: "call.ended", by: "page-lost" });
+    expect(endedLog()).toEqual([{ by: "page-lost" }]);
   });
 });
 

@@ -143,6 +143,8 @@ export {
   rejectedEnvelopeSchema,
   surfaceEnvelopeSchema,
   surfaceEventBodySchema,
+  callEndedBySchema,
+  type CallEndedBy,
   surfaceIdentitySchema,
   type AckEnvelope,
   type BridgeEnvelope,

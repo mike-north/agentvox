@@ -208,6 +208,24 @@ it.each([
   expect(h.page.facts.dropped).toBeUndefined();
 });
 
+/**
+ * Wording the page shows for each reason a call ended; the unknown reason is what an older page
+ * sees from a newer bridge, and must never name the terminal.
+ */
+it.each([
+  ["terminal", "Disconnected from the terminal. You can close this tab."],
+  ["page", "You ended the call. You can close this tab."],
+  ["phone", "The call was ended from your phone. You can close this tab."],
+  ["page-lost", "You can close this tab."],
+  ["phone-link-failed", "You can close this tab."],
+  ["a-reason-from-a-newer-bridge", "You can close this tab."],
+] as const)("regression: a call ended by %s says %j under Call ended, never another party's reason", async (by, detail) => {
+  const h = await openCall();
+  h.page.onBridgeEvent({ kind: "call.ended", by } as unknown as SurfaceEventBody);
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended", detail });
+});
+
 it("keeps a genuine laptop drop visible when no intentional ending supersedes it", async () => {
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));

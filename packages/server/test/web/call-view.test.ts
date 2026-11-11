@@ -458,8 +458,8 @@ describe("deriveCallView controls", () => {
     expect(deriveCallView(IDLE_LOCAL)).toMatchObject({ canMute: false, canEnd: false });
   });
 
-  // Mike's mute decision: the button may show a cue while a press syncs to the bridge, but it
-  // always responds at once, so the cue never changes what the button or the status line says.
+  // The mute button may show a cue while a press syncs to the bridge, but it always responds at
+  // once, so the cue never changes what the button or the status line says.
   it("carries the mute syncing cue without changing anything else, muted or not", () => {
     for (const muted of [false, true]) {
       const settled = deriveCallView({ ...LIVE_LOCAL, muted, muteSyncing: false });

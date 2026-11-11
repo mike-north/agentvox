@@ -612,9 +612,7 @@ function onBridgeEvent(event: SurfaceEventBody): void {
       if (event.level !== "info") console.warn(event.message);
       break;
     case "call.ended":
-      if (event.by === "moved-to-phone") movedToPhone();
-      else if (event.by === "agent") endedByAgent();
-      else endedByTerminal();
+      endedBy(event.by);
       break;
   }
 }
@@ -724,10 +722,37 @@ function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
   window.close();
 }
 
-/** The terminal hung up: drop the call and close. */
-function endedByTerminal(): void {
+/**
+ * The bridge says the call ended and why: drop the call and close, naming only who it knows
+ * did it. A reason this page does not know (a newer bridge's) gets the generic wording, never
+ * another party's.
+ */
+function endedBy(by: string): void {
+  switch (by) {
+    case "moved-to-phone":
+      movedToPhone();
+      break;
+    case "agent":
+      endedByAgent();
+      break;
+    case "terminal":
+      endedByDetail("Disconnected from the terminal. You can close this tab.");
+      break;
+    case "page":
+      endedByDetail("You ended the call. You can close this tab.");
+      break;
+    case "phone":
+      endedByDetail("The call was ended from your phone. You can close this tab.");
+      break;
+    default:
+      endedByDetail("You can close this tab.");
+  }
+}
+
+/** Drops the call and closes with `detail` under the "Call ended" title. */
+function endedByDetail(detail: string): void {
   voice.end();
-  closeTab("Disconnected from the terminal. You can close this tab.");
+  closeTab(detail);
 }
 
 /** The voice agent hung up because the user asked it to: drop the call and close. */

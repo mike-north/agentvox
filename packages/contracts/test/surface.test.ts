@@ -478,7 +478,10 @@ describe("bridgeEnvelopeSchema", () => {
     for (const event of bodies) {
       expect(bridgeEnvelopeSchema.parse({ type: "event", event })).toEqual({ type: "event", event });
     }
-    expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by: "phone" } }).success).toBe(
+    for (const by of ["terminal", "page", "phone", "agent", "moved-to-phone", "page-lost", "phone-link-failed"]) {
+      expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by } }).success).toBe(true);
+    }
+    expect(bridgeEnvelopeSchema.safeParse({ type: "event", event: { kind: "call.ended", by: "nobody" } }).success).toBe(
       false,
     );
   });

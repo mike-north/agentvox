@@ -107,10 +107,31 @@ export interface RejectedEnvelope {
   readonly message: string;
 }
 
+/**
+ * Who or what ended a call, as a page is told. `terminal`, `page` and `phone` are the surfaces a
+ * person pressed Hang up on; `agent` is the voice agent hanging up at the user's request;
+ * `moved-to-phone` is a phone taking the call over. `page-lost` (the page holding the call
+ * vanished past the grace period) and `phone-link-failed` (the bridge ended a phone call whose
+ * answer never reached the phone) are the bridge acting alone: no person asked, so a page names
+ * no one. A page treats a value it does not know the same way.
+ */
+export const callEndedBySchema = z.enum([
+  "terminal",
+  "page",
+  "phone",
+  "agent",
+  "moved-to-phone",
+  "page-lost",
+  "phone-link-failed",
+]);
+
+/** Who or what ended a call; see {@link callEndedBySchema}. */
+export type CallEndedBy = z.infer<typeof callEndedBySchema>;
+
 /** Something that happened and is not state: a caption, how a call ended, a log line for a toast. */
 export type SurfaceEventBody =
   | { readonly kind: "caption"; readonly role: "user" | "assistant"; readonly text: string; readonly final: boolean }
-  | { readonly kind: "call.ended"; readonly by: "terminal" | "agent" | "moved-to-phone" }
+  | { readonly kind: "call.ended"; readonly by: CallEndedBy }
   | { readonly kind: "log"; readonly level: "info" | "warn" | "error"; readonly message: string };
 
 /** Runtime schema of a {@link SurfaceEventBody}. */
@@ -121,7 +142,7 @@ export const surfaceEventBodySchema = z.discriminatedUnion("kind", [
     text: z.string(),
     final: z.boolean(),
   }),
-  z.strictObject({ kind: z.literal("call.ended"), by: z.enum(["terminal", "agent", "moved-to-phone"]) }),
+  z.strictObject({ kind: z.literal("call.ended"), by: callEndedBySchema }),
   z.strictObject({ kind: z.literal("log"), level: z.enum(["info", "warn", "error"]), message: z.string() }),
 ]);
 

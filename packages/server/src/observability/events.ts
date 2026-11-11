@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
+import type { CallEndedBy, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
@@ -390,8 +390,8 @@ export interface EventCatalogue {
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
-  /** The terminal, the call's page or the voice agent hung up. */
-  "call.ended": { readonly by: "terminal" | "page" | "phone" | "agent" };
+  /** A call ended: a person hung up, the voice agent did, or the bridge did on its own (`page-lost`, `phone-link-failed`). */
+  "call.ended": { readonly by: CallEndedBy };
   /** A hang-up from a page that no longer holds the call was ignored. */
   "call.hang-up-ignored": NoData;
   /** A new call is replacing the one still up (`ids.call` is the one being closed). */
