@@ -11,11 +11,12 @@
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
  *
- * Text the bridge hands the model to speak or to quote is kept from holding a phrase, since the
- * model may read it back as a sentence of its own: Claude's replies are refused when
- * {@link containsTriggerPhrase} finds one, and the user's quoted words have each phrase replaced by
- * its name ({@link nameTriggerPhrases}). Both find phrases the same way, by what a voice would read
- * aloud. The phrases themselves are worded in `openai/trigger-phrases.ts`.
+ * Two kinds of text the bridge hands the model are kept from holding a phrase, since the model may
+ * read them back as a sentence of its own. Claude's `say` text is refused, and the excerpt of a
+ * turn that ended without one is left out, when {@link containsTriggerPhrase} finds one. The
+ * user's words a frame quotes have each phrase replaced by its name ({@link nameTriggerPhrases}).
+ * Both find phrases the same way, by what a voice would read aloud. The phrases themselves are
+ * worded in `openai/trigger-phrases.ts`.
  */
 import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../openai/trigger-phrases.js";
 
@@ -156,13 +157,30 @@ const WORD_PART = /^[\p{L}\p{N}\p{Cf}]$/u;
 /** An invisible format character (zero-width space, soft hyphen, joiner). */
 const FORMAT_CHAR = /^\p{Cf}$/u;
 
-/** `text` folded as {@link heardWords} reads it, one character at a time, each with its source. */
-function readChars(text: string): ReadChar[] {
+/**
+ * A written character that is neither a letter, a digit, a mark nor a format character: a symbol,
+ * punctuation or space. Some symbols fold into letters (™ to "TM", ⒜ to "(a)", ⼀ to 一), so such a
+ * character is read both ways (see {@link heardReadings}).
+ */
+const SYMBOL_CHAR = /^[^\p{L}\p{N}\p{M}\p{Cf}]$/u;
+
+/** A symbol that folds into at least one letter or digit, so its two readings differ. */
+function foldsIntoWordPart(written: string): boolean {
+  return SYMBOL_CHAR.test(written) && /[\p{L}\p{N}]/u.test(written.normalize("NFKD"));
+}
+
+/**
+ * `text` folded as {@link heardWords} reads it, one character at a time, each with its source. With
+ * `symbolsAsBreaks`, a written symbol ({@link SYMBOL_CHAR}) is read as a word break instead of
+ * being folded.
+ */
+function readChars(text: string, symbolsAsBreaks: boolean): ReadChar[] {
   const chars: ReadChar[] = [];
   let at = 0;
   for (const written of text) {
     const end = at + written.length;
-    for (const char of written.normalize("NFKD").replace(/\p{Mn}/gu, "")) chars.push({ char, start: at, end });
+    const read = symbolsAsBreaks && SYMBOL_CHAR.test(written) ? " " : written.normalize("NFKD").replace(/\p{Mn}/gu, "");
+    for (const char of read) chars.push({ char, start: at, end });
     at = end;
   }
   return chars;
@@ -217,12 +235,15 @@ function runsOf<T>(items: readonly T[], kind: (item: T) => boolean): { readonly 
  * the words around it already reads "Hangíng" as "hanging".
  *
  * Each letter keeps where in `text` it was written, so a match can be found again in the text as
- * written ({@link nameTriggerPhrases}). Folding is done one written character at a time
- * (compatibility decomposition, which is what folding the whole text and then decomposing it
- * gives), so every letter it yields belongs to exactly one written character.
+ * written ({@link nameTriggerPhrases}). Folding is done one written character at a time, by
+ * compatibility decomposition, so every letter it yields belongs to exactly one written character;
+ * that gives the same match as folding the whole text and then decomposing it.
+ *
+ * With `symbolsAsBreaks`, a symbol that would fold into letters is read as a break instead; see
+ * {@link heardReadings} for why both readings are needed.
  */
-function heardWords(text: string): HeardLetter[][] {
-  return runsOf(readChars(text), (c) => WORD_PART.test(c.char))
+function heardWords(text: string, symbolsAsBreaks = false): HeardLetter[][] {
+  return runsOf(readChars(text, symbolsAsBreaks), (c) => WORD_PART.test(c.char))
     .filter((run) => run.kind)
     .flatMap(({ items: visible }) => {
       const mixed = visible.some((c) => /^[A-Za-z]$/u.test(c.char));
@@ -247,6 +268,18 @@ function heardWords(text: string): HeardLetter[][] {
     .filter((word) => word.length > 0);
 }
 
+/**
+ * Every way `text` may be heard: {@link heardWords} as folded, and, when it holds a symbol that
+ * folds into letters or digits (™, ℠, №, ⒜, Ⓐ, ⼀, the squared CJK units), also with each such
+ * symbol read as a break. A voice may say "TM" for ™, and {@link detectTrigger} reads any
+ * character that is not a letter or digit as a break, so "Hanging™up." fires there while its folded
+ * reading, "hanging" and "tmup", holds no phrase. A phrase heard in either reading counts.
+ */
+function heardReadings(text: string): HeardLetter[][][] {
+  const folded = heardWords(text);
+  return Array.from(text).some(foldsIntoWordPart) ? [folded, heardWords(text, true)] : [folded];
+}
+
 /** Whether `heard` (one word, or words joined across a break) reads as `target`, letter by letter. */
 function readsAs(heard: readonly HeardLetter[], target: readonly string[]): boolean {
   return heard.length === target.length && heard.every((h, i) => h.letter === target[i] || h.free);
@@ -259,21 +292,24 @@ interface HeardSpan {
 }
 
 /**
- * Every run of whole words in `words` that reads as `phrase`, joined across any breaks between
- * them, as the span of `text` it was written in; overlapping runs are all reported.
+ * Every run of whole words, in any of `readings` ({@link heardReadings}), that reads as `phrase`,
+ * joined across any breaks between them, as the span of the text it was written in; overlapping
+ * runs are all reported.
  */
-function phraseSpans(words: readonly HeardLetter[][], phrase: string): HeardSpan[] {
+function phraseSpans(readings: readonly HeardLetter[][][], phrase: string): HeardSpan[] {
   const target = heardWords(phrase)
     .flat()
     .map((h) => h.letter);
   const spans: HeardSpan[] = [];
-  for (let start = 0; start < words.length; start++) {
-    const joined: HeardLetter[] = [];
-    for (let end = start; end < words.length && joined.length < target.length; end++) {
-      joined.push(...(words[end] ?? []));
-      const first = joined[0];
-      const last = joined.at(-1);
-      if (first !== undefined && last !== undefined && readsAs(joined, target)) spans.push({ start: first.start, end: last.end });
+  for (const words of readings) {
+    for (let start = 0; start < words.length; start++) {
+      const joined: HeardLetter[] = [];
+      for (let end = start; end < words.length && joined.length < target.length; end++) {
+        joined.push(...(words[end] ?? []));
+        const first = joined[0];
+        const last = joined.at(-1);
+        if (first !== undefined && last !== undefined && readsAs(joined, target)) spans.push({ start: first.start, end: last.end });
+      }
     }
   }
   return spans;
@@ -290,15 +326,17 @@ function phraseSpans(words: readonly HeardLetter[][], phrase: string): HeardSpan
  * fullwidth letters, accents, Cyrillic or Greek lookalike letters, and a word that mixes Latin
  * letters with another script's or holds Latin letters outside a to z (see {@link heardWords}), and
  * with word breaks moved, hidden or missing ("Hang-ing up", "Hang\u200Bing up",
- * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase. The phrase's
+ * "Hanging\u200Bup", "hangingup"), since a voice reads each of those as the phrase, and with a
+ * symbol between its words read either as the letters it folds into or as a break ("Hanging™up",
+ * see {@link heardReadings}), so that it finds every phrase {@link detectTrigger} fires on. The phrase's
  * ends must still fall on word ends, so "stopped" or "hung" never match; a phrase inside a longer
  * sentence does. Not caught: a phrase split across two separate says, and a word written wholly in
  * lookalikes from a script other than Cyrillic or Greek.
  */
 export function containsTriggerPhrase(text: string, codeword: string | null): boolean {
-  const words = heardWords(text);
+  const readings = heardReadings(text);
   const phrases = [STOP_PHRASE, HANG_UP_PHRASE, ...(codeword === null ? [] : [codeword])];
-  return phrases.some((phrase) => phraseSpans(words, phrase).length > 0);
+  return phrases.some((phrase) => phraseSpans(readings, phrase).length > 0);
 }
 
 /**
@@ -307,19 +345,24 @@ export function containsTriggerPhrase(text: string, codeword: string | null): bo
  * a model that reads the quote back says the name and never the phrase. It finds the phrases
  * exactly as {@link containsTriggerPhrase} does, so no phrase that guard would refuse survives;
  * the words between and around them are kept as written, and text with no phrase in it is
- * returned unchanged. Where two matches overlap, the earlier is named, and the later then holds
- * no whole phrase.
+ * returned unchanged. Matches that overlap (the same phrase heard in two readings, or a phrase
+ * repeated without a break) are named once, as one stretch of text, so no part of either is left.
  */
 export function nameTriggerPhrases(text: string): string {
-  const words = heardWords(text);
+  const readings = heardReadings(text);
   const found = [
-    ...phraseSpans(words, STOP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.stop })),
-    ...phraseSpans(words, HANG_UP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.hangUp })),
+    ...phraseSpans(readings, STOP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.stop })),
+    ...phraseSpans(readings, HANG_UP_PHRASE).map((span) => ({ ...span, name: TRIGGER_PHRASE_NAMES.hangUp })),
   ].sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged: { start: number; end: number; name: string }[] = [];
+  for (const span of found) {
+    const last = merged.at(-1);
+    if (last !== undefined && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else merged.push({ ...span });
+  }
   let named = "";
   let at = 0;
-  for (const span of found) {
-    if (span.start < at) continue;
+  for (const span of merged) {
     named += text.slice(at, span.start) + span.name;
     at = span.end;
   }

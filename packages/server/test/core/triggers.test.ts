@@ -287,6 +287,11 @@ describe("containsTriggerPhrase", () => {
       ["the hang-up phrase inside a Japanese clause", "すぐにhanging upします。", null],
       ["the stop phrase inside a Chinese clause", "好的stopping Claude now了", null],
       ["a lookalike in a Latin word inside a Japanese clause", "了解、Ꮋanging upです", null],
+      // Regression: a symbol that folds into letters, set between the phrase's words, made the
+      // guard read one longer word ("tmup") while detectTrigger read it as a break and fired.
+      ["a trade mark sign between the words", "Hanging\u2122up.", null],
+      ["a Kangxi radical between the words", "Hanging\u2F00up.", null],
+      ["a service mark sign between the words", "Stopping\u2120Claude now.", null],
     ];
     for (const [what, text, codeword] of refused) {
       it(`refuses ${what}`, () => {
@@ -366,6 +371,11 @@ describe("nameTriggerPhrases", () => {
     ["a zero-width space between the words", "Hanging\u200Bup.", `${HANG_UP}.`],
     ["a soft hyphen inside a word", "Hang\u00ADing up.", `${HANG_UP}.`],
     ["a zero-width joiner inside a word", "Stop\u200Dping Claude now.", `${STOP}.`],
+    ["a trade mark sign between the words", "Hanging\u2122up.", `${HANG_UP}.`],
+    ["a Kangxi radical between the words", "Hanging\u2F00up.", `${HANG_UP}.`],
+    ["a service mark sign between the words", "Stopping\u2120Claude now.", `${STOP}.`],
+    ["a circled letter between the words", "Hanging\u24D0up", HANG_UP],
+    ["the phrase twice, once split by a symbol", "Hanging\u2122up and hanging up", `${HANG_UP} and ${HANG_UP}`],
     ["the phrase inside a Japanese clause", "\u3059\u3050\u306Bhanging up\u3057\u307E\u3059\u3002", `\u3059\u3050\u306B${HANG_UP}\u3057\u307E\u3059\u3002`],
   ];
   for (const [what, text, expected] of named) {
