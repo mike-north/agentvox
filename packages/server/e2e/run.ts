@@ -43,6 +43,7 @@ import {
   changedProjects,
   findTraces,
   leftoversBySession,
+  projectSlug,
   purgeProject,
   removeLeftovers,
   sessionPid,
@@ -65,6 +66,7 @@ import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, 
 import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type RunLockHolder } from "./harness/run-lock.js";
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
+import { classifySessionFailure } from "./harness/session-api-errors.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
@@ -684,6 +686,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   }
+  const scenarioEnded = Date.now();
   controller.abort(new Error("the scenario is over"));
   stopAborting();
   // Every path reaches here (the catch above takes any failure), so teardown always runs.
@@ -728,6 +731,9 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   // A call that fell away is a failure, whenever it happened; teardown's own hang-up comes after this.
   const dropped = dropCheck(events);
   if (dropped !== null) checks.push(dropped);
+  // Read only this run's transcript before teardown purges its project.
+  const transcriptPath = owned.session === null ? null : join(home.dir, "projects", projectSlug(sessionCwd), `${owned.session.sessionId}.jsonl`);
+  const transcript = transcriptPath !== null && existsSync(transcriptPath) ? readFileSync(transcriptPath, "utf8") : "";
   deadline.enter(`${scenario.name}: teardown`);
   const finished = await finish(owned);
   pending.delete(owned);
@@ -744,12 +750,14 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       evidence: leaked.length === 0 ? `${String(linkKeys.length)} minted key(s) searched for in ${String(events.length)} events and the run's other records` : `${String(leaked.length)} key(s) found (not quoted here)`,
     });
   }
+  const classification = classifySessionFailure(scenarioOutcome(error, checks), transcript, started, scenarioEnded);
+  if (classification.evidence !== undefined) notes.push(classification.evidence);
   const result: ScenarioResult = {
     name: scenario.name,
     summary: scenario.summary,
     tier,
-    outcome: scenarioOutcome(error, checks),
-    ok: scenarioOutcome(error, checks) === "PASS",
+    outcome: classification.outcome,
+    ok: classification.outcome === "PASS",
     durationMs: Date.now() - started,
     checks,
     error,
