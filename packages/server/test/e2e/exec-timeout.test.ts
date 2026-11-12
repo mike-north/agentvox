@@ -5,8 +5,20 @@
  * the awaiting step, and the run's lock, held forever. A hung child is killed and the failure
  * names the command.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { exec, isRunning, killRunningCommands } from "../../e2e/harness/system.js";
+
+describe("isRunning", () => {
+  it.each([0, -1, 1.5, "not-a-pid"])("does not probe invalid pid %s", (pid) => {
+    const kill = vi.spyOn(process, "kill");
+    try {
+      expect(isRunning(pid as number)).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+});
 
 describe("exec", () => {
   it("regression: kills a child that outlives its timeout and names it", async () => {
