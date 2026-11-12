@@ -22,7 +22,7 @@
  */
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { connectSideband, createOpenAiClient } from "../../src/openai/live-session.js";
+import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
 import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
 import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
@@ -59,6 +59,11 @@ export interface RunningBridge {
 /** Imports one module of the checkout's server source. */
 async function load<T>(checkout: string, path: string): Promise<T> {
   return (await import(pathToFileURL(join(checkout, "packages/server/src", path)).href)) as T;
+}
+
+/** The voice-session functions of the checkout whose bridge the loop is exercising. */
+export function loadLiveSessionForCheckout(checkout: string): Promise<{ readonly connectSideband: typeof ConnectSideband; readonly createOpenAiClient: typeof CreateOpenAiClient }> {
+  return load(checkout, "openai/live-session.ts");
 }
 
 /** Options for {@link startBridge}. */
@@ -108,15 +113,18 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
       : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
   // `home` is spelled out beside this checkout's option type, which may predate it: a checkout
   // whose bridge has a private socket requires it, and an older one ignores it.
-  const probeDeps: LiveSessionDeps | null = opts.liveSessionDeps === null && opts.voiceInstructions !== undefined
+  const probeLive = opts.liveSessionDeps === null && opts.voiceInstructions !== undefined
+    ? await loadLiveSessionForCheckout(opts.checkout)
+    : null;
+  const probeDeps: LiveSessionDeps | null = probeLive !== null
     ? {
         createSession: (params, credentials) => {
-          const client = createOpenAiClient(credentials.apiKey, credentials.projectId);
+          const client = probeLive.createOpenAiClient(credentials.apiKey, credentials.projectId);
           return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions ?? ""}` } });
         },
         connect: (id) => {
           if (voice.openaiApiKey === null) throw new Error("missing voice credentials");
-          return connectSideband(createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+          return probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
         },
       }
     : opts.liveSessionDeps;

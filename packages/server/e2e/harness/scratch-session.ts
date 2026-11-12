@@ -27,7 +27,7 @@
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
 import { randomUUID } from "node:crypto";
-import { cpSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./system.js";
@@ -488,6 +488,7 @@ export class ScratchSession {
     copyPluginForPort(opts.checkout, pluginDir, opts.port);
     if (opts.settledDelivery === true) {
       const register = join(pluginDir, "hooks/register.tsx");
+      copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "settled-probe.ts"), join(pluginDir, "hooks/settled-probe.ts"));
       writeFileSync(register, patchScratchPlugin(readFileSync(register, "utf8"), opts.runDir));
     }
     const guardLog = join(opts.runDir, "port-guard.jsonl");

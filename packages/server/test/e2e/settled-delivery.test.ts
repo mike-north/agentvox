@@ -2,7 +2,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import scenarios from "../../e2e/scenarios/settled-delivery.js";
-import { actSignal, contextRow, elapsedDelivery, patchScratchPlugin, tokensPerMinute } from "../../e2e/harness/settled-delivery.js";
+import { contextRow, elapsedDelivery, patchScratchPlugin, tokensPerMinute } from "../../e2e/harness/settled-delivery.js";
+import { startSettledProbe } from "../../e2e/harness/settled-probe.js";
+import type { ProbeHost } from "../../e2e/harness/settled-probe.js";
 
 describe("settled exchange delivery", () => {
   it("does not log transcript text in either comparison arm", () => {
@@ -23,26 +25,61 @@ describe("settled exchange delivery", () => {
     expect(row).toContain('Voice agent: "I can help."');
     expect(row).toMatch(/do not act/i);
   });
-  it("keeps the request identity and reply instructions while removing quoted speech from the act signal", () => {
-    const original = '[agentvox · request r1] Spoken request from the user:\n"Check the branch."\nReply for voice with say.\nReply token for this call: example.';
-    const signal = actSignal(original, 2);
-    expect(signal).toContain("context sequence 2");
-    expect(signal).toContain('[agentvox · request r1]');
-    expect(signal).toContain('Reply for voice with say.');
-    expect(signal).toContain('Reply token for this call: example.');
-    expect(signal).not.toContain('Check the branch.');
-    expect(signal).toMatch(/act/i);
-  });
-  it("adds the scratch-only row reader and replaces the request sent to the session", () => {
+  it("patches only a module import, start call and prompt substitution", () => {
     const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
     const patched = patchScratchPlugin(source, "/tmp/synthetic");
-    expect(patched).toContain('"/tmp/synthetic" + "/row-"');
-    expect(patched).toContain('$.session.append(');
-    expect(patched).toContain('context sequence');
-    expect(patched.indexOf("probeNext += 1;")).toBeLessThan(patched.indexOf('await $.process.run(["touch"'));
-    expect(patched).toContain('$.model.complete(');
-    expect(patched).toContain('cache_read_input_tokens');
-    expect(patched).not.toContain('$.prompt.submit({ text: request.text, asUser: true })');
+    expect(patched).toContain('import { startSettledProbe } from "./settled-probe";');
+    expect(patched).toContain('startSettledProbe($, "/tmp/synthetic")');
+    expect(patched).toContain('text: settledProbe.actSignal(request.text)');
+    expect(patched).not.toContain('$.process.run(["cat"');
+  });
+  it("stores each row before acknowledging it and addresses its sequence", async () => {
+    const files = new Map<string, string>([["/probe/row-0", '"A synthetic request."']]);
+    const host: ProbeHost = {
+      fs: { exists: (path) => Promise.resolve(files.has(path)), read: (path) => Promise.resolve(files.get(path) ?? ""), write: (path, text) => { files.set(path, text); return Promise.resolve(); } },
+      clock: { every: () => ({ cancel: () => undefined }) },
+      session: { model: () => Promise.resolve("fixture"), append: ({ message }) => Promise.resolve({ message, deny: undefined }) },
+      model: { complete: () => Promise.resolve({ usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }) },
+    };
+    const probe = startSettledProbe(host, "/probe");
+    await probe.poll();
+    expect(files.has("/probe/ack-0")).toBe(true);
+    const signal = probe.actSignal('[agentvox · request r1] Spoken request from the user:\n"A synthetic request."\nReply for voice with say.');
+    expect(signal).toContain("context sequence 0");
+    expect(signal).not.toContain("A synthetic request.");
+  });
+  it("does not acknowledge a refused or rewritten row", async () => {
+    const files = new Map<string, string>([["/probe/row-0", "context"]]);
+    const host: ProbeHost = {
+      fs: { exists: (path) => Promise.resolve(files.has(path)), read: (path) => Promise.resolve(files.get(path) ?? ""), write: (path, text) => { files.set(path, text); return Promise.resolve(); } },
+      clock: { every: () => ({ cancel: () => undefined }) },
+      session: { model: () => Promise.resolve("fixture"), append: () => Promise.resolve({ deny: "refused", message: undefined }) },
+      model: { complete: () => Promise.resolve({ usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }) },
+    };
+    const probe = startSettledProbe(host, "/probe");
+    await probe.poll();
+    expect(files.has("/probe/ack-0")).toBe(false);
+    const rewritten: ProbeHost = { ...host, session: { ...host.session, append: () => Promise.resolve({ message: { content: [{ type: "text", text: "different" }] } }) } };
+    await startSettledProbe(rewritten, "/probe").poll();
+    expect(files.has("/probe/ack-0")).toBe(false);
+  });
+  it("writes the counted input totals after the rows are acknowledged", async () => {
+    const files = new Map<string, string>([["/probe/row-0", '"One."'], ["/probe/row-1", '"Two."'], ["/probe/token-rows", "sample"]]);
+    let calls = 0;
+    const host: ProbeHost = {
+      fs: { exists: (path) => Promise.resolve(files.has(path)), read: (path) => Promise.resolve(files.get(path) ?? ""), write: (path, text) => { files.set(path, text); return Promise.resolve(); } },
+      clock: { every: () => ({ cancel: () => undefined }) },
+      session: { model: () => Promise.resolve("fixture"), append: ({ message }) => Promise.resolve({ message }) },
+      model: { complete: () => { calls += 1; return Promise.resolve({ usage: { input_tokens: calls === 1 ? 10 : 30, cache_read_input_tokens: 2, cache_creation_input_tokens: 3 } }); } },
+    };
+    const probe = startSettledProbe(host, "/probe");
+    await probe.poll();
+    await probe.poll();
+    expect(files.has("/probe/token-result")).toBe(false);
+    await probe.poll();
+    expect(JSON.parse(files.get("/probe/token-result") ?? "null")).toEqual({ before: 15, after: 35 });
+    await probe.poll();
+    expect(calls).toBe(2);
   });
   it("refuses to patch an unknown plugin shape", () => {
     expect(() => patchScratchPlugin('unexpected', '/tmp/synthetic')).toThrow();

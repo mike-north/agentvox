@@ -14,6 +14,8 @@ A one-tap permission screen and trusted-phone takeover are separate goals, not e
 
 ## A flush does not start a turn or show a notice
 
+The `[agentvox · context <n>]` tag identifies a sequenced conversation row as context with no request to act; the `[agentvox · request <id>]` tag identifies a request signal. A context row is never submitted as a prompt.
+
 For a session with the plugin, the host's main-conversation append adds a user-role metadata row, without submitting a prompt. The session does not draw a line, mark or notice for a flush. Delivery succeeds only when the host returns the expected stored row; a refusal or rewrite is a failed delivery, not an acknowledgement. A session without a compatible plugin cannot accept this delivery: the bridge must not silently fall back to a visible message. Report the failure to the voice session and retain only what the failure policy below permits.
 
 The host can make a row available to the next request in a running turn. The terminal observation and host contract support the proposed carrier; terminal and desktop rendering must both be checked in acceptance, as must denial, rewrite and the absence of a prompt submission or turn. An append is not proof that the session has consumed its content.
@@ -21,6 +23,8 @@ The host can make a row available to the next request in a running turn. The ter
 ## Conversation does not authorize work
 
 Each row labels the two speakers and quotes their words as data. It says that the exchange is context and that no work follows from it alone. The session is told to treat an explicit request signal as the authority to act and to take the user's words, not the other speaker's words, as the source of the request. The user can say things that sound like requests to the voice session without asking the bound session to do them.
+
+In one scripted run, the current delivery acted on earlier talk that had not been handed over separately; this is one observation, not a rate.
 
 This is an instruction boundary, not a mechanical proof of session behavior: the host makes context available to the running turn. Before implementation, test an instruction-like utterance without an act signal while idle and while a turn is running, with observable tools available; neither should produce the requested side effect. Also test that the later act signal causes only the user's intended request. A violation blocks this design rather than being treated as successful delivery.
 
@@ -40,7 +44,7 @@ Tests switch bindings before an append, while an append is in flight, and before
 
 Rows already in the conversation contribute to context. Compaction can summarize or omit exact wording; neither the row nor a summary is guaranteed to retain verbatim speech. The system must retain unacknowledged rows separately until delivery and must not claim that compacted wording remains exact. A request whose needed context is no longer available must be reported as such rather than reconstructed as a fact. The reply token's existing compaction recovery is separate from exchange retention.
 
-A scripted comparison counted 98 input tokens for the text of two context rows over 5.478 seconds of speech, using the session's reported input usage against a matching control prompt. That is about 1,073 tokens per minute of speech. At the same speaking pace for a full hour, the row text would add about 64,400 tokens; one uncached read at an illustrative $2 per million input tokens would cost about $0.13, using the [published input pricing](https://platform.claude.com/docs/en/about-claude/pricing). This is a two-utterance synthetic sample, not a measurement of an ordinary hour-long call. It counts the row text as one text input, not the host's per-message framing. Silence, repeated reads, cache writes, compaction, output, voice and other call costs are not included, so it is not a total bill.
+A scripted comparison counted 98 input tokens for the text of two context rows over 5.478 seconds of speech, using the session's reported input usage against a matching control prompt. That is about 1,073 tokens per minute of speech. At the same speaking pace and exchange size, the upper bound for continuous speech over a full hour is about 64,400 row-text tokens; one uncached read at an illustrative $2 per million input tokens would cost about $0.13, using the [published input pricing](https://platform.claude.com/docs/en/about-claude/pricing). This is a two-utterance synthetic sample, not a measurement of an ordinary hour-long call. The share of elapsed call time spent speaking is unmeasured, so a per-call-minute rate cannot be derived. It counts the row text as one text input, not the host's per-message framing. Silence, repeated reads, cache writes, compaction, output, voice and other call costs are not included, so it is not a total bill.
 
 ## Failures and call loss
 
