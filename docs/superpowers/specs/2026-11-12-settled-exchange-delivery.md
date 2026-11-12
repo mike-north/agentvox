@@ -22,7 +22,7 @@ The host can make a row available to the next request in a running turn. The ter
 
 ## Conversation does not authorize work
 
-Each row labels the two speakers and quotes their words as data. It says that the exchange is context and that no work follows from it alone. The session is told to treat an explicit request signal as the authority to act and to take the user's words, not the other speaker's words, as the source of the request. The user can say things that sound like requests to the voice session without asking the bound session to do them.
+Each row quotes the words as data, using the existing single-speaker form or speaker labels when both are present. It says that the exchange is context and that no work follows from it alone. The session is told to treat an explicit request signal as the authority to act and to take the user's words, not the other speaker's words, as the source of the request. The user can say things that sound like requests to the voice session without asking the bound session to do them.
 
 In one scripted run, the current delivery acted on earlier talk that had not been handed over separately; this is one observation, not a rate.
 
