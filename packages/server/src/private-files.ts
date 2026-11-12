@@ -11,7 +11,7 @@
  * reported as such so the caller can warn, but never stops the bridge, which must keep serving a
  * call.
  */
-import { chmodSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -44,12 +44,15 @@ export function grantsOthersAccess(path: string): boolean {
 /**
  * Removes every group and other permission from `path`, keeping the owner's as they are: a file
  * the owner made read-only stays read-only. Returns true when the path granted others access and
- * no longer does; false when it was already private, is missing, or could not be changed.
+ * no longer does; false when it was already private, is missing, is a symlink or other special
+ * path, or could not be changed. A symlink never grants authority to change its target.
  */
 export function makePrivate(path: string): boolean {
-  if (!grantsOthersAccess(path)) return false;
+  if (process.platform === "win32") return false;
   try {
-    chmodSync(path, statSync(path).mode & 0o700);
+    const entry = lstatSync(path);
+    if ((!entry.isFile() && !entry.isDirectory()) || (entry.mode & GROUP_AND_OTHER) === 0) return false;
+    chmodSync(path, entry.mode & 0o700);
     return true;
   } catch {
     return false;

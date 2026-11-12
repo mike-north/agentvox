@@ -10,7 +10,8 @@
  * file reaches its size cap and pruning days older than the retention window at start-up.
  *
  * The directory and its files are owner-only (`0700` / `0600`): the log holds spoken text and
- * working directories. Directories and files left by an earlier run are narrowed at start-up.
+ * working directories. Real directories and files left by an earlier run are narrowed at start-up;
+ * symlinked event paths retain the target's existing permissions.
  *
  * Invariant: the log never blocks or breaks its callers. `emit` is synchronous and never throws;
  * file writes are queued in memory and drained in the background; a write that fails is counted
@@ -24,7 +25,7 @@
  * @see https://jsonlines.org/
  */
 import { randomBytes } from "node:crypto";
-import { readdirSync, statSync, unlinkSync } from "node:fs";
+import { lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CorrelationIds } from "@agtvox/contracts";
@@ -265,6 +266,8 @@ export class EventLog {
   #narrowExisting(): void {
     let names: string[];
     try {
+      // A symlinked events directory is usable, but does not authorize chmod on its target or contents.
+      if (!lstatSync(this.#dir).isDirectory()) return;
       names = readdirSync(this.#dir);
     } catch {
       return;

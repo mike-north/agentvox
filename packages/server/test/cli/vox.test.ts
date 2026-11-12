@@ -2007,7 +2007,7 @@ writeFileSync(join(NO_SESSIONS_BIN, "claude"), "#!/bin/sh\necho '[]'\n", { mode:
 
 describe("vox start refusing an unsafe private socket", () => {
   /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
-  function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
+  function start(home: string, bridgePort: number, eventsDir = EVENTS_DIR): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
     const child = own(spawn(
       installFixture({ built: true }),
       [
@@ -2022,7 +2022,7 @@ describe("vox start refusing an unsafe private socket", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir } },
     ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const stop = async (): Promise<void> => {
@@ -2097,6 +2097,20 @@ describe("vox start refusing an unsafe private socket", () => {
       expect(statSync(state).mode & 0o777).toBe(0o777);
       expect(statSync(settings).mode & 0o777).toBe(0o644);
       expect(existsSync(join(state, "events"))).toBe(false);
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it("preserves state mode when events points to the state directory", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o755);
+    symlinkSync(state, join(state, "events"));
+    const result = await start(home, await freePort(), "");
+    try {
+      expect(result.started).toBe(true);
+      expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
     }

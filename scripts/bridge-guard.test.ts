@@ -123,7 +123,7 @@ function expectBlocked(): void {
 }
 
 describe("the guarded ports", () => {
-  it("also denies the user's bridge socket directory in the ordinary test profile", () => {
+  it.skipIf(process.platform !== "darwin")("also denies the user's bridge socket directory in the ordinary test profile", () => {
     const wrapper = join(ROOT, "scripts/test-sandboxed.sh");
     const accountHome = realpathSync(userInfo().homedir);
     const out = spawnSync("/bin/bash", [wrapper, "--print-profile"], {
@@ -706,7 +706,7 @@ describe("the test sandbox wrapper", () => {
     }
   };
 
-  it("denies exactly port 7331 by default, and adds the extra ports", () => {
+  it.skipIf(process.platform !== "darwin")("denies exactly port 7331 by default, and adds the extra ports", () => {
     const account = realpathSync(userInfo().homedir);
     expect(profileFor(undefined)).toContain(`(deny network-outbound (remote unix-socket (subpath "${account}/.agentvox/run")))`);
     expect(profileFor("5000, 6000,x")).toContain('(deny network-outbound (remote ip "localhost:5000"))(deny network-outbound (remote ip "localhost:6000"))');
@@ -720,7 +720,7 @@ describe("the test sandbox wrapper", () => {
     expect(out.stderr).toMatch(/self-test/);
   });
 
-  it("adds a self-test fixture without replacing the real account home", () => {
+  it.skipIf(process.platform !== "darwin")("adds a self-test fixture without replacing the real account home", () => {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), "vox-account-profile-")));
     try {
       const out = spawnSync("bash", [wrapper, "--print-profile"], {
@@ -734,8 +734,22 @@ describe("the test sandbox wrapper", () => {
     }
   });
 
-  it("denies the canary port 9 as well, which a run claiming to be sandboxed must find denied", () => {
+  it.skipIf(process.platform !== "darwin")("denies the canary port 9 as well, which a run claiming to be sandboxed must find denied", () => {
     expect(profileFor(undefined)).toContain('(deny network-outbound (remote ip "localhost:9"))');
+  });
+
+  it("executes on non-macOS even when HOME does not exist", () => {
+    const bin = mkdtempSync(join(tmpdir(), "vox-uname-"));
+    try {
+      writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n", { mode: 0o755 });
+      const out = spawnSync("/bin/bash", [wrapper, "/usr/bin/printf", "ran"], {
+        env: cleanEnv({ PATH: `${bin}:${SAFE_PATH}`, HOME: join(bin, "missing") }), encoding: "utf8",
+      });
+      expect(out.status).toBe(0);
+      expect(out.stdout).toBe("ran");
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it("refuses without a command", () => {
@@ -752,7 +766,7 @@ describe("the test sandbox wrapper", () => {
 
   // Bug: `hc run … curl` from a scratch session reached the stand-in port,
   // because Herdr's daemon, not the sandboxed session, started curl.
-  it("for an agent session, also denies the launchers that run a command outside the sandbox, and the user's Herdr and bridge sockets", () => {
+  it.skipIf(process.platform !== "darwin")("for an agent session, also denies the launchers that run a command outside the sandbox, and the user's Herdr and bridge sockets", () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "vox-agent-profile-")));
     const profile = spawnSync("bash", [wrapper, "--print-profile"], {
       env: agentEnv(home, "/tmp/guarded,relative,/tmp/also"),
@@ -784,7 +798,7 @@ describe("the test sandbox wrapper", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("for an agent session, refuses to run without HOME, which names the sockets to deny", () => {
+  it.skipIf(process.platform !== "darwin")("for an agent session, refuses to run without HOME, which names the sockets to deny", () => {
     const out = spawnSync("bash", [wrapper, "echo", "ran"], {
       env: cleanEnv({ VOX_TEST_GUARD_AGENT_SESSION: "1" }),
       encoding: "utf8",

@@ -26,10 +26,6 @@ set -u
 # fixture is an additional denial for this wrapper's own tests, never a replacement for that home.
 resolve_homes() {
   local account record raw
-  if [ -n "${VOX_TEST_ACCOUNT_HOME_FIXTURE:-}" ] && [ "${VOX_TEST_SANDBOX_SELF_TEST:-}" != "1" ]; then
-    echo "test-sandboxed: REFUSING to run: the account-home fixture is only for the wrapper self-test." >&2
-    return 78
-  fi
   if ! account=$(/usr/bin/id -un 2>/dev/null); then
     echo "test-sandboxed: REFUSING to run: cannot resolve the account's home directory." >&2
     return 78
@@ -138,6 +134,14 @@ under_rule() {
 }
 
 [ "$#" -gt 0 ] || { echo "usage: test-sandboxed.sh <command> [args...]" >&2; exit 2; }
+if [ -n "${VOX_TEST_ACCOUNT_HOME_FIXTURE:-}" ] && [ "${VOX_TEST_SANDBOX_SELF_TEST:-}" != "1" ]; then
+  echo "test-sandboxed: REFUSING to run: the account-home fixture is only for the wrapper self-test." >&2
+  exit 78
+fi
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "test-sandboxed: not macOS; no live bridge runs here, so only the environment guards apply." >&2
+  exec "$@"
+fi
 resolve_homes || exit 78
 if [ "${VOX_TEST_GUARD_AGENT_SESSION:-}" = "1" ] && [ "${HOME:-}" = "" ]; then
   echo "test-sandboxed: REFUSING to run: VOX_TEST_GUARD_AGENT_SESSION=1 needs HOME to name the user's Herdr and bridge sockets." >&2
@@ -149,15 +153,9 @@ if [ "${1:-}" = "--print-profile" ]; then
   exit 0
 fi
 if [ "${1:-}" = "--can-apply" ]; then
-  [ "$(uname -s)" = "Darwin" ] || exit 0
   can_apply
   exit $?
 fi
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "test-sandboxed: not macOS; no live bridge runs here, so only the environment guards apply." >&2
-  exec "$@"
-fi
-
 if [ "${VOX_TEST_SANDBOXED:-}" = "1" ]; then
   # The variable is a claim, not proof: verify it, or anyone could switch the rule off by setting it.
   if under_rule; then exec "$@"; fi
