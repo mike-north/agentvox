@@ -499,3 +499,50 @@ describe("cut timing telemetry", () => {
     for (const e of timing) expect(JSON.stringify(e)).not.toContain("secret");
   });
 });
+
+
+describe("router shutdown", () => {
+  it("cancels confirmation, settle and reply timers when the bridge closes (bug: stopped routers keep lapsing)", async () => {
+    const r = rig({ quietMs: 100, capMs: 500 });
+    r.router.onInputTranscript(words("first request", 0, 100));
+    await r.router.onDelegation(delegation("first", 2000));
+    r.router.acceptSay("Working on it.");
+    const pending = r.router.onDelegation(delegation("second", 4000));
+    await microtasks();
+    expect(r.timers.filter((timer) => !timer.cancelled).length).toBeGreaterThanOrEqual(3);
+    const before = { events: r.events.length, voice: r.voice.length, handed: r.handed.length, requests: r.router.requestsInFlight() };
+    r.router.close();
+    r.router.close();
+    expect(r.timers.every((timer) => timer.cancelled)).toBe(true);
+    for (const timer of r.timers) timer.fn();
+    await pending;
+    expect(r.events).toHaveLength(before.events);
+    expect(r.voice).toHaveLength(before.voice);
+    expect(r.handed).toHaveLength(before.handed);
+    expect(r.router.requestsInFlight()).toEqual(before.requests);
+  });
+
+  it("ignores every input after close", async () => {
+    const r = rig();
+    r.router.close();
+    const before = { events: r.events.length, voice: r.voice.length, timers: r.timers.length };
+    r.router.onInputTranscript(words("request", 0, 100));
+    r.router.onOutputTranscript({ type: "session.output_transcript.delta", event_id: "out", delta: "hello", start_ms: 0, end_ms: 100 });
+    await r.router.onDelegation(delegation("late", 200));
+    r.router.onAgentEvent({ kind: "agent.changed", description: { platform: "claude-code", session: { id: "s_1", label: "test", cwd: null, reachable: false, activitySeen: true }, capabilities: { interrupt: false, permissionsByVoice: true } } });
+    r.router.onVoiceStarted(START_MS, "name");
+    r.router.onVoiceReady();
+    r.router.onVoiceEnded();
+    r.router.onSayWithoutCall();
+    r.router.onMicrophoneReport(true);
+    r.router.onSessionBound({ sameSession: true, previous: null });
+    r.router.endConversation();
+    r.router.acceptSay("hello");
+    expect(r.events).toHaveLength(before.events);
+    expect(r.voice).toHaveLength(before.voice);
+    expect(r.timers).toHaveLength(before.timers);
+    expect(r.handed).toHaveLength(0);
+    expect(r.router.callUserName()).toBeNull();
+    expect(r.router.requestsInFlight()).toEqual([]);
+  });
+});

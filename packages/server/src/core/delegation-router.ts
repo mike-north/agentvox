@@ -1,6 +1,7 @@
 /**
  * The delegation router is the brain of Agent Vox. It sits between three parties and owns
- * all cross-party state:
+ * all cross-party state. Closing it cancels its timers and ends its work; subsequent inputs
+ * and asynchronous continuations have no effect:
  *
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
  *    appends.
@@ -645,6 +646,10 @@ export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
   /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
+  /** Shutdown prevents new work and owns all pending timer cancellations and settle waits. */
+  #closed = false;
+  readonly #timers = new Set<() => void>();
+  readonly #settleClosures = new Set<() => void>();
   #cutChain: Promise<void> = Promise.resolve();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();
@@ -837,6 +842,14 @@ export class DelegationRouter {
     });
   }
 
+  /** Stops all router work. Pending speech waits resolve without cutting or handing over a request. */
+  close(): void {
+    if (this.#isClosed()) return;
+    this.#closed = true;
+    for (const cancel of this.#timers) cancel();
+    for (const finish of this.#settleClosures) finish();
+  }
+
   /**
    * The spoken requests in flight, oldest first, each with how far its delivery has got: what
    * the bridge state's `agent.requests` shows.
@@ -901,6 +914,7 @@ export class DelegationRouter {
    * its words are never read for that, and punctuation or invisible characters alone are not speech.
    */
   onInputTranscript(delta: InputTranscriptDeltaEvent): void {
+    if (this.#isClosed()) return;
     const arrival = this.#assembler.feedInput(delta);
     if (arrival !== "before-binding") this.#timeSpeechAfterHandover(delta);
     for (const listener of [...this.#speechListeners]) listener();
@@ -925,6 +939,7 @@ export class DelegationRouter {
   }
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
+    if (this.#isClosed()) return;
     if (SPOKEN_CHARS.test(delta.delta)) {
       this.#lastOutputAt = this.#now();
       this.#replies.voiceSpeaking({ text: delta.delta, startMs: this.#assembler.absoluteMs(delta.start_ms), endMs: this.#assembler.absoluteMs(delta.end_ms) });
@@ -976,6 +991,7 @@ export class DelegationRouter {
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
   async onDelegation(event: DelegationCreatedEvent): Promise<void> {
+    if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
     const delegatedAt = this.#now();
@@ -995,6 +1011,7 @@ export class DelegationRouter {
       () => undefined,
     );
     const cut = await cutting;
+    if (this.#isClosed()) return;
     if (cut === null) {
       // Asked of the previous binding: handing it to the session bound since would run it there.
       this.#emit({
@@ -1065,6 +1082,7 @@ export class DelegationRouter {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
       await agent.post({ id, exchange });
+      if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
       // are counted, never quoted (they are already in the log as `voice.said`).
@@ -1090,6 +1108,7 @@ export class DelegationRouter {
       const queued = (behind || this.#sessionBusy) && record.state !== "taken-up";
       if (this.#voiceAbout(id, "thinking", queued ? QUEUED_ACK : HANDED_OVER_ACK) && queued) this.#toldQueued.add(id);
     } catch (err) {
+      if (this.#isClosed()) return;
       const message = err instanceof Error ? err.message : String(err);
       this.#emit({
         level: "error",
@@ -1133,10 +1152,12 @@ export class DelegationRouter {
    * the binding it arrived in. Null, with nothing cut, when the bridge has been re-bound since.
    */
   async #cutRequest(id: string, offsetMs: number, delegatedAt: number, binding: number): Promise<RequestCut | null> {
+    if (this.#isClosed()) return null;
     // A cut that would claim nothing may be a request whose words are still being transcribed.
     const waitFor = this.#assembler.userTurnOpenAt(offsetMs) ? "turn-end" : this.#assembler.claimsAt(offsetMs) ? null : "words";
     if (waitFor !== null) {
       const settled = await this.#settleSpeech(delegatedAt, waitFor);
+      if (this.#isClosed()) return null;
       if (settled !== null) {
         this.#emit({
           level: "debug",
@@ -1170,9 +1191,18 @@ export class DelegationRouter {
       let done = false;
       let cancelQuiet: () => void = () => undefined;
       let cancelCap: () => void = () => undefined;
+      const closeWait = (): void => {
+        if (done) return;
+        done = true;
+        this.#speechListeners.delete(onSpeech);
+        this.#settleClosures.delete(closeWait);
+        resolve(null);
+      };
+      this.#settleClosures.add(closeWait);
       const finish = (capped: boolean): void => {
         if (done) return;
         done = true;
+        this.#settleClosures.delete(closeWait);
         cancelQuiet();
         cancelCap();
         this.#speechListeners.delete(onSpeech);
@@ -1205,6 +1235,7 @@ export class DelegationRouter {
    * interrupted by a dropped call is still assembled from the speech after the last delegation.
    */
   onVoiceStarted(epochMs: number, userName: string | null, instructions = ""): void {
+    if (this.#isClosed()) return;
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
@@ -1227,6 +1258,7 @@ export class DelegationRouter {
    * the context into whatever the user says next.
    */
   onVoiceReady(): void {
+    if (this.#isClosed()) return;
     // A loss reported before the session could take appends is told now.
     this.#tellMicrophoneLoss();
     const moved = this.#movedFrom;
@@ -1299,6 +1331,7 @@ export class DelegationRouter {
    * ({@link #leftByDrop}).
    */
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
+    if (this.#isClosed()) return;
     if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
@@ -1377,6 +1410,7 @@ export class DelegationRouter {
    * kept, but it is newer than a reply kept from a dropped call, which therefore is not offered.
    */
   onSayWithoutCall(): void {
+    if (this.#isClosed()) return;
     this.#newerReplySent();
   }
 
@@ -1430,6 +1464,7 @@ export class DelegationRouter {
    * still once in all.
    */
   onMicrophoneReport(lost: boolean): void {
+    if (this.#isClosed()) return;
     this.#microphoneLost = lost;
     if (!lost) {
       this.#microphoneLossTold = false;
@@ -1463,6 +1498,7 @@ export class DelegationRouter {
    * binding, with none of the previous binding's facts or quotation eligibility.
    */
   onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null }): void {
+    if (this.#isClosed()) return;
     const observingGap = this.#gap !== null;
     this.#clearRecap();
     if (observingGap) this.#gap = { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
@@ -1569,6 +1605,7 @@ export class DelegationRouter {
    * feed the next session's first delegation, and no reply kept from a dropped call is offered.
    */
   endConversation(): void {
+    if (this.#isClosed()) return;
     this.#releaseLeftByDrop("conversation-ended");
     this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
@@ -1588,6 +1625,7 @@ export class DelegationRouter {
   // ---------------------------------------------------------------- agent → router
 
   onAgentEvent(event: AgentEvent): void {
+    if (this.#isClosed()) return;
     if (event.kind === "agent.changed") {
       // A change of description is the bridge's view of the session, not activity in it.
       this.#onAgentChanged(event.description.session.reachable);
@@ -1985,6 +2023,7 @@ export class DelegationRouter {
    * voice model or dropped); it is not called for a reply that is not held.
    */
   acceptSay(text: string, settled?: (fate: HeldSayFate) => void): SayDisposition {
+    if (this.#isClosed()) return "no-live-call";
     this.#lastSessionActivityAt = this.#now();
     if (containsTriggerPhrase(text, this.#pending?.codeword ?? null)) {
       this.#sayRefused(text, "contains-trigger-phrase");
@@ -2843,7 +2882,9 @@ export class DelegationRouter {
     let interrupted = false;
     try {
       interrupted = (await this.#deps.agent()?.interrupt()) ?? false;
+      if (this.#isClosed()) return;
     } catch (err) {
+      if (this.#isClosed()) return;
       const error = err instanceof Error ? err.message : String(err);
       this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(inScope), data: { error } });
     }
@@ -2873,6 +2914,7 @@ export class DelegationRouter {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
       await agent.postMessage(queuedStopMessage(this.#userName));
+      if (this.#isClosed()) return;
       this.#voice({
         kind: "thinking",
         delegationId,
@@ -2880,6 +2922,7 @@ export class DelegationRouter {
           "Claude could not be interrupted immediately; a stop message is queued and it will stop at its next tool boundary.",
       });
     } catch (err) {
+      if (this.#isClosed()) return;
       this.#voice({
         kind: "commentary",
         delegationId,
@@ -3019,12 +3062,33 @@ export class DelegationRouter {
     return this.#logTranscript() ? `${lead} "${truncate(maskReplyTokens(text), max)}"` : "";
   }
 
+  /** Read after an await because shutdown can occur while work is suspended. */
+  #isClosed(): boolean {
+    return this.#closed;
+  }
+
   #now(): number {
     return this.#deps.now?.() ?? Date.now();
   }
 
   #setTimer(fn: () => void, ms: number): () => void {
-    return (this.#deps.setTimer ?? defaultSetTimer)(fn, ms);
+    if (this.#closed) return () => undefined;
+    let active = true;
+    const cancelUnderlying = (this.#deps.setTimer ?? defaultSetTimer)(() => {
+      if (!active) return;
+      active = false;
+      this.#timers.delete(cancel);
+      cancelUnderlying();
+      if (!this.#closed) fn();
+    }, ms);
+    const cancel = (): void => {
+      if (!active) return;
+      active = false;
+      this.#timers.delete(cancel);
+      cancelUnderlying();
+    };
+    this.#timers.add(cancel);
+    return cancel;
   }
 }
 

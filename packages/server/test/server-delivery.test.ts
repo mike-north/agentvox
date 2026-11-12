@@ -16,7 +16,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
@@ -672,5 +672,25 @@ describe("placing a call from another session while Claude works on a spoken req
     expect(eventKinds).toContain("request.stopped-following");
     expect(state().agent.lastEnded).toBeNull();
     expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: "d_posted", status: "handed-over" });
+  });
+});
+
+
+describe("bridge shutdown", () => {
+  it("cancels the request confirmation timer when the bridge stops", async () => {
+    const armed = vi.spyOn(globalThis, "setTimeout");
+    const cancelled = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      speakAndDelegate("shutdown", "check the branch");
+      await eventually(() => state().agent.requests.length > 0 ? true : undefined);
+      const index = armed.mock.calls.findIndex((call) => call[1] === 10_000);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const handle: unknown = armed.mock.results[index]?.value;
+      await server.close();
+      expect(cancelled).toHaveBeenCalledWith(handle);
+    } finally {
+      armed.mockRestore();
+      cancelled.mockRestore();
+    }
   });
 });

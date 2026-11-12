@@ -1127,7 +1127,7 @@ export class AgentVoxServer {
   }
 
   /**
-   * Stops the bridge: its adapter, the commands it started, mailbox, live call, surfaces and
+   * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
    * listener. Resolves once the listener has closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
    * process right after leaves no phone call's state in the bucket and no child running.
@@ -1147,6 +1147,9 @@ export class AgentVoxServer {
       this.#closeRequests.set(this.#live, "bridge-stopping");
       await this.#live.close();
     }
+    // The call must record its end before the router becomes inert; its timers must stop before
+    // the listener closes and reports the bridge stopped.
+    this.#delegation.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.
