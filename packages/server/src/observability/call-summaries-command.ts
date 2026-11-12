@@ -1,6 +1,6 @@
 /**
  * Reads aggregate call evidence for an inclusive span of UTC dates. The output contains counts and
- * flag codes only, so it can be shared without copying transcript or event text.
+ * flag codes, ids and times, so it can be shared without copying transcript or event text.
  */
 import { eventsDirFromEnv } from "./event-log.js";
 import { readCallSpan } from "./call-summary-reader.js";

@@ -31,6 +31,8 @@ export interface CallSpan {
   readonly flags: Readonly<Record<CallFlag, number | null>>;
   /** Observed signals remain useful even when their total is unknown. */
   readonly observedFlags: Readonly<Record<CallFlag, number>>;
+  /** Identifies calls with observed flags without exposing event text. */
+  readonly flaggedCalls: readonly { readonly run: string; readonly call: string; readonly startedAt: string; readonly flags: readonly CallFlag[] }[];
 }
 
 /** Reads every retained event file so a selected call can acquire later outcomes. */
@@ -80,5 +82,6 @@ export async function readCallSpan(dir: string, from: string, through: string): 
     calls: summaries.length, unresolved: summaries.filter((s) => s.status === "unresolved" || (s.requests.open ?? 1) > 0 || (s.requests.handoverPending ?? 1) > 0).length, incomplete,
     requests: { handedOver: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.handedOver ?? 0), 0) : null, spoken: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.spoken ?? 0), 0) : null, noticeIssued: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.noticeIssued ?? 0), 0) : null, lost: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.lost ?? 0), 0) : null, open: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.open ?? 0), 0) : null, handoverPending: requestsKnown ? summaries.reduce((n, s) => n + (s.requests.handoverPending ?? 0), 0) : null },
     typedTurns: turnsKnown ? typed : null, voiceTurns: turnsKnown ? voice : null, typedShare: turnsKnown && typed + voice > 0 ? typed / (typed + voice) : null, flags, observedFlags,
+    flaggedCalls: summaries.filter((summary) => summary.flags.length > 0).map(({ run, call, startedAt, flags: codes }) => ({ run, call, startedAt, flags: codes })),
   };
 }

@@ -65,8 +65,14 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
     const related = all.filter((e) => e.request === id);
     if (related.some((e) => e.kind === "request.reply-voiced")) spoken += 1;
     else if (related.some((e) => e.kind === "request.notice-issued")) notices += 1;
-    else if (related.some((e) => (e.kind === "request.turn-ended" && field(e.data, "summary") === "silent") || e.kind === "request.stopped-following") || all.some((e) => e.kind === "bridge.stopped" && e.seq > (own.find((x) => (x.kind === "request.queued" || x.kind === "request.handed-over") && x.request === id)?.seq ?? Infinity))) lost += 1;
-    else open += 1;
+    else {
+      const silentTurn = related.some((e) => e.kind === "request.turn-ended" && field(e.data, "summary") === "silent");
+      const stoppedFollowing = related.some((e) => e.kind === "request.stopped-following");
+      const beganAt = own.find((e) => (e.kind === "request.queued" || e.kind === "request.handed-over") && e.request === id)?.seq ?? Infinity;
+      const bridgeStopped = all.some((e) => e.kind === "bridge.stopped" && e.seq > beganAt);
+      if (silentTurn || stoppedFollowing || bridgeStopped) lost += 1;
+      else open += 1;
+    }
   }
   const actions = counts();
   let actionAt: number | null = null;

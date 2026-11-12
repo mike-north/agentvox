@@ -2,12 +2,13 @@
  * Call summaries use event facts, never transcript words, and distinguish unfinished work from
  * a final request with no reply or notice. The sequences here are invented from the catalogue.
  */
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readCallSpan } from "../../src/observability/call-summary-reader.js";
 import { CallSummarySink } from "../../src/observability/call-summary-sink.js";
+import { EventLog } from "../../src/observability/event-log.js";
 import { summarizeCall } from "../../src/observability/call-summary.js";
 import type { LoggedEvent, EventKind } from "../../src/observability/events.js";
 
@@ -141,6 +142,57 @@ describe("call summaries", () => {
     await sink.flush();
     expect(JSON.parse(await readFile(join(dir, name), "utf8"))).toMatchObject({ status: "clean", requests: { handedOver: 1, spoken: 1, handoverPending: 0 } });
   });
+  it("bounds retained state across finished calls and still revises an open request", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "summary-bounded-"));
+    const sink = new CallSummarySink(dir);
+    let seq = 0;
+    const record = (kind: EventKind, data: unknown, ids: { call?: string; request?: string } = {}): void => {
+      sink.record({ ...event(kind, 1, data, ids), seq: ++seq, ts: "2026-11-10T12:00:00.000Z" });
+    };
+    record("voice.started", {}, call);
+    record("call.summary-coverage", {}, call);
+    record("hooks.received", { hook: "stop", bound: true, suppressed: 0 }, call);
+    record("request.handed-over", {}, request);
+    record("call.ended", { by: "page" }, call);
+    record("voice.ended", { reason: "close_requested" }, call);
+    for (let i = 0; i < 1000; i += 1) {
+      const other = { call: `other_${String(i)}` };
+      record("hooks.received", { hook: "stop", bound: true, suppressed: 0 });
+      record("voice.started", {}, other);
+      record("call.summary-coverage", {}, other);
+      record("hooks.received", { hook: "stop", bound: true, suppressed: 0 }, other);
+      record("call.ended", { by: "page" }, other);
+      record("voice.ended", { reason: "close_requested" }, other);
+    }
+    await sink.flush();
+    expect(sink.retainedEventCount).toBeLessThanOrEqual(6);
+    record("request.reply-voiced", {}, { request: "request_test" });
+    await sink.flush();
+    expect(sink.retainedEventCount).toBe(0);
+    const summaries = await Promise.all((await readdir(dir)).map(async (name) => JSON.parse(await readFile(join(dir, name), "utf8")) as unknown));
+    const retained = summaries.find((value) => typeof value === "object" && value !== null && Reflect.get(value, "call") === "live_test");
+    expect(retained).toMatchObject({ call: "live_test", status: "clean", requests: { spoken: 1 } });
+  });
+  it("prunes old summary files with the event retention window", async () => {
+    const root = await mkdtemp(join(tmpdir(), "summary-retention-"));
+    const dir = join(root, "summaries");
+    await mkdir(dir);
+    const old = join(dir, `${"a".repeat(64)}.json`);
+    const recent = join(dir, `${"b".repeat(64)}.json`);
+    const oldTemporary = `${old}.tmp`;
+    const unrelated = join(dir, "unrelated.json");
+    await writeFile(old, "{}");
+    await writeFile(recent, "{}");
+    await writeFile(oldTemporary, "{}");
+    await writeFile(unrelated, "{}");
+    await utimes(old, new Date("2026-10-28T12:00:00Z"), new Date("2026-10-28T12:00:00Z"));
+    await utimes(oldTemporary, new Date("2026-10-28T12:00:00Z"), new Date("2026-10-28T12:00:00Z"));
+    await utimes(unrelated, new Date("2026-10-28T12:00:00Z"), new Date("2026-10-28T12:00:00Z"));
+    await utimes(recent, new Date("2026-10-29T12:00:00Z"), new Date("2026-10-29T12:00:00Z"));
+    const log = new EventLog({ dir: root, run: "r_test", now: () => new Date("2026-11-12T12:00:00Z"), keepDays: 14 });
+    await log.close();
+    expect((await readdir(dir)).sort()).toEqual([`${"b".repeat(64)}.json`, "unrelated.json"]);
+  });
   it("uses terminal tool completion and keeps a non-completion ambiguous", () => {
     const permissionA = { ...call, permission: "p_a" };
     const permissionB = { ...call, permission: "p_b" };
@@ -166,6 +218,14 @@ describe("call summaries", () => {
     const earlier = event("permission.observed", 1, {}, { permission: "p_before" });
     const events = [earlier, event("voice.started", 2, {}, call), event("call.summary-coverage", 3, {}, call), event("hooks.received", 4, { hook: "post-tool-use", bound: true, suppressed: 0 }, call), event("permission.terminal-outcome", 5, { outcome: "approved" }, { ...call, permission: "p_before" }), event("call.ended", 6, { by: "page" }, call), event("voice.ended", 7, { reason: "close_requested" }, call)];
     expect(summarizeCall(events, "r_test", "live_test").terminalPermissions).toEqual({ approved: 1, notRun: 0, unknown: 0 });
+  });
+  it("names flagged calls using only ids, start times and codes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "summary-flagged-"));
+    const events = [event("voice.started", 1, {}, call), event("call.summary-coverage", 2, {}, call), event("session.prompt-submitted", 3, { spoken: false }, call), event("call.ended", 4, { by: "page" }, call), event("voice.ended", 5, { reason: "close_requested" }, call)];
+    await writeFile(join(dir, "bridge-2026-11-10.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const result = await readCallSpan(dir, "2026-11-10", "2026-11-10");
+    expect(result.flaggedCalls).toEqual([{ run: "r_test", call: "live_test", startedAt: "2026-11-10T12:00:01.000Z", flags: ["typed-turn"] }]);
+    expect(JSON.stringify(result)).not.toContain("private words");
   });
   it("retains known request totals when hook coverage for turns is missing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "summary-independent-"));
