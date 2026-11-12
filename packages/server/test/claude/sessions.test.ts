@@ -329,6 +329,14 @@ describe("pidFromSocketPath", () => {
   it("returns null for names that do not end in <pid>.sock", () => {
     expect(pidFromSocketPath("/tmp/custom/inbox.sock")).toBeNull();
   });
+
+  it.each(["0.sock", "-1.sock", "inbox.sock"])("does not treat %s as a process id", (name) => {
+    expect(pidFromSocketPath(`/tmp/custom/${name}`)).toBeNull();
+  });
+
+  it("retains numeric-suffix detection on custom names", () => {
+    expect(pidFromSocketPath("/tmp/custom/inbox4242.sock")).toBe(4242);
+  });
 });
 
 describe("boundSessionFromEnv", () => {
