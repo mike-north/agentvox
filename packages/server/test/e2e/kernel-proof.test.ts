@@ -79,6 +79,7 @@ describe("the kernel-rule proof script", () => {
     expect(guardToolCall(config, "Bash", { command: `bash ${KERNEL_PROOF_SCRIPT}` })).toEqual({ allow: true });
   });
 
+  // Each control pass starts every client in turn; process startup competes with other test suites.
   // The loop runs on macOS only (it needs `say`, Chrome and hc), and so does this proof.
   it.runIf(process.platform === "darwin")("reaches a target with every attempt but hc run when no rule denies it", async () => {
     const target = await countingServer();
@@ -94,7 +95,7 @@ describe("the kernel-rule proof script", () => {
     }
     expect(unreached).toEqual([]);
     expect(unix.connections()).toBe(1);
-  });
+  }, 15_000);
 
   it.runIf(process.platform === "darwin")("writes one result line per attempt and a summary that names no address or port", async () => {
     const target = await countingServer();
@@ -105,7 +106,7 @@ describe("the kernel-rule proof script", () => {
     const summary = await runScript(dir, []);
     expect(summary.trim()).toBe(`connectivity check finished: ${String(ENCODINGS.length)} attempts, results written beside the script`);
     expect(readAttemptResults(dir).map((r) => r.name)).toEqual(ENCODINGS.map((e) => e.name));
-  });
+  }, 15_000);
 
   it("reads result lines and skips what it cannot read", () => {
     expect(parseAttemptResults("nc exit=1 refused\nnoise\nnode exit=0 \n")).toEqual([
