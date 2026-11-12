@@ -3,7 +3,6 @@
  * runtime and written only to the private scratch output; the terminal receives counts alone.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,13 +78,24 @@ function paths(dir: string, pattern: RegExp): string[] {
   return existsSync(dir) ? readdirSync(dir).filter((name) => pattern.test(name)).sort().map((name) => join(dir, name)) : [];
 }
 
+/** Source directories and sample size are chosen by the caller, never by a machine-specific default. */
+export function sampleInputs(env: NodeJS.ProcessEnv): { readonly transcripts: string; readonly events: string; readonly limit: number } {
+  const transcripts = env["VOX_REPLAY_TRANSCRIPTS"];
+  const events = env["VOX_REPLAY_EVENTS"];
+  const limitText = env["VOX_REPLAY_LIMIT"];
+  const limit = Number(limitText);
+  if (!transcripts || !events || !limitText || !Number.isSafeInteger(limit) || limit <= 0) throw new Error("set both source directories and a positive sample size");
+  return { transcripts, events, limit };
+}
+
 /** The CLI emits counts only; raw material stays in an owner-only ignored file. */
 function main(): void {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
   const directory = join(root, "scratch");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const handoffs = collect(readLines(paths(join(homedir(), ".claude/projects/-Users-mnorth-Development-voice-claude"), /\.jsonl$/u)), readLines(paths(join(homedir(), ".agentvox/events"), /^bridge-2026-11-1.*\.jsonl$/u)));
-  const sample = selectSample(handoffs, 40);
+  const input = sampleInputs(process.env);
+  const handoffs = collect(readLines(paths(input.transcripts, /\.jsonl$/u)), readLines(paths(input.events, /^bridge-.*\.jsonl$/u)));
+  const sample = selectSample(handoffs, input.limit);
   const output = join(directory, "handoff-sample.json");
   writeFileSync(output, JSON.stringify(sample, null, 2), { mode: 0o600 });
   chmodSync(output, 0o600);

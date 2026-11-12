@@ -1,6 +1,6 @@
 /**
  * Runs local, read-only replay subjects and a style-blind judge against private handoffs. The
- * source, model responses, blind mapping and judge output stay in scratch; stdout holds progress
+ * source, responses, blind mapping and judge output stay in scratch; stdout holds progress
  * and error categories only. Sessions are nonpersistent and have no live bridge or writable tools.
  */
 import { spawn } from "node:child_process";
@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Handoff } from "./handoff-sample.js";
 
-/** Removes the expiring voice reply token from the two experimental presentations. */
+/** Removes the expiring voice reply token from the alternative presentations. */
 export function removeReplyToken(text: string): string {
   return text.split("\n").filter((line) => !line.startsWith("Reply token for this call:")).join("\n");
 }
@@ -33,7 +33,7 @@ export function composeFeed(envelope: string): string {
   return `Conversation feed, in order:\n${quotedTurns(envelope)}\n\nAct now on the user's request.\n${replyInstruction(envelope)}`;
 }
 
-/** A model-authored brief followed by the unchanged source turns. */
+/** A brief followed by the unchanged source turns. */
 export function composeBriefed(brief: string, envelope: string): string {
   return `Handoff brief: ${brief}\n\nUser and voice agent's exact words:\n${quotedTurns(envelope)}\n\n${replyInstruction(envelope)}`;
 }
@@ -60,6 +60,13 @@ interface Receipt { readonly elapsedMs: number; readonly response: Result }
 /** A stable file name for one handoff without embedding its private content or identifier. */
 function sampleName(index: number): string { return String(index + 1).padStart(3, "0"); }
 
+/** The caller chooses the replay configuration instead of embedding a local preference. */
+export function replayModel(env: NodeJS.ProcessEnv): string {
+  const value = env["VOX_REPLAY_MODEL"];
+  if (!value?.trim()) throw new Error("set VOX_REPLAY_MODEL");
+  return value;
+}
+
 /** Runs a tool without ever forwarding its stdout or stderr to the parent terminal. */
 async function runToFile(command: string, args: readonly string[], cwd: string, input: string | null, out: string, err: string, env: NodeJS.ProcessEnv): Promise<number> {
   return new Promise((resolveRun, reject) => {
@@ -83,9 +90,9 @@ async function runToFile(command: string, args: readonly string[], cwd: string, 
 interface Context { readonly root: string; readonly output: string; readonly home: string; readonly environment: NodeJS.ProcessEnv }
 
 /**
- * Each subject or judge is a fresh `claude -p` under the bridge-denying kernel rule. The wrapper
+ * Each evaluation is a fresh, nonpersistent process under the bridge-denying kernel rule. The wrapper
  * uses the real home to protect its sockets; only after the rule applies does the child receive
- * the temporary home. No Claude session is saved. Failures name the stage, never model output.
+ * the temporary home. Failures name the stage and never expose response text.
  */
 async function ask(ctx: Context, cwd: string, stem: string, prompt: string): Promise<Receipt> {
   const jsonPath = join(ctx.output, `${stem}.json`);
@@ -93,7 +100,7 @@ async function ask(ctx: Context, cwd: string, stem: string, prompt: string): Pro
   if (existsSync(receiptPath)) return JSON.parse(readFileSync(receiptPath, "utf8")) as Receipt;
   writeFileSync(join(ctx.output, `${stem}.started`), "started\n", { mode: 0o600 });
   const start = Date.now();
-  const args = [join(ctx.root, "scripts/test-sandboxed.sh"), "env", `HOME=${ctx.home}`, "VOX_PORT=47997", "VOX_LOG_TRANSCRIPT=off", "claude", "-p", "--model", "sonnet", "--setting-sources", "", "--strict-mcp-config", "--permission-mode", "plan", "--tools", stem.endsWith("-brief") || stem.endsWith("-judge") ? "" : "Read,Grep,Glob", "--allowedTools", "Read Grep Glob", "--disallowedTools", "Bash Edit Write", "--permission-prompts", "none", "--no-session-persistence", "--output-format", "json"];
+  const args = [join(ctx.root, "scripts/test-sandboxed.sh"), "env", `HOME=${ctx.home}`, "VOX_PORT=47997", "VOX_LOG_TRANSCRIPT=off", "claude", "-p", "--model", replayModel(ctx.environment), "--setting-sources", "", "--strict-mcp-config", "--permission-mode", "plan", "--tools", stem.endsWith("-brief") || stem.endsWith("-judge") ? "" : "Read,Grep,Glob", "--allowedTools", "Read Grep Glob", "--disallowedTools", "Bash Edit Write", "--permission-prompts", "none", "--no-session-persistence", "--output-format", "json"];
   const code = await runToFile("bash", args, cwd, prompt, jsonPath, join(ctx.output, `${stem}.stderr`), { ...ctx.environment, VOX_TEST_GUARD_AGENT_SESSION: "1" });
   if (code !== 0) throw new Error(`${stem}: Claude exited ${String(code)}; details remain in scratch`);
   const response = JSON.parse(readFileSync(jsonPath, "utf8")) as Result;
@@ -155,7 +162,7 @@ async function main(): Promise<void> {
   delete environment["CLAUDE_CONFIG_DIR"];
   const ctx: Context = { root, output, home, environment };
   const sample = JSON.parse(readFileSync(join(root, "scratch/handoff-sample.json"), "utf8")) as Handoff[];
-  if (sample.length !== 40) throw new Error(`expected 40 handoffs; got ${String(sample.length)}`);
+  if (sample.length === 0) throw new Error("the sample is empty");
   const from = Math.max(0, Number(process.env["VOX_REPLAY_FROM"] ?? "0"));
   const until = Math.min(sample.length, Number(process.env["VOX_REPLAY_UNTIL"] ?? String(sample.length)));
   for (let i = from; i < until; i += 1) {

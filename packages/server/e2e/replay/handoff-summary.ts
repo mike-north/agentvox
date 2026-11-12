@@ -16,7 +16,7 @@ function stats(values: readonly number[]): { n: number; min: number | null; medi
   return { n: sorted.length, min: sorted[0] ?? null, median, max: sorted.at(-1) ?? null, total: sorted.reduce((a, b) => a + b, 0) };
 }
 
-/** Per-style metrics distinguish failures of the model, judgment uncertainty and missing evidence. */
+/** Per-style metrics distinguish failed responses, judgment uncertainty and missing evidence. */
 interface StyleSummary { correct: number; incorrect: number; indeterminate: number; missing: number; questions: number[]; outputTokens: number[]; inputTokens: number[]; reportedUsd: number[] }
 /** A response receipt records only fields relevant to resource accounting. */
 interface Receipt { readonly elapsedMs: number; readonly response: { readonly usage?: Record<string, unknown>; readonly total_cost_usd?: number } }

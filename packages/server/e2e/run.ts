@@ -516,6 +516,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         home: bridgeHome,
         liveSessionDeps: owned.standIn?.deps ?? null,
         ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
+        ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
     );
@@ -532,6 +533,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         allowedTools: scenario.allowedTools,
         say: scenario.say,
         holdSay: scenario.holdSay === true,
+        settledDelivery: scenario.settledDelivery === true,
         onTerminal: (terminal, sessionId) => {
           owned.terminal = terminal.id ?? terminal.name;
           manifest.update({ terminal, session: { id: sessionId, pid: null } });

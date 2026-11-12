@@ -1,8 +1,12 @@
 /** Replay composition preserves source words and blinds the presentation labels to the judge. */
 import { describe, expect, it } from "vitest";
-import { composeFeed, composeBriefed, removeReplyToken, shuffleWithSeed } from "../../e2e/replay/handoff-replay.js";
+import { composeFeed, composeBriefed, removeReplyToken, replayModel, shuffleWithSeed } from "../../e2e/replay/handoff-replay.js";
 
 describe("handoff replay composition", () => {
+  it("requires a caller-selected replay configuration", () => {
+    expect(replayModel({ VOX_REPLAY_MODEL: "fixture" })).toBe("fixture");
+    expect(() => replayModel({})).toThrow();
+  });
   const source = '[agentvox · request example] Spoken request from the user:\nVoice agent: "A synthetic question?"\nThe user: "A synthetic answer."\nReply for voice with the say tool.\nReply token for this call: vrt_example. Do not speak it.';
   it("presents the ordered quoted turns before the act instruction", () => {
     const feed = composeFeed(source);

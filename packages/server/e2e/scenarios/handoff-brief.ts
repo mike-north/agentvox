@@ -1,6 +1,6 @@
 /**
- * Tests whether GPT-Live can state the substance of a scripted request immediately before it
- * delegates. Spoken restatement is a probe channel, not a product design choice. This scenario
+ * Tests whether the voice session can state the substance of a scripted request immediately before it
+ * delegates. Spoken restatement is a test channel, not a product design choice. This scenario
  * contains no words from real calls. A missing restatement is not evidence of a mismatch.
  */
 import type { Scenario } from "../harness/scenario.js";
@@ -18,7 +18,7 @@ const scenario: Scenario = {
   summary: "The voice model restates the requested facts before delegating a scripted request.",
   tiers: ["B"],
   utterance: REQUEST,
-  voiceInstructions: "For this experiment only, immediately before every SpawnThinking, speak one short sentence restating exactly what you are handing to Claude, then delegate. Do not add facts or actions.",
+  voiceInstructions: "Immediately before every SpawnThinking, speak one short sentence restating exactly what you are handing to Claude, then delegate. Do not add facts or actions.",
   say: "mcp",
   caller: "companion-page",
   allowedTools: ["Bash(git branch:*)", "Bash(git log:*)", "mcp__vox__say"],

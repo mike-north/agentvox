@@ -32,6 +32,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./system.js";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
+import { patchScratchPlugin } from "./settled-delivery.js";
 import { readGuardLog, type GuardConfig, type GuardRecord } from "./port-guard.js";
 
 /** The installed plugin's id in a user's settings, switched off for the scratch session. */
@@ -441,6 +442,8 @@ export interface ScratchSessionOptions {
    * answer stays open however the model runs its other commands.
    */
   readonly holdSay?: boolean;
+  /** Enables the scenario-only conversation delivery probe in the disposable plugin copy. */
+  readonly settledDelivery?: boolean;
   /** The session's model; a fast one by default, since the loop tests the bridge, not Claude. */
   readonly model?: string;
   /**
@@ -483,6 +486,10 @@ export class ScratchSession {
     const sessionId = randomUUID();
     const pluginDir = join(opts.runDir, "plugin-vox");
     copyPluginForPort(opts.checkout, pluginDir, opts.port);
+    if (opts.settledDelivery === true) {
+      const register = join(pluginDir, "hooks/register.tsx");
+      writeFileSync(register, patchScratchPlugin(readFileSync(register, "utf8"), opts.runDir));
+    }
     const guardLog = join(opts.runDir, "port-guard.jsonl");
     const guardConfig: GuardConfig = {
       runPort: opts.port,

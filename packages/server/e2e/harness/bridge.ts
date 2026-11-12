@@ -74,6 +74,8 @@ export interface StartBridgeOptions {
   readonly liveSessionDeps: LiveSessionDeps | null;
   /** Scenario-only instructions for the real voice session. */
   readonly voiceInstructions?: string;
+  /** Whether the run records transcript text; existing scenarios opt in by default. */
+  readonly logTranscript?: boolean;
   /**
    * The phone-link mailbox: where its objects live and the store that reaches them. Absent, the
    * bridge has no remote links.
@@ -120,7 +122,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     : opts.liveSessionDeps;
   const options: AgentVoxServerOptions & { readonly home: string } = {
     home: opts.home,
-    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: true, ...voice },
+    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: opts.logTranscript ?? true, ...voice },
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
     run,
