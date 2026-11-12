@@ -1,13 +1,15 @@
 /**
  * Classifies a failed scenario against its scratch session's structured API error records.
  * Transcript contents never leave this module; only the error kind and relative time are reported.
- * Passing and otherwise unproven scenarios retain their original outcomes.
+ * Only an early stop without a failed check may be confounded; observed failures remain failures.
  */
-import type { ScenarioOutcome } from "./report.js";
+import { scenarioOutcome, type ScenarioOutcome } from "./report.js";
+import type { Check } from "./scenario.js";
 
 /** The original outcome and, when an API error explains a failure, its safe evidence. */
-export function classifySessionFailure(outcome: ScenarioOutcome, transcript: string, start: number, end: number): { outcome: ScenarioOutcome; evidence?: string } {
-  if (outcome !== "FAIL") return { outcome };
+export function classifySessionFailure(error: string | null, checks: readonly Check[], transcript: string, start: number, end: number): { outcome: ScenarioOutcome; evidence?: string } {
+  const outcome = scenarioOutcome(error, checks);
+  if (error === null || checks.some((check) => check.noVerdict === undefined && !check.ok)) return { outcome };
   for (const line of transcript.split("\n")) {
     let value: unknown;
     try {

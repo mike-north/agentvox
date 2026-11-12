@@ -59,7 +59,7 @@ import { isRunRootKept, makeRunRoot, markRunRootKept, RUN_ROOT_PREFIX, sweepStal
 import { budgetSkipLine, callFitsBudget } from "./harness/call-budget.js";
 import { exitAfterReport } from "./harness/exit-after-report.js";
 import { CallCap, callHasEnded, currentCall, dropCheck, hangUp, isCallEnd } from "./harness/call-end.js";
-import { callMs, renderReport, scenarioOutcome, type ScenarioResult } from "./harness/report.js";
+import { callMs, renderReport, type ScenarioResult } from "./harness/report.js";
 import { REQUEST_AUDIO, permissionStall, replyTokensIn } from "./harness/run-checks.js";
 import { runExitCode, scenarioLine } from "./harness/run-exit.js";
 import { RunAbandoned, RunDeadline, RunDeadlineExceeded, SCENARIO_DEADLINE_ENV, scenarioDeadlineMs } from "./harness/run-deadline.js";
@@ -750,7 +750,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       evidence: leaked.length === 0 ? `${String(linkKeys.length)} minted key(s) searched for in ${String(events.length)} events and the run's other records` : `${String(leaked.length)} key(s) found (not quoted here)`,
     });
   }
-  const classification = classifySessionFailure(scenarioOutcome(error, checks), transcript, started, scenarioEnded);
+  const classification = classifySessionFailure(error, checks, transcript, started, scenarioEnded);
   if (classification.evidence !== undefined) notes.push(classification.evidence);
   const result: ScenarioResult = {
     name: scenario.name,
