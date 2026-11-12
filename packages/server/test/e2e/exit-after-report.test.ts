@@ -14,15 +14,27 @@ import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeHeld, exitAfterReport, type ExitDeps } from "../../e2e/harness/exit-after-report.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
 afterAll(removeScratchDirs);
 
 const SERVER = resolve(import.meta.dirname, "../..");
-const MODULE = pathToFileURL(join(SERVER, "e2e/harness/exit-after-report.ts")).href;
-const ROUTER = pathToFileURL(join(SERVER, "src/core/delegation-router.ts")).href;
+let moduleUrl: string;
+let routerUrl: string;
+
+// The child exercises real event-loop resources; sharing compiled inputs avoids a loader per child.
+beforeAll(async () => {
+  const dir = scratchDir("agentvox-e2e-exit-build-");
+  await build({
+    entryPoints: { exit: join(SERVER, "e2e/harness/exit-after-report.ts"), router: join(SERVER, "src/core/delegation-router.ts") },
+    outdir: dir, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", format: "esm", target: "node24", logLevel: "silent",
+  });
+  moduleUrl = pathToFileURL(join(dir, "exit.mjs")).href;
+  routerUrl = pathToFileURL(join(dir, "router.mjs")).href;
+});
 
 /** How a child ended: its exit code (null when the test had to kill it), its stderr and how long it took. */
 interface Ended {
@@ -33,16 +45,16 @@ interface Ended {
 }
 
 /**
- * Runs `body` as an ES module in a fresh node (with tsx, so it can import the bridge's source),
+ * Runs `body` as an ES module in a fresh node against the compiled bridge source,
  * after importing the exit; kills it if it is still up after `limitMs`.
  */
 function runChild(body: string, limitMs = 20_000): Promise<Ended> {
   const dir = scratchDir("agentvox-e2e-exit-");
   const file = join(dir, "child.mjs");
-  writeFileSync(file, `import { exitAfterReport } from ${JSON.stringify(MODULE)};\n${body}\n`);
+  writeFileSync(file, `import { exitAfterReport } from ${JSON.stringify(moduleUrl)};\n${body}\n`);
   const started = performance.now();
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, ["--import", "tsx", file], { cwd: SERVER, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(process.execPath, [file], { cwd: SERVER, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     let killed = false;
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
@@ -65,7 +77,7 @@ function runChild(body: string, limitMs = 20_000): Promise<Ended> {
  */
 function routerLeftMidTurn(then: string): string {
   return `
-    import { DelegationRouter } from ${JSON.stringify(ROUTER)};
+    import { DelegationRouter } from ${JSON.stringify(routerUrl)};
     const agent = {
       post: () => Promise.resolve(), postMessage: () => Promise.resolve(), withdraw: () => true,
       interrupt: () => Promise.resolve(false), events: { subscribe: () => () => undefined },
@@ -97,11 +109,12 @@ describe("the runner's exit after its report", () => {
   });
 
   it("ends a run whose bridge left a request waiting behind a busy turn (regression: a run that never exited)", async () => {
-    const ended = await runChild(routerLeftMidTurn("process.exitCode = 0; exitAfterReport(0, 1500);"));
+    // Outlast the 200 ms confirmation window so the renewed timer is the resource being reported.
+    const ended = await runChild(routerLeftMidTurn("process.exitCode = 0; exitAfterReport(0, 300);"));
     expect(ended.killed).toBe(false);
     expect(ended.code).toBe(0);
-    // The router's renewed window is the timer; tsx's pipe to its esbuild service may be listed too.
-    expect(ended.stderr).toMatch(/the run is over, but (?:.*, )?\d+ Timeout(?:, .*)? still held the process 1\.5 s after its report; exiting with 0/);
+    // The router's renewed window is the timer; other process resources may be listed too.
+    expect(ended.stderr).toMatch(/the run is over, but (?:.*, )?\d+ Timeout(?:, .*)? still held the process 0\.3 s after its report; exiting with 0/);
   });
 
   it("is what ends that run: without it, the router's renewed window keeps the process up", async () => {
