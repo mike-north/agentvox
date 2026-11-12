@@ -317,14 +317,14 @@ describe("the kernel rule around the scratch session", () => {
     expect(home).toBe(-1);
   });
 
-  it("is the wrapper's rule: it denies 7331, the canary and the probe port", () => {
+  it.skipIf(process.platform !== "darwin")("is the wrapper's rule: it denies 7331, the canary and the probe port", () => {
     const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", VOX_TEST_GUARD_EXTRA_PORTS: "47200" } });
     for (const port of [7331, SANDBOX_CANARY_PORT, 47_200]) expect(profile).toContain(`(deny network-outbound (remote ip "localhost:${String(port)}"))`);
   });
 
   // Bug: `hc run` from the session started its program through Herdr's daemon,
   // outside the rule, and reached the stand-in port.
-  it("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
+  it.skipIf(process.platform !== "darwin")("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
     const home = realpathSync(scratchDir("vox-agent-home-"));
     const env = { PATH: "/usr/bin:/bin", HOME: home, VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };
     const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env });
