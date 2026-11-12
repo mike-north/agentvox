@@ -759,9 +759,24 @@ describe("a reply spoken only in part", () => {
     expect(verdicts).toEqual([]);
   });
 
-  it("falls back to the whole reply's words when its last sentence says nothing the others do not", () => {
-    // The last sentence's words all appear earlier, so they cannot show the model reached it.
-    expect(voices("The tests pass on main. Main passes.", ["Tests pass on main."])).toBe(true);
+  it("keeps a reply pending when its indistinct ending has not been heard and a permission question cuts it (bug: a cut reply was lost)", () => {
+    const { tracker, verdicts, say } = rig();
+    const reply = { ...offer, text: "The tests pass on main. Main passes.", askedWith: "" };
+    tracker.offer(reply);
+    say("The tests pass on main.");
+    expect(verdicts).toEqual([]);
+    tracker.floorTaken();
+    expect(verdicts).toEqual([{ kind: "unheard", reply: { ...reply, offeredAt: 0 }, why: "cut" }]);
+  });
+
+  it("voices a reply with an indistinct ending when its full telling ends quietly", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "The tests pass on main. Main passes.", askedWith: "" });
+    say("The tests pass on main.");
+    say("Main passes.");
+    expect(verdicts).toEqual([]);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
   it("is judged whole when it is one sentence", () => {

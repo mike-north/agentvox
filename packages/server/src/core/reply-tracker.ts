@@ -47,7 +47,9 @@
  * pause before a short last sentence. A begun reply is voiced when its end is heard, and also when
  * it settles without it (the window runs out, or a newer reply replaces it after the model
  * stopped): the model condenses a long reply in its own words and often drops its last ones, so a
- * missing end alone says nothing.
+ * missing end alone says nothing. When a multi-sentence reply's last sentence has no distinct
+ * words to identify its end, the whole-reply match only begins it; a quiet settlement voices it.
+ * A one-sentence reply is voiced on the whole-reply match.
  *
  * The one exception is the bridge itself cutting into a reply: it sent the model something that
  * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the
@@ -243,7 +245,8 @@ function asks(text: string): boolean {
 /**
  * The words that end `reply`, given the words the user supplied, and how many must be heard (see
  * {@link REPLY_END_WORDS}), compared the way {@link replyMatch} compares the whole. Null when it has
- * one sentence, or its last says nothing of its own: then only the whole can be matched.
+ * one sentence, or its last says nothing of its own: the whole can still be matched, but only
+ * a one-sentence reply is finished by that match.
  */
 export function replyEnd(reply: ReplyWords, userWords: ReadonlySet<string>): { readonly words: ReadonlySet<string>; readonly needed: number } | null {
   if (reply.ending === null) return null;
@@ -500,7 +503,7 @@ export class ReplyTracker {
     if (!entry.begun) return false;
     // Begun in this stretch or an earlier one; its end must be heard in this one.
     const end = replyEnd(entry.words, entry.userWords);
-    return end === null || heardOf(end.words, entry.heard) >= end.needed;
+    return end === null ? entry.words.ending === null : heardOf(end.words, entry.heard) >= end.needed;
   }
 
   /**
