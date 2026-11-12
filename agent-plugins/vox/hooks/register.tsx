@@ -160,8 +160,6 @@ const LIVE_STRIPE_BACKGROUND = "rgb(46,160,67)";
  * retain their own colors; this ink does not carry or change the emoji's state meaning.
  */
 const LIVE_STRIPE_INK = "black";
-/** The terminal's Call button label when no call is up anywhere: what pressing it does. */
-const START_CALL_LABEL = "📞 Start call";
 /** A live call here: the green circle carries live state, the receiver identifies a call. */
 const PHONE = "🟢📞";
 /**
@@ -886,7 +884,7 @@ interface Mark {
 }
 
 /** A control the band offers, drawn at the right in this order. */
-type Control = "voice" | "mute" | "hang-up" | "call" | "call-here" | "begin";
+type Control = "voice" | "mute" | "hang-up" | "call-here" | "begin";
 
 /**
  * What the band draws for a status: its marks at the left, its controls at the right, and the
@@ -907,8 +905,7 @@ interface BandView {
   readonly phoneLink: Mark | null;
 }
 
-/** Unchecked, warning and uncertain states carry their own color in the emoji. */
-const UNCHECKED = "⚪";
+/** Warning and uncertain states carry their own color in the emoji. */
 const WARNING = "⚠️";
 const UNKNOWN = "❓";
 /** A call in another session: a bare phone, drawn faded with its words, distinct from the live call here. */
@@ -976,8 +973,6 @@ function controlWords(control: Control, s: VoiceStatus): string {
       return s.muted ? "Unmute your microphone" : "Mute your microphone";
     case "hang-up":
       return s.boundHere ? "Hang up the call" : `Hang up the call in ${elsewhere}`;
-    case "call":
-      return "Call from this session";
     case "call-here":
       return `Switch the call to this session (asks before hanging up the call in ${elsewhere})`;
     case "begin":
@@ -994,7 +989,6 @@ function controlFace(control: Control, s: VoiceStatus): string {
       return s.muted ? MIC_OFF : MIC_ON;
     case "hang-up":
       return HANG_UP;
-    case "call":
     case "call-here":
     case "begin":
       return CALL;
@@ -1014,7 +1008,6 @@ function desktopCaption(mark: Mark, s: VoiceStatus): string {
     case "remote":
       return s.remoteLink === "joined" ? "The call is on your phone" : "Waiting for the phone";
     default:
-      if (mark.face === UNCHECKED) return "Agent Vox isn't running";
       return mark.words;
   }
 }
@@ -1103,9 +1096,6 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   if (s.calling === "starting") return view([state(BUSY, "dim", "Starting Agent Vox…")]);
   if (s.calling === "asking") return view([state(BUSY, "dim", "Calling…")]);
   if (s.question !== null) return { ...view([]), question: questionText(s.question) };
-  if (!s.reachable) {
-    return view([state(UNCHECKED, "dim", "Agent Vox isn't running; Call starts it")], ["call"]);
-  }
   const elsewhere = s.boundLabel ?? "another session";
   if (!s.boundHere && s.call === "live") {
     return {
@@ -1119,8 +1109,10 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
       lead: ["call-here"],
     };
   }
-  if (!s.boundHere || s.call === "none") {
-    // Ready is assumed: the band shows no state, only the way to begin a call.
+  if (!s.reachable || !s.boundHere || s.call === "none") {
+    // Ready is assumed: the band shows no state, only the way to begin a call. With no bridge
+    // running it is the same band, since Call starts the bridge itself; whether one is up is not
+    // something the person acts on.
     return { ...view([]), lead: ["begin"] };
   }
   if (s.call === "lapsed") {
@@ -1495,7 +1487,6 @@ export const register: Register = (on) => {
       voice: GO_TO_VOICE,
       mute: muteLabel,
       "hang-up": HANG_UP,
-      call: desktop ? "Call" : terminal ? START_CALL_LABEL : CALL,
       "call-here": desktop ? "Switch to this session" : CALL,
       begin: `${CALL} Begin voice call`,
     };
@@ -1525,7 +1516,6 @@ export const register: Register = (on) => {
           onPress={hangUp}
         />
       ),
-      call: <Button key="call" label={labels.call} plain onPress={call} />,
       "call-here": <Button key="call" label={labels["call-here"]} plain onPress={call} />,
       begin: <Button key="call" label={labels.begin} plain onPress={call} />,
     };

@@ -92,7 +92,9 @@ for (const surface of ["desktop", "terminal"] as const) {
         value: { value: e.key === "status" ? status : null, version: 1 },
       }));
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect(Boolean(await ui.find({ key: "help" }))).toBe(name !== "idle");
+      expect(Boolean(await ui.find({ key: "help" }))).toBe(
+        name !== "idle" && name !== "not running",
+      );
       expect(Boolean(await ui.find({ key: "hang-up" }))).toBe(name === "help");
       if (name === "idle" || name === "not running")
         expect(await ui.find({ key: "call" })).toBeDefined();
