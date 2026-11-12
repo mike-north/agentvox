@@ -279,8 +279,8 @@ type EngineSurface = (typeof ENGINE_SURFACES)[number];
  * model-history recording remains the kit's, not a fabricated session.messages API. No host
  * session, transcript or live port is accessed.
  *
- * The engine costs about 0.3 s of CPU to start and about 0.05 s per test it runs, so a case asks
- * for one surface at a time rather than putting every surface's sessions in one test's budget.
+ * One engine invocation can check both surfaces against the same bridge outcomes, without
+ * starting the dispatcher again or collecting those outcomes a second time.
  */
 async function runEngine(
   examples: readonly EngineExample[],
@@ -348,7 +348,8 @@ describe("real bridge outcomes through the engine", () => {
     await clientFor(CALLER);
   });
 
-  it.each(ENGINE_SURFACES)("real MCP and CLI bridge outcomes reach actual vox ui.log on the %s engine surface", async (surface) => {
+  // This integration includes both real agent entry points and the engine's eight dispatched cases.
+  it("real MCP and CLI bridge outcomes reach actual vox ui.log on both engine surfaces", async () => {
     const examples: EngineExample[] = [];
     for (const via of ["mcp", "cli"] as const) {
       await say(via);
@@ -359,9 +360,9 @@ describe("real bridge outcomes through the engine", () => {
       await say(via);
       examples.push({ name: `${via} handoff`, notices: (await poll()).notices, line: "📨 Tests passed. Ready. 😀" });
     }
-    const result = await runEngine(examples, [surface]);
+    const result = await runEngine(examples, ENGINE_SURFACES);
     expect(result.code, result.output).toBe(0);
-  });
+  }, 15_000);
 });
 
 it("a real-bridge engine probe rejects a mutation that adds a model-visible notice row", async () => {
