@@ -111,7 +111,7 @@ const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
 const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
 /**
  * Whether the band draws its line in every session with the plugin, even while no bridge runs
- * (a dim `voice` and Call). This is a default the maintainer may overrule: set it to false and,
+ * (the ready band, Begin voice call). This is a default the maintainer may overrule: set it to false and,
  * with no bridge answering and no press under way, the band draws nothing, as it used to.
  */
 const BAND_ALWAYS_SHOWN = true;

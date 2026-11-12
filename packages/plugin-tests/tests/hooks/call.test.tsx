@@ -364,8 +364,7 @@ for (const surface of SURFACES) {
     const engine = standIn(on, HERE, idleState(HERE));
     await $.session.start(start);
     await clock.settle();
-    const message =
-      "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.";
+    const message = "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.";
     engine.bridge.respond = (posted) => ({
       type: "rejected",
       commandId: posted.command.id,
