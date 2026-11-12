@@ -752,6 +752,23 @@ describe("the test sandbox wrapper", () => {
     }
   });
 
+  it.each([
+    ["--print-profile", 0],
+    ["--can-apply", 1],
+  ] as const)("handles %s on non-macOS without resolving HOME", (option, status) => {
+    const bin = mkdtempSync(join(tmpdir(), "vox-uname-option-"));
+    try {
+      writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n", { mode: 0o755 });
+      const out = spawnSync("/bin/bash", [wrapper, option], {
+        env: cleanEnv({ PATH: `${bin}:${SAFE_PATH}`, HOME: join(bin, "missing") }), encoding: "utf8",
+      });
+      expect(out.status).toBe(status);
+      expect(out.stdout).toBe("");
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it("refuses without a command", () => {
     expect(spawnSync("bash", [wrapper], { env: cleanEnv(), encoding: "utf8" }).status).toBe(2);
   });

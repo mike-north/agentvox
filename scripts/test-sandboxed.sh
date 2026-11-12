@@ -139,6 +139,11 @@ if [ -n "${VOX_TEST_ACCOUNT_HOME_FIXTURE:-}" ] && [ "${VOX_TEST_SANDBOX_SELF_TES
   exit 78
 fi
 if [ "$(uname -s)" != "Darwin" ]; then
+  # These queries describe the kernel profile; no profile exists on other platforms.
+  case "$1" in
+    --print-profile) exit 0 ;;
+    --can-apply) exit 1 ;;
+  esac
   echo "test-sandboxed: not macOS; no live bridge runs here, so only the environment guards apply." >&2
   exec "$@"
 fi
