@@ -21,8 +21,9 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { privateHome } from "../support/private-home.js";
-import { getWithHost, postJson, startCall } from "./helpers.js";
+import { getWithHost, postJson, requireSocket, startCall } from "./helpers.js";
 
 /** When true, a new voice transport ignores `session.close` until {@link Voice.releaseClose}, holding a hang-up in "ending". */
 let holdClose = false;
@@ -56,6 +57,7 @@ class Voice implements SidebandLike {
 
 let server: AgentVoxServer;
 let base: string;
+let stopFetch: typeof fetch;
 let dir: string;
 let exits: number;
 /** When set, OpenAI's session creation waits for it, holding a started call in "connecting". */
@@ -85,9 +87,10 @@ beforeEach(async () => {
   allVoices = [];
   creationGate = null;
   onExit = () => undefined;
+  const home = privateHome();
   server = new AgentVoxServer({
     run: "stop-test-run",
-    home: privateHome(),
+    home,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: dir,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -110,7 +113,9 @@ beforeEach(async () => {
     },
   });
   server.bindSession({ sessionId: "stop-session", socketPath: join(dir, "no-socket"), token: null, label: "stop fixture", cwd: dir, interrupt: { kind: "none" } });
-  base = `http://127.0.0.1:${String((await server.listen()))}`;
+  const port = await server.listen();
+  base = `http://127.0.0.1:${String(port)}`;
+  stopFetch = socketFetch(port, home);
 });
 
 afterEach(async () => {
@@ -120,6 +125,12 @@ afterEach(async () => {
 });
 
 const STOP = (): string => `${base}/api/bridge/stop`;
+
+/** A stop request from the authenticated terminal listener. */
+async function postStop(body: unknown): Promise<{ status: number; body: unknown }> {
+  const response = await stopFetch(STOP(), { method: "POST", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
+  return { status: response.status, body: await response.json() };
+}
 
 /** Waits for the exit hook, which runs after the response has been written. */
 async function exited(): Promise<number> {
@@ -169,19 +180,19 @@ function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
 
 describe("POST /api/bridge/stop", () => {
   it("agrees to stop while idle, and exits after the answer", async () => {
-    const answer = await postJson(STOP(), {});
+    const answer = await postStop({});
     expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     expect(await exited()).toBe(1);
   });
 
   it("treats an empty body as no options", async () => {
-    const res = await fetch(STOP(), { method: "POST" });
+    const res = await stopFetch(STOP(), { method: "POST" });
     expect(res.status).toBe(200);
   });
 
   it("refuses with the phase while a call is live, and stops nothing", async () => {
     expect((await startCall(base, { clientId: "stop-page" })).status).toBe(200);
-    const answer = await postJson(STOP(), {});
+    const answer = await postStop({});
     expect(answer).toEqual({
       status: 409,
       body: { ok: false, outcome: "call-not-idle", phase: "live", session: "stop fixture" },
@@ -195,7 +206,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("with hangUp ends the call, then agrees to stop", async () => {
     await startCall(base, { clientId: "stop-page" });
-    const answer = await postJson(STOP(), { hangUp: true });
+    const answer = await postStop({ hangUp: true });
     expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     expect(await exited()).toBe(1);
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
@@ -208,7 +219,7 @@ describe("POST /api/bridge/stop", () => {
     const release = holdCreation();
     const started = startCallUnawaited();
     await until(async () => (await phase()) === "connecting", "connecting");
-    expect(await postJson(STOP(), {})).toEqual({
+    expect(await postStop({})).toEqual({
       status: 409,
       body: { ok: false, outcome: "call-not-idle", phase: "connecting", session: "stop fixture" },
     });
@@ -219,7 +230,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("refuses while a call is placed and waiting for its page", async () => {
     expect((await command(BAND, "call.place", { sessionId: "placed-session" })).body).toMatchObject({ type: "ack" });
-    expect(await postJson(STOP(), {})).toEqual({
+    expect(await postStop({})).toEqual({
       status: 409,
       body: { ok: false, outcome: "call-not-idle", phase: "placed", session: "placed fixture" },
     });
@@ -231,7 +242,7 @@ describe("POST /api/bridge/stop", () => {
     holdClose = true;
     const hangingUp = command(PAGE, "call.hangUp");
     await until(async () => (await phase()) === "ending", "ending");
-    expect(await postJson(STOP(), {})).toEqual({
+    expect(await postStop({})).toEqual({
       status: 409,
       body: { ok: false, outcome: "call-not-idle", phase: "ending", session: "stop fixture" },
     });
@@ -245,7 +256,7 @@ describe("POST /api/bridge/stop", () => {
     const release = holdCreation();
     const started = startCallUnawaited();
     await until(async () => (await phase()) === "connecting", "connecting");
-    expect(await postJson(STOP(), { hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     release();
     expect((await started).body).toMatchObject({ type: "rejected", message: "The call was hung up while it was being set up." });
     expect(await phase()).toBe("idle");
@@ -254,7 +265,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("with hangUp ends a placed call, then agrees", async () => {
     await command(BAND, "call.place", { sessionId: "placed-session" });
-    expect(await postJson(STOP(), { hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
     expect(((await snapshot.json()) as { state: { call: { placement: unknown } } }).state.call.placement).toBeNull();
     expect(await exited()).toBe(1);
@@ -263,7 +274,7 @@ describe("POST /api/bridge/stop", () => {
   // Regression (S4): a call.start that arrived after the stop was agreed and before the process
   // exited came up (live, SDP answered) and the exit then cut it without anyone choosing that.
   it("refuses a call.start and a call.place once the stop was agreed, before the process exits", async () => {
-    expect(await postJson(STOP(), {})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     // The test's exit hook leaves the bridge up, as the real one is for the moments before it exits.
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
@@ -282,7 +293,7 @@ describe("POST /api/bridge/stop", () => {
   // arrives once a `--hang-up` stop was agreed cannot bring up a call the exit then cuts.
   it("refuses a call.start once a hang-up stop was agreed, before the process exits", async () => {
     await startCall(base, { clientId: "stop-page" });
-    expect(await postJson(STOP(), { hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
       reason: "not-allowed-now",
@@ -296,7 +307,7 @@ describe("POST /api/bridge/stop", () => {
   it("refuses a call.start from a second page while a hang-up stop is still ending the call", async () => {
     await startCall(base, { clientId: "stop-page" });
     holdClose = true;
-    const stopping = postJson(STOP(), { hangUp: true });
+    const stopping = postStop({ hangUp: true });
     await until(async () => (await phase()) === "ending", "ending");
     expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({
       type: "rejected",
@@ -313,7 +324,7 @@ describe("POST /api/bridge/stop", () => {
   it("answers 500 without exiting when the hang-up throws, and takes calls again afterwards", async () => {
     await startCall(base, { clientId: "stop-page" });
     throwOnClose = true;
-    const answer = await postJson(STOP(), { hangUp: true });
+    const answer = await postStop({ hangUp: true });
     expect(answer.status).toBe(500);
     await new Promise((r) => setTimeout(r, 50));
     expect(exits).toBe(0);
@@ -329,7 +340,7 @@ describe("POST /api/bridge/stop", () => {
   });
 
   it("never agrees to a stop and also brings a concurrent call.start up", async () => {
-    const [stopAnswer, startAnswer] = await Promise.all([postJson(STOP(), {}), startCallUnawaited()]);
+    const [stopAnswer, startAnswer] = await Promise.all([postStop({}), startCallUnawaited()]);
     const started = (startAnswer.body as { type: string }).type === "ack";
     // Exactly one wins: a stop agreed means no call came up; a call that came up means the stop was refused.
     expect(stopAnswer.status === 200).toBe(!started);
@@ -343,9 +354,8 @@ describe("POST /api/bridge/stop", () => {
     onExit = () => {
       for (const socket of serverSockets) socket.destroy();
     };
-    const { hostname, port } = new URL(base);
     const answer = await new Promise<{ status: number; text: string }>((resolve, reject) => {
-      const req = request({ hostname, port, path: "/api/bridge/stop", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+      const req = request({ socketPath: requireSocket(server.socketPath), path: "/api/bridge/stop", method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" } }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
@@ -366,8 +376,7 @@ describe("POST /api/bridge/stop", () => {
   it("still exits when the client disconnected before the answer was ready", async () => {
     await startCall(base, { clientId: "stop-page" });
     holdClose = true;
-    const { hostname, port } = new URL(base);
-    const req = request({ hostname, port, path: "/api/bridge/stop", method: "POST", headers: { "content-type": "application/json" } });
+    const req = request({ socketPath: requireSocket(server.socketPath), path: "/api/bridge/stop", method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" } });
     req.on("error", () => undefined);
     req.end(JSON.stringify({ hangUp: true }));
     await until(async () => (await phase()) === "ending", "ending");
@@ -380,7 +389,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("refuses a request that carries any Origin, even the bridge's own", async () => {
     for (const origin of ["https://evil.example", base]) {
-      const res = await fetch(STOP(), { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}" });
+      const res = await stopFetch(STOP(), { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}" });
       expect(res.status).toBe(403);
     }
     await new Promise((r) => setTimeout(r, 50));
@@ -388,9 +397,8 @@ describe("POST /api/bridge/stop", () => {
   });
 
   it("refuses a non-loopback Host", async () => {
-    const { hostname, port } = new URL(base);
     const status = await new Promise<number>((resolve, reject) => {
-      const req = request({ hostname, port, path: "/api/bridge/stop", method: "POST", setHost: false, headers: { host: "evil.example", "content-type": "application/json" } }, (res) => {
+      const req = request({ socketPath: requireSocket(server.socketPath), path: "/api/bridge/stop", method: "POST", setHost: false, headers: { host: "evil.example", "content-type": "application/json" } }, (res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
       });
@@ -409,15 +417,15 @@ describe("POST /api/bridge/stop", () => {
   it.each([["unknown field", { hangUp: true, force: true }], ["wrong type", { hangUp: "yes" }], ["not an object", "[1]"]])(
     "refuses an invalid body (%s)",
     async (_name, body) => {
-      const answer = await postJson(STOP(), body);
+      const answer = await postStop(body);
       expect(answer.status).toBe(400);
       expect(exits).toBe(0);
     },
   );
 
   it("exits only once when asked twice", async () => {
-    await postJson(STOP(), {});
-    await postJson(STOP(), {});
+    await postStop({});
+    await postStop({});
     await exited();
     await new Promise((r) => setTimeout(r, 50));
     expect(exits).toBe(1);

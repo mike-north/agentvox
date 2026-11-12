@@ -27,6 +27,8 @@ interface Seen {
 
 let server: Server;
 let origin: string;
+let home: string;
+let socketPath: string;
 const seen: Seen[] = [];
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -38,6 +40,8 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 beforeAll(async () => {
+  home = await mkdtemp(join(tmpdir(), "vox-curl-"));
+  socketPath = join(home, "bridge.sock");
   server = createServer((req, res) => {
     void readBody(req).then((body) => {
       seen.push({ method: req.method ?? "", path: req.url ?? "", contentType: req.headers["content-type"], body });
@@ -51,22 +55,23 @@ beforeAll(async () => {
       res.end('{"type":"ack",\n"rev":3}');
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  origin = "http://127.0.0.1:47998";
 });
 
 afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  await rm(home, { recursive: true, force: true });
 });
 
 /**
  * Runs the command `curlArgv` builds, as `$.process.run` would (asynchronously, so this process's
  * server can answer it), and reads it.
  */
-async function run(url: string, request: Parameters<typeof curlArgv>[1], env: NodeJS.ProcessEnv = process.env) {
-  const [command, ...args] = curlArgv(url, request);
+async function run(url: string, request: Parameters<typeof curlArgv>[1], env: NodeJS.ProcessEnv = process.env, socket = socketPath) {
+  const [command, ...args] = curlArgv(url, request, socket);
   const init = curlInit(request);
-  const child = spawn(command ?? "curl", args, { timeout: init.timeoutMs, env });
+  const child = spawn(command ?? "curl", args, { timeout: init.timeoutMs, env: { ...env, HOME: home } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
@@ -109,7 +114,7 @@ describe("the curl fallback against a real server", () => {
     await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
     const port = (closed.address() as AddressInfo).port;
     await new Promise<void>((resolve) => closed.close(() => resolve()));
-    await expect(run(`http://127.0.0.1:${String(port)}/api/health`, {})).rejects.toThrow(/curl could not reach the bridge/);
+    await expect(run(`http://127.0.0.1:${String(port)}/api/health`, {}, process.env, join(home, "absent.sock"))).rejects.toThrow(/curl could not reach the bridge/);
   });
 });
 

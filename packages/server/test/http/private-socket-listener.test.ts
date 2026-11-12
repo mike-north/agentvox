@@ -11,7 +11,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-09-local-trust.md (Part 1; "Listeners and routes"; "Failure modes"; "Delivery" stage 2)
  */
 import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { request, type IncomingHttpHeaders } from "node:http";
+import { createServer as createHttpServer, request, type IncomingHttpHeaders } from "node:http";
 import { connect, createServer } from "node:net";
 import { spawn } from "node:child_process";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -152,6 +152,12 @@ async function started(home = privateHome()): Promise<{ server: AgentVoxServer; 
 }
 
 describe("the bridge's two listeners", () => {
+  it("reports the TCP listener's state to a terminal caller over the private socket", async () => {
+    const { socket } = await started();
+    const response = await send(socket, "GET", `${SURFACE_SNAPSHOT_PATH}?host=cli&role=launcher&surfaceId=diagnostic`);
+    expect(response.status).toBe(200);
+    expect((JSON.parse(response.body) as { state: { tcp: string } }).state.tcp).toBe("listening");
+  });
   it("binds the socket at ~/.agentvox/run/<port>.sock under its home, named after its TCP port", async () => {
     const { server, home, port } = await started();
     expect(server.socketPath).toBe(join(home, ".agentvox", "run", `${String(port)}.sock`));
@@ -425,8 +431,8 @@ describe("start-up refusals", () => {
     expect((await send({ socketPath: path }, "GET", "/api/health")).status).toBe(200);
   });
 
-  it("still fails as before when the TCP port is taken, leaving no socket behind", async () => {
-    const holder = createServer();
+  it("names the occupied port when TCP is taken, leaving no socket behind", async () => {
+    const holder = createHttpServer((_req, res) => { res.end("not a bridge"); });
     await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
     const address = holder.address();
     if (address === null || typeof address === "string") throw new Error("no port");
@@ -438,10 +444,31 @@ describe("start-up refusals", () => {
           () => null,
           (e: unknown) => e,
         );
-      expect((err as NodeJS.ErrnoException).code).toBe("EADDRINUSE");
+      expect(err).toBeInstanceOf(PrivateSocketRefusal);
+      expect((err as PrivateSocketRefusal).reason).toBe("port-in-use");
+      expect((err as Error).message).not.toContain("older Agent Vox");
       expect(existsSync(bridgeSocketPath(home, address.port))).toBe(false);
     } finally {
       await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
+    }
+  });
+
+  it("does not follow a port holder's health redirect", async () => {
+    let redirected = false;
+    const destination = createHttpServer((_req, res) => { redirected = true; res.end('{"ok":true,"version":"1"}'); });
+    await new Promise<void>((resolve) => destination.listen(0, "127.0.0.1", resolve));
+    const address = destination.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    const holder = createHttpServer((_req, res) => { res.writeHead(302, { location: `http://127.0.0.1:${String(address.port)}/` }); res.end(); });
+    await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
+    const occupied = holder.address();
+    if (occupied === null || typeof occupied === "string") throw new Error("no port");
+    try {
+      await expect(bridge(privateHome(), occupied.port).listen()).rejects.toThrow("already in use");
+      expect(redirected).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
+      await new Promise<void>((resolve) => destination.close(() => { resolve(); }));
     }
   });
 });

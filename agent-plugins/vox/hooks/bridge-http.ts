@@ -4,7 +4,7 @@
  * (`fetchBridge`), since the engine follows `$` only into functions declared in the hooks module's
  * own file; this module holds only the parts that need no `$`.
  *
- * Normally the band reaches 127.0.0.1:7331 with `$.http.fetch`. A session started with
+ * Normally the band reaches the bridge's private socket with `$.http.fetch`. A session started with
  * nonessential network traffic disabled (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which some
  * organizations' launchers set) refuses every `$.http.fetch` from a hooks module, loopback
  * included, while Claude Code's own hooks (command hooks that run curl) still reach the bridge.
@@ -81,8 +81,8 @@ export function isNonessentialRefusal(err: unknown): boolean {
  * (which could add URLs or follow redirects), and no proxy may carry this loopback-only traffic.
  * The body stays on stdin rather than in the process arguments.
  */
-export function curlArgv(url: string, request: BridgeRequest): string[] {
-  const argv = ["curl", "-q", "--noproxy", "*", "-sS", "--max-time", String(CURL_MAX_SECONDS), "-w", STATUS_MARKER];
+export function curlArgv(url: string, request: BridgeRequest, socketPath: string): string[] {
+  const argv = ["curl", "-q", "--noproxy", "*", "--unix-socket", socketPath, "-sS", "--max-time", String(CURL_MAX_SECONDS), "-w", STATUS_MARKER];
   argv.push("-X", request.method ?? "GET");
   for (const [name, value] of Object.entries(request.headers ?? {})) argv.push("-H", `${name}: ${value}`);
   if (request.body !== undefined) argv.push("--data-binary", "@-");

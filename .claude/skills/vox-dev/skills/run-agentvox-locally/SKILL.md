@@ -47,11 +47,11 @@ hooks and page still run, but no call can start.
 Health and state:
 
 ```bash
-curl -s http://127.0.0.1:7331/api/health
+curl --unix-socket "$HOME/.agentvox/run/7331.sock" -s http://127.0.0.1/api/health
 ```
 
 ```bash
-curl -s http://127.0.0.1:7331/api/state
+curl --unix-socket "$HOME/.agentvox/run/7331.sock" -s 'http://127.0.0.1/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'
 ```
 
 ## 4. Logs
@@ -76,7 +76,6 @@ To stop a bridge (only once the user agreed): `vox stop`, with `VOX_PORT` set fo
 port. It refuses while a call is up; `vox stop --hang-up` ends the call first, which only the user
 may decide.
 
-Only for a bridge older than `vox stop` (it answers `vox stop` with "cannot be stopped this way"):
-first check that `vox doctor` shows no call (an older bridge cannot refuse one, and killing it ends any
-call that is up); then `lsof -ti tcp:7331 -sTCP:LISTEN` gives its pid; `kill` that pid. Keep `-sTCP:LISTEN`: without it
-`lsof` also matches every Claude Code session connected to the bridge, and killing those ends them.
+Run `vox stop` before updating the server and plugin. A bridge from before private sockets cannot
+be inspected or stopped by the updated `vox`; return to the terminal where it was started and ask
+the person on the call before stopping it there.

@@ -658,9 +658,10 @@ describe("POST /api/surface/commands with remote links configured", () => {
 });
 
 describe("the bridge state the server publishes", () => {
-  it("starts idle and unbound at rev 0", () => {
-    expect(server.stateStore.rev).toBe(0);
+  it("starts idle and unbound once its TCP listener is published", () => {
+    expect(server.stateStore.rev).toBe(1);
     expect(state()).toEqual({
+      tcp: "listening",
       call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,

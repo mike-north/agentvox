@@ -78,7 +78,7 @@ export function registerRequestRoutes(router: Router, deps: RequestRouteDeps): v
     if (!parsed.ok) return;
     const answer: RequestClaimed = { request: deps.claim(parsed.value) };
     sendJson(res, 200, answer);
-  });
+  }, { socketOnly: true });
 
   registerLocalPost(router, REQUEST_DELIVERED_PATH, async (res, ctx) => {
     const parsed = await parseBody(deliveredRequestSchema, res, ctx);

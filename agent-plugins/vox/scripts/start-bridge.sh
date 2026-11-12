@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the Agent Vox bridge in the background when none answers on its port, bound to the
+# Starts the Agent Vox bridge in the background when none answers on its private socket, bound to the
 # Claude Code session that asked: usage `start-bridge.sh <session id> [<session cwd>]`. The vox
 # hooks module runs it when Call is pressed (or `/vox:voice` run) with no bridge up.
 #
@@ -55,12 +55,13 @@ bridge_port() {
 }
 PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
 BASE="http://127.0.0.1:${PORT}"
+SOCKET="${HOME}/.agentvox/run/${PORT}.sock"
 LOG_DIR="${HOME}/.agentvox"
 LOG_FILE="${LOG_DIR}/server.log"
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 healthy() {
-  curl -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
+  curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
 }
 
 if healthy; then

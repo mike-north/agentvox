@@ -41,6 +41,10 @@ profile() {
   for p in $ports; do
     printf '(deny network-outbound (remote ip "localhost:%s"))' "$p"
   done
+  # Tests must not reach a bridge in the invoking user's home, even via a Unix socket.
+  if [ -n "${HOME:-}" ]; then
+    printf '(deny network-outbound (remote unix-socket (subpath "%s/.agentvox/run")))' "$HOME"
+  fi
   if [ "${VOX_TEST_GUARD_AGENT_SESSION:-}" = "1" ]; then agent_session_rules; fi
   printf '\n'
 }

@@ -70,6 +70,18 @@ async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<s
   return text;
 }
 
+test("never opens a page when the socket's bridge reports its TCP port is occupied", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, { ...idleState(null), tcp: "port-in-use" } as ReturnType<typeof idleState>);
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  answers(engine, { outcome: "placing", call: "call-1" });
+  const result = await voxVoice($);
+  expect(result).toMatch(/port.*in use/i);
+  expect(engine.processes.some((argv) => argv[0] === "open")).toBe(false);
+  expect(engine.bridge.commands().some((posted) => posted.command.name === "page.focus")).toBe(false);
+});
+
 for (const surface of SURFACES) {
   const start = { cwd: "/repo", surface, isInteractive: true } as const;
 

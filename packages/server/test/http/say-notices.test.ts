@@ -50,6 +50,7 @@ class Voice implements SidebandLike {
 let server: AgentVoxServer;
 let base: string;
 let dir: string;
+let home: string;
 const clients: Client[] = [];
 const mcpClients = new Map<string, Client>();
 
@@ -82,7 +83,7 @@ async function say(via: "mcp" | "cli", text = TEXT, sessionId = CALLER): Promise
     // Variables, a pipe and redirected output must not affect notice text or attribution.
     const file = join(dir, "cli-result.txt");
     const result = await exec("bash", ["-c", 'reply=$1; printf "%s" "$reply" | bash "$2" say --reply-token "$4" > "$3"',
-      "--", text, BIN, file, TEST_REPLY_TOKEN], { env: { ...process.env, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: sessionId } });
+      "--", text, BIN, file, TEST_REPLY_TOKEN], { env: { ...process.env, HOME: home, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: sessionId } });
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
     return readFile(file, "utf8");
@@ -98,7 +99,7 @@ async function clientFor(sessionId: string): Promise<Client> {
   clients.push(client);
   await client.connect(new StdioClientTransport({ command: process.execPath,
     args: [MCP_BUNDLE], cwd: ROOT,
-    env: { VOX_PORT: new URL(base).port, CLAUDE_CODE_SESSION_ID: sessionId }, stderr: "pipe" }));
+    env: { HOME: home, VOX_PORT: new URL(base).port, CLAUDE_CODE_SESSION_ID: sessionId }, stderr: "pipe" }));
   mcpClients.set(sessionId, client);
   return client;
 }
@@ -118,7 +119,7 @@ interface SurfaceResult {
 async function sayResult(via: "mcp" | "cli", text: string, port = new URL(base).port): Promise<SurfaceResult> {
   if (via === "cli") {
     return exec("bash", ["-c", 'printf "%s" "$1" | bash "$2" say', "--", text, BIN],
-      { env: { ...process.env, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER } }).then(
+      { env: { ...process.env, HOME: home, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER } }).then(
       (r) => ({ code: 0, out: r.stdout, err: r.stderr }),
       (error: unknown) => {
         const failed = error as { code: number; stdout: string; stderr: string };
@@ -132,7 +133,7 @@ async function sayResult(via: "mcp" | "cli", text: string, port = new URL(base).
     clients.push(client);
     await client.connect(new StdioClientTransport({ command: process.execPath,
       args: [MCP_BUNDLE], cwd: ROOT,
-      env: { VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER }, stderr: "pipe" }));
+      env: { HOME: home, VOX_PORT: port, CLAUDE_CODE_SESSION_ID: CALLER }, stderr: "pipe" }));
   }
   const result = await client.callTool({ name: "say", arguments: { text } }) as
     { isError?: boolean; content: { text: string }[] };
@@ -151,10 +152,11 @@ async function unusedPort(): Promise<string> {
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vox-notice-"));
+  home = privateHome();
   server = new AgentVoxServer({
     mintReplyToken: () => TEST_REPLY_TOKEN, run: "notice-test-run", config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false,
     openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" }, publicDir: dir,
-    home: privateHome(),
+    home,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     liveSessionDeps: { createSession: () => Promise.resolve({ session: { id: "notice-live" },
       transport: { type: "webrtc", sdp: "v=0 fake answer" } }), connect: () => new Voice() } });

@@ -9,7 +9,9 @@
  *
  * @see https://curl.se/docs/manpage.html
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   chmodSync,
   existsSync,
@@ -42,14 +44,17 @@ interface Outcome {
   readonly status: number | null;
   /** The URL of the last health check, or null if none ran. */
   readonly healthUrl: string | null;
+  /** The health probe's arguments, including its transport. */
+  readonly healthArgs: string[] | null;
   /** The arguments the server command was started with, or null if it never started. */
   readonly serverArgs: string[] | null;
 }
 
 function startBridge(voxPort: string | undefined): Outcome {
   const healthFile = join(work, "health-url");
+  const healthArgsFile = join(work, "health-args");
   const argsFile = join(work, "server-args");
-  fakeExecutable("curl", `for a; do last=$a; done\nprintf '%s' "$last" > "${healthFile}"\nexit 22`);
+  fakeExecutable("curl", `printf '%s\\n' "$@" > "${healthArgsFile}"\nfor a; do last=$a; done\nprintf '%s' "$last" > "${healthFile}"\nexit 22`);
   const voxBin = fakeExecutable("fake-vox", `printf '%s\\n' "$@" > "${argsFile}"`);
   const env: Record<string, string> = {
     PATH: `${work}:/usr/bin:/bin`,
@@ -64,6 +69,7 @@ function startBridge(voxPort: string | undefined): Outcome {
   return {
     status: res.status,
     healthUrl: existsSync(healthFile) ? readFileSync(healthFile, "utf8") : null,
+    healthArgs: existsSync(healthArgsFile) ? readFileSync(healthArgsFile, "utf8").trimEnd().split("\n") : null,
     serverArgs: existsSync(argsFile) ? readFileSync(argsFile, "utf8").trimEnd().split("\n") : null,
   };
 }
@@ -89,6 +95,34 @@ afterEach(() => {
 });
 
 describe("start-bridge.sh, reading VOX_PORT", () => {
+  it("does not treat a TCP-only listener as the bridge", async () => {
+    let hits = 0;
+    const tcp = createServer((_req, res) => { hits += 1; res.end('{"ok":true}'); });
+    await new Promise<void>((resolve) => { tcp.listen(0, "127.0.0.1", resolve); });
+    const port = (tcp.address() as AddressInfo).port;
+    const marker = join(work, "started");
+    const voxBin = fakeExecutable("fake-vox", `touch '${marker}'`);
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        const child = spawn("bash", [SCRIPT, "session-1", work], {
+          env: { ...process.env, HOME: home, VOX_PORT: String(port), VOX_BIN: voxBin }, stdio: "ignore",
+        });
+        child.on("error", reject);
+        child.on("close", resolve);
+      });
+      expect(code).toBe(1);
+      expect(existsSync(marker)).toBe(true);
+      expect(hits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => { tcp.close(() => { resolve(); }); });
+    }
+  });
+  it("checks health only through the selected private socket", () => {
+    const out = startBridge("8080");
+    const index = out.healthArgs?.indexOf("--unix-socket") ?? -1;
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(out.healthArgs?.[index + 1]).toBe(join(home, ".agentvox", "run", "8080.sock"));
+  });
   // Bug: VOX_PORT='7331@localhost:<n>/collect?' made the health-check URL point at another host.
   // It is refused now, so no health check or start happens at all.
   it("refuses a VOX_PORT that names another host or path, so it can never redirect the health check", () => {

@@ -458,13 +458,19 @@ async function fetchBridge(
   request: BridgeRequest = {},
 ): Promise<BridgeResponse> {
   if (!isBridgeUrl(url)) return $.http.fetch(url, { ...request });
-  if (link.http.viaCurl) return curlBridge($, url, request);
+  const home = await $.env.get("HOME");
+  if (home === undefined || home === "") throw new Error("HOME is unavailable");
+  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;
+  if (link.http.viaCurl) return curlBridge($, url, request, socketPath);
   try {
-    return await $.http.fetch(url, { ...request });
+    // Port zero has no TCP listener. An engine that ignores socketPath therefore cannot send a
+    // session handoff to an unrelated process on the bridge's public port.
+    const socketUrl = url.replace(BRIDGE_ORIGIN, "http://127.0.0.1:0");
+    return await $.http.fetch(socketUrl, { ...request, socketPath });
   } catch (err) {
     if (!isNonessentialRefusal(err)) throw err;
     link.http.viaCurl = true;
-    return curlBridge($, url, request);
+    return curlBridge($, url, request, socketPath);
   }
 }
 
@@ -473,8 +479,9 @@ async function curlBridge(
   $: EngineInterface,
   url: string,
   request: BridgeRequest,
+  socketPath: string,
 ): Promise<BridgeResponse> {
-  return readCurlResult(await $.process.run(curlArgv(url, request), curlInit(request)));
+  return readCurlResult(await $.process.run(curlArgv(url, request, socketPath), curlInit(request)));
 }
 
 /**
@@ -782,7 +789,9 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       const notStarted = await startAgentVox($, sessionId);
       if (notStarted !== null) return fail(notStarted);
       press.calling = "asking";
+      await poll($, link);
     }
+    if (link.held?.state.tcp !== "listening") return fail("Agent Vox's page port is in use or its listener is not available.");
     const answer = await ask($, link, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
     if (answer.type === "rejected") return fail(answer.message);

@@ -64,6 +64,8 @@ A few things that make this work as a conversation rather than a command line wi
 
 ## Install
 
+Windows is unsupported.
+
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
 `/vox:voice` command, the hooks and the status bar with its Call button).
 
@@ -166,8 +168,8 @@ strict JSON, so no comments and no trailing commas. Allow lists from different s
 add up, so the rule needs to be in only one of them. Run `/status` in Claude Code to confirm the
 file loaded.
 
-**With Claude Code's sandbox on (CLI path).** The sandbox refuses the loopback connection `vox say`
-makes, so every spoken reply fails even though the bridge is running. Before that happens, add the
+**With Claude Code's sandbox on (CLI path).** The sandbox can refuse the private socket connection `vox say`
+makes, so spoken replies can fail even though the bridge is running. Add the
 exclusion and the allow rule together to your user settings, `~/.claude/settings.json` (the
 exclusion also ends the sandbox's auto-approval, so without the rule every reply asks for
 approval), or choose the MCP tool, which the sandbox does not confine:
@@ -178,7 +180,7 @@ approval), or choose the MCP tool, which the sandbox does not confine:
     "excludedCommands": ["vox say *", "vox doctor"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]
+    "allow": ["Bash(vox say:*)"]
   }
 }
 ```
@@ -189,8 +191,8 @@ stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's 
 works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
-likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and
-organization-managed sandbox settings are untested.
+likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux and
+organization-managed sandbox settings are untested. Windows is unsupported.
 
 ### Check the setup
 
@@ -294,7 +296,7 @@ Claude's work in the first session carries on.
 
 ## Requirements
 
-- **Claude Code** 2.1.224 or later, with messaging enabled. Call says on the bar why it cannot
+- **Claude Code** 2.1.286 or later, with messaging enabled. Call says on the bar why it cannot
   call, for example when Agent Vox cannot find the session.
 - **Node.js 24** or later, for the `vox` command.
 - **An OpenAI API key and project with GPT-Live access.**

@@ -253,7 +253,8 @@ export function describeSurfaceTransport(
       expect(after.run).toBe(before.run);
       expect(after.rev).toBe(current.rev);
       expect(after.rev).toBeGreaterThan(before.rev);
-      expect(after.state).toEqual(current.state);
+      const { tcp: _tcp, ...mediaState } = current.state;
+      expect(after.state).toEqual(mediaState);
     });
 
     it("bridge restart: the state after reconnecting carries a new run", async () => {

@@ -17,7 +17,7 @@
 # which stays under the hook's own timeout in `hooks.json`.
 #
 # Claude Code's sandbox confines the Bash tool, not hooks: with `sandbox.enabled` the same `curl`
-# to this loopback port is refused from the Bash tool and succeeds from this script, including with
+# to this socket can be refused from the Bash tool and succeeds from this script, including with
 # no allowed network domains, `allowLocalBinding` off and `allowUnsandboxedCommands` false
 # (Claude Code 2.1.322 on macOS; Linux not tested). The engine describes hooks as the unsandboxed
 # trust tier.
@@ -36,13 +36,17 @@
 # Exit status: always 0.
 
 ORIGIN="http://127.0.0.1:7331"
+SOCKET_DIR="${HOME}/.agentvox/run"
+SOCKET="${SOCKET_DIR}/7331.sock"
 
 hook="${1:-}"
 seconds="${2:-5}"
 [ -n "${hook}" ] || { cat >/dev/null 2>&1; exit 0; }
+# A socket outside this user's directories cannot establish the bridge's identity.
+[ -O "${HOME}/.agentvox" ] && [ -O "${SOCKET_DIR}" ] || { cat >/dev/null 2>&1; exit 0; }
 
 # The status follows the body on its own line, so the body can be passed through byte for byte.
-answer=$(curl -q -sS --noproxy '*' --max-time "${seconds}" -X POST \
+answer=$(curl -q -sS --noproxy '*' --unix-socket "${SOCKET}" --max-time "${seconds}" -X POST \
   -H 'content-type: application/json' --data-binary @- \
   -w '\n%{http_code}' "${ORIGIN}/hooks/${hook}" 2>/dev/null) || { cat >/dev/null 2>&1; exit 0; }
 

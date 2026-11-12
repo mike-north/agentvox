@@ -16,11 +16,11 @@ and cannot be undone.
 ## Rules
 
 1. **Check before touching it.**
-   `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
+   `curl --unix-socket "$HOME/.agentvox/run/7331.sock" -s 'http://127.0.0.1/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
    (or `vox doctor`) reports the call's phase and the bound session. It is read-only: it does not
-   bind or disturb a call. Only a refused connection means no bridge is running: any HTTP answer,
-   including a 404 from a bridge older than this checkout, means one is, and it may be carrying a
-   call.
+   bind or disturb a call. No socket, or a refused connection to it, means no current bridge is
+   reachable. Any HTTP answer means one is, and it may be carrying a call. An older bridge can
+   still be listening on TCP without a socket; leave it alone too.
 2. **Never stop or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
    Once the user agrees, stop it with `VOX_PORT=<n> vox stop`, never a signal or a kill composed by

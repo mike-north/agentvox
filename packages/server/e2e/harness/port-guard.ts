@@ -57,7 +57,7 @@
  * and logs whether the kernel denied each.
  *
  * On `SessionStart` it writes the session's Bash environment through `CLAUDE_ENV_FILE`: the
- * checkout's `vox` first on `PATH`, the `node` it runs with next, and `VOX_PORT` set to the run's port. Claude Code applies that
+ * run's `vox` wrapper first on `PATH`, the `node` it runs with next, and `VOX_PORT` set to the run's port. Claude Code applies that
  * file after its shell snapshot, which rebuilds `PATH` from a login shell and would otherwise
  * drop or demote an entry passed in the session's own environment.
  *
@@ -82,7 +82,7 @@ export interface GuardConfig {
   readonly guardedPorts: readonly number[];
   /** Refuse `vox` on the command line, so a run proves the `say` MCP tool on its own. */
   readonly forbidVoxCli: boolean;
-  /** The directory holding the checkout's `vox`, put first on the session's Bash `PATH`. */
+  /** The directory holding the run's `vox` wrapper, put first on the session's Bash `PATH`. */
   readonly voxBinDir: string;
   /** The directory holding the `node` that `vox` runs its programs with, put next on that `PATH`. */
   readonly nodeDir: string;

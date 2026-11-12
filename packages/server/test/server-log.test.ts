@@ -18,7 +18,7 @@ import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
+import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
 
 /**
@@ -166,7 +166,7 @@ describe("the bridge logs the hops that were silent", () => {
 
   it("records the plugin attaching, the offer, and the claim with how long the request waited", async () => {
     // The plugin's first poll attaches it; polls that find nothing leave no further events.
-    for (let i = 0; i < 3; i++) await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
+    for (let i = 0; i < 3; i++) await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: BOUND_SESSION });
     expect(ofKind("request.plugin-attached")).toEqual([
       expect.objectContaining({ level: "info", ids: expect.objectContaining({ session: BOUND_SESSION }) as unknown, data: {} }),
     ]);
@@ -188,7 +188,7 @@ describe("the bridge logs the hops that were silent", () => {
     expect(await untilEmitted("request.offered")).toMatchObject({ ids: { request: "item_2" }, data: { waiting: 1 } });
     expect(ofKind("inbox.post.done")).toEqual([]);
 
-    const claimed = await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND_SESSION });
+    const claimed = await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: BOUND_SESSION });
     expect(claimed.body).toMatchObject({ request: { id: "item_2" } });
     const [claim] = ofKind("request.claimed");
     expect(claim).toMatchObject({ ids: { request: "item_2", session: BOUND_SESSION } });

@@ -81,6 +81,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "bridge-guard-"));
+  mkdirSync(join(dir, "home", ".agentvox", "run"), { recursive: true, mode: 0o700 });
   hits = 0;
   drainViolations();
 });
@@ -122,6 +123,14 @@ function expectBlocked(): void {
 }
 
 describe("the guarded ports", () => {
+  it("also denies the user's bridge socket directory in the ordinary test profile", () => {
+    const wrapper = join(ROOT, "scripts/test-sandboxed.sh");
+    const out = spawnSync("/bin/bash", [wrapper, "--print-profile"], {
+      env: { HOME: "/Users/example", PATH: SAFE_PATH }, encoding: "utf8",
+    });
+    expect(out.status).toBe(0);
+    expect(out.stdout).toContain('(deny network-outbound (remote unix-socket (subpath "/Users/example/.agentvox/run")))');
+  });
   it("always include 7331, and the extra list only adds", () => {
     expect(guardedPorts().has(7331)).toBe(true);
     expect(guardedPorts().has(scratchPort)).toBe(true);
@@ -380,7 +389,7 @@ describe("the curl shim, first on PATH for every spawned program", () => {
 
 describe("a shell bridge client whose default port is a guarded port", () => {
   const run = (args: string[], env: Record<string, string>, extra?: { input?: string }): void => {
-    spawnSync("bash", args, { env, encoding: "utf8", timeout: 20_000, ...extra });
+    spawnSync("bash", args, { env: { HOME: join(dir, "home"), ...env }, encoding: "utf8", timeout: 20_000, ...extra });
   };
 
   it("declared as default-port-blocked is admitted, and its curl is refused", () => {
@@ -399,7 +408,7 @@ describe("a shell bridge client whose default port is a guarded port", () => {
 
   it("with VOX_PORT removed by `env -u` is refused", () => {
     spawnSync("env", ["-u", "VOX_PORT", "bash", voxCopy(), "say", "hi"], {
-      env: { PATH: SAFE_PATH, VOX_PORT: "47999", [DEFAULT_PORT_BLOCKED_ENV]: "1" },
+      env: { HOME: join(dir, "home"), PATH: SAFE_PATH, VOX_PORT: "47999", [DEFAULT_PORT_BLOCKED_ENV]: "1" },
       timeout: 20_000,
     });
     expectBlocked();
@@ -437,7 +446,8 @@ describe("a shell bridge client whose default port is a guarded port", () => {
     const text = readFileSync(
       join(ROOT, "agent-plugins/vox/scripts/bridge-hook.sh"),
       "utf8",
-    ).replace('ORIGIN="http://127.0.0.1:7331"', `ORIGIN="${origin(scratchPort)}"`);
+    ).replace('ORIGIN="http://127.0.0.1:7331"', `ORIGIN="${origin(scratchPort)}"`)
+      .replace('SOCKET="${SOCKET_DIR}/7331.sock"', `SOCKET="\${SOCKET_DIR}/${String(scratchPort)}.sock"`);
     const hook = script("bridge-hook.sh", text);
     run([hook, "stop", "4"], { PATH: SAFE_PATH }, { input: "{}" });
     expectBlocked();
@@ -614,7 +624,7 @@ describe("a test that ignores a violation", () => {
 
 describe("children that rebuild their environment", () => {
   const run = (args: string[], env: Record<string, string>): void => {
-    spawnSync("bash", args, { env, encoding: "utf8", timeout: 20_000 });
+    spawnSync("bash", args, { env: { HOME: join(dir, "home"), ...env }, encoding: "utf8", timeout: 20_000 });
   };
 
   it("a shell client started with no PATH at all still gets the curl shim", () => {
@@ -635,7 +645,7 @@ describe("children that rebuild their environment", () => {
   it("a Node child that builds its grandchild's environment from scratch passes the guards on (bash vox)", () => {
     const file = script(
       "grandchild.mjs",
-      `import { spawnSync } from "node:child_process";\nspawnSync("bash", [${JSON.stringify(voxCopy())}, "say", "hi"], { env: { PATH: ${JSON.stringify(SAFE_PATH)}, ${DEFAULT_PORT_BLOCKED_ENV}: "1" }, timeout: 15000 });\nconsole.log("done");\n`,
+      `import { spawnSync } from "node:child_process";\nspawnSync("bash", [${JSON.stringify(voxCopy())}, "say", "hi"], { env: { HOME: ${JSON.stringify(join(dir, "home"))}, PATH: ${JSON.stringify(SAFE_PATH)}, ${DEFAULT_PORT_BLOCKED_ENV}: "1" }, timeout: 15000 });\nconsole.log("done");\n`,
     );
     const out = spawnSync(process.execPath, [file], {
       env: { PATH: SAFE_PATH },
