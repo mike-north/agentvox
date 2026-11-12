@@ -49,10 +49,10 @@ export class SayNoticeHandoff {
     });
   }
 
-  /** Holds a notice only for a caller whose id is exactly the bound, known session's. */
-  publish(call: { readonly sessionId: string | null; readonly text: string }, outcome: SayNoticeOutcome): void {
+  /** Holds a notice only for the bound, known session; returns whether one was issued. */
+  publish(call: { readonly sessionId: string | null; readonly text: string }, outcome: SayNoticeOutcome): boolean {
     const bound = this.#store.state.session?.id;
-    if (call.sessionId === null || call.sessionId === "" || call.sessionId !== bound) return;
+    if (call.sessionId === null || call.sessionId === "" || call.sessionId !== bound) return false;
     const notice: SayNotice = { sessionId: call.sessionId, text: call.text.slice(0, SAY_NOTICE_TEXT_LIMIT), outcome };
     const held: Held = { notice, timer: setTimeout(() => { this.#drop(held); }, SAY_NOTICE_HANDOFF_MS) };
     held.timer.unref();
@@ -61,6 +61,7 @@ export class SayNoticeHandoff {
       const oldest = this.#held[0];
       if (oldest !== undefined) this.#drop(oldest);
     }
+    return true;
   }
 
   /**

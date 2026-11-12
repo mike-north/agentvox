@@ -404,6 +404,41 @@ describe("ClaudeCodeAdapter", () => {
   });
 
   describe("permissions", () => {
+    it("records a terminal tool completion after withdrawal without its input", () => {
+      const h = harness();
+      h.adapter.acceptHookEvent(permissionRequest("abcde", []));
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "private input", callKey: PNPM_TEST_CALL, bySubagent: false });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toMatchObject([{ ids: { permission: "abcde" }, data: { outcome: "approved" } }]);
+      expect(JSON.stringify(h.logged.filter((e) => e.kind === "permission.terminal-outcome"))).not.toContain("private input");
+    });
+    it("records an unmatched terminal outcome at stop without calling it a denial", () => {
+      const h = harness();
+      h.adapter.acceptHookEvent(permissionRequest("abcde", []));
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      h.adapter.acceptHookEvent({ kind: "stop", sessionId: BOUND, lastAssistantMessage: "private words", stopHookActive: false });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toMatchObject([{ ids: { permission: "abcde" }, data: { outcome: "not-run" } }]);
+    });
+    it("does not match a subagent tool completion to the session permission", () => {
+      const h = harness();
+      h.adapter.acceptHookEvent(permissionRequest("abcde", []));
+      h.adapter.acceptHookEvent({ kind: "permission_withdrawn", sessionId: BOUND, requestId: "abcde" });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "done", callKey: PNPM_TEST_CALL, bySubagent: true });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toEqual([]);
+      h.adapter.acceptHookEvent(permissionRequest("other", [], BOUND, "other-key"));
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "done", callKey: "other-key", bySubagent: false });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toMatchObject([{ ids: { permission: "other" }, data: { outcome: "approved" } }]);
+    });
+    it("does not count a voice verdict as a terminal approval", () => {
+      const h = harness();
+      h.adapter.acceptHookEvent(permissionRequest("abcde", []));
+      h.adapter.answerPermission("abcde", { behavior: "allow" });
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "done", callKey: PNPM_TEST_CALL, bySubagent: false });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toEqual([]);
+      h.adapter.acceptHookEvent(permissionRequest("other", [], BOUND, "other-key"));
+      h.adapter.acceptHookEvent({ kind: "tool_used", sessionId: BOUND, toolName: "Bash", summary: "done", callKey: "other-key", bySubagent: false });
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toMatchObject([{ ids: { permission: "other" }, data: { outcome: "approved" } }]);
+    });
     it("emits a data-only request and resolves the held hook exactly once", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];

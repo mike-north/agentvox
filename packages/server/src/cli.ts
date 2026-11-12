@@ -61,6 +61,7 @@ import {
   transcriptLoggingFromEnv,
 } from "./observability/event-log.js";
 import type { LoggedEvent } from "./observability/events.js";
+import { CallSummarySink } from "./observability/call-summary-sink.js";
 import { companionPageUrl } from "./page-url.js";
 import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
@@ -240,10 +241,11 @@ function printEvent(e: LoggedEvent): void {
 function openEventLog(
   run: string,
   settings: Readonly<Record<string, string | undefined>> = process.env,
+  sinks: readonly ((event: LoggedEvent) => void)[] = [],
 ): EventLog {
   const dir = eventsDirFromEnv(settings);
   ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
-  return new EventLog({ dir, run, sinks: [printEvent] });
+  return new EventLog({ dir, run, sinks: [printEvent, ...sinks] });
 }
 
 async function runProbe(cli: ParsedCli): Promise<void> {
@@ -304,7 +306,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
   ]);
   const mailbox = storeFromEnv(settings);
   const run = newRunId();
-  const events = openEventLog(run, settings);
+  const summaries = new CallSummarySink(join(eventsDirFromEnv(settings), "summaries"));
+  const events = openEventLog(run, settings, [(event) => { summaries.record(event); }]);
   const commands = createCommandRunner();
   const server = new AgentVoxServer({
     commands,
@@ -336,6 +339,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     void server
       .close()
       .then(() => events.close())
+      .then(() => summaries.flush())
       .finally(() => {
         process.exit(0);
       });
@@ -358,6 +362,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     // The refusal is the user's whole answer: logged once, as an error the terminal also shows.
     events.emit({ level: "error", src: "cli", kind: "bridge.start-refused", msg: err.message, data: { reason: err.reason } });
     await events.close();
+    await summaries.flush();
     process.exit(1);
   }
   // Bound right after listening: no request is served before this continuation runs, and the

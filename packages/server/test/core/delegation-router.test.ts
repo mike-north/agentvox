@@ -413,6 +413,42 @@ describe("DelegationRouter", () => {
     expect(h.handed[0]?.context).toEqual({ first: 2, last: 2, required: [2] });
   });
 
+  it("stops queued context work and timing events when the router closes", async () => {
+    const h = harness();
+    const sequences: number[] = [];
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: (sequence: number) => {
+      sequences.push(sequence);
+      return new Promise<boolean>((resolve) => { finish = resolve; });
+    } });
+    h.router.onInputTranscript(inputDelta("First remark.", 100, 500));
+    h.router.onInputTranscript(inputDelta("Second remark.", 3_000, 3_400));
+    h.timers.findLast((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+    await flushMicrotasks();
+    expect(sequences).toEqual([1]);
+    h.router.close();
+    const eventsAtClose = h.events.length;
+    finish(true);
+    await flushMicrotasks();
+    expect(sequences).toEqual([1]);
+    expect(h.events).toHaveLength(eventsAtClose);
+  });
+
+  it("does not hand over a request when its context receipt arrives after close", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    h.router.onInputTranscript(inputDelta("Request.", 100, 500));
+    const pending = h.router.onDelegation(delegation("d_closing", 600));
+    await flushMicrotasks();
+    h.router.close();
+    const eventsAtClose = h.events.length;
+    finish(true);
+    await pending;
+    expect(h.handed).toEqual([]);
+    expect(h.events).toHaveLength(eventsAtClose);
+  });
+
   it("offers settled speech before any delegation", async () => {
     const h = harness();
     const postContext = vi.fn(() => Promise.resolve(true));
