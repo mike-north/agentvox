@@ -96,6 +96,8 @@ export interface BridgeSessionState {
   readonly cwd: string | null;
   /** The platform's own session id, when it has told the bridge one. */
   readonly id: string | null;
+  /** This bridge run's identity for the current binding, including a rebind to the same session. */
+  readonly bindingGeneration: number;
   /** Whether the session is still there to talk to (its process runs and its inbox exists). */
   readonly reachable: boolean;
   /** Whether the adapter has heard from the session since binding, by whatever channel. */
@@ -190,6 +192,7 @@ export const bridgeStateSchema = z.strictObject({
       label: z.string(),
       cwd: z.string().nullable(),
       id: z.string().nullable(),
+      bindingGeneration: z.number().int().min(0),
       reachable: z.boolean(),
       activitySeen: z.boolean(),
     })

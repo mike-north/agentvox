@@ -30,7 +30,7 @@ import type {
 export interface BridgeStateInput {
   /** The bound adapter's platform id (`"claude-code"`). */
   readonly agent: string;
-  readonly bound: { readonly label: string; readonly cwd: string | null; readonly sessionId: string | null } | null;
+  readonly bound: { readonly label: string; readonly cwd: string | null; readonly sessionId: string | null; readonly bindingGeneration: number } | null;
   readonly sessionReachable: boolean;
   /** Whether the adapter has heard from the bound session since binding. */
   readonly activitySeen: boolean;
@@ -77,6 +77,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
             label: bound.label,
             cwd: bound.cwd,
             id: bound.sessionId,
+            bindingGeneration: bound.bindingGeneration,
             reachable: input.sessionReachable,
             activitySeen: input.activitySeen,
           },

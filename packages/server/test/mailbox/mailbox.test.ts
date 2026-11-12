@@ -95,7 +95,7 @@ interface Harness {
 const PHONE_STATE: BridgeState = {
   call: { phase: "live", media: "phone", placement: null },
   muted: false,
-  session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
+  session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", bindingGeneration: 1, reachable: true, activitySeen: true },
   agent: { requests: [], lastEnded: null },
   permission: null,
   features: { remoteLinks: true, voice: { missing: [] } },

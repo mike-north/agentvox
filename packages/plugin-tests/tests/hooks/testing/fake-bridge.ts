@@ -41,6 +41,7 @@ export function idleState(sessionId: string | null): BridgeState {
             label: "agentvox",
             cwd: "/repo",
             id: sessionId,
+            bindingGeneration: 1,
             reachable: true,
             activitySeen: true,
           },

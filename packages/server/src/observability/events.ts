@@ -75,8 +75,8 @@ export interface EventCatalogue {
   "utterance.stored": { readonly utterance: string; readonly atMs: number };
   /** When a spoken request containing this turn was delegated. */
   "utterance.delegated": { readonly utterance: string; readonly atMs: number };
-  /** When the request carrying this turn was queued and whether another turn was running. */
-  "utterance.queued": { readonly utterance: string; readonly atMs: number; readonly behindTurn: boolean };
+  /** When the request was queued and whether earlier work was running or waiting. */
+  "utterance.queued": { readonly utterance: string; readonly atMs: number; readonly behindWork: "running" | "queued" | null };
   /** When the full request was needed because context delivery was unavailable. */
   "utterance.fallback": { readonly utterance: string; readonly atMs: number };
   /** When the session began the request containing this turn. */

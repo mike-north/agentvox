@@ -1,10 +1,10 @@
 # Delivering settled conversation
 
-**Status: proposed.** The bridge currently carries conversation with a later spoken request. This design moves each settled exchange to the bound session as context, then sends a short request when the user asks for work. It does not add a user action. The implementation is not part of this change.
+**Status: implemented; desktop attachment verification remains open.** The bridge sends each settled exchange to the bound session as context, then sends a short request when the user asks for work. It does not add a user action.
 
 The conversation retains the existing speaker labels and quotation rules in the request envelope. Each delivered row also carries a binding-scoped sequence id, so a later signal can identify its request without copying the words. A settled exchange is the stretch the existing turn assembler would close; a late fragment must be associated with its original exchange, not silently dropped or assigned across a binding. Delivery acknowledges the row stored by the host, not merely a successful transport call.
 
-| Journey             | Today                                                             | Proposed                                                                | User actions before / after |
+| Journey             | Before                                                            | With settled delivery                                                   | User actions before / after |
 | ------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------- |
 | Make a call         | Press Call, talk, hear the answer. Context accompanies a request. | Press Call, talk, hear the answer. Context arrives as exchanges settle. | 1 / 1                       |
 | Answer a permission | Answer the host's permission request.                             | Answer the same host request; delivery grants no permission.            | 1 / 1                       |
@@ -18,7 +18,7 @@ The `[agentvox · context <n>]` tag identifies a sequenced conversation row as c
 
 For a session with the plugin, the host's main-conversation append adds a user-role metadata row, without submitting a prompt. The session does not draw a line, mark or notice for a flush. Delivery succeeds only when the host returns the expected stored row; a refusal or rewrite is a failed delivery, not an acknowledgement. When a compatible plugin is unavailable, or a surface cannot be shown to keep a row invisible, the request carries the conversation in its existing quotation form.
 
-The host can make a row available to the next request in a running turn. The terminal observation and host contract support the proposed carrier; terminal and desktop rendering must both be checked in acceptance, as must denial, rewrite and the absence of a prompt submission or turn. An append is not proof that the session has consumed its content.
+The host can make a row available to the next request in a running turn. The terminal observation and host contract support the context carrier; terminal and desktop rendering must both be checked in acceptance, as must denial, rewrite and the absence of a prompt submission or turn. An append is not proof that the session has consumed its content.
 
 ## Conversation does not authorize work
 
@@ -26,7 +26,7 @@ Each row quotes the words as data, using the existing single-speaker form or spe
 
 In one scripted run, the current delivery acted on earlier talk that had not been handed over separately; this is one observation, not a rate.
 
-This is an instruction boundary, not a mechanical proof of session behavior: the host makes context available to the running turn. Before implementation, test an instruction-like utterance without an act signal while idle and while a turn is running, with observable tools available; neither should produce the requested side effect. Also test that the later act signal causes only the user's intended request. A violation blocks this design rather than being treated as successful delivery.
+This is an instruction boundary, not a mechanical proof of session behavior: the host makes context available to the running turn. Acceptance tests exercise an instruction-like utterance without an act signal while idle and while a turn is running, with observable tools available; neither must produce the requested side effect. The later act signal must cause only the user's intended request. A violation blocks this design rather than being treated as successful delivery.
 
 ## A flush during a turn
 
@@ -48,7 +48,7 @@ A scripted comparison counted 98 input tokens for the text of two context rows o
 
 ## Failures and call loss
 
-With no bound session, there is nowhere to append; report that delivery is unavailable and do not claim the session received the talk. If the session dies, rows already acknowledged remain in that session's history, subject to its own persistence and compaction; unacknowledged rows remain pending only while the same binding and call can be recovered. A changed binding discards them. If the call drops, acknowledged rows stay in their original session; unsent rows must not be presented as delivered. On recovery, retry only when the binding is unchanged and the receiver can establish that the row was not stored; otherwise disclose the uncertainty. A lost acknowledgement can follow a successful append. A stable delivery id permits checking the retained session messages for that row, but the host exposes a bounded history and compaction can remove it. Absence from that history is not proof of non-delivery: do not retry automatically in that case. Tests cover lost acknowledgements, history truncation and compaction.
+With no bound session, there is nowhere to append; report that delivery is unavailable and do not claim the session received the talk. If the session dies, rows already acknowledged remain in that session's history, subject to its own persistence and compaction; unacknowledged rows remain pending only while the same binding and call can be recovered. A changed binding discards them. If the call drops, acknowledged rows stay in their original session; unsent rows must not be presented as delivered. On recovery, retry only when the binding is unchanged and the receiver can establish that the row was not stored; otherwise disclose the uncertainty. A row may also be stored after its receipt deadline, after the full fallback request was sent. In that case the same words can appear in both the hidden context and the request; the late context alone starts no turn and grants no authority to act. The full request remains necessary because the bridge cannot establish that the earlier append succeeded. A lost acknowledgement can follow a successful append. A stable delivery id permits checking the retained session messages for that row, but the host exposes a bounded history and compaction can remove it. Absence from that history is not proof of non-delivery: do not retry automatically in that case. Tests cover lost acknowledgements, history truncation and compaction.
 
 ## The act signal
 

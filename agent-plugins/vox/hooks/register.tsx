@@ -274,6 +274,10 @@ interface ReceiptEvidence {
 interface BandLink {
   /** Rows this plugin saw stored unchanged, keyed by their binding-specific delivery ids. */
   readonly contextRows: Map<string, string>;
+  /** Invalidates receipts and pending appends when the conversation's retained context changes. */
+  contextGeneration: number;
+  /** Main-conversation compactions still deciding which rows survive. */
+  contextCompactions: number;
   /** Per-request receipt evidence from this uninterrupted observation of a live call. */
   receipt: ReceiptEvidence | null;
   /** The last state read, with the run and revision it belongs to; null before the first. */
@@ -555,6 +559,12 @@ async function ask(
   return null;
 }
 
+/** Forgets receipts whenever their conversation or binding can no longer establish them. */
+function invalidateContext(link: BandLink): void {
+  link.contextGeneration += 1;
+  link.contextRows.clear();
+}
+
 /**
  * Reads the snapshot and folds it into the link: the state, then the answers, then which
  * pending commands have taken effect.
@@ -584,7 +594,10 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.receipt = null;
       return;
     }
+    const previousRun = link.held?.run;
+    const previousSession = link.held?.state.session;
     if (link.held?.run !== snapshot.run) {
+      if (previousRun !== undefined) invalidateContext(link);
       // A new bridge run: nothing the band held or waited for means anything to it.
       link.held = null;
       link.receipt = null;
@@ -602,6 +615,9 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.receipt = null;
       return;
     }
+    const currentSession = link.held.state.session;
+    if (previousRun === link.held.run && (previousSession?.id !== currentSession?.id ||
+      previousSession?.bindingGeneration !== currentSession?.bindingGeneration)) invalidateContext(link);
     link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
     observeTokenCall(link.token, link.held.state, pollSession);
@@ -1250,6 +1266,8 @@ const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 export const register: Register = (on) => {
   const link: BandLink = {
     contextRows: new Map(),
+    contextGeneration: 0,
+    contextCompactions: 0,
     receipt: null,
     held: null,
     seen: 0,
@@ -1345,16 +1363,24 @@ export const register: Register = (on) => {
     return next({ ...e, props: { ...e.props, output } });
   });
 
-  // The summary of a main-conversation compaction drops the call-start row: it is owed again.
-  // A subagent's compaction, a skipped one and a precompute change nothing in the main conversation.
+  // A main-conversation compaction can drop the call-start row and invalidate context receipts.
+  // An attempted compaction also invalidates receipts while its outcome is uncertain, even if skipped.
   on("session.compact", async (_$, e, next) => {
-    const result = await next(e);
-    if (e.agentId === undefined && e.trigger !== "precompute" && result.skip === undefined &&
-      link.token.seen !== null) {
-      link.token.owed = "again";
+    const main = e.agentId === undefined && e.trigger !== "precompute";
+    if (main) {
+      link.contextCompactions += 1;
+      invalidateContext(link);
     }
-    if (e.agentId === undefined && e.trigger !== "precompute" && result.skip === undefined) link.contextRows.clear();
-    return result;
+    try {
+      const result = await next(e);
+      if (main && result.skip === undefined && link.token.seen !== null) link.token.owed = "again";
+      return result;
+    } finally {
+      if (main) {
+        link.contextCompactions -= 1;
+        invalidateContext(link);
+      }
+    }
   });
 
   on("session.start", async ($, e, next) => {
@@ -1367,11 +1393,12 @@ export const register: Register = (on) => {
         let text = request.text;
         if (request.context !== undefined) {
           let reason: ContextFallbackReason | null = "unavailable";
+          const generation = link.contextGeneration;
           try {
             const surfaces = await $.session.surfaces();
             if ((await $.session.id()) !== sessionId) reason = "session";
             else if (surfaces.length === 0 || surfaces.some((surface) => surface !== "terminal")) reason = "surface";
-            else if (!request.context.rows.every((row) => link.contextRows.get(row.id) === row.text)) reason = "receipt";
+            else if (link.contextCompactions > 0 || generation !== link.contextGeneration || !request.context.rows.every((row) => link.contextRows.get(row.id) === row.text)) reason = "receipt";
             else reason = null;
           } catch {
             // A host that cannot verify the rows needs the complete request.
@@ -1431,9 +1458,10 @@ export const register: Register = (on) => {
         let stored = false;
         try {
           const current = await $.session.surfaces();
-          if (compatible && (await $.session.id()) === sessionId && current.length > 0 && current.every((surface) => surface === "terminal")) {
+          if (compatible && link.contextCompactions === 0 && (await $.session.id()) === sessionId && current.length > 0 && current.every((surface) => surface === "terminal")) {
+            const generation = link.contextGeneration;
             stored = storedContext(await $.session.append({ message: { type: "user", content: [{ type: "text", text: row.text }] } }), row.text);
-            if (stored && (await $.session.id()) === sessionId) rememberContextRow(link.contextRows, row.id, row.text);
+            if (stored && (await $.session.id()) === sessionId && generation === link.contextGeneration && link.contextCompactions === 0) rememberContextRow(link.contextRows, row.id, row.text);
             else stored = false;
           }
         } catch {

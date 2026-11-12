@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  * @see https://code.claude.com/docs/en/hooks (Notification types `idle_prompt`, `permission_prompt`)
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentEventSchema, type AgentEvent, type DelegatedRequest, type PermissionDecision } from "@agtvox/contracts";
 import { ClaudeCodeAdapter, type ClaudeCodeAdapterDeps } from "../../src/claude/adapter.js";
 import type { BoundSession, InterruptCapability } from "../../src/claude/bound-session.js";
@@ -163,6 +163,28 @@ describe("conversation context", () => {
     expect(request?.context?.rows).toEqual([row]);
     expect(request?.context?.fallback).toContain('"synthetic words"');
     h.adapter.close();
+  });
+
+  it("keeps the full request after a receipt deadline even if the claimed row later arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      attach(h);
+      h.adapter.claimContext(BOUND, true);
+      const pending = h.adapter.postContext(1, [{ speaker: "user", text: "synthetic words" }]);
+      const row = h.adapter.claimContext(BOUND, true);
+      if (row === null) throw new Error("context was not claimed");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toBe(false);
+      await h.adapter.post({ ...spoken("d_late", "synthetic words"), context: { first: 1, last: 1, required: [1] } });
+      const request = h.adapter.claim(BOUND);
+      expect(request?.text).toContain('"synthetic words"');
+      expect(request?.context).toBeUndefined();
+      expect(h.adapter.contextReceipt(BOUND, row.id, true)).toBe(false);
+      h.adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("uses the full request if the compatible plugin has stopped polling", async () => {

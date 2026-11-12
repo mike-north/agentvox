@@ -116,6 +116,8 @@ export interface BridgeState {
     readonly cwd: string | null;
     /** The platform's own session id, when it has told the bridge one. */
     readonly id: string | null;
+    /** This bridge run's identity for the current binding. */
+    readonly bindingGeneration: number;
     readonly reachable: boolean;
     readonly activitySeen: boolean;
   } | null;
@@ -373,6 +375,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
           label: "string",
           cwd: { nullable: "string" },
           id: { nullable: "string" },
+          bindingGeneration: "count",
           reachable: "boolean",
           activitySeen: "boolean",
         },

@@ -350,6 +350,8 @@ export class AgentVoxServer {
   #socketPath: string | null = null;
   /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
   #adapter: ClaudeCodeAdapter | null = null;
+  /** Distinguishes successive bindings even when they point to the same session. */
+  #bindingGeneration = 0;
   /** Stops the router hearing {@link #adapter}'s events. */
   #unsubscribeAdapter: (() => void) | null = null;
   /** Whether the terminal asked for the microphone to be muted; reset per call. */
@@ -619,6 +621,7 @@ export class AgentVoxServer {
       replyToken: () => this.#replyTokens.current,
       requestInScope: () => this.#delegation.requestInScope(),
     });
+    this.#bindingGeneration += 1;
     this.#adapter = adapter;
     this.#unsubscribeAdapter = adapter.events.subscribe((event) => {
       this.#onAgentEvent(event);
@@ -1263,7 +1266,7 @@ export class AgentVoxServer {
     const agent = this.#adapter?.describe() ?? null;
     return deriveBridgeState({
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
-      bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id },
+      bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id, bindingGeneration: this.#bindingGeneration },
       sessionReachable: agent?.session.reachable ?? false,
       activitySeen: agent?.session.activitySeen ?? false,
       callPhase: this.#callPhase(),

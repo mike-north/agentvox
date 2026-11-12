@@ -342,7 +342,7 @@ describe("DelegationRouter", () => {
     expect(attributeUtteranceDelays(h.events).map((entry) => entry.cause)).toEqual(["bridge"]);
     expect(h.handed).toEqual([]);
   });
-  for (const cause of ["bridge", "voice", "turn", "fallback"] as const) {
+  for (const cause of ["bridge", "voice", "work", "fallback"] as const) {
     it(`attributes a scripted slow utterance to ${cause} from the emitted events`, async () => {
       const dir = mkdtempSync(join(tmpdir(), "vox-timing-"));
       const log = new EventLog({ dir, run: "r_timing", now: () => new Date("2026-11-06T00:00:00Z") });
@@ -354,20 +354,21 @@ describe("DelegationRouter", () => {
       h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
       await flushMicrotasks();
       h.nowMs += cause === "voice" ? 8_000 : 100;
-      if (cause === "turn") h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      if (cause === "work") h.router.onAgentEvent({ kind: "turn.started", requestId: null });
       await h.router.onDelegation(delegation("d_timing", 500));
-      h.nowMs += cause === "turn" ? 8_000 : 100;
+      h.nowMs += cause === "work" ? 8_000 : 100;
       h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_timing" });
       await log.close();
       const logged = readFileSync(join(dir, "bridge-2026-11-06.jsonl"), "utf8");
       const result = attributeUtteranceLog(logged);
       expect(result.map((item) => item.cause)).toEqual([cause]);
+      if (cause === "work") expect(result[0]).toMatchObject({ workState: "running", causeDurationMs: 8_000 });
       expect(JSON.stringify(h.events.filter((event) => event.kind.startsWith("utterance.")))).not.toContain("Synthetic request");
       rmSync(dir, { recursive: true, force: true });
     });
   }
 
-  it("does not attribute waiting to a running turn when earlier work is only queued", async () => {
+  it("attributes a request behind queued work to the queue wait", async () => {
     const h = harness();
     Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("First request.", 100, 500));
@@ -376,7 +377,12 @@ describe("DelegationRouter", () => {
     await h.router.onDelegation(delegation("d_next", 3_500));
     const queued = h.events.filter((event) => event.kind === "utterance.queued" && event.ids?.request === "d_next");
     expect(queued).toHaveLength(1);
-    expect(queued[0]?.data).toMatchObject({ behindTurn: false });
+    expect(queued[0]?.data).toMatchObject({ behindWork: "queued" });
+    h.nowMs += 10_000;
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_next" });
+    expect(attributeUtteranceDelays(h.events)).toContainEqual(expect.objectContaining({
+      cause: "work", causeDurationMs: 10_000, workState: "queued",
+    }));
   });
 
   it("does not hand over old words when a context receipt arrives after the conversation ends", async () => {

@@ -1120,8 +1120,9 @@ export class DelegationRouter {
     if (context === undefined) for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.fallback", msg: "request carries conversation", ids: { request: id }, data: { utterance, atMs: this.#now() } });
     // Work ahead of it is a spoken request still in flight, or a turn the session is running for
     // anything else (a prompt typed in the terminal): either way the request waits for it.
-    const behind = this.#ledger.inFlight().length > 0 || this.#sessionBusy;
-    for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.queued", msg: "utterance request queued", ids: { request: id }, data: { utterance, atMs: this.#now(), behindTurn: this.#sessionBusy } });
+    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 ? "queued" : null;
+    const behind = behindWork !== null;
+    for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.queued", msg: "utterance request queued", ids: { request: id }, data: { utterance, atMs: this.#now(), behindWork } });
     if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);

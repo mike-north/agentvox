@@ -14,14 +14,18 @@ export interface TimingEvent {
 export interface UtteranceAttribution {
   readonly utterance: string;
   readonly run?: string;
-  readonly cause: "bridge" | "voice" | "turn" | "fallback";
+  readonly cause: "bridge" | "voice" | "work" | "fallback";
+  /** The measured interval assigned to the cause; fallback has no separately measured interval. */
+  readonly causeDurationMs?: number;
+  /** Whether the earlier work was running or waiting when this request joined its queue. */
+  readonly workState?: "running" | "queued";
   /** Speech end to stored context, or to request entry when delegated. */
   readonly durationMs: number;
 }
 
 /** Reports one cause and measured duration for each completed utterance with sufficient evidence. */
 export function attributeUtteranceDelays(events: readonly TimingEvent[]): UtteranceAttribution[] {
-  const rows = new Map<string, { utterance: string; run?: string; end?: number; settled?: number; stored?: number; delegated?: number; queued?: number; entered?: number; behindTurn?: boolean; fallback?: boolean; request?: string }>();
+  const rows = new Map<string, { utterance: string; run?: string; end?: number; settled?: number; stored?: number; delegated?: number; queued?: number; entered?: number; behindWork?: "running" | "queued"; fallback?: boolean; request?: string }>();
   const fallbackRequests = new Set<string>();
   for (const event of events) {
     const request = event.request ?? event.ids?.request;
@@ -43,7 +47,7 @@ export function attributeUtteranceDelays(events: readonly TimingEvent[]): Uttera
         break;
       case "utterance.queued":
         row.queued ??= data.atMs;
-        if ("behindTurn" in data && typeof data.behindTurn === "boolean") row.behindTurn ??= data.behindTurn;
+        if ("behindWork" in data && (data.behindWork === "running" || data.behindWork === "queued")) row.behindWork ??= data.behindWork;
         break;
       case "utterance.fallback": row.fallback = true; break;
       case "utterance.entered": row.entered ??= data.atMs; break;
@@ -54,7 +58,8 @@ export function attributeUtteranceDelays(events: readonly TimingEvent[]): Uttera
     if (row.end === undefined || row.settled === undefined) continue;
     const identity = { utterance: row.utterance, ...(row.run === undefined ? {} : { run: row.run }) };
     if (row.delegated === undefined && row.stored !== undefined) {
-      result.push({ ...identity, cause: "bridge", durationMs: Math.max(0, row.stored - row.end) });
+      const durationMs = Math.max(0, row.stored - row.end);
+      result.push({ ...identity, cause: "bridge", durationMs, causeDurationMs: durationMs });
       continue;
     }
     if (row.delegated === undefined || row.queued === undefined || row.entered === undefined) continue;
@@ -66,9 +71,10 @@ export function attributeUtteranceDelays(events: readonly TimingEvent[]): Uttera
     if (row.stored === undefined) continue;
     const bridge = Math.max(0, row.stored - row.end);
     const voice = Math.max(0, row.delegated - row.stored);
-    const turn = row.behindTurn === true ? Math.max(0, row.entered - row.queued) : 0;
-    const cause = bridge >= voice && bridge >= turn ? "bridge" : voice >= turn ? "voice" : "turn";
-    result.push({ ...identity, cause, durationMs });
+    const work = row.behindWork === undefined ? 0 : Math.max(0, row.entered - row.queued);
+    if (bridge >= voice && bridge >= work) result.push({ ...identity, cause: "bridge", durationMs, causeDurationMs: bridge });
+    else if (voice >= work) result.push({ ...identity, cause: "voice", durationMs, causeDurationMs: voice });
+    else if (row.behindWork !== undefined) result.push({ ...identity, cause: "work", durationMs, causeDurationMs: work, workState: row.behindWork });
   }
   return result;
 }
