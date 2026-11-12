@@ -444,8 +444,8 @@ export class AgentVoxServer {
       logTranscript: opts.config.logTranscript,
       // The call dropped and the router kept this reply for the next one: the session's user is
       // told it is not lost. The binding is still the call's, since the call is only now ending.
-      replyKept: (text) => {
-        this.#sayNotices.publish({ sessionId: this.boundSession?.sessionId ?? null, text }, "kept-for-next-call");
+      replyKept: (text, requestId) => {
+        this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text }, "kept-for-next-call", requestId);
       },
     });
 
@@ -1038,6 +1038,7 @@ export class AgentVoxServer {
       ids: clientId === null ? {} : { surface: clientId },
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
+    this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
@@ -1190,6 +1191,7 @@ export class AgentVoxServer {
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
+    const requestId = this.#delegation.requestInScope();
     const deliver = (): SayOutcome => {
       if (this.#live === null) {
         // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
@@ -1200,20 +1202,26 @@ export class AgentVoxServer {
       return this.#delegation.acceptSay(call.text, (fate) => {
         // A reply kept for the next call is announced by the router's `replyKept`, once.
         if (fate.kind === "kept") return;
-        this.#sayNotices.publish(call, fate.kind === "sent" ? "sent" : "no-live-call");
+        this.#publishSayNotice(call, fate.kind === "sent" ? "sent" : "no-live-call", requestId);
       });
     };
     const adapter = this.#adapter;
     if (adapter !== null) {
       const outcome = adapter.acceptSay(call, deliver);
       if (outcome === "sent" || outcome === "no-live-call" || outcome === "reply-token-refused") {
-        this.#sayNotices.publish(call, outcome);
+        this.#publishSayNotice(call, outcome, requestId);
       }
       return outcome;
     }
     const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
     return outcome;
+  }
+
+  /** Records only notices actually issued, with the request attribution captured at the say. */
+  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: "sent" | "no-live-call" | "reply-token-refused" | "kept-for-next-call", requestId: string | null): void {
+    if (!this.#sayNotices.publish(call, outcome) || outcome === "sent") return;
+    this.#emit({ level: "debug", src: "bridge", kind: "request.notice-issued", msg: "unspoken reply notice issued", ids: requestId === null ? {} : { request: requestId }, data: { reason: outcome } });
   }
 
   /**

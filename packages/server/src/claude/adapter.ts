@@ -153,6 +153,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * the tool call each is for.
    */
   readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
+  /** Tool keys stay in memory only, to associate a terminal outcome with its permission. */
+  readonly #terminalPermissions = new Map<string, string>();
   /** Stops watching the inbox socket the session is reached through now. */
   #stopPresence: () => void;
   /** The lookup in flight that may move the session to a new socket; one at a time. */
@@ -260,6 +262,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const hold = this.#holds.get(id);
     if (hold === undefined) return false;
     this.#holds.delete(id);
+    if (decision.behavior !== "passthrough") this.#terminalPermissions.delete(id);
     hold.resolve(decision);
     return true;
   }
@@ -272,6 +275,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#handoff.clear();
     this.#offeredAt.clear();
     for (const id of [...this.#holds.keys()]) this.answerPermission(id, { behavior: "passthrough" });
+    this.#terminalPermissions.clear();
   }
 
   // ---------------------------------------------------------------- Claude Code reports
@@ -327,12 +331,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
         for (const id of [...this.#holds.keys()]) this.#releaseHold(id);
+        for (const id of this.#terminalPermissions.keys()) this.#terminalOutcome(id, "not-run");
         this.#publish({ kind: "turn.finished", finalText: event.lastAssistantMessage });
         return;
       case "tool_used": {
         // The call ran, so its permission was answered in the terminal: stop waiting for a voice.
         const held = [...this.#holds].find(([, hold]) => hold.callKey === event.callKey);
         if (held !== undefined) this.#releaseHold(held[0]);
+        const terminal = event.bySubagent ? undefined : [...this.#terminalPermissions].find(([, key]) => key === event.callKey);
+        if (terminal !== undefined) this.#terminalOutcome(terminal[0], "approved");
         this.#publish({ kind: "tool.used", toolName: event.toolName, summary: event.summary, bySubagent: event.bySubagent });
         return;
       }
@@ -341,6 +348,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         return;
       case "permission_request":
         // Held before it is announced, so a listener may answer it while it is being emitted.
+        this.#terminalPermissions.set(event.requestId, event.callKey);
+        this.#emit({ level: "debug", src: "hooks", kind: "permission.observed", msg: "session permission observed", ids: { permission: event.requestId }, data: {} });
         this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey });
         this.#publish({
           kind: "permission.requested",
@@ -449,6 +458,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #releaseHold(id: string): void {
     if (!this.answerPermission(id, { behavior: "passthrough" })) return;
     this.#publish({ kind: "permission.withdrawn", id });
+  }
+
+  /** Records the available terminal evidence without persisting the tool key or input. */
+  #terminalOutcome(id: string, outcome: "approved" | "not-run"): void {
+    this.#terminalPermissions.delete(id);
+    this.#emit({ level: "debug", src: "hooks", kind: "permission.terminal-outcome", msg: "terminal permission outcome observed", ids: { permission: id }, data: { outcome } });
   }
 
   #onNotification(type: string, message: string): void {

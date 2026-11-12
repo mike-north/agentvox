@@ -188,7 +188,7 @@ export interface DelegationRouterDeps {
    * per drop and only for the reply actually kept: the router decides it in one place, so the
    * server can tell the user the reply is not lost without deciding for itself.
    */
-  readonly replyKept?: (text: string) => void;
+  readonly replyKept?: (text: string, requestId: string | null) => void;
   /**
    * Where the router records what it decided and why, one typed event per decision, with the
    * request and permission ids in scope. The caller adds the ids the router does not know (the
@@ -1385,7 +1385,7 @@ export class DelegationRouter {
     if (latest === null) return;
     this.#leftByDrop = latest.reoffer ? null : latest;
     if (latest.reoffer) return;
-    this.#deps.replyKept?.(latest.text);
+    this.#deps.replyKept?.(latest.text, latest.requestId);
     this.#emit({
       level: "debug",
       kind: "request.reply-kept",

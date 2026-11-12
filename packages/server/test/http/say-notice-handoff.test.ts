@@ -38,6 +38,10 @@ beforeEach(() => {
 afterEach(() => { handoff.close(); vi.useRealTimers(); });
 
 describe("SayNoticeHandoff", () => {
+  it("reports whether a notice was issued for the bound session", () => {
+    expect(handoff.publish({ sessionId: "me", text: "A" }, "no-live-call")).toBe(true);
+    expect(handoff.publish({ sessionId: "other", text: "B" }, "no-live-call")).toBe(false);
+  });
   it("hands a notice to the bound session exactly once", () => {
     handoff.publish({ sessionId: "me", text: "Hello." }, "sent");
     expect(handoff.take("me")).toEqual([{ sessionId: "me", text: "Hello.", outcome: "sent" }]);
