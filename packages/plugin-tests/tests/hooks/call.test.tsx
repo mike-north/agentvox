@@ -290,6 +290,28 @@ for (const surface of SURFACES) {
     expect(text).toBe("Calling from this session: the page starts the call.");
   });
 
+  test(`with no Agent Vox running, pressing the band's Begin voice call starts it, places the call and opens the page (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = (argv) => {
+      if (argv[0] === "bash") engine.bridge.down = false;
+      return { exitCode: 0 };
+    };
+    await $.session.start(start);
+    await clock.settle();
+    const ui = await $.ui.mount({ ...BAND, surface });
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞 Begin voice call");
+    await ui.press({ key: "call" });
+    await clock.settle();
+
+    expect(engine.processes[0]?.[0]).toBe("bash");
+    expect(engine.processes[0]?.[1]).toMatch(/\/scripts\/start-bridge\.sh$/);
+    expect(places(engine).length).toBe(1);
+    expect(engine.processes[1]).toEqual(["open", PAGE]);
+    await ui.unmount();
+  });
+
   test(`when Agent Vox does not start, the band says why in the script's words and places nothing (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(on, HERE, idleState(HERE));

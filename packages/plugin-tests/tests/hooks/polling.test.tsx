@@ -528,9 +528,10 @@ for (const surface of SURFACES) {
       await $.session.start(start);
       await clock.settle();
       expect(status(engine)?.reachable).toBe(false);
-      // Drawn as no bridge at all: nothing from the answer, and no claim that it can call.
+      // Drawn as the ready band: nothing from the answer, and no status of its own.
       const ui = await $.ui.mount({ ...BAND, surface });
-      expect((await ui.find({ type: "Text", text: /^⚪$/ }))?.props["dimColor"]).toBe(true);
+      expect(await ui.find({ type: "Text", text: /^⚪$/ })).toBeUndefined();
+      expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞 Begin voice call");
       expect(await ui.find({ type: "Text", text: /^[●☎]$/ })).toBeUndefined();
       expect(await ui.find({ key: "mute" })).toBeUndefined();
       await ui.unmount();

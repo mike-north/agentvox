@@ -39,23 +39,22 @@ band's tests assert against. It was settled by iterating on the running band wit
 The desktop column is what the desktop app draws; the terminal draws the same marks as emoji
 with fewer words (its captions are on hover and in help).
 
-| State                                                 | Desktop status row (left … right)                                                 |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Ready: no call, or another session bound with no call | `📞 Begin voice call` … (no help)                                                 |
-| Agent Vox not running                                 | ⚪ Agent Vox isn't running … `Call` ℹ️                                            |
-| Starting Agent Vox (after a press)                    | ⣾ Starting Agent Vox… … ℹ️                                                        |
-| Asking the bridge to place the call                   | ⣾ Calling… … ℹ️                                                                   |
-| Placed, waiting for the page                          | 🛑 ⣾ Starting the call… … 🗣️ ℹ️                                                   |
-| The page is connecting                                | 🛑 ⣾ Connecting… … 🗣️ ℹ️                                                          |
-| Live here                                             | 🛑 **On a call** (bold green) … 🗣️ 🎙️ ℹ️                                          |
-| Live here, muted                                      | 🛑 **On a call · muted** … 🗣️ 🔇 (bordered) ℹ️                                    |
-| The placement lapsed (the page never started it)      | `📞 Begin voice call` …, and the red line "The call didn't start: check the page" |
-| A call live in another session                        | 📞 On a call in _label_ (faded) `Switch to this session` … 🎙️ 🛑 ℹ️               |
-| A call starting in another session                    | 📞⣾ A call is starting in _label_ (faded) `Switch to this session` … 🛑 ℹ️        |
-| Asked to hang up the other call                       | ⚠️ Hang up the call in **label** and call from here? … ✅ ❌ ℹ️                   |
+| State                                                                       | Desktop status row (left … right)                                                 |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Ready: no call, no Agent Vox running, or another session bound with no call | `📞 Begin voice call` … (no help)                                                 |
+| Starting Agent Vox (after a press)                                          | ⣾ Starting Agent Vox… … ℹ️                                                        |
+| Asking the bridge to place the call                                         | ⣾ Calling… … ℹ️                                                                   |
+| Placed, waiting for the page                                                | 🛑 ⣾ Starting the call… … 🗣️ ℹ️                                                   |
+| The page is connecting                                                      | 🛑 ⣾ Connecting… … 🗣️ ℹ️                                                          |
+| Live here                                                                   | 🛑 **On a call** (bold green) … 🗣️ 🎙️ ℹ️                                          |
+| Live here, muted                                                            | 🛑 **On a call · muted** … 🗣️ 🔇 (bordered) ℹ️                                    |
+| The placement lapsed (the page never started it)                            | `📞 Begin voice call` …, and the red line "The call didn't start: check the page" |
+| A call live in another session                                              | 📞 On a call in _label_ (faded) `Switch to this session` … 🎙️ 🛑 ℹ️               |
+| A call starting in another session                                          | 📞⣾ A call is starting in _label_ (faded) `Switch to this session` … 🛑 ℹ️        |
+| Asked to hang up the other call                                             | ⚠️ Hang up the call in **label** and call from here? … ✅ ❌ ℹ️                   |
 
 On the terminal a live call here is a green stripe across the row with the caption "Voice
-active", and the Call controls are `📞 Start call` (nothing up anywhere) or `📞` (switch here).
+active", and the Call controls are `📞 Begin voice call` (nothing up anywhere) or `📞` (switch here).
 
 Marks that can join a live call here: ✋ waiting for your permission, ⚠️ or ❓ call health,
 📱 the call is on your phone, 📱⣾ a phone link waits. A phone link waiting gets its own line with

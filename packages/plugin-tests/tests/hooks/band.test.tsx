@@ -120,14 +120,27 @@ for (const surface of ["terminal", "desktop"] as const) {
     });
   }
 
-  test(`not running retains Call and help with an unchecked mark (${surface})`, async ($, on) => {
-    seedBand(on, { ...LIVE, reachable: false, call: "none" });
+  test(`with no bridge running the band is the ready band: no mark, no "isn't running", the same lead control (${surface})`, async ($, on) => {
+    const fixture = seedBand(on, { ...LIVE, call: "none" });
+    const ready = await $.ui.mount({ ...BAND, surface });
+    const readyDrawn = text(await ready.drawn());
+    const readyButtons = (await ready.findAll({ type: "Button" })).map((b) => [
+      b.props["key"],
+      b.props["label"],
+    ]);
+    await ready.unmount();
+
+    fixture.set({ ...LIVE, reachable: false, call: "none" });
     const ui = await $.ui.mount({ ...BAND, surface });
-    expect((await ui.find({ type: "Text", text: "⚪" }))?.props["dimColor"]).toBe(true);
-    expect((await ui.find({ key: "call" }))?.props["label"]).toBe(
-      surface === "desktop" ? "Call" : "📞 Start call",
-    );
-    expect(await ui.find({ key: "help" })).toBeDefined();
+    expect(text(await ui.drawn())).toBe(readyDrawn);
+    expect(readyDrawn).toBe("📞 Begin voice call");
+    expect(
+      (await ui.findAll({ type: "Button" })).map((b) => [b.props["key"], b.props["label"]]),
+    ).toEqual(readyButtons);
+    expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞 Begin voice call");
+    expect(await ui.find({ type: "Text" })).toBeUndefined();
+    expect(await ui.find({ key: "help" })).toBeUndefined();
+    expect(JSON.stringify(await ui.drawn())).not.toMatch(/isn.t running|⚪/);
     await ui.unmount();
   });
 
