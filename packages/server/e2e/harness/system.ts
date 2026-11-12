@@ -79,6 +79,11 @@ export function invocationDir(env: NodeJS.ProcessEnv, cwd: string): string {
   return init !== undefined && init !== "" ? init : cwd;
 }
 
+/** The scratch repository's empty commit records the identity supplied by the caller. */
+export function scratchCommitArgs(author: string): string[] {
+  return ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--author", author, "--quiet", "--allow-empty", "-m", "call loop session"];
+}
+
 /** Whether process `pid` is still running (one owned by another user counts as running). */
 export function isRunning(pid: number): boolean {
   try {

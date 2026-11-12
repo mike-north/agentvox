@@ -35,9 +35,17 @@ import {
   vetPluginCopies,
   type AfterRunSources,
 } from "../../e2e/harness/scratch-session.js";
-import { freePort, invocationDir, portAnswers } from "../../e2e/harness/system.js";
+import { freePort, invocationDir, portAnswers, scratchCommitArgs } from "../../e2e/harness/system.js";
+
 import type { LoggedEvent } from "../../src/observability/events.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+describe("scratch commit author", () => {
+  it("passes the requested identity as the commit author", () => {
+    const args = scratchCommitArgs("Example User <example@example.invalid>");
+    expect(args[args.indexOf("--author") + 1]).toBe("Example User <example@example.invalid>");
+  });
+});
 
 afterAll(removeScratchDirs);
 

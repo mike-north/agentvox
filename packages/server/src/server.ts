@@ -62,6 +62,7 @@ import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
+import { registerContextRoutes } from "./http/context-api.js";
 import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
@@ -527,6 +528,11 @@ export class AgentVoxServer {
       claim: ({ sessionId }) => this.#adapter?.claim(sessionId) ?? null,
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
       dropped: (report) => this.#adapter?.dropped(report) ?? false,
+    });
+    registerContextRoutes(this.#router, {
+      claim: ({ sessionId, compatible }) => this.#adapter?.claimContext(sessionId, compatible) ?? null,
+      receipt: ({ sessionId, id, stored }) => this.#adapter?.contextReceipt(sessionId, id, stored) ?? false,
+      fallback: ({ sessionId, requestId, reason }) => this.#adapter?.contextFallback(sessionId, requestId, reason) ?? false,
     });
     registerApiRoutes(this.#router, {
       say: (call) => this.#say(call),

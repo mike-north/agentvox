@@ -22,10 +22,14 @@ export function contextRow(sequence: number, lines: readonly string[]): string {
 
 /** Modify only the disposable plugin copy, refusing a host shape the probe does not understand. */
 export function patchScratchPlugin(source: string, queueDir: string): string {
-  const submit = "$.prompt.submit({ text: request.text, asUser: true })";
+  const submissions = ["request.text", "text"].filter((value) => source.includes(`$.prompt.submit({ ${value === "text" ? "text" : `text: ${value}`}, asUser: true })`));
+  if (submissions.length !== 1) throw new Error("unexpected scratch plugin shape");
+  const value = submissions[0];
+  if (value === undefined) throw new Error("unexpected scratch plugin shape");
+  const submit = `$.prompt.submit({ ${value === "text" ? "text" : `text: ${value}`}, asUser: true })`;
   const start = '  on("session.start", async ($, e, next) => {';
   if (source.split(submit).length !== 2 || source.split(start).length !== 2) throw new Error("unexpected scratch plugin shape");
   const call = `\n    const settledProbe = startSettledProbe($, ${JSON.stringify(queueDir)});`;
-  const modified = source.replace(start, `${start}${call}`).replace(submit, "$.prompt.submit({ text: settledProbe.actSignal(request.text), asUser: true })");
+  const modified = source.replace(start, `${start}${call}`).replace(submit, `$.prompt.submit({ text: settledProbe.actSignal(${value}), asUser: true })`);
   return `import { startSettledProbe } from "./settled-probe";\n${modified}`;
 }

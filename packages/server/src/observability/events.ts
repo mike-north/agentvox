@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CallEndedBy, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
+import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
@@ -67,6 +67,22 @@ export type SpokenText = { readonly text: string } | { readonly chars: number };
  * mailbox. Durations in `data` are milliseconds; a span the event closes is in `durMs` instead.
  */
 export interface EventCatalogue {
+  /** A settled speaker turn's audio interval, independent of its words. */
+  "utterance.speech-ended": { readonly utterance: string; readonly speaker: "user" | "voice"; readonly startMs: number; readonly endMs: number };
+  /** When a turn's transcript became eligible for context delivery. */
+  "utterance.settled": { readonly utterance: string; readonly atMs: number };
+  /** When the host confirmed the turn's context row was stored unchanged. */
+  "utterance.stored": { readonly utterance: string; readonly atMs: number };
+  /** When a spoken request containing this turn was delegated. */
+  "utterance.delegated": { readonly utterance: string; readonly atMs: number };
+  /** When the request carrying this turn was queued and whether another turn was running. */
+  "utterance.queued": { readonly utterance: string; readonly atMs: number; readonly behindTurn: boolean };
+  /** When the full request was needed because context delivery was unavailable. */
+  "utterance.fallback": { readonly utterance: string; readonly atMs: number };
+  /** When the session began the request containing this turn. */
+  "utterance.entered": { readonly utterance: string; readonly atMs: number };
+  /** The adapter used the full request because the context-capable plugin was unavailable. */
+  "request.context-fallback": { readonly reason: ContextFallbackReason };
   /**
    * One lexical term occurrence in generated output while `ids.request` was in flight before
    * its first attributed say. Request context is not attribution of the speech's subject.

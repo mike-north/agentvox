@@ -54,12 +54,12 @@ for (const surface of ["terminal", "desktop"] as const) {
       await $.session.start({ cwd: "/repo", surface, isInteractive: true });
       await clock.advance(10_000);
       const requests = engine.bridge.hits.filter((hit) => hit.via === transport);
-      // One snapshot poll at start and one each second after; a claim each second; the call's one
-      // reply-token ask; nothing else.
+      // Notices share the snapshot poll; request and context claims and the call's token ask have
+      // their own jobs and do not depend on whether a notice is waiting.
       expect(requests.filter((hit) => hit.path === "/api/surface/snapshot")).toHaveLength(11);
       expect(requests.filter((hit) => hit.path === "/api/reply-token")).toHaveLength(1);
       expect(new Set(requests.map((hit) => hit.path))).toEqual(
-        new Set(["/api/surface/snapshot", "/api/requests/claim", "/api/reply-token"]),
+        new Set(["/api/surface/snapshot", "/api/requests/claim", "/api/context/claim", "/api/reply-token"]),
       );
       // Every poll names the session so the bridge can hand over its notices.
       expect(new Set(engine.bridge.pollSessionHeaders)).toEqual(new Set([HERE]));

@@ -30,7 +30,7 @@ describe("settled exchange delivery", () => {
     const patched = patchScratchPlugin(source, "/tmp/synthetic");
     expect(patched).toContain('import { startSettledProbe } from "./settled-probe";');
     expect(patched).toContain('startSettledProbe($, "/tmp/synthetic")');
-    expect(patched).toContain('text: settledProbe.actSignal(request.text)');
+    expect(patched).toContain('text: settledProbe.actSignal(text)');
     expect(patched).not.toContain('$.process.run(["cat"');
   });
   it("stores each row before acknowledging it and addresses its sequence", async () => {

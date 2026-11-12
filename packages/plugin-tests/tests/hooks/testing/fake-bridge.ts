@@ -99,7 +99,9 @@ export interface FakeBridge {
   /** Runs while the bridge serves the next snapshot poll, then clears: a change mid-request. */
   duringPoll: (() => void) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
-  readonly claims: { id: string; text: string }[];
+  readonly claims: { id: string; text: string; context?: { rows: { id: string; text: string }[]; fallback: string } }[];
+  /** Context rows awaiting a compatible session's claim. */
+  readonly contextRows: { id: string; text: string }[];
   /**
    * What `POST /api/reply-token` answers: a status and body, as the bridge's route would (its
    * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
@@ -143,6 +145,8 @@ export interface Engine {
   readonly bridge: FakeBridge;
   /** The session id `$.session.id()` answers; a test changes it to stand for `/clear` or resume. */
   sessionId: string;
+  /** The attached surface roster, as the host reports it. */
+  surfaces: ("terminal" | "desktop")[];
   readonly toasts: string[];
   readonly processes: (readonly string[])[];
   /** The environment each process run was given, in the order of {@link processes}. */
@@ -196,6 +200,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollSessionHeaders: [],
     duringPoll: null,
     claims: [],
+    contextRows: [],
     replyToken: { status: 404, body: { error: "not found" } },
     duringReplyToken: null,
     holdReplyToken: false,
@@ -247,6 +252,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   const engine: Engine = {
     bridge,
     sessionId,
+    surfaces: [],
     toasts: [],
     processes: [],
     processEnvs: [],
@@ -264,7 +270,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     kept.set(e.key, { value: e.value, version });
     return { value: { isSet: true as const, version } };
   });
-  on("session.start", () => ({ cwd: "/repo" }));
+  on("session.start", (_, e) => {
+    engine.surfaces = e.surface === "terminal" || e.surface === "desktop" ? [e.surface] : [];
+    return { cwd: "/repo" };
+  });
+  on("session.surfaces", () => ({ value: engine.surfaces }));
   on("command.run", () => ({}));
   on("session.id", () => ({ value: engine.sessionId }));
   on("session.cwd", () => ({ value: "/repo" }));
@@ -355,6 +365,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     }
     if (url.pathname === "/api/requests/claim") {
       return json(200, { request: bridge.claims.shift() ?? null });
+    }
+    if (url.pathname === "/api/context/claim") {
+      const claim = body as { compatible?: boolean };
+      return json(200, { row: claim.compatible === true ? (bridge.contextRows.shift() ?? null) : null });
     }
     return json(200, { ok: true });
   };
