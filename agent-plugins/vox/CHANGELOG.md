@@ -1,5 +1,52 @@
 # @agtvox/plugin
 
+## 0.5.0
+
+### Minor Changes
+
+- [#55](https://github.com/mike-north/agentvox/pull/55) [`d67f260`](https://github.com/mike-north/agentvox/commit/d67f2605001225d4c70f79de549177062d3f1e89) Thanks [@mike-north](https://github.com/mike-north)! - Hand each call's reply token to Claude without a visible turn. When a call bound to this session
+  starts, or a new token replaces it during the call (another page or the phone taking the call
+  over), the band asks the bridge for the call's token and appends it to the main conversation as a
+  hidden row, again after the main conversation is compacted or the session id changes, and never to
+  a subagent's conversation. Wherever the band draws a row (the user's or Claude's), a tool call or its result, the token reads
+  `vrt_…`, and a folded run of calls that holds one is unfolded so each call is drawn masked. The
+  permission dialog for a `vox say --reply-token` command is the engine's own and still shows it.
+  The voice-etiquette skill tells Claude to pass the token with every `say`, never to speak it or
+  give it to a subagent, that subagents (forks included) never speak, how to answer the new held and
+  refused outcomes, and to act on a spoken request as transcribed, asking one short question only
+  when it looks misheard.
+
+- [#40](https://github.com/mike-north/agentvox/pull/40) [`6cba9ed`](https://github.com/mike-north/agentvox/commit/6cba9edb9e382b0519b2340fa4bbbedf3d58d39a) Thanks [@mike-north](https://github.com/mike-north)! - The vox plugin's hooks no longer show a hook error after every prompt and tool call when Agent Vox is not running. The hooks now run a small script (`bash` and `curl`) instead of Claude Code's built-in HTTP hook, so a missing bridge is silent; the status bar still says when Agent Vox isn't running. Each hook costs about 15 ms more for the extra process.
+
+- [#69](https://github.com/mike-north/agentvox/pull/69) [`47d7bd2`](https://github.com/mike-north/agentvox/commit/47d7bd29d88159120674fdc4d906f46facdec54f) Thanks [@mike-north](https://github.com/mike-north)! - The band says where your last request went after you move a call, and no longer calls a request "not received" when its session died mid-turn.
+
+  - **The move withdrew the request from the first session.** The new session's band reads "Claude didn't receive your last request in <that session>".
+  - **The request was already handed to that session.** The band says plainly, with no warning: "Your last request is still with <that session>: Claude picks it up there after its current work".
+  - **The session's process went away while Claude was working on your request.** The band reads "Your last request may not have finished".
+
+  **Breaking: update the plugin and the `agentvox` bridge together.** This band reads the bridge state's new `agent.movedFrom` field and `unfinished` ending. An older band cannot read the new bridge's state. This band still reads an older bridge, but shows none of these without the new one.
+
+- [#51](https://github.com/mike-north/agentvox/pull/51) [`901297c`](https://github.com/mike-north/agentvox/commit/901297c2627d5cbf1dc57cb43dac9bb38f286118) Thanks [@mike-north](https://github.com/mike-north)! - A `VOX_PORT` that is set to something other than a port is now refused instead of silently replaced by the default port 7331. Falling back could send a spoken reply (or start or reuse a bridge) on the default port, which may be carrying a live call, when you meant another port and mistyped it. `vox say`, the `say` and `doctor` MCP tools, `vox link`, `vox doctor` and the plugin's bridge start now print the same message, saying whether the value is empty, has characters other than digits or is outside 1 to 65535, exit non-zero (the tools return an error) and do nothing else. **Migration:** if `VOX_PORT` is set in your shell, in Claude Code's environment or in your MCP registration, make sure it is a whole number from 1 to 65535, or unset it to use 7331. Only a variable that is unset means 7331: an empty `VOX_PORT=` (for example `VOX_PORT=` left in a shell profile or an MCP registration) is set but names no port, so it is refused with "VOX_PORT is empty".
+
+- [#38](https://github.com/mike-north/agentvox/pull/38) [`97b5efe`](https://github.com/mike-north/agentvox/commit/97b5efe14a32ef2908e7961e4e7c372f380b126f) Thanks [@mike-north](https://github.com/mike-north)! - Show a dim, shortened chat line for a reply the bridge handed to the voice transport or could not place on a call. The line arrives with the poll the plugin already makes, is display only (no model message, no audio-playout claim) and is never shown late or replayed.
+
+### Patch Changes
+
+- [#108](https://github.com/mike-north/agentvox/pull/108) [`de18dcb`](https://github.com/mike-north/agentvox/commit/de18dcb1c34529cb355ed7f8d03903cd7bd9cc02) Thanks [@mike-north](https://github.com/mike-north)! - The status bar above the prompt looks the same whether or not Agent Vox is already running: it offers **Begin voice call**, and Call starts Agent Vox when needed, exactly as before. It no longer shows a grey "Agent Vox isn't running" state. `vox doctor` still reports whether Agent Vox is running.
+
+- [#98](https://github.com/mike-north/agentvox/pull/98) [`fec4d01`](https://github.com/mike-north/agentvox/commit/fec4d01a520f977acf3ef104cfb87ac784393367) Thanks [@mike-north](https://github.com/mike-north)! - The voice-etiquette skill now says what a reply reported as held behind a permission question can come to: if the call drops it may be offered on the user's next call, and after any other ending nobody hears it. Claude gets no later result, so it does not send the reply again, and the session shows the user a one-line "Not spoken" notice when the reply is dropped.
+
+- [#102](https://github.com/mike-north/agentvox/pull/102) [`492e4a9`](https://github.com/mike-north/agentvox/commit/492e4a9094df33a5a89581776316e442ad421f13) Thanks [@mike-north](https://github.com/mike-north)! - The status line now shows "Not spoken yet: the call dropped; it may be offered on your next call" followed by the reply, when the bridge keeps a reply of Claude's for your next call after a dropped call. "May" stays because the reply can still be let go first, by a newer reply, a switch to another session or ending the conversation; the line is not corrected afterwards. The voice-etiquette skill describes the new line.
+
+- [#73](https://github.com/mike-north/agentvox/pull/73) [`7f54e71`](https://github.com/mike-north/agentvox/commit/7f54e71d67ad851547a99de7262433c736007694) Thanks [@mike-north](https://github.com/mike-north)! - Installing the vox plugin no longer copies its test files, test fixtures and development configuration onto your machine. The installed plugin is now the /vox:voice command, the hooks, the status bar and the voice-etiquette skill, and nothing else.
+
+- [#60](https://github.com/mike-north/agentvox/pull/60) [`2bb2f73`](https://github.com/mike-north/agentvox/commit/2bb2f73f9420d5a2c34a5d612ad71d7d4807fb65) Thanks [@mike-north](https://github.com/mike-north)! - A reply handed to the call now shows as `📨` instead of `🔊` in the session: it was sent to the
+  voice model, which may still hold it while you talk, not proof that it was spoken.
+
+- [#67](https://github.com/mike-north/agentvox/pull/67) [`9d57356`](https://github.com/mike-north/agentvox/commit/9d573567556e998b0bec57cf15eb7ec89e0ec025) Thanks [@mike-north](https://github.com/mike-north)! - Tell Claude to run `vox say` as the only command in its Bash call, with any value it needs fetched in an earlier call and written into the text. A command composed with other parts waits at a permission prompt, and the reply is never spoken, when any other part of it is not allowed (an `echo $b`, a `VOX_PORT=` prefix); with Claude Code's sandbox on, a composed command also stays sandboxed and cannot reach the bridge.
+
+- [#42](https://github.com/mike-north/agentvox/pull/42) [`f91517a`](https://github.com/mike-north/agentvox/commit/f91517ae22bd2f5b55785253cc556e0bf04dd3fb) Thanks [@mike-north](https://github.com/mike-north)! - `vox say` and the plugin's bridge starter now accept `VOX_PORT` only as a whole number from 1 to 65535; any other value (a host, a path, a sign or spaces) means the default port 7331, so a hostile environment can no longer send spoken text to another host. The starter also keeps `~/.agentvox` private to you (mode 0700) and `server.log` readable only by you (mode 0600), tightening copies an earlier version left open.
+
 ## 0.4.0
 
 ### Minor Changes
