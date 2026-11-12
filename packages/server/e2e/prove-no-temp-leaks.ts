@@ -68,7 +68,8 @@ const lock = await acquireRunLock({
 const tmpBefore = loopEntriesInTmp();
 let code = 2;
 try {
-  const run = spawnSync(process.execPath, [join(HERE, "../node_modules/tsx/dist/cli.mjs"), join(HERE, "run.ts"), ...(scenarios.length > 0 ? scenarios : ["what-branch-mcp"])], {
+  // Run the loop directly: a launcher that kills it on delayed signal handling can prevent cleanup.
+  const run = spawnSync(process.execPath, ["--import", "tsx", join(HERE, "run.ts"), ...(scenarios.length > 0 ? scenarios : ["what-branch-mcp"])], {
     stdio: "inherit",
     env: { ...process.env, TMPDIR: tmp, [RUN_ROOT_PARENT_ENV]: parent, VOX_E2E_SKIP_RUN_LOCK: "1" },
   });

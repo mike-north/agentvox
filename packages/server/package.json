@@ -42,7 +42,7 @@
     "fix": "eslint . --fix",
     "test": "bash ../../scripts/test-sandboxed.sh vitest run",
     "test:watch": "bash ../../scripts/test-sandboxed.sh vitest",
-    "e2e:call": "tsx e2e/run.ts",
+    "e2e:call": "node --import tsx e2e/run.ts",
     "e2e:temp-leaks": "tsx e2e/prove-no-temp-leaks.ts",
     "browser:device-follow": "node test/web/browser/device-follow.mjs",
     "prepublishOnly": "pnpm build",
