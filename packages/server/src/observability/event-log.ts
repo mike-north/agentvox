@@ -7,7 +7,7 @@
  * Responsibilities: stamping each event (format version, ISO instant, sequence number, run id);
  * redacting it once, before any sink sees it; handing it to the in-process sinks (the terminal's
  * human line); and appending it to the day's file, rotating to `bridge-YYYY-MM-DD-N.jsonl` once a
- * file reaches its size cap and pruning days older than the retention window at start-up.
+ * file reaches its size cap and pruning event and summary files older than the retention window at start-up.
  *
  * The directory and its files are owner-only (`0700` / `0600`): the log holds spoken text and
  * working directories. Real directories and files left by an earlier run are narrowed at start-up;
@@ -49,6 +49,9 @@ export const DEFAULT_KEEP_DAYS = 14;
 
 /** `bridge-<UTC date>.jsonl`, or `bridge-<UTC date>-<N>.jsonl` for the Nth rotation that day. */
 const EVENT_FILE = /^bridge-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$/;
+
+/** Derived call summaries use a digest filename and share the event log's retention window. */
+const SUMMARY_FILE = /^[0-9a-f]{64}\.json(?:\.tmp)?$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -297,6 +300,25 @@ export class EventLog {
         unlinkSync(join(this.#dir, name));
       } catch {
         // A file that cannot be deleted is left for the next start-up.
+      }
+    }
+    // Summary files have digest names, so their modification day supplies their retention date.
+    const summaries = join(this.#dir, "summaries");
+    let summaryNames: string[];
+    try {
+      // A symlink may be used for writing, but does not authorize pruning its target's files.
+      if (!lstatSync(this.#dir).isDirectory() || !lstatSync(summaries).isDirectory()) return;
+      summaryNames = readdirSync(summaries);
+    } catch { return; }
+    for (const name of summaryNames) {
+      if (!SUMMARY_FILE.test(name)) continue;
+      const path = join(summaries, name);
+      try {
+        const modified = statSync(path).mtime;
+        const day = Date.UTC(modified.getUTCFullYear(), modified.getUTCMonth(), modified.getUTCDate());
+        if ((today - day) / DAY_MS > keepDays) unlinkSync(path);
+      } catch {
+        // A file that cannot be inspected or deleted is left for the next start-up.
       }
     }
   }

@@ -156,6 +156,7 @@ describe("the bridge's events carry the ids in scope", () => {
     bindFixture();
     await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
     expect(events.find((e) => e.kind === "voice.started")?.ids).toMatchObject({ call: "live_1", session: SESSION_ID, surface: "tab-1" });
+    expect(events.find((e) => e.kind === "call.summary-coverage")?.ids).toMatchObject({ call: "live_1", session: SESSION_ID });
   });
 
   it("emits request.handed-over with the request and call ids for a delegation with no plugin attached", async () => {
@@ -211,6 +212,7 @@ describe("the hops that were silent", () => {
     const unheard = await until("request.reply-unheard");
     expect(unheard.ids).toMatchObject({ call: "live_1", request: "item_1", session: SESSION_ID });
     expect(unheard.data).toEqual({ why: "call-ended", reoffered: false });
+    expect(await until("request.notice-issued")).toMatchObject({ ids: { call: "live_1", request: "item_1", session: SESSION_ID }, data: { reason: "kept-for-next-call" } });
   });
 
   it("records a say heard before the request was taken up against no request: it is an earlier turn's", async () => {
