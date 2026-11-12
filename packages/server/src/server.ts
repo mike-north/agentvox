@@ -1147,8 +1147,8 @@ export class AgentVoxServer {
       this.#closeRequests.set(this.#live, "bridge-stopping");
       await this.#live.close();
     }
-    // The call must record its end before the router becomes inert; its timers must stop before
-    // the listener closes and reports the bridge stopped.
+    // Normally the call end has reached the router; after a close timeout it may arrive later
+    // and the closed router ignores it. Stop its timers before the listener reports the stop.
     this.#delegation.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must

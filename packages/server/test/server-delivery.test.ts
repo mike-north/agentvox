@@ -675,7 +675,6 @@ describe("placing a call from another session while Claude works on a spoken req
   });
 });
 
-
 describe("bridge shutdown", () => {
   it("cancels the request confirmation timer when the bridge stops", async () => {
     const armed = vi.spyOn(globalThis, "setTimeout");

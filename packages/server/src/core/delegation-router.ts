@@ -645,11 +645,13 @@ function defaultSetTimer(fn: () => void, ms: number): () => void {
 export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
-  /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
-  /** Shutdown prevents new work and owns all pending timer cancellations and settle waits. */
+  /** Whether the router has closed and must refuse further work. */
   #closed = false;
+  /** Cancels every timer still armed through the router. */
   readonly #timers = new Set<() => void>();
+  /** Ends each pending speech-settle wait when the router closes. */
   readonly #settleClosures = new Set<() => void>();
+  /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
   #cutChain: Promise<void> = Promise.resolve();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();

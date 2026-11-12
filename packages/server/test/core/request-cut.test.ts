@@ -16,7 +16,7 @@
 import type { DelegationCreatedEvent, InputTranscriptDeltaEvent } from "openai/resources/live/live";
 import { describe, expect, it } from "vitest";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
-import { DEFAULT_SPEECH_SETTLE, DelegationRouter, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS, DEFAULT_SPEECH_SETTLE, DelegationRouter, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 interface Timer {
@@ -38,7 +38,7 @@ interface Rig {
 
 const START_MS = 1_000_000;
 
-function rig(speechSettle?: SpeechSettleTimings): Rig {
+function rig(speechSettle?: SpeechSettleTimings, replyHeardWindowMs?: number): Rig {
   const r: Rig = { router: undefined as unknown as DelegationRouter, handed: [], events: [], voice: [], timers: [], nowMs: START_MS };
   const agent: AgentAdapter = {
     post: (request) => {
@@ -81,6 +81,7 @@ function rig(speechSettle?: SpeechSettleTimings): Rig {
       };
     },
     ...(speechSettle === undefined ? {} : { speechSettle }),
+    ...(replyHeardWindowMs === undefined ? {} : { replyHeardWindowMs }),
   });
   r.router.onVoiceStarted(START_MS, null);
   return r;
@@ -500,19 +501,23 @@ describe("cut timing telemetry", () => {
   });
 });
 
-
 describe("router shutdown", () => {
   it("cancels confirmation, settle and reply timers when the bridge closes (bug: stopped routers keep lapsing)", async () => {
-    const r = rig({ quietMs: 100, capMs: 500 });
+    const r = rig({ quietMs: 100, capMs: 500 }, 7_000);
     r.router.onInputTranscript(words("first request", 0, 100));
     await r.router.onDelegation(delegation("first", 2000));
     r.router.acceptSay("Working on it.");
     const pending = r.router.onDelegation(delegation("second", 4000));
     await microtasks();
-    expect(r.timers.filter((timer) => !timer.cancelled).length).toBeGreaterThanOrEqual(3);
+    const expectedTimers = [DEFAULT_DELIVERY_CONFIRM_MS, 500, 7_000].map((ms) => {
+      const timer = r.timers.find((entry) => entry.ms === ms && !entry.cancelled);
+      expect(timer).toBeDefined();
+      return timer;
+    });
     const before = { events: r.events.length, voice: r.voice.length, handed: r.handed.length, requests: r.router.requestsInFlight() };
     r.router.close();
     r.router.close();
+    for (const timer of expectedTimers) expect(timer?.cancelled).toBe(true);
     expect(r.timers.every((timer) => timer.cancelled)).toBe(true);
     for (const timer of r.timers) timer.fn();
     await pending;
