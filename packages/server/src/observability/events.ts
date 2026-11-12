@@ -335,6 +335,11 @@ export interface EventCatalogue {
   /** The bridge briefed a resumed call with the retained conversation. */
   "conversation.resumed": NoData;
 
+  /** The bridge issued an unspoken reply notice to the bound session, without a display receipt. */
+  "request.notice-issued": { readonly reason: "no-live-call" | "reply-token-refused" | "kept-for-next-call" };
+  /** This call records the facts used by the call summary. */
+  "call.summary-coverage": NoData;
+
   // ------------------------------------------------------------ the call and the voice model
   /**
    * A call read the voice settings again, because one was `missing` or OpenAI `refused` the last
@@ -435,6 +440,10 @@ export interface EventCatalogue {
   "call.placement-lapsed": { readonly callId: string; readonly waitedMs: number };
 
   // ------------------------------------------------------------ permissions
+  /** A session permission was observed; its id links later terminal evidence without recording tool input. */
+  "permission.observed": NoData;
+  /** A tool ran after a terminal permission, or no matching completion arrived before the turn ended. */
+  "permission.terminal-outcome": { readonly outcome: "approved" | "not-run" };
   /** A permission is held for a voice verdict, for up to `holdMs`. */
   "permission.held": { readonly tool: string; readonly holdMs: number };
   /**
