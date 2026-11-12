@@ -196,6 +196,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       }
     });
 
+    // This exercises a bridge and both installed clients, whose independent processes must all start.
     it("keeps MCP identity immutable and reports a stale build through health and both doctors", async () => {
       // Reserve an OS-chosen port; the packed CLI does not accept port zero. No live bridge is contacted.
       const reservation = createServer();
@@ -244,20 +245,20 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
           run: RUN_ID,
           sourceVersion: "0.99.0",
         });
-        await client.connect(
-          new StdioClientTransport({
-            command: process.execPath,
-            args: [join(stale, "dist/mcp/voice-tools.js")],
-            cwd: stale,
-            env,
-            stderr: "pipe",
-          }),
-        );
+        // Both doctors inspect the same unchanged bridge; their process starts are independent.
+        const [, cli] = await Promise.all([
+          client.connect(
+            new StdioClientTransport({
+              command: process.execPath,
+              args: [join(stale, "dist/mcp/voice-tools.js")],
+              cwd: stale,
+              env,
+              stderr: "pipe",
+            }),
+          ),
+          run(process.execPath, [join(stale, "dist/cli.js"), "doctor"], { cwd: stale, env }),
+        ]);
         expect(client.getServerVersion()).toEqual({ name: "vox", version: manifest.version });
-        const cli = await run(process.execPath, [join(stale, "dist/cli.js"), "doctor"], {
-          cwd: stale,
-          env,
-        });
         const mcp = await client.callTool({ name: "doctor", arguments: {} });
         expect(mcp.isError).not.toBe(true);
         const text = (mcp.content as { type: string; text: string }[])
@@ -301,7 +302,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
         bridge.kill("SIGTERM");
         await closed;
       }
-    });
+    }, 10_000);
 
     // cli.ts loads the bridge, the session code and the AWS and OpenAI SDKs only for the command
     // that runs them; bundling must keep those lazy imports as separate chunks.

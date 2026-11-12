@@ -123,7 +123,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     lines.push(`## ${r.name}  ${r.outcome}  (${(r.durationMs / 1000).toFixed(1)} s)`, "", r.summary, "");
     for (const c of r.checks) lines.push(`- [${checkMark(c)}] ${c.name}: ${c.evidence}`);
     if (r.capEnd !== null) lines.push(`- [cap] ${r.capEnd}`);
-    if (r.error !== null) lines.push(`- [FAIL] stopped early: ${r.error}`);
+    if (r.error !== null) lines.push(`- [${r.outcome === "CONFOUNDED" ? "confounded" : "FAIL"}] stopped early: ${r.error}`);
     if (r.audio !== null) {
       lines.push(`- microphone audio at the stand-in: ${String(r.audio.packets)} packets (${String(r.audio.voiced)} voiced), ${String(r.audio.bytes)} bytes`);
       const leading = r.audio.leadingSizes ?? [];

@@ -154,6 +154,11 @@ describe("the scratch plugin copy", () => {
     expect(livePortMentions("scripts/start-bridge.sh", "echo 7331\n", 7331)).toEqual([{ line: 1, text: "echo 7331" }]);
   });
 
+  it("matches the port as a whole number, including common address forms", () => {
+    const lines = ["57331", "73310", "17331", "7331", ":7331", '"7331"', "localhost:7331", "port=7331"];
+    expect(livePortMentions("x", lines.join("\n"), 7331).map((m) => m.text)).toEqual(lines.slice(3));
+  });
+
   // Bug: #51 rewrote start-bridge.sh's port handling, and the list still held the two old lines, so
   // every run against main stopped at the plugin copy. The list must match main's plugin exactly.
   it("lists exactly the lines of this checkout's real plugin that name 7331 harmlessly, and no stale ones", () => {
