@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -325,10 +325,11 @@ describe("the kernel rule around the scratch session", () => {
   // Bug: `hc run` from the session started its program through Herdr's daemon,
   // outside the rule, and reached the stand-in port.
   it("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
-    const env = { PATH: "/usr/bin:/bin", HOME: "/Users/someone", VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };
+    const home = realpathSync(scratchDir("vox-agent-home-"));
+    const env = { PATH: "/usr/bin:/bin", HOME: home, VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };
     const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env });
-    for (const program of ["/Users/someone/.local/bin/hc", "/usr/bin/open", "/usr/bin/osascript"]) expect(profile).toContain(`(deny process-exec (literal "${program}"))`);
-    for (const dir of ["/Users/someone/.local/state/herdr-core", "/Users/someone/.agentvox/run", "/tmp/h/probe"]) {
+    for (const program of [`${home}/.local/bin/hc`, "/usr/bin/open", "/usr/bin/osascript"]) expect(profile).toContain(`(deny process-exec (literal "${program}"))`);
+    for (const dir of [`${home}/.local/state/herdr-core`, `${home}/.agentvox/run`, "/tmp/h/probe"]) {
       expect(profile).toContain(`(deny network-outbound (remote unix-socket (subpath "${dir}")))`);
     }
   });

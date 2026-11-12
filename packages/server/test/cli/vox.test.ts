@@ -24,6 +24,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -2080,6 +2081,39 @@ describe("vox start refusing an unsafe private socket", () => {
 
   const RUN_DIR_REFUSAL =
     "Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).";
+
+  it("refuses a writable state directory without changing it", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o777);
+    const settings = join(state, ".env");
+    writeFileSync(settings, "VOX_USER_NAME=Ada\n");
+    chmodSync(settings, 0o644);
+    const result = await start(home, await freePort());
+    try {
+      expect(result.started).toBe(false);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox).");
+      expect(statSync(state).mode & 0o777).toBe(0o777);
+      expect(statSync(settings).mode & 0o777).toBe(0o644);
+      expect(existsSync(join(state, "events"))).toBe(false);
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it("leaves a non-writable existing state directory's mode unchanged", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o755);
+    const result = await start(home, await freePort());
+    try {
+      expect(result.started).toBe(true);
+      expect(statSync(state).mode & 0o777).toBe(0o755);
+    } finally {
+      await result.stop();
+    }
+  });
 
   it("exits 1 for a run directory others can read, saying how to fix it, and listens on nothing", async () => {
     const home = privateHome();

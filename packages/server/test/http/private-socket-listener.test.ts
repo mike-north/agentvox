@@ -432,7 +432,7 @@ describe("start-up refusals", () => {
   });
 
   it("names the occupied port when TCP is taken, leaving no socket behind", async () => {
-    const holder = createHttpServer((_req, res) => { res.end("not a bridge"); });
+    const holder = createHttpServer((_req, res) => { res.end('{"ok":true,"version":"1"}'); });
     await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
     const address = holder.address();
     if (address === null || typeof address === "string") throw new Error("no port");
@@ -448,6 +448,18 @@ describe("start-up refusals", () => {
       expect((err as PrivateSocketRefusal).reason).toBe("port-in-use");
       expect((err as Error).message).not.toContain("older Agent Vox");
       expect(existsSync(bridgeSocketPath(home, address.port))).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
+    }
+  });
+
+  it("qualifies the diagnosis when the occupied port returns the bridge health shape", async () => {
+    const holder = createHttpServer((_req, res) => { res.end('{"ok":true,"version":"1","run":"prior-run"}'); });
+    await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
+    const address = holder.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    try {
+      await expect(bridge(privateHome(), address.port).listen()).rejects.toThrow(/appears to be an older Agent Vox/);
     } finally {
       await new Promise<void>((resolve) => holder.close(() => { resolve(); }));
     }

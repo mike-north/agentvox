@@ -60,6 +60,23 @@ LOG_DIR="${HOME}/.agentvox"
 LOG_FILE="${LOG_DIR}/server.log"
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# A writable parent cannot establish the socket's identity. Check it before trusting a health
+# answer or touching the log, and leave a safe existing directory's mode unchanged.
+refuse_log() {
+  echo "vox: cannot make $1 private to you; fix its owner or mode and try again" >&2
+  exit 1
+}
+[ -L "${LOG_DIR}" ] && refuse_log "${LOG_DIR}"
+if [ -e "${LOG_DIR}" ]; then
+  [ -d "${LOG_DIR}" ] && [ -O "${LOG_DIR}" ] || refuse_log "${LOG_DIR}"
+  mode=$(stat -c %a "${LOG_DIR}" 2>/dev/null || stat -f %Lp "${LOG_DIR}" 2>/dev/null) || refuse_log "${LOG_DIR}"
+  case "${mode}" in ''|*[!0-7]*) refuse_log "${LOG_DIR}" ;; esac
+  if (( (8#${mode} & 8#022) != 0 )); then
+    echo "vox: Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox)." >&2
+    exit 1
+  fi
+fi
+
 healthy() {
   curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
 }
@@ -81,19 +98,13 @@ else
 fi
 
 # The log holds session ids and working directories, so it is for this user only: the directory
-# 0700 and the file 0600. The umask makes both private from the moment they are created (no window
-# where another user could open them); the chmod tightens ones an earlier version left looser.
+# 0700 and the file 0600. The umask makes both private from creation; a safe existing parent is
+# left alone, and the log file is narrowed if needed.
 # A symlinked directory or log is refused, since writing through it would put the log (or the
 # chmod) somewhere this script did not choose; so is any step that cannot make them private.
-refuse_log() {
-  echo "vox: cannot make $1 private to you; fix its owner or mode and try again" >&2
-  exit 1
-}
-for path in "${LOG_DIR}" "${LOG_FILE}"; do
-  [ -L "${path}" ] && refuse_log "${path}"
-done
+[ -L "${LOG_FILE}" ] && refuse_log "${LOG_FILE}"
 (umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}") 2>/dev/null || refuse_log "${LOG_DIR}"
-chmod 700 "${LOG_DIR}" 2>/dev/null && chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
+chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &

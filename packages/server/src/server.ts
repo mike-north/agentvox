@@ -1076,7 +1076,7 @@ export class AgentVoxServer {
         const path = bridgeSocketPath(host.home, requested);
         if (socketPathFits(path, platform)) await refuseIfBridgeAnswers(path);
         if (await olderBridgeAnswers(requested)) {
-          throw new PrivateSocketRefusal("port-in-use", `an older Agent Vox is running on port ${String(requested)}. Stop it with that version's vox stop before starting this version.`);
+          throw new PrivateSocketRefusal("port-in-use", `Port ${String(requested)} is held by what appears to be an older Agent Vox; stop it with that version's vox stop before starting this version.`);
         }
         throw new PrivateSocketRefusal("port-in-use", `Port ${String(requested)} is already in use.`);
       }
@@ -1677,7 +1677,7 @@ async function olderBridgeAnswers(port: number): Promise<boolean> {
     if (!response.ok) return false;
     const body: unknown = await response.json();
     return typeof body === "object" && body !== null && "ok" in body && body.ok === true &&
-      "version" in body && typeof body.version === "string";
+      "version" in body && typeof body.version === "string" && "run" in body && typeof body.run === "string";
   } catch {
     return false;
   }

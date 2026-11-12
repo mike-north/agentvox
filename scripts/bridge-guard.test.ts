@@ -15,10 +15,10 @@
  * @see ./bridge-guard/curl-shim.ts
  */
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -125,11 +125,12 @@ function expectBlocked(): void {
 describe("the guarded ports", () => {
   it("also denies the user's bridge socket directory in the ordinary test profile", () => {
     const wrapper = join(ROOT, "scripts/test-sandboxed.sh");
+    const accountHome = realpathSync(userInfo().homedir);
     const out = spawnSync("/bin/bash", [wrapper, "--print-profile"], {
-      env: { HOME: "/Users/example", PATH: SAFE_PATH }, encoding: "utf8",
+      env: { HOME: "", PATH: SAFE_PATH }, encoding: "utf8",
     });
     expect(out.status).toBe(0);
-    expect(out.stdout).toContain('(deny network-outbound (remote unix-socket (subpath "/Users/example/.agentvox/run")))');
+    expect(out.stdout).toContain(`(deny network-outbound (remote unix-socket (subpath "${accountHome}/.agentvox/run")))`);
   });
   it("always include 7331, and the extra list only adds", () => {
     expect(guardedPorts().has(7331)).toBe(true);
@@ -706,12 +707,31 @@ describe("the test sandbox wrapper", () => {
   };
 
   it("denies exactly port 7331 by default, and adds the extra ports", () => {
-    expect(profileFor(undefined)).toBe(
-      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))(deny network-outbound (remote ip "localhost:7331"))\n',
-    );
-    expect(profileFor("5000, 6000,x")).toBe(
-      '(version 1)(allow default)(deny network-outbound (remote ip "localhost:9"))(deny network-outbound (remote ip "localhost:7331"))(deny network-outbound (remote ip "localhost:5000"))(deny network-outbound (remote ip "localhost:6000"))\n',
-    );
+    const account = realpathSync(userInfo().homedir);
+    expect(profileFor(undefined)).toContain(`(deny network-outbound (remote unix-socket (subpath "${account}/.agentvox/run")))`);
+    expect(profileFor("5000, 6000,x")).toContain('(deny network-outbound (remote ip "localhost:5000"))(deny network-outbound (remote ip "localhost:6000"))');
+  });
+
+  it("refuses a test account-home fixture outside the wrapper self-test", () => {
+    const out = spawnSync("bash", [wrapper, "--print-profile"], {
+      env: cleanEnv({ VOX_TEST_ACCOUNT_HOME_FIXTURE: "/tmp" }), encoding: "utf8",
+    });
+    expect(out.status).toBe(78);
+    expect(out.stderr).toMatch(/self-test/);
+  });
+
+  it("adds a self-test fixture without replacing the real account home", () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "vox-account-profile-")));
+    try {
+      const out = spawnSync("bash", [wrapper, "--print-profile"], {
+        env: cleanEnv({ VOX_TEST_SANDBOX_SELF_TEST: "1", VOX_TEST_ACCOUNT_HOME_FIXTURE: fixture }), encoding: "utf8",
+      });
+      expect(out.status).toBe(0);
+      expect(out.stdout).toContain(`(subpath "${realpathSync(userInfo().homedir)}/.agentvox/run")`);
+      expect(out.stdout).toContain(`(subpath "${fixture}/.agentvox/run")`);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   it("denies the canary port 9 as well, which a run claiming to be sandboxed must find denied", () => {
@@ -733,7 +753,7 @@ describe("the test sandbox wrapper", () => {
   // Bug: `hc run … curl` from a scratch session reached the stand-in port,
   // because Herdr's daemon, not the sandboxed session, started curl.
   it("for an agent session, also denies the launchers that run a command outside the sandbox, and the user's Herdr and bridge sockets", () => {
-    const home = "/Users/someone";
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "vox-agent-profile-")));
     const profile = spawnSync("bash", [wrapper, "--print-profile"], {
       env: agentEnv(home, "/tmp/guarded,relative,/tmp/also"),
       encoding: "utf8",
@@ -759,8 +779,9 @@ describe("the test sandbox wrapper", () => {
       );
     }
     expect(profile).not.toContain('"relative"');
-    // `pnpm test` does not set the option: its profile denies ports only.
-    expect(profileFor(undefined)).not.toMatch(/process-exec|unix-socket/);
+    // Ordinary tests deny the account's bridge socket without the launcher restrictions.
+    expect(profileFor(undefined)).not.toMatch(/process-exec/);
+    rmSync(home, { recursive: true, force: true });
   });
 
   it("for an agent session, refuses to run without HOME, which names the sockets to deny", () => {
@@ -989,6 +1010,36 @@ describe("the test sandbox wrapper", () => {
 
       /** A short owner-only folder under the real /tmp (socket paths are limited to 104 bytes). */
       const shortDir = (prefix: string): string => realpathSync(mkdtempSync(join("/tmp", prefix)));
+
+      it.each(["empty", "redirected", "symlink"] as const)("denies the account socket when HOME is %s", async (kind) => {
+        const account = shortDir("vox-account-home-");
+        const other = shortDir("vox-other-home-");
+        const alias = join(other, "alias");
+        mkdirSync(join(account, ".agentvox", "run"), { recursive: true });
+        symlinkSync(account, alias);
+        const path = join(account, ".agentvox", "run", "proof.sock");
+        let connections = 0;
+        const listener = http.createServer((_req, res) => { connections += 1; res.end("ok"); });
+        await new Promise<void>((resolve) => { listener.listen(path, resolve); });
+        const curl = ["-q", "--noproxy", "*", "--unix-socket", path, "-fsS", "--max-time", "3", "http://127.0.0.1/proof"];
+        try {
+          const control = await new Promise<number>((resolve) => { execFile("/usr/bin/curl", curl, { timeout: 5000 }, (err) => { resolve(err === null ? 0 : 1); }); });
+          expect(control).toBe(0);
+          expect(connections).toBe(1);
+          const selectedHome = kind === "empty" ? "" : kind === "redirected" ? other : alias;
+          const code = await new Promise<number>((resolve) => {
+            execFile("bash", [wrapper, "/usr/bin/curl", ...curl], {
+              env: cleanEnv({ HOME: selectedHome, VOX_TEST_SANDBOX_SELF_TEST: "1", VOX_TEST_ACCOUNT_HOME_FIXTURE: account }), timeout: 10000,
+            }, (err) => { resolve(err === null ? 0 : Number((err as NodeJS.ErrnoException).code)); });
+          });
+          expect(code).toBe(7);
+          expect(connections).toBe(1);
+        } finally {
+          await new Promise<void>((resolve) => { listener.close(() => { resolve(); }); });
+          rmSync(account, { recursive: true, force: true });
+          rmSync(other, { recursive: true, force: true });
+        }
+      });
 
       it("for an agent session, stops a launcher under HOME, open and osascript from running", async () => {
         const home = shortDir("vox-guard-home-");

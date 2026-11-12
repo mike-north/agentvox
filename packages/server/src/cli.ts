@@ -50,7 +50,7 @@ import {
   type Settings,
 } from "./env-file.js";
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
-import { PrivateSocketRefusal } from "./private-socket.js";
+import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
 import { openBrowser } from "./open-browser.js";
 import {
   EventLog,
@@ -235,14 +235,14 @@ function printEvent(e: LoggedEvent): void {
 
 /**
  * The event log for this process: the events directory from `settings`, printed as it goes. The
- * state directory (`~/.agentvox`) is made owner-only here, wherever the events go.
+ * state directory (`~/.agentvox`) is created owner-only here; an existing one's mode is left alone.
  */
 function openEventLog(
   run: string,
   settings: Readonly<Record<string, string | undefined>> = process.env,
 ): EventLog {
   const dir = eventsDirFromEnv(settings);
-  ensurePrivateDir(AGENTVOX_HOME, { narrowExisting: true });
+  ensurePrivateDir(AGENTVOX_HOME);
   return new EventLog({ dir, run, sinks: [printEvent] });
 }
 
@@ -291,6 +291,9 @@ function pageUserName(
 }
 
 async function runServer(cli: ParsedCli): Promise<void> {
+  // The socket's identity rests on this directory. Check it before reading settings or opening
+  // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
+  if (process.platform !== "win32") checkStateDir(AGENTVOX_HOME, process.getuid?.() ?? -1);
   // The user's settings file fills in what the shell does not set; it is read, never merged into
   // `process.env`, and a later re-read keeps the shell's values and takes the rest from the file
   // as it is then.

@@ -42,7 +42,10 @@ and cannot be undone.
 **On macOS the kernel stops it, and that is the guarantee.** Every package's `test` script,
 `pnpm test:scripts` and `pnpm vitest` run under `scripts/test-sandboxed.sh`, which applies a
 `sandbox-exec` rule denying outbound connections to `localhost:7331` (and any port in
-`VOX_TEST_GUARD_EXTRA_PORTS`). Every descendant inherits the rule and cannot shed it: `env -i`, a
+`VOX_TEST_GUARD_EXTRA_PORTS`) and the canonical bridge socket directory under the account's system
+home, regardless of `HOME`. When `HOME` names a different directory, its canonical socket directory
+is denied too. The wrapper refuses to run if it cannot resolve the account home. Every descendant
+inherits the rule and cannot shed it: `env -i`, a
 rewritten `PATH` and `/usr/bin/curl` all fail with a refused connection. `VOX_TEST_SANDBOXED=1` is
 verified against a canary port (9), not trusted. A sandbox cannot nest: where the wrapper cannot
 apply its rule (inside an agent's own sandbox) it exits 78 with a message rather than run unguarded.

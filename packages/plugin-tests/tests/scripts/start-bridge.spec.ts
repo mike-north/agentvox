@@ -42,6 +42,7 @@ function fakeExecutable(name: string, body: string): string {
 /** What `start-bridge.sh` did, as the stand-ins saw it. */
 interface Outcome {
   readonly status: number | null;
+  readonly stderr: string;
   /** The URL of the last health check, or null if none ran. */
   readonly healthUrl: string | null;
   /** The health probe's arguments, including its transport. */
@@ -68,6 +69,7 @@ function startBridge(voxPort: string | undefined): Outcome {
   const res = spawnSync("bash", [SCRIPT, "session-1", "/work/dir"], { env, encoding: "utf8" });
   return {
     status: res.status,
+    stderr: res.stderr,
     healthUrl: existsSync(healthFile) ? readFileSync(healthFile, "utf8") : null,
     healthArgs: existsSync(healthArgsFile) ? readFileSync(healthArgsFile, "utf8").trimEnd().split("\n") : null,
     serverArgs: existsSync(argsFile) ? readFileSync(argsFile, "utf8").trimEnd().split("\n") : null,
@@ -171,6 +173,31 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
 });
 
 describe("start-bridge.sh, the log's permissions", () => {
+  it("refuses an existing writable state directory without changing it or starting a bridge", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o777);
+    const result = startBridge("8080");
+    expect(result.status).toBe(1);
+    expect(result.serverArgs).toBeNull();
+    expect(result.stderr).toContain("Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox).");
+    expect(modeOf(dir)).toBe(0o777);
+    expect(existsSync(join(dir, "server.log"))).toBe(false);
+  });
+
+  it("refuses a writable state directory even if its socket reports healthy", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o777);
+    fakeExecutable("curl", "exit 0");
+    const voxBin = fakeExecutable("fake-vox", "exit 0");
+    const result = spawnSync("bash", [SCRIPT, "session-1", work], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "8080", VOX_BIN: voxBin }, encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox)");
+    expect(modeOf(dir)).toBe(0o777);
+  });
   // Bug: the log directory and file were created under the default umask (typically 0755 and
   // 0644), so other local users could read session ids and working directories from them.
   it("creates ~/.agentvox as 0700 and server.log as 0600", () => {
@@ -191,7 +218,7 @@ describe("start-bridge.sh, the log's permissions", () => {
     expect(modeOf(join(home, ".agentvox", "server.log"))).toBe(0o600);
   });
 
-  it("tightens a directory and log that an earlier run left readable by others", () => {
+  it("preserves a non-writable state directory and tightens the log", () => {
     const dir = join(home, ".agentvox");
     mkdirSync(dir, { mode: 0o755 });
     chmodSync(dir, 0o755);
@@ -200,7 +227,7 @@ describe("start-bridge.sh, the log's permissions", () => {
 
     startBridge("8080");
 
-    expect(modeOf(dir)).toBe(0o700);
+    expect(modeOf(dir)).toBe(0o755);
     expect(modeOf(join(dir, "server.log"))).toBe(0o600);
     expect(readFileSync(join(dir, "server.log"), "utf8")).toContain("earlier output");
   });
@@ -242,10 +269,8 @@ describe("start-bridge.sh, a log it cannot make private", () => {
     run();
 
     const dir = join(home, ".agentvox");
-    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual([
-      `${dir} 700`,
-      `${join(dir, "server.log")} 600`,
-    ]);
+    expect(modeOf(dir)).toBe(0o700);
+    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual([`${join(dir, "server.log")} 600`]);
   });
 
   it("refuses, naming the directory, when it cannot create the log there", () => {
