@@ -147,6 +147,8 @@ export interface Scenario {
   readonly tiers: readonly Tier[];
   /** The user's spoken request: synthesized to the fake microphone, and in Tier A transcribed by the stand-in. */
   readonly utterance: string;
+  /** Extra voice instructions confined to this scenario; never added to the product prompt. */
+  readonly voiceInstructions?: string;
   /** Tools the scratch session may use without a prompt. */
   readonly allowedTools: readonly string[];
   /**

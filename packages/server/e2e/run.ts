@@ -515,6 +515,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         eventsDir: join(runDir, "events"),
         home: bridgeHome,
         liveSessionDeps: owned.standIn?.deps ?? null,
+        ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
     );
