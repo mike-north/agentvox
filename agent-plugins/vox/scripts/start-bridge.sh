@@ -110,7 +110,12 @@ done
 if ! healthy; then
   cause=$(tail -c "+${LOG_OFFSET}" "${LOG_FILE}" | grep '^vox: ' | tail -n 1 || true)
   if [ -n "${cause}" ]; then
-    echo "vox: Agent Vox did not start: ${cause#vox: }; see ${LOG_FILE}." >&2
+    cause=${cause#vox: }
+    case "${cause}" in
+      *.) ;;
+      *) cause="${cause}." ;;
+    esac
+    echo "vox: Agent Vox did not start. ${cause} See ${LOG_FILE}." >&2
     echo "Last log lines:" >&2
   else
     echo "vox: Agent Vox did not start; see ${LOG_FILE}. Last log lines:" >&2

@@ -319,13 +319,38 @@ for (const surface of SURFACES) {
     engine.onProcess = () => ({
       exitCode: 1,
       stderr:
-        "vox: Agent Vox did not start: Could not list Claude Code sessions here. Session listing may be turned off in this environment.; see /tmp/server.log.\nLast log lines:\n",
+        "vox: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.\n",
     });
     await $.session.start(start);
     await clock.settle();
     const text = await voxVoice($);
     const reason =
-      "Can't call: Agent Vox did not start: Could not list Claude Code sessions here. Session listing may be turned off in this environment.; see /tmp/server.log.";
+      "Can't call: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.";
+    expect(text).toBe(reason);
+    expect(status(engine)?.callError).toBe(reason);
+    expect(places(engine)).toEqual([]);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    // A warning glyph at rest; the reason on hover and in the help.
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.props["color"]).toBe("red");
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.text).toBe(reason);
+    expect(await ui.find({ key: "call" })).toBeDefined();
+    await ui.unmount();
+  });
+
+  test(`when session listing is unavailable, the band shows the start failure (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = () => ({
+      exitCode: 1,
+      stderr:
+        "vox: Agent Vox did not start. Could not list Claude Code sessions here. Session listing may be turned off in this environment. See /tmp/server.log.\nLast log lines:\n",
+    });
+    await $.session.start(start);
+    await clock.settle();
+    const text = await voxVoice($);
+    const reason =
+      "Can't call: Agent Vox did not start. Could not list Claude Code sessions here. Session listing may be turned off in this environment. See /tmp/server.log.";
     expect(text).toBe(reason);
     expect(status(engine)?.callError).toBe(reason);
     expect(places(engine)).toEqual([]);

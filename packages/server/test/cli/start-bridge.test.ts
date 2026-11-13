@@ -42,7 +42,7 @@ exit 22
 const FAKE_VOX = `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_VOX_LOG"
 if [ "\${FAKE_VOX_FAILS:-0}" = 1 ]; then
-  echo "vox: OPENAI_API_KEY is not set; add it to .env" >&2
+  echo "vox: OPENAI_API_KEY is not set; add it to .env\${FAKE_FINAL_PERIOD:-}" >&2
   exit 1
 fi
 touch "$FAKE_STARTED"
@@ -53,6 +53,7 @@ interface Scenario {
   readonly healthy?: boolean;
   readonly voxFails?: boolean;
   readonly noVox?: boolean;
+  readonly finalPeriod?: boolean;
   readonly args?: readonly string[];
 }
 
@@ -89,6 +90,7 @@ function run(scenario: Scenario = {}): Promise<{ code: number | null; stdout: st
     FAKE_STARTED: join(dir, "started"),
     FAKE_HEALTHY: scenario.healthy === true ? "1" : "0",
     FAKE_VOX_FAILS: scenario.voxFails === true ? "1" : "0",
+    FAKE_FINAL_PERIOD: scenario.finalPeriod === true ? "." : "",
   };
   const args = scenario.args ?? [SESSION_ID, join(dir, "project")];
   return new Promise((resolve, reject) => {
@@ -167,9 +169,16 @@ describe("start-bridge.sh", () => {
     const res = await run({ voxFails: true });
     expect(res.code).toBe(1);
     expect(res.stderr.split("\n")[0]).toBe(
-      `vox: Agent Vox did not start: OPENAI_API_KEY is not set; add it to .env; see ${join(logDir, "server.log")}.`,
+      `vox: Agent Vox did not start. OPENAI_API_KEY is not set; add it to .env. See ${join(logDir, "server.log")}.`,
     );
     expect(res.stderr).toContain("Last log lines:");
+  });
+
+  it("keeps a cause's final period without adding a second one", async () => {
+    const res = await run({ voxFails: true, finalPeriod: true });
+    expect(res.stderr.split("\n")[0]).toBe(
+      `vox: Agent Vox did not start. OPENAI_API_KEY is not set; add it to .env. See ${join(dir, "home", ".agentvox", "server.log")}.`,
+    );
   });
 
   it("says how to put vox on PATH when it cannot find the server", async () => {
