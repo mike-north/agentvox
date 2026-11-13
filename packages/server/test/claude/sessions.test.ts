@@ -124,6 +124,15 @@ describe("parseClaudeAgents", () => {
 });
 
 describe("listClaudeSessions", () => {
+  it.each(["not json", '{"agents":[]}', '"text"', "null", ""])(
+    "reports an unavailable listing for unusable output %j",
+    async (output) => {
+      const error: unknown = await listClaudeSessions(() => Promise.resolve(output)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SessionResolutionError);
+      expect((error as Error).message).toBe("Could not list Claude Code sessions here. Session listing may be turned off in this environment.");
+    },
+  );
+
   it("runs `claude agents --json`", async () => {
     const calls: string[][] = [];
     const run: RunCommand = (file, args) => {

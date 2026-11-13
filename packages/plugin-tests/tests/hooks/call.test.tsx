@@ -319,13 +319,13 @@ for (const surface of SURFACES) {
     engine.onProcess = () => ({
       exitCode: 1,
       stderr:
-        "vox: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.\n",
+        "vox: Agent Vox did not start: Could not list Claude Code sessions here. Session listing may be turned off in this environment.; see /tmp/server.log.\nLast log lines:\n",
     });
     await $.session.start(start);
     await clock.settle();
     const text = await voxVoice($);
     const reason =
-      "Can't call: cannot find Agent Vox. Install it (npm i -g agentvox) so `vox` is on PATH, or set VOX_BIN.";
+      "Can't call: Agent Vox did not start: Could not list Claude Code sessions here. Session listing may be turned off in this environment.; see /tmp/server.log.";
     expect(text).toBe(reason);
     expect(status(engine)?.callError).toBe(reason);
     expect(places(engine)).toEqual([]);

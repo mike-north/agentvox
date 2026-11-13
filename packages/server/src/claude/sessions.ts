@@ -13,6 +13,7 @@ import { CLAUDE_SOCKET_DIR } from "../config.js";
 import { detectInterruptCapability } from "./interrupt.js";
 import { execRunCommand, type RunCommand } from "./run-command.js";
 import type { BoundSession, InterruptCapability } from "./bound-session.js";
+import type { EventSink } from "../observability/events.js";
 
 /** A session running in a terminal; owns an inbox socket named after its pid. */
 export interface InteractiveAgent {
@@ -98,7 +99,7 @@ export function parseClaudeAgents(json: string): ClaudeAgent[] {
 }
 
 /** Lists every Claude Code session known to this machine. */
-export async function listClaudeSessions(runCommand: RunCommand = execRunCommand): Promise<ClaudeAgent[]> {
+export async function listClaudeSessions(runCommand: RunCommand = execRunCommand, emit?: EventSink): Promise<ClaudeAgent[]> {
   let output: string;
   try {
     output = await runCommand("claude", ["agents", "--json"]);
@@ -107,7 +108,12 @@ export async function listClaudeSessions(runCommand: RunCommand = execRunCommand
       `Could not list Claude Code sessions (\`claude agents --json\` failed: ${errorMessage(error)})`,
     );
   }
-  return parseClaudeAgents(output);
+  try {
+    return parseClaudeAgents(output);
+  } catch {
+    emit?.({ level: "debug", src: "bridge", kind: "session.list-unusable", msg: "Claude Code session listing output was unusable", data: { length: Buffer.byteLength(output) } });
+    throw new SessionResolutionError("Could not list Claude Code sessions here. Session listing may be turned off in this environment.");
+  }
 }
 
 function errorMessage(error: unknown): string {
@@ -121,6 +127,8 @@ export interface ResolveSessionOptions {
   /** Directory holding `<pid>.sock` inbox sockets. Defaults to {@link CLAUDE_SOCKET_DIR}. */
   readonly socketDir?: string;
   readonly runCommand?: RunCommand;
+  /** Records unusable listing metadata without retaining its contents. */
+  readonly emit?: EventSink;
   /** Injectable interrupt detection; defaults to {@link detectInterruptCapability}. */
   readonly detectInterrupt?: (pid: number) => Promise<InterruptCapability>;
 }
@@ -217,7 +225,7 @@ export async function resolveSession(
   selector: string | undefined,
   opts: ResolveSessionOptions,
 ): Promise<BoundSession> {
-  const agents = await listClaudeSessions(opts.runCommand);
+  const agents = await listClaudeSessions(opts.runCommand, opts.emit);
   const interactive = agents.filter((a): a is InteractiveAgent => a.kind === "interactive");
   const trimmed = selector?.trim();
   const agent = trimmed ? matchSelector(trimmed, interactive) : matchByCwd(opts.cwd, interactive);

@@ -160,6 +160,18 @@ describe("start-bridge.sh", () => {
     expect(res.stderr).toContain("OPENAI_API_KEY is not set");
   });
 
+  it("puts this start's failure before the log tail, ignoring an older failure", async () => {
+    const logDir = join(dir, "home", ".agentvox");
+    mkdirSync(logDir);
+    writeFileSync(join(logDir, "server.log"), "vox: old failure\n");
+    const res = await run({ voxFails: true });
+    expect(res.code).toBe(1);
+    expect(res.stderr.split("\n")[0]).toBe(
+      `vox: Agent Vox did not start: OPENAI_API_KEY is not set; add it to .env; see ${join(logDir, "server.log")}.`,
+    );
+    expect(res.stderr).toContain("Last log lines:");
+  });
+
   it("says how to put vox on PATH when it cannot find the server", async () => {
     const res = await run({ noVox: true });
     expect(res.code).toBe(1);
