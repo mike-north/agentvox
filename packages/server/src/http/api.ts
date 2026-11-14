@@ -26,7 +26,7 @@ import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
-import { isBridgeOrigin, sendJson, type RequestContext, type Router } from "./router.js";
+import { isBridgeOrigin, sendJson, sendText, type RequestContext, type Router } from "./router.js";
 
 /** Thrown when a call cannot start because voice is unavailable by configuration (e.g. no API key). */
 export class VoiceUnavailableError extends Error {
@@ -122,8 +122,14 @@ export function registerLocalPost(
   router: Router,
   path: string,
   handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
+  options: { readonly socketOnly?: boolean } = {},
 ): void {
   router.on("POST", path, async (req, res, ctx) => {
+    // Session handoffs confer authority and are never available to a browser or TCP peer.
+    if (options.socketOnly === true && ctx.listener !== "socket") {
+      sendText(res, 404, "not found");
+      return;
+    }
     if (!isBridgeOrigin(req.headers.origin, req.socket.localPort ?? 0)) {
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
@@ -160,5 +166,5 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const parsed = await parseBody(replyTokenRequestSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, deps.replyToken(parsed.value.sessionId));
-  });
+  }, { socketOnly: true });
 }

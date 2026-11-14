@@ -20,7 +20,7 @@ import { renderCallStartRow } from "../src/claude/envelope.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../src/observability/events.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall } from "./http/helpers.js";
+import { postJson, postSocketJson, requireSocket, startCall } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
 
 /** A sideband the test drives: it records what the bridge sends and lets the test close it. */
@@ -174,7 +174,7 @@ async function until(done: () => boolean): Promise<void> {
  */
 async function takeUpSpokenRequest(sideband: ScriptedSideband, id: string): Promise<void> {
   const claim = async (): Promise<{ text: string } | null> =>
-    ((await postJson(`${baseUrl}/api/requests/claim`, { sessionId: BOUND })).body as { request: { text: string } | null }).request;
+    ((await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: BOUND })).body as { request: { text: string } | null }).request;
   expect(await claim()).toBeNull();
   sideband.emit({ type: "session.input_transcript.delta", event_id: `in_${id}`, delta: "run the tests", start_ms: 100, end_ms: 600 });
   sideband.emit({
@@ -263,7 +263,7 @@ async function polledCall(): Promise<BridgeState["call"]> {
 }
 
 function tokenAnswer(): Promise<{ status: number; body: unknown }> {
-  return postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND });
+  return postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND });
 }
 
 const SENT = { status: 200, body: { ok: true, outcome: "sent" } };
@@ -326,7 +326,7 @@ describe("the token's public number, which tells the plugin a new token is owed"
 describe("POST /api/reply-token", () => {
   it("answers the bound session with the live call's token and its call-start row", async () => {
     await call();
-    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND })).toEqual({
       status: 200,
       body: { token: tokenNo(1), handoff: renderCallStartRow(tokenNo(1)) },
     });
@@ -334,16 +334,16 @@ describe("POST /api/reply-token", () => {
 
   it("answers nulls to another session, and to the bound one while no call is live", async () => {
     const nulls = { status: 200, body: { token: null, handoff: null } };
-    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual(nulls);
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND })).toEqual(nulls);
     await call();
-    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: "sess-other" })).toEqual(nulls);
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: "sess-other" })).toEqual(nulls);
   });
 
   it("answers nulls once the call has hung up", async () => {
     // A retired token must not stay readable after its call: the next call only overwrites it.
     const sideband = await call();
     sideband.close();
-    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND })).toEqual({
       status: 200,
       body: { token: null, handoff: null },
     });
@@ -353,14 +353,14 @@ describe("POST /api/reply-token", () => {
     await call();
     failCreate = true;
     await startCall(baseUrl, { clientId: "tab-1" });
-    expect(await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND })).toEqual({
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND })).toEqual({
       status: 200,
       body: { token: null, handoff: null },
     });
   });
 
   it("refuses a request without a session id", async () => {
-    expect((await postJson(`${baseUrl}/api/reply-token`, {})).status).toBe(400);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", {})).status).toBe(400);
   });
 });
 
@@ -369,7 +369,7 @@ describe("the token stays where it belongs", () => {
     const sideband = await call();
     await say({ text: "Done.", replyToken: tokenNo(1) });
     await say({ text: "Refused." });
-    await postJson(`${baseUrl}/api/reply-token`, { sessionId: BOUND });
+    await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: BOUND });
     const snapshot = await fetch(`${baseUrl}/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic`).then((r) => r.text());
     expect(JSON.stringify(sideband.sent)).not.toContain("vrt_");
     expect(JSON.stringify(events)).not.toContain("vrt_");

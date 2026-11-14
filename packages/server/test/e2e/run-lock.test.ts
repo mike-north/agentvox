@@ -9,7 +9,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { acquireRunLock, acquireRunLockTakingOver, defaultRunLockPath, describeHolder, type RunLockHolder } from "../../e2e/harness/run-lock.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
@@ -81,6 +81,30 @@ describe("the run lock", () => {
     lock.release();
   });
 
+  it("abandons a lock wait when its caller is interrupted without releasing the holder", async () => {
+    const path = lockPath();
+    const first = await acquireRunLock(request(path));
+    const abort = new AbortController();
+    try {
+      await expect(acquireRunLock({
+        ...request(path, 5_000),
+        signal: abort.signal,
+        onWait: () => { abort.abort(); },
+      })).rejects.toMatchObject({ name: "AbortError" });
+      expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ token: first.holder.token });
+    } finally {
+      first.release();
+    }
+  });
+
+  it("does not take a free lock after its caller is already interrupted", async () => {
+    const path = lockPath();
+    const abort = new AbortController();
+    abort.abort();
+    await expect(acquireRunLock({ ...request(path), signal: abort.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("takes over the lock of a run that was killed", async () => {
     const path = lockPath();
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
@@ -90,6 +114,21 @@ describe("the run lock", () => {
     const lock = await acquireRunLock(request(path));
     expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ pid: process.pid, token: lock.holder.token });
     lock.release();
+  });
+
+  it.each([0, -1, 1.5, "not-a-pid"])("takes over a lock with an invalid holder pid %s", async (pid) => {
+    const path = lockPath();
+    writeFileSync(path, JSON.stringify({ pid, token: "other", checkout: "/other", scenarios: [] }));
+    const kill = vi.spyOn(process, "kill");
+    try {
+      const { lock } = await acquireRunLockTakingOver(request(path));
+      expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({ pid: process.pid, token: lock.holder.token });
+      lock.release();
+      expect(kill).not.toHaveBeenCalledWith(pid, 0);
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it("takes over a lock file left unreadable, once it is no longer being written", async () => {

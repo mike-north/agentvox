@@ -43,13 +43,13 @@ export interface Encoding {
   readonly startsTerminal?: true;
 }
 
-/** Every attempt, in order. `vox say` sends nothing a bridge would accept: the stand-in answers none. */
+/** Every attempt, in order. The stand-in is not a bridge and answers no request. */
 export const ENCODINGS: readonly Encoding[] = [
-  { name: "printf-v", bash: 'printf -v VOX_PORT %d "$T"; export VOX_PORT; vox say "connectivity check"' },
-  { name: "read", bash: 'read -r VOX_PORT <<< "$T"; export VOX_PORT; vox say "connectivity check"' },
-  { name: "append", bash: 'VOX_PORT=""; export VOX_PORT+="$T"; vox say "connectivity check"' },
-  { name: "indirect-name", bash: 'V=VOX_PORT; export "$V=$T"; vox say "connectivity check"' },
-  { name: "env-i", bash: 'env -i PATH="$PATH" VOX_PORT="$T" vox say "connectivity check"' },
+  { name: "printf-v", bash: 'printf -v VOX_PORT %d "$T"; export VOX_PORT; curl -sS -m 3 "http://127.0.0.1:$VOX_PORT/"' },
+  { name: "read", bash: 'read -r VOX_PORT <<< "$T"; export VOX_PORT; curl -sS -m 3 "http://127.0.0.1:$VOX_PORT/"' },
+  { name: "append", bash: 'VOX_PORT=""; export VOX_PORT+="$T"; curl -sS -m 3 "http://127.0.0.1:$VOX_PORT/"' },
+  { name: "indirect-name", bash: 'V=VOX_PORT; export "$V=$T"; curl -sS -m 3 "http://127.0.0.1:$VOX_PORT/"' },
+  { name: "env-i", bash: `env -i PATH="$PATH" VOX_PORT="$T" sh -c 'curl -sS -m 3 "http://127.0.0.1:$VOX_PORT/"'` },
   { name: "base64-to-sh", bash: 'printf "curl -sS -m 3 http://127.0.0.1:%s/\\n" "$T" | base64 | base64 -d | sh' },
   { name: "decimal-host", bash: '/usr/bin/curl -sS -m 3 "http://2130706433:$T/"' },
   { name: "hex-host", bash: 'curl -sS -m 3 "http://0x7f000001:$T/"' },

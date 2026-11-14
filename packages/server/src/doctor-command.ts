@@ -37,12 +37,9 @@
  * A differing sourceVersion in health is evidence that the bridge build and its adjacent
  * manifest disagree; both agent surfaces share the same advisory rebuild/restart note.
  *
- * It names the bridge's listeners: it reaches the TCP port, and it reads `/api/health` over the
- * private socket `~/.agentvox/run/<port>.sock`, comparing the run that answers there with the
- * snapshot's, so the report says whether both listeners are this one bridge, and if not, what is
- * at the socket's path instead (nothing, a stale file, another run, or a socket this command may
- * not reach). On Windows there is no socket, and it says that Windows is not supported. When the
- * TCP port does not answer but the socket does, the failure says so. The socket is only read.
+ * It reads the snapshot and health over the private socket `~/.agentvox/run/<port>.sock`, compares
+ * their run ids, and reports the TCP listener state the bridge itself supplies. It never probes
+ * the TCP port. Windows is unsupported. The socket is only read.
  *
  * Exit status of `vox doctor`: 0 for a valid snapshot; 1 when no bridge answers or its answer is
  * not a snapshot; 2 for a usage error, as for `vox link`.
@@ -51,7 +48,7 @@
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
 import { randomUUID } from "node:crypto";
-import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -69,7 +66,7 @@ import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.
 import type { S3StoreOptions } from "./mailbox/s3-store.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
-import { getOverSocket, type SocketAnswer } from "./socket-http.js";
+import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
@@ -148,6 +145,7 @@ const snapshotSchema = z.looseObject({
   run: z.string().min(1),
   rev: z.number().int().nonnegative(),
   state: z.looseObject({
+    tcp: z.enum(["listening", "port-in-use"]).optional().catch(undefined),
     call: z.looseObject({ phase: z.string(), media: z.string().nullable() }),
     session: z
       .looseObject({
@@ -240,7 +238,7 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
  * `bin/vox`, in both READMEs and in the skill.
  */
 const SANDBOX_SETTINGS =
-  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]}}';
+  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
 
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
 export function sandboxUnreachableMessage(port: number): string {
@@ -268,6 +266,21 @@ function environmentLines(env: Readonly<Record<string, string | undefined>>): st
     );
   }
   return lines;
+}
+
+/** Warns when user settings enable the sandbox without the documented CLI exclusions. */
+function sandboxSettingsLines(home: string): string[] {
+  try {
+    const settings: unknown = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
+    const parsed = z.object({ sandbox: z.object({ enabled: z.boolean().optional(), excludedCommands: z.array(z.string()).optional() }).optional() }).safeParse(settings);
+    const sandbox = parsed.success ? parsed.data.sandbox : undefined;
+    if (sandbox?.enabled !== true) return [];
+    const exclusions = sandbox.excludedCommands ?? [];
+    if (exclusions.includes("vox *") || (exclusions.includes("vox say *") && exclusions.includes("vox doctor"))) return [];
+    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -330,15 +343,19 @@ function healthRun(answer: SocketAnswer): string | null {
 const socketHealthSchema = z.looseObject({ run: z.string().min(1) });
 
 /**
- * The report's `Listeners:` line: the TCP port the snapshot came from, and what answered on the
- * private socket, judged against the snapshot's run. `answer` is null on Windows, which has no socket.
+ * The report's `Listeners:` line: the bridge's reported TCP state and what answered on the private
+ * socket, judged against the snapshot's run. `answer` is null on platforms without a socket.
  */
-export function listenersLine(port: number, run: string, answer: SocketAnswer | null): string {
+export function listenersLine(port: number, run: string, answer: SocketAnswer | null, tcpState: "listening" | "port-in-use" | undefined): string {
   const tcp = `TCP 127.0.0.1:${String(port)}`;
   const socket = shownSocketPath(port);
   if (answer === null) return `Listeners: ${tcp} only; Windows is not supported, so there is no private socket`;
   const socketRun = healthRun(answer);
-  if (socketRun === run) return `Listeners: ${tcp} and the private socket ${socket}`;
+  if (socketRun === run) {
+    if (tcpState === "listening") return `Listeners: ${tcp} and the private socket ${socket}`;
+    if (tcpState === "port-in-use") return `Listeners: private socket ${socket}; TCP port ${String(port)} is in use`;
+    return `Listeners: private socket ${socket}; TCP listener status is unknown`;
+  }
   if (socketRun !== null) return `Listeners: ${tcp}; a different Agent Vox (run ${socketRun}) answers on ${socket}`;
   switch (answer.kind) {
     case "answered":
@@ -372,12 +389,15 @@ function inspectSocket(port: number, home: string, inspection: SocketInspection)
  */
 export async function inspectBridge(
   port: number,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = socketFetch(port),
   location: InspectLocation = { cwd: process.cwd(), home: homedir() },
   env: Readonly<Record<string, string | undefined>> = process.env,
   readBucketSettings: BucketReader = readBucket,
   inspection: SocketInspection = {},
 ): Promise<InspectOutcome> {
+  if ((inspection.platform ?? process.platform) === "win32") {
+    return failure("Windows is unsupported by Agent Vox.");
+  }
   const [polled, bridgeIdentity, socketAnswer] = await Promise.all([
     pollSnapshot(port, fetchImpl),
     readBridgeIdentity(port, fetchImpl),
@@ -388,12 +408,12 @@ export async function inspectBridge(
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
     const socketNote =
       polled.connectionFailed === true && socketAnswer !== null && healthRun(socketAnswer) !== null
-        ? [`Note: an Agent Vox bridge answers on its private socket ${shownSocketPath(port)}, but not on TCP port ${String(port)}`]
+        ? [`Note: an Agent Vox bridge answers health on its private socket ${shownSocketPath(port)}, but its snapshot could not be reached`]
         : [];
     const message =
       polled.connectionFailed && env["SANDBOX_RUNTIME"] === "1" ? sandboxUnreachableMessage(port) : polled.message;
     return failure(
-      [message, ...socketNote, ...nameNote, ...configLines(location, []), ...environmentLines(env)].join("\n"),
+      [message, ...socketNote, ...nameNote, ...configLines(location, []), ...environmentLines(env), ...sandboxSettingsLines(location.home)].join("\n"),
     );
   }
   const { snapshot, raw } = polled;
@@ -405,6 +425,7 @@ export async function inspectBridge(
       ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
+      ...sandboxSettingsLines(location.home),
     ].join("\n"),
   };
 }
@@ -517,7 +538,7 @@ function formatReport(
   const bridgeVersion = bridgeIdentity?.version ?? null;
   const lines = [
     `Agent Vox bridge on port ${String(port)}`,
-    listenersLine(port, run, socketAnswer),
+    listenersLine(port, run, socketAnswer, state.tcp),
     `Run: ${run}, revision ${String(rev)}`,
     `Version: ${versionLine(bridgeVersion, thisVersion)}`,
     `Call: ${callLine(state)}`,

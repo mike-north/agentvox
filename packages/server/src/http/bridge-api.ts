@@ -18,7 +18,7 @@
  */
 import { stopBridgeRequestSchema, BRIDGE_STOP_PATH, type StopBridgeResponse } from "@agtvox/contracts";
 import { parseBody } from "./api.js";
-import { sendJson, type Router } from "./router.js";
+import { sendJson, sendText, type Router } from "./router.js";
 
 export interface BridgeApiDeps {
   /**
@@ -34,6 +34,10 @@ export interface BridgeApiDeps {
 export function registerBridgeRoutes(router: Router, deps: BridgeApiDeps): void {
   let exiting = false;
   router.on("POST", BRIDGE_STOP_PATH, async (req, res, ctx) => {
+    if (ctx.listener !== "socket") {
+      sendText(res, 404, "not found");
+      return;
+    }
     if (req.headers.origin !== undefined) {
       sendJson(res, 403, { error: "a browser page cannot stop the bridge" });
       return;

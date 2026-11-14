@@ -84,8 +84,9 @@ export function scratchCommitArgs(author: string): string[] {
   return ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--author", author, "--quiet", "--allow-empty", "-m", "call loop session"];
 }
 
-/** Whether process `pid` is still running (one owned by another user counts as running). */
+/** Whether a positive process ID is still running (one owned by another user counts as running). */
 export function isRunning(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;

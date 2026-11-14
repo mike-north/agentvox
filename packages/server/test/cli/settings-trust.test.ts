@@ -5,7 +5,7 @@
  * Expected behavior (the bridge reads the user's own configuration only): `~/.agentvox/.env` and
  * the shell are the sources; a `.env` in the session's directory, or above it, is never read, so
  * it cannot move the event log, redirect OpenAI traffic or add loader hooks; the user's file and
- * the state directory are owner-only, narrowed at start-up when they are not.
+ * the user's file is narrowed when needed, and a writable state directory is refused unchanged.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
  * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
@@ -180,8 +180,8 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(output).toContain("remote links: enabled (bucket shell-bucket)");
   });
 
-  // Regression: ~/.agentvox, its events directory, and the files in it were world-readable.
-  it("makes the state directory, events and the user's file owner-only, narrowing existing ones", async () => {
+  // Existing readable state directories are allowed; their sensitive files remain owner-only.
+  it("preserves a safe state directory and narrows events and the user's file", async () => {
     const state = join(home, ".agentvox");
     const events = join(state, "events");
     mkdirSync(events, { recursive: true });
@@ -199,7 +199,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
       i += 1
     )
       await new Promise((r) => setTimeout(r, 100));
-    expect(mode(state)).toBe(0o700);
+    expect(mode(state)).toBe(0o755);
     expect(mode(events)).toBe(0o700);
     expect(mode(join(state, ".env"))).toBe(0o600);
     expect(mode(old)).toBe(0o600);
@@ -233,9 +233,8 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(readdirSync(join(home, ".agentvox", "run")).filter((name) => name.endsWith(".sock"))).toHaveLength(1);
   });
 
-  // An earlier version, or a loose umask, can leave ~/.agentvox group-writable, which the socket
-  // check refuses; the bridge narrows its own state directory before that check, so it starts.
-  it("narrows a group-writable ~/.agentvox left by an earlier run and starts, never refusing", async () => {
+  // A writable parent can be replaced by another account and cannot authenticate the socket.
+  it("refuses a group-writable state directory without repairing it", async () => {
     const state = join(home, ".agentvox");
     const previous = process.umask(0);
     try {
@@ -243,20 +242,19 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     } finally {
       process.umask(previous);
     }
-    await startBridge();
-    expect(output).not.toContain("won't start");
-    expect(mode(state)).toBe(0o700);
-    expect(mode(join(state, "run"))).toBe(0o700);
+    await spawnBridge();
+    await waitForOutput(() => output, "won't start");
+    expect(output).toContain("chmod 700 ~/.agentvox");
+    expect(mode(state)).toBe(0o775);
+    expect(existsSync(join(state, "run"))).toBe(false);
   });
 
-  // Regression: ~/.agentvox was narrowed only when the events directory was the default, so with
-  // VOX_EVENTS_DIR set it stayed world-readable while still holding the settings file and logs.
-  it("narrows ~/.agentvox even when VOX_EVENTS_DIR puts the events elsewhere", async () => {
+  it("preserves a safe state directory when VOX_EVENTS_DIR puts events elsewhere", async () => {
     const state = join(home, ".agentvox");
     mkdirSync(state);
     chmodSync(state, 0o755);
     await startBridge({ VOX_EVENTS_DIR: join(root, "elsewhere", "events") });
-    expect(mode(state)).toBe(0o700);
+    expect(mode(state)).toBe(0o755);
   });
 });
 
@@ -268,16 +266,26 @@ describe("vox start settings", { timeout: 30_000 }, () => {
  * start-up lookup of `--session` (the path of Call and `/vox:voice`).
  */
 describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
+  /** A PID is usable only after the child has written a positive integer to its file. */
+  async function lookupPidFrom(path: string): Promise<number> {
+    for (let i = 0; i < 150; i += 1) {
+      const text = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
+      const pid = /^[1-9]\d*$/.test(text) ? Number(text) : 0;
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("the lookup never wrote a positive PID");
+  }
+
   /** Starts a bridge whose slow `claude` lookup is running, stops it, and checks nothing is left. */
   async function stopMidLookup(lookup: boolean): Promise<void> {
     const pidFile = join(root, "claude.pid");
-    // A slow `claude` that, like the real one, writes its state into HOME after a while.
-    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    const releaseFile = join(root, "release-lookup");
+    // The PID file can exist before its contents are written; wait for the PID, not the directory entry.
+    fakeClaude(`#!/bin/sh\n: > '${pidFile}'\nsleep 1\necho $$ > '${pidFile}'\nwhile [ ! -f '${releaseFile}' ]; do sleep 0.1; done\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
     if (lookup) await spawnBridge({}, true);
     else await startBridge();
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
 
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
     bridge?.kill("SIGTERM");
@@ -285,7 +293,8 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
 
     // The bridge waited for its lookup to exit before it did.
     expect(() => process.kill(lookupPid, 0)).toThrow();
-    // And nothing it started writes into HOME afterwards.
+    // An orphaned lookup would be released to write into HOME after the bridge exited.
+    writeFileSync(releaseFile, "");
     await new Promise((r) => setTimeout(r, 2_500));
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   }
@@ -305,9 +314,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     const pidFile = join(root, "claude.pid");
     fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
     await spawnBridge({}, true, true);
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
     const groupId = bridge?.pid;
     if (groupId === undefined) throw new Error("no bridge pid");
 
@@ -328,9 +335,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     const pidFile = join(root, "claude.pid");
     fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`);
     await startBridge();
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
 
     const stop = spawn(process.execPath, [CLI_BUNDLE, "stop"], {
       cwd: SERVER_ROOT,

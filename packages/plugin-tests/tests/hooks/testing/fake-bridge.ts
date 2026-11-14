@@ -31,6 +31,7 @@ export const BRIDGE = "http://127.0.0.1:7331";
 /** The state of a running bridge with no call, bound to `sessionId` (unbound when null). */
 export function idleState(sessionId: string | null): BridgeState {
   return {
+    tcp: "listening",
     call: { phase: "idle", media: null, placement: null },
     muted: false,
     session:
@@ -152,6 +153,10 @@ export interface Engine {
   readonly processes: (readonly string[])[];
   /** The environment each process run was given, in the order of {@link processes}. */
   readonly processEnvs: (Readonly<Record<string, string>> | undefined)[];
+  /** The private socket selected for each bridge fetch. */
+  readonly fetchSocketPaths: (string | undefined)[];
+  /** URLs supplied to the engine, for checking that an unsupported transport cannot reach TCP. */
+  readonly fetchUrls: string[];
   /** How a process run ends; by default it exits 0. A test replaces it (say, to start the bridge). */
   onProcess: (argv: readonly string[]) => ProcessOutcome;
   /** The environment `$.env.get` reads; empty by default. */
@@ -257,8 +262,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     toasts: [],
     processes: [],
     processEnvs: [],
+    fetchSocketPaths: [],
+    fetchUrls: [],
     onProcess: () => ({ exitCode: 0 }),
-    env: {},
+    env: { HOME: "/tmp/vox-engine-home" },
     fetchRefusal: null,
     refusedFetches: 0,
     curlMissing: false,
@@ -322,7 +329,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       query: Object.fromEntries(url.searchParams),
       body,
     });
-    if (url.origin !== BRIDGE || bridge.down)
+    if ((url.origin !== BRIDGE && !(via === "fetch" && url.origin === "http://127.0.0.1:0")) || bridge.down)
       throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
     if (url.pathname === "/api/surface/snapshot") {
       if (bridge.pollBody !== null) {
@@ -400,6 +407,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   };
 
   on("http.fetch", (_, e) => {
+    engine.fetchSocketPaths.push((e.init as { socketPath?: string } | undefined)?.socketPath);
+    engine.fetchUrls.push(e.url);
     if (engine.fetchRefusal !== null) {
       engine.refusedFetches += 1;
       return { deny: engine.fetchRefusal };

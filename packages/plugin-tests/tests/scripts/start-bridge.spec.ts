@@ -9,7 +9,9 @@
  *
  * @see https://curl.se/docs/manpage.html
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   chmodSync,
   existsSync,
@@ -40,16 +42,20 @@ function fakeExecutable(name: string, body: string): string {
 /** What `start-bridge.sh` did, as the stand-ins saw it. */
 interface Outcome {
   readonly status: number | null;
+  readonly stderr: string;
   /** The URL of the last health check, or null if none ran. */
   readonly healthUrl: string | null;
+  /** The health probe's arguments, including its transport. */
+  readonly healthArgs: string[] | null;
   /** The arguments the server command was started with, or null if it never started. */
   readonly serverArgs: string[] | null;
 }
 
 function startBridge(voxPort: string | undefined): Outcome {
   const healthFile = join(work, "health-url");
+  const healthArgsFile = join(work, "health-args");
   const argsFile = join(work, "server-args");
-  fakeExecutable("curl", `for a; do last=$a; done\nprintf '%s' "$last" > "${healthFile}"\nexit 22`);
+  fakeExecutable("curl", `printf '%s\\n' "$@" > "${healthArgsFile}"\nfor a; do last=$a; done\nprintf '%s' "$last" > "${healthFile}"\nexit 22`);
   const voxBin = fakeExecutable("fake-vox", `printf '%s\\n' "$@" > "${argsFile}"`);
   const env: Record<string, string> = {
     PATH: `${work}:/usr/bin:/bin`,
@@ -63,7 +69,9 @@ function startBridge(voxPort: string | undefined): Outcome {
   const res = spawnSync("bash", [SCRIPT, "session-1", "/work/dir"], { env, encoding: "utf8" });
   return {
     status: res.status,
+    stderr: res.stderr,
     healthUrl: existsSync(healthFile) ? readFileSync(healthFile, "utf8") : null,
+    healthArgs: existsSync(healthArgsFile) ? readFileSync(healthArgsFile, "utf8").trimEnd().split("\n") : null,
     serverArgs: existsSync(argsFile) ? readFileSync(argsFile, "utf8").trimEnd().split("\n") : null,
   };
 }
@@ -89,6 +97,34 @@ afterEach(() => {
 });
 
 describe("start-bridge.sh, reading VOX_PORT", () => {
+  it("does not treat a TCP-only listener as the bridge", async () => {
+    let hits = 0;
+    const tcp = createServer((_req, res) => { hits += 1; res.end('{"ok":true}'); });
+    await new Promise<void>((resolve) => { tcp.listen(0, "127.0.0.1", resolve); });
+    const port = (tcp.address() as AddressInfo).port;
+    const marker = join(work, "started");
+    const voxBin = fakeExecutable("fake-vox", `touch '${marker}'`);
+    try {
+      const code = await new Promise<number | null>((resolve, reject) => {
+        const child = spawn("bash", [SCRIPT, "session-1", work], {
+          env: { ...process.env, HOME: home, VOX_PORT: String(port), VOX_BIN: voxBin }, stdio: "ignore",
+        });
+        child.on("error", reject);
+        child.on("close", resolve);
+      });
+      expect(code).toBe(1);
+      expect(existsSync(marker)).toBe(true);
+      expect(hits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => { tcp.close(() => { resolve(); }); });
+    }
+  });
+  it("checks health only through the selected private socket", () => {
+    const out = startBridge("8080");
+    const index = out.healthArgs?.indexOf("--unix-socket") ?? -1;
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(out.healthArgs?.[index + 1]).toBe(join(home, ".agentvox", "run", "8080.sock"));
+  });
   // Bug: VOX_PORT='7331@localhost:<n>/collect?' made the health-check URL point at another host.
   // It is refused now, so no health check or start happens at all.
   it("refuses a VOX_PORT that names another host or path, so it can never redirect the health check", () => {
@@ -137,6 +173,31 @@ describe("start-bridge.sh, reading VOX_PORT", () => {
 });
 
 describe("start-bridge.sh, the log's permissions", () => {
+  it("refuses an existing writable state directory without changing it or starting a bridge", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o777);
+    const result = startBridge("8080");
+    expect(result.status).toBe(1);
+    expect(result.serverArgs).toBeNull();
+    expect(result.stderr).toContain("Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox).");
+    expect(modeOf(dir)).toBe(0o777);
+    expect(existsSync(join(dir, "server.log"))).toBe(false);
+  });
+
+  it("refuses a writable state directory even if its socket reports healthy", () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o777);
+    fakeExecutable("curl", "exit 0");
+    const voxBin = fakeExecutable("fake-vox", "exit 0");
+    const result = spawnSync("bash", [SCRIPT, "session-1", work], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "8080", VOX_BIN: voxBin }, encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox)");
+    expect(modeOf(dir)).toBe(0o777);
+  });
   // Bug: the log directory and file were created under the default umask (typically 0755 and
   // 0644), so other local users could read session ids and working directories from them.
   it("creates ~/.agentvox as 0700 and server.log as 0600", () => {
@@ -157,7 +218,7 @@ describe("start-bridge.sh, the log's permissions", () => {
     expect(modeOf(join(home, ".agentvox", "server.log"))).toBe(0o600);
   });
 
-  it("tightens a directory and log that an earlier run left readable by others", () => {
+  it("preserves a non-writable state directory and tightens the log", () => {
     const dir = join(home, ".agentvox");
     mkdirSync(dir, { mode: 0o755 });
     chmodSync(dir, 0o755);
@@ -166,7 +227,7 @@ describe("start-bridge.sh, the log's permissions", () => {
 
     startBridge("8080");
 
-    expect(modeOf(dir)).toBe(0o700);
+    expect(modeOf(dir)).toBe(0o755);
     expect(modeOf(join(dir, "server.log"))).toBe(0o600);
     expect(readFileSync(join(dir, "server.log"), "utf8")).toContain("earlier output");
   });
@@ -208,10 +269,8 @@ describe("start-bridge.sh, a log it cannot make private", () => {
     run();
 
     const dir = join(home, ".agentvox");
-    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual([
-      `${dir} 700`,
-      `${join(dir, "server.log")} 600`,
-    ]);
+    expect(modeOf(dir)).toBe(0o700);
+    expect(readFileSync(record, "utf8").trimEnd().split("\n")).toEqual([`${join(dir, "server.log")} 600`]);
   });
 
   it("refuses, naming the directory, when it cannot create the log there", () => {

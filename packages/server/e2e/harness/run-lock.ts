@@ -25,6 +25,7 @@
 import { linkSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { isRunning } from "./system.js";
 
 /**
@@ -72,6 +73,8 @@ export interface RunLockRequest {
   /** How long to wait for another run to finish before refusing. */
   readonly waitMs: number;
   readonly pollMs?: number;
+  /** Abandons the wait without taking or releasing another run's lock. */
+  readonly signal?: AbortSignal;
   /** Called once, when the run first finds the lock held, with who holds it. */
   readonly onWait?: (holder: RunLockHolder | null) => void;
 }
@@ -112,6 +115,7 @@ export async function acquireRunLockTakingOver(request: RunLockRequest): Promise
   const deadline = Date.now() + request.waitMs;
   let told = false;
   for (;;) {
+    request.signal?.throwIfAborted();
     if (tryCreate(path, holder)) return { lock: held(path, holder), tookOverFrom };
     const current = readHolder(path);
     if (current.kind === "stale") {
@@ -130,7 +134,7 @@ export async function acquireRunLockTakingOver(request: RunLockRequest): Promise
           `run again when it has finished (if no call loop is running, remove ${path})`,
       );
     }
-    await new Promise((r) => setTimeout(r, request.pollMs ?? 1000));
+    await delay(request.pollMs ?? 1000, undefined, { signal: request.signal });
   }
 }
 
@@ -186,14 +190,17 @@ function readHolder(path: string): HolderState {
     return { kind: "gone", holder: null };
   }
   const holder = parseHolder(text);
+  // A complete holder with an invalid PID cannot name a live process, even when the file is new.
+  if (holder === "invalid-pid") return { kind: "stale", holder: null };
   if (holder === null) return ageMs > UNREADABLE_GRACE_MS ? { kind: "stale", holder: null } : { kind: "held", holder: null };
   return isRunning(holder.pid) ? { kind: "held", holder } : { kind: "stale", holder };
 }
 
-function parseHolder(text: string): RunLockHolder | null {
+function parseHolder(text: string): RunLockHolder | "invalid-pid" | null {
   try {
     const value = JSON.parse(text) as Partial<RunLockHolder>;
-    if (typeof value.pid !== "number" || typeof value.token !== "string") return null;
+    if (typeof value.token !== "string") return null;
+    if (typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid <= 0) return "invalid-pid";
     return {
       pid: value.pid,
       token: value.token,
@@ -222,7 +229,8 @@ function takeOverStale(path: string, stale: RunLockHolder | null): { readonly ho
   }
   let moved: RunLockHolder | null = null;
   try {
-    moved = parseHolder(readFileSync(aside, "utf8"));
+    const parsed = parseHolder(readFileSync(aside, "utf8"));
+    moved = parsed === "invalid-pid" ? null : parsed;
   } catch {
     moved = null;
   }

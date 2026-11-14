@@ -69,7 +69,7 @@ SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 # together). The exclusion also removes the sandbox's auto-approval of the command, so the allow rule
 # goes with it. The pattern is narrow on purpose: a future agent subcommand stays sandboxed, and
 # fails as `vox say` did, until its pattern is added here and in those places.
-SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]}}'
+SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
@@ -236,8 +236,13 @@ post() {
   shift
   local session_args=()
   [ -n "${SESSION_ID}" ] && session_args=(--data-urlencode "sessionId=${SESSION_ID}")
+  # The endpoint is trusted only inside directories owned by this user.
+  if [ -z "${HOME:-}" ] || [ ! -O "${HOME}/.agentvox" ] || [ ! -O "${HOME}/.agentvox/run" ]; then
+    if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi
+    exit 0
+  fi
   local out rc
-  out=$(curl -s --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
+  out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
     "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}/${tool}")
   rc=$?
   case ${rc} in

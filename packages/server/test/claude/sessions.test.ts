@@ -124,6 +124,15 @@ describe("parseClaudeAgents", () => {
 });
 
 describe("listClaudeSessions", () => {
+  it.each(["not json", '{"agents":[]}', '"text"', "null", ""])(
+    "reports an unavailable listing for unusable output %j",
+    async (output) => {
+      const error: unknown = await listClaudeSessions(() => Promise.resolve(output)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(SessionResolutionError);
+      expect((error as Error).message).toBe("Could not list Claude Code sessions here. Session listing may be turned off in this environment.");
+    },
+  );
+
   it("runs `claude agents --json`", async () => {
     const calls: string[][] = [];
     const run: RunCommand = (file, args) => {
@@ -328,6 +337,14 @@ describe("pidFromSocketPath", () => {
 
   it("returns null for names that do not end in <pid>.sock", () => {
     expect(pidFromSocketPath("/tmp/custom/inbox.sock")).toBeNull();
+  });
+
+  it.each(["0.sock", "-1.sock", "inbox.sock"])("does not treat %s as a process id", (name) => {
+    expect(pidFromSocketPath(`/tmp/custom/${name}`)).toBeNull();
+  });
+
+  it("retains numeric-suffix detection on custom names", () => {
+    expect(pidFromSocketPath("/tmp/custom/inbox4242.sock")).toBe(4242);
   });
 });
 

@@ -17,7 +17,6 @@ import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 afterAll(removeScratchDirs);
 
 const SERVER = resolve(import.meta.dirname, "../..");
-const TSX = join(SERVER, "node_modules/tsx/dist/cli.mjs");
 /** A pid no process has. */
 const DEAD_PID = 999_999_001;
 
@@ -33,7 +32,7 @@ async function rootSurvivesTakeover(kept: boolean): Promise<boolean> {
   writeFileSync(lockPath, `${JSON.stringify(holder)}\n`);
   // Short, so the run's own root under it keeps the bridge's socket path within 104 bytes.
   const parent = mkdtempSync(join("/tmp", "vs-"));
-  const run = spawn(process.execPath, [TSX, join(SERVER, "e2e/run.ts"), "what-branch-mcp"], {
+  const run = spawn(process.execPath, ["--import", "tsx", join(SERVER, "e2e/run.ts"), "what-branch-mcp"], {
     env: { ...process.env, [RUN_LOCK_PATH_ENV]: lockPath, [RUN_ROOT_PARENT_ENV]: parent, TMPDIR: join(work) },
     stdio: ["ignore", "pipe", "pipe"],
   });

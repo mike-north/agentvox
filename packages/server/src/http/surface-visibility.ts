@@ -31,7 +31,9 @@ export function visibleState(state: BridgeState, role: SurfaceRole, extensions: 
     ...(extensions.tokenGeneration === true && tokenGeneration !== undefined ? { tokenGeneration } : {}),
   };
   state = { ...state, call };
-  if (role !== "remote-media") return state;
-  const { remoteLink: _remoteLink, ...rest } = state;
+  if (role === "control" || role === "launcher") return state;
+  const { tcp: _tcp, ...mediaState } = state;
+  if (role !== "remote-media") return mediaState;
+  const { remoteLink: _remoteLink, ...rest } = mediaState;
   return rest;
 }

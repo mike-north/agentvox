@@ -1,7 +1,6 @@
 /**
- * A terminal caller's HTTP request to the bridge over its private socket: what `doctor` uses to
- * see whether the socket answers, and the one client the other Node callers can share when they
- * move onto the socket.
+ * Terminal callers' HTTP requests to the bridge over its private socket. The fetch-compatible
+ * client carries tool and surface requests; the diagnostic probe classifies socket failures.
  *
  * Node's global `fetch` cannot address a Unix socket without an undici dispatcher, so this uses
  * `node:http` with `socketPath`. The URL host stays `127.0.0.1`, so the bridge's `Host` guard
@@ -11,6 +10,43 @@
  * path, nothing listening behind it, no answer in time, or the answer itself.
  */
 import { request } from "node:http";
+import { homedir } from "node:os";
+import { bridgeSocketPath } from "@agtvox/contracts";
+
+/** A fetch-compatible bridge client whose only transport is the selected private socket. */
+export function socketFetch(port: number, home = homedir()): typeof fetch {
+  const socketPath = bridgeSocketPath(home, port);
+  return (input, init) => new Promise<Response>((resolve, reject) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    const headers = new Headers(init?.headers);
+    headers.set("host", "127.0.0.1");
+    const req = request({ socketPath, path: `${url.pathname}${url.search}`, method: init?.method ?? "GET", headers: Object.fromEntries(headers) }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+      res.on("error", reject);
+      res.on("end", () => {
+        const status = res.statusCode ?? 500;
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (value !== undefined) responseHeaders.set(name, Array.isArray(value) ? value.join(", ") : value);
+        }
+        const body = status === 204 || status === 205 || status === 304 ? null : Buffer.concat(chunks);
+        resolve(new Response(body, { status, headers: responseHeaders }));
+      });
+    });
+    req.on("error", (err) => { reject(new TypeError("fetch failed", { cause: err })); });
+    const signal = init?.signal;
+    if (signal !== undefined && signal !== null) {
+      const abort = (): void => { req.destroy(); reject(signal.reason instanceof Error ? signal.reason : new Error("request aborted")); };
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+      req.once("close", () => { signal.removeEventListener("abort", abort); });
+    }
+    if (typeof init?.body === "string") req.end(init.body);
+    else if (init?.body === undefined || init.body === null) req.end();
+    else { req.destroy(); reject(new TypeError("unsupported socket request body")); }
+  });
+}
 
 /** What became of one request over the socket. */
 export type SocketAnswer =

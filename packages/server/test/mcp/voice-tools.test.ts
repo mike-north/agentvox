@@ -6,14 +6,14 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
-import { mkdtempSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
@@ -34,6 +34,7 @@ import { bridgeTargetFromEnv, callBridge } from "../../src/mcp/voice-tools.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
 import { MCP_BUNDLE } from "../support/server-build.js";
+import { privateHome } from "../support/private-home.js";
 
 /**
  * A scratch working directory: the processes run away from the repository, so a `.env` kept
@@ -41,6 +42,11 @@ import { MCP_BUNDLE } from "../support/server-build.js";
  * lines `doctor` adds.
  */
 const SCRATCH_CWD = mkdtempSync(join(tmpdir(), "vox-cli-cwd-"));
+let TEST_HOME: string;
+beforeEach(() => {
+  TEST_HOME = privateHome();
+  mkdirSync(join(TEST_HOME, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+});
 
 interface RecordedRequest {
   readonly method: string | undefined;
@@ -62,7 +68,7 @@ async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge
   // A refusal answers with the body a test gives it, or a generic error.
   const answer = body ?? (status === 200 ? { ok: true, outcome: "sent" } : { error: "nope" });
   const requests: RecordedRequest[] = [];
-  const server: Server = createServer((req, res) => {
+  const handle = (req: IncomingMessage, res: ServerResponse): void => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
@@ -76,18 +82,24 @@ async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer));
     });
-  });
+  };
+  const server: Server = createServer(handle);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const socket = createServer(handle);
+  await new Promise<void>((resolve) => socket.listen(join(TEST_HOME, ".agentvox", "run", `${String(port)}.sock`), resolve));
   return {
-    port: (server.address() as AddressInfo).port,
+    port,
     requests,
-    close: () =>
-      new Promise<void>((resolve) => {
+    close: async () => {
+      await new Promise<void>((resolve) => { socket.closeAllConnections(); socket.close(() => { resolve(); }); });
+      await new Promise<void>((resolve) => {
         server.closeAllConnections();
         server.close(() => {
           resolve();
         });
-      }),
+      });
+    },
   };
 }
 
@@ -107,7 +119,7 @@ async function connectHost(env: Record<string, string>): Promise<Client> {
     command: process.execPath,
     args: [MCP_BUNDLE],
     cwd: SCRATCH_CWD,
-    env,
+    env: { HOME: TEST_HOME, ...env },
     stderr: "pipe",
   });
   await client.connect(transport);
@@ -132,6 +144,13 @@ afterEach(async () => {
 });
 
 describe("vox MCP server", () => {
+  it.each(["say", "doctor"])("%s never reaches a TCP-only bridge", async (tool) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port), HOME: privateHome() });
+    const result = await client.callTool({ name: tool, arguments: tool === "say" ? { text: "hello" } : {} });
+    expect(textOf(result)).toMatch(/not running/i);
+    expect(bridge.requests).toEqual([]);
+  });
   it("identifies itself with the package.json version and lists exactly say and doctor", async () => {
     const client = await connectHost({ VOX_PORT: "1" });
 
@@ -429,8 +448,7 @@ describe("vox MCP server: doctor", () => {
     expect(textOf(result)).toBe(
       // This fake bridge answers every path with the snapshot, so /api/health reports no version.
       `Agent Vox bridge on port ${String(bridge.port)}\n` +
-        // The fake bridge listens on TCP only, so there is no private socket to name.
-        `Listeners: TCP 127.0.0.1:${String(bridge.port)} only; there is no private socket at ~/.agentvox/run/${String(bridge.port)}.sock (bridges older than this vox have none)\n` +
+        `Listeners: private socket ~/.agentvox/run/${String(bridge.port)}.sock; TCP listener status is unknown\n` +
         `Run: run-test-1, revision 12\nVersion: unknown (this vox ${readPackageVersion()})\n` +
         "Call: idle\nSession: not bound\n" +
         "Requests in flight: none\nPermission: none pending\nRemote links: not configured",
@@ -440,7 +458,7 @@ describe("vox MCP server: doctor", () => {
       (r) => r.url?.startsWith("/api/surface/snapshot") === true,
     );
     expect(polls).toHaveLength(1);
-    expect(bridge.requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    expect(bridge.requests.map((r) => r.method)).toEqual(["GET", "GET", "GET"]);
     expect(bridge.requests.some((r) => r.url === "/api/health")).toBe(true);
     const url = new URL(polls[0]?.url ?? "", "http://127.0.0.1");
     expect(url.pathname).toBe("/api/surface/snapshot");

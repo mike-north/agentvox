@@ -30,6 +30,7 @@ import {
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
+import { socketFetch } from "./socket-http.js";
 
 /**
  * How long `vox link` waits for the bridge's answer. Longer than `vox say`'s five seconds: a mint
@@ -133,7 +134,7 @@ function failure(message: string): LinkOutcome {
  * Asks the bridge on `port` for a remote link naming `user`, and turns its answer into what the
  * person at the terminal sees. Never rejects.
  */
-export async function mintLink(port: number, user: string | null, fetchImpl: typeof fetch = fetch): Promise<LinkOutcome> {
+export async function mintLink(port: number, user: string | null, fetchImpl: typeof fetch = socketFetch(port)): Promise<LinkOutcome> {
   const surface: SurfaceIdentity = { host: "cli", role: "launcher", id: `link-${randomUUID()}` };
   const args: CommandArgs<"remoteLink.mint"> = user === null ? {} : { user };
   const command: CommandEnvelope = { type: "command", id: "mint", name: "remoteLink.mint", args };

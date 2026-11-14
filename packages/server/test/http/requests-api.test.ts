@@ -14,7 +14,8 @@ import {
   registerRequestRoutes,
 } from "../../src/http/requests-api.js";
 import { Router } from "../../src/http/router.js";
-import { listen, postJson, type RunningServer } from "./helpers.js";
+import { privateHome } from "../support/private-home.js";
+import { listen, listenPrivately, postJson, postSocketJson, type RunningServer, type RunningSocket } from "./helpers.js";
 import type { RequestDelivered, RequestDropped, SpokenRequest } from "@agtvox/contracts";
 
 const BOUND = "sess-bound";
@@ -22,6 +23,7 @@ const OTHER = "sess-other";
 
 interface Harness {
   readonly server: RunningServer;
+  readonly socket: RunningSocket;
   /** The plugin's reports that reached the bound session's adapter, in order. */
   readonly events: (RequestDelivered | RequestDropped)[];
   /** Session ids that polled for a request, in order. */
@@ -56,8 +58,10 @@ beforeEach(async () => {
       return true;
     },
   });
+  const server = await listen(router);
   h = {
-    server: await listen(router),
+    server,
+    socket: await listenPrivately(router, privateHome(), Number(new URL(server.baseUrl).port)),
     events,
     claims,
     get next() {
@@ -70,31 +74,32 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await h.socket.close();
   await h.server.close();
 });
 
 describe(`POST ${REQUEST_CLAIM_PATH}`, () => {
   it("hands the bound session the next request and records the poll", async () => {
     h.next = { id: "d_1", text: "[agentvox · request d_1] Spoken request from Ada:\n\"Run the tests.\"" };
-    const res = await postJson(`${h.server.baseUrl}${REQUEST_CLAIM_PATH}`, { sessionId: BOUND });
+    const res = await postSocketJson(h.socket.path, REQUEST_CLAIM_PATH, { sessionId: BOUND });
     expect(res).toEqual({ status: 200, body: { request: { id: "d_1", text: expect.stringContaining("d_1") as string } } });
     expect(h.claims).toEqual([BOUND]);
   });
 
   it("answers null when nothing waits", async () => {
-    const res = await postJson(`${h.server.baseUrl}${REQUEST_CLAIM_PATH}`, { sessionId: BOUND });
+    const res = await postSocketJson(h.socket.path, REQUEST_CLAIM_PATH, { sessionId: BOUND });
     expect(res).toEqual({ status: 200, body: { request: null } });
   });
 
   it("answers null to a session the bridge is not bound to", async () => {
     h.next = { id: "d_1", text: "x" };
-    const res = await postJson(`${h.server.baseUrl}${REQUEST_CLAIM_PATH}`, { sessionId: OTHER });
+    const res = await postSocketJson(h.socket.path, REQUEST_CLAIM_PATH, { sessionId: OTHER });
     expect(res).toEqual({ status: 200, body: { request: null } });
     expect(h.next).not.toBeNull();
   });
 
   it("rejects a claim without a session id", async () => {
-    const res = await postJson(`${h.server.baseUrl}${REQUEST_CLAIM_PATH}`, {});
+    const res = await postSocketJson(h.socket.path, REQUEST_CLAIM_PATH, {});
     expect(res.status).toBe(400);
     expect(h.claims).toEqual([]);
   });
