@@ -137,6 +137,9 @@ export interface EventCatalogue {
    */
   "page.peer-reports-limited": { readonly limit: number };
 
+  /** Session discovery returned unusable output; only its byte length is retained. */
+  "session.list-unusable": { readonly length: number };
+
   // ------------------------------------------------------------ the bound session
   /**
    * The bridge was bound to a session: its label and interrupt path, and its inbox socket when

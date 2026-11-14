@@ -44,9 +44,28 @@ describe("isSessionReachable", () => {
     expect(await isSessionReachable("/tmp/cc-socks/4242.sock", fakeProbe({ alive: true, socket: false }))).toBe(false);
   });
 
-  it("relies on the socket alone when its name carries no pid", async () => {
+  it.each(["0.sock", "-1.sock"])("treats %s as not present without probing a process", async (name) => {
+    const probe = fakeProbe({ alive: true, socket: true });
+    expect(await isSessionReachable(`/tmp/custom/${name}`, probe)).toBe(false);
+    expect(probe.pids).toEqual([]);
+  });
+
+  it("uses socket existence alone for a name without a numeric suffix", async () => {
     const probe = fakeProbe({ alive: false, socket: true });
     expect(await isSessionReachable("/tmp/custom/inbox.sock", probe)).toBe(true);
+    expect(probe.pids).toEqual([]);
+    expect(await isSessionReachable("/tmp/custom/inbox.sock", fakeProbe({ alive: true, socket: false }))).toBe(false);
+  });
+
+  it("still checks a numeric suffix in a custom name", async () => {
+    const probe = fakeProbe({ alive: true, socket: true });
+    expect(await isSessionReachable("/tmp/custom/inbox4242.sock", probe)).toBe(true);
+    expect(probe.pids).toEqual([4242]);
+  });
+
+  it("retains the socket-only result for a custom name ending in zero without probing PID 0", async () => {
+    const probe = fakeProbe({ alive: true, socket: true });
+    expect(await isSessionReachable("/tmp/custom/inbox0.sock", probe)).toBe(true);
     expect(probe.pids).toEqual([]);
   });
 
@@ -60,6 +79,9 @@ describe("isSessionReachable", () => {
 });
 
 describe("processAlive", () => {
+  it.each([0, -1, 1.5, Number.POSITIVE_INFINITY])("refuses invalid pid %s", (pid) => {
+    expect(processAlive(pid)).toBe(false);
+  });
   it("is true for this process", () => {
     expect(processAlive(process.pid)).toBe(true);
   });

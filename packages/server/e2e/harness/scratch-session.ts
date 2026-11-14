@@ -113,11 +113,11 @@ export interface PortMention {
 
 /** The lines of one plugin file that name `port` and are neither a comment nor a known default. */
 export function livePortMentions(rel: string, text: string, port: number): PortMention[] {
-  const needle = String(port);
+  const needle = new RegExp(`(?<!\\d)${String(port)}(?!\\d)`);
   return text
     .split("\n")
     .map((line, index) => ({ line: index + 1, text: line.trim() }))
-    .filter((m) => m.text.includes(needle))
+    .filter((m) => needle.test(m.text))
     .filter((m) => !/^(?:\/\/|\/\*|\*|#(?!!))/.test(m.text))
     .filter((m) => !KNOWN_DEFAULTS.some((d) => d.file === rel && d.line === m.text));
 }

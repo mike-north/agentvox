@@ -155,7 +155,8 @@ describe("call summaries", () => {
     record("request.handed-over", {}, request);
     record("call.ended", { by: "page" }, call);
     record("voice.ended", { reason: "close_requested" }, call);
-    for (let i = 0; i < 1000; i += 1) {
+    // Check every completed call: a single retained event per call must exceed the bound.
+    for (let i = 0; i < 32; i += 1) {
       const other = { call: `other_${String(i)}` };
       record("hooks.received", { hook: "stop", bound: true, suppressed: 0 });
       record("voice.started", {}, other);
@@ -163,6 +164,7 @@ describe("call summaries", () => {
       record("hooks.received", { hook: "stop", bound: true, suppressed: 0 }, other);
       record("call.ended", { by: "page" }, other);
       record("voice.ended", { reason: "close_requested" }, other);
+      expect(sink.retainedEventCount).toBeLessThanOrEqual(6);
     }
     await sink.flush();
     expect(sink.retainedEventCount).toBeLessThanOrEqual(6);

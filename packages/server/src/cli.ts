@@ -34,6 +34,7 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
+import type { EventSink } from "./observability/events.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -206,7 +207,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
  * Resolves the session the CLI binds. The lookup runs through `runCommand` so that a runner the
  * caller later closes stops it too.
  */
-async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand): Promise<BoundSession> {
+async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit?: EventSink): Promise<BoundSession> {
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (cli.socket !== undefined) {
     return boundSessionFromEnv(
@@ -220,7 +221,7 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand): Pro
       },
     );
   }
-  return resolveSession(cli.session, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }) });
+  return resolveSession(cli.session, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
 }
 
 /**
@@ -351,10 +352,11 @@ async function runServer(cli: ParsedCli): Promise<void> {
   process.once("SIGTERM", shutdown);
   let session: BoundSession;
   try {
-    session = await resolveBoundSession(cli, commands.run);
+    session = await resolveBoundSession(cli, commands.run, events.emit);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
     if (lifecycle.stopping) return;
+    await events.close();
     throw err;
   }
   let port: number;

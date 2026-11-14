@@ -1801,6 +1801,19 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
  *
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
+describe("vox start with unusable session listing", () => {
+  it("prints a plain unavailable message without the subprocess output or a stack", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "vox-claude-"));
+    writeFileSync(join(bin, "claude"), "#!/bin/sh\nprintf 'private non-json text'\n", { mode: 0o755 });
+    const res = await run(["start", "--session", "session-x", "--no-open"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, PATH: `${bin}:${NODE_PATH}` },
+    });
+    expect(res.code).not.toBe(0);
+    expect(res.stderr).toBe("vox: Could not list Claude Code sessions here. Session listing may be turned off in this environment.\n");
+  });
+});
+
 describe("vox start, naming the user in the page address", () => {
   /** Runs `vox start` with `args` until it prints the companion page line; resolves to that address. */
   async function pageAddress(args: readonly string[], env: Record<string, string> = {}): Promise<string> {

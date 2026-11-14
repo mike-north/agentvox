@@ -266,16 +266,26 @@ describe("vox start settings", { timeout: 30_000 }, () => {
  * start-up lookup of `--session` (the path of Call and `/vox:voice`).
  */
 describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
+  /** A PID is usable only after the child has written a positive integer to its file. */
+  async function lookupPidFrom(path: string): Promise<number> {
+    for (let i = 0; i < 150; i += 1) {
+      const text = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
+      const pid = /^[1-9]\d*$/.test(text) ? Number(text) : 0;
+      if (Number.isSafeInteger(pid) && pid > 0) return pid;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("the lookup never wrote a positive PID");
+  }
+
   /** Starts a bridge whose slow `claude` lookup is running, stops it, and checks nothing is left. */
   async function stopMidLookup(lookup: boolean): Promise<void> {
     const pidFile = join(root, "claude.pid");
-    // A slow `claude` that, like the real one, writes its state into HOME after a while.
-    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
+    const releaseFile = join(root, "release-lookup");
+    // The PID file can exist before its contents are written; wait for the PID, not the directory entry.
+    fakeClaude(`#!/bin/sh\n: > '${pidFile}'\nsleep 1\necho $$ > '${pidFile}'\nwhile [ ! -f '${releaseFile}' ]; do sleep 0.1; done\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
     if (lookup) await spawnBridge({}, true);
     else await startBridge();
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
 
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
     bridge?.kill("SIGTERM");
@@ -283,7 +293,8 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
 
     // The bridge waited for its lookup to exit before it did.
     expect(() => process.kill(lookupPid, 0)).toThrow();
-    // And nothing it started writes into HOME afterwards.
+    // An orphaned lookup would be released to write into HOME after the bridge exited.
+    writeFileSync(releaseFile, "");
     await new Promise((r) => setTimeout(r, 2_500));
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   }
@@ -303,9 +314,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     const pidFile = join(root, "claude.pid");
     fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\nsleep 2\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
     await spawnBridge({}, true, true);
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
     const groupId = bridge?.pid;
     if (groupId === undefined) throw new Error("no bridge pid");
 
@@ -326,9 +335,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     const pidFile = join(root, "claude.pid");
     fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`);
     await startBridge();
-    for (let i = 0; i < 150 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 100));
-    expect(existsSync(pidFile)).toBe(true);
-    const lookupPid = Number(readFileSync(pidFile, "utf8").trim());
+    const lookupPid = await lookupPidFrom(pidFile);
 
     const stop = spawn(process.execPath, [CLI_BUNDLE, "stop"], {
       cwd: SERVER_ROOT,

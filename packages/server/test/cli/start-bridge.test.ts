@@ -42,7 +42,7 @@ exit 22
 const FAKE_VOX = `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_VOX_LOG"
 if [ "\${FAKE_VOX_FAILS:-0}" = 1 ]; then
-  echo "vox: OPENAI_API_KEY is not set; add it to .env" >&2
+  echo "vox: \${FAKE_CAUSE:-OPENAI_API_KEY is not set; add it to .env}\${FAKE_FINAL_PERIOD:-}" >&2
   exit 1
 fi
 touch "$FAKE_STARTED"
@@ -53,6 +53,8 @@ interface Scenario {
   readonly healthy?: boolean;
   readonly voxFails?: boolean;
   readonly noVox?: boolean;
+  readonly finalPeriod?: boolean;
+  readonly cause?: string;
   readonly args?: readonly string[];
 }
 
@@ -89,6 +91,8 @@ function run(scenario: Scenario = {}): Promise<{ code: number | null; stdout: st
     FAKE_STARTED: join(dir, "started"),
     FAKE_HEALTHY: scenario.healthy === true ? "1" : "0",
     FAKE_VOX_FAILS: scenario.voxFails === true ? "1" : "0",
+    FAKE_FINAL_PERIOD: scenario.finalPeriod === true ? "." : "",
+    FAKE_CAUSE: scenario.cause ?? "",
   };
   const args = scenario.args ?? [SESSION_ID, join(dir, "project")];
   return new Promise((resolve, reject) => {
@@ -158,6 +162,43 @@ describe("start-bridge.sh", () => {
     const res = await run({ voxFails: true });
     expect(res.code).toBe(1);
     expect(res.stderr).toContain("OPENAI_API_KEY is not set");
+  });
+
+  it("puts this start's failure before the log tail, ignoring an older failure", async () => {
+    const logDir = join(dir, "home", ".agentvox");
+    mkdirSync(logDir);
+    writeFileSync(join(logDir, "server.log"), "vox: old failure\n");
+    const res = await run({ voxFails: true });
+    expect(res.code).toBe(1);
+    expect(res.stderr.split("\n")[0]).toBe(
+      `vox: Agent Vox did not start. OPENAI_API_KEY is not set; add it to .env. See ${join(logDir, "server.log")}.`,
+    );
+    expect(res.stderr).toContain("Last log lines:");
+  });
+
+  it("reports the older bridge diagnosis as the start failure cause", async () => {
+    const cause = "Port 47332 is held by what appears to be an older Agent Vox; stop it with that version's vox stop";
+    const res = await run({ voxFails: true, cause });
+    expect(res.code).toBe(1);
+    expect(res.stderr.split("\n")[0]).toBe(`vox: Agent Vox did not start. ${cause}. See ${join(dir, "home", ".agentvox", "server.log")}.`);
+  });
+
+  it("reports an unsafe state directory before launching the bridge", async () => {
+    const state = join(dir, "home", ".agentvox");
+    mkdirSync(state);
+    chmodSync(state, 0o777);
+    const res = await run();
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("~/.agentvox must belong to you and be private");
+    expect(res.stderr).not.toContain("Agent Vox did not start");
+    expect(await voxArgs()).toBeNull();
+  });
+
+  it("keeps a cause's final period without adding a second one", async () => {
+    const res = await run({ voxFails: true, finalPeriod: true });
+    expect(res.stderr.split("\n")[0]).toBe(
+      `vox: Agent Vox did not start. OPENAI_API_KEY is not set; add it to .env. See ${join(dir, "home", ".agentvox", "server.log")}.`,
+    );
   });
 
   it("says how to put vox on PATH when it cannot find the server", async () => {

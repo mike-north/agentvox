@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
+import { execRunCommand } from "../../src/claude/run-command.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
@@ -680,6 +681,27 @@ describe("the bridge state the server publishes", () => {
 });
 
 describe("POST /api/surface/commands: session.bind (a surface binds the bridge to a session)", () => {
+  it("reports an unusable session listing through the real command route", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vox-listing-"));
+    const stub = join(dir, "claude");
+    writeFileSync(stub, "#!/bin/sh\nprintf 'private non-json text'\n", { mode: 0o755 });
+    const bridge = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+      publicDir: dir,
+      home: privateHome(),
+      commands: { run: (_file, args) => execRunCommand(stub, args), close: () => Promise.resolve() },
+    });
+    try {
+      const port = await bridge.listen();
+      const res = await postJson(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
+        surface: BAND, command: { type: "command", id: "bad-list", name: "session.bind", args: { sessionId: "s-new" } },
+      });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "Could not list Claude Code sessions here. Session listing may be turned off in this environment." });
+    } finally {
+      await bridge.close();
+    }
+  });
+
   it("binds the resolved session, acks at the revision that shows it, and records one session.bound with the surface id", async () => {
     resolveBound = (id) => Promise.resolve(boundSessionFor(id));
     const res = await send(BAND, "session.bind", { sessionId: "s-new" }, "bind-1");

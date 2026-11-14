@@ -138,7 +138,12 @@ async function claudeSays(text: string): Promise<unknown> {
 async function heldBehindQuestion(): Promise<ScriptedSideband> {
   const first = await callStarted("tab-1");
   permissionWaits();
-  await new Promise((r) => setTimeout(r, 100));
+  // A held hook has no response yet; the surface state tells us when the question is registered.
+  await expect.poll(async () => {
+    const res = await fetch(`${baseUrl}/api/surface/snapshot?host=cli&role=launcher&surfaceId=test`);
+    const snapshot = (await res.json()) as { state: { permission: { toolName: string } | null } };
+    return snapshot.state.permission?.toolName;
+  }, { message: "permission question was not registered", interval: 10, timeout: 3000 }).toBe("Bash");
   expect(await claudeSays(REPLY)).toBe("held-for-permission");
   return first;
 }
