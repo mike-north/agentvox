@@ -337,6 +337,31 @@ for (const surface of SURFACES) {
     await ui.unmount();
   });
 
+  test(`when session listing is unavailable, the band shows the start failure (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = () => ({
+      exitCode: 1,
+      stderr:
+        "vox: Agent Vox did not start. Could not list Claude Code sessions here. Session listing may be turned off in this environment. See /tmp/server.log.\nLast log lines:\n",
+    });
+    await $.session.start(start);
+    await clock.settle();
+    const text = await voxVoice($);
+    const reason =
+      "Can't call: Agent Vox did not start. Could not list Claude Code sessions here. Session listing may be turned off in this environment. See /tmp/server.log.";
+    expect(text).toBe(reason);
+    expect(status(engine)?.callError).toBe(reason);
+    expect(places(engine)).toEqual([]);
+    const ui = await $.ui.mount({ ...BAND, surface });
+    // A warning glyph at rest; the reason on hover and in the help.
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.props["color"]).toBe("red");
+    expect((await ui.find({ type: "Text", text: /Can't call:/ }))?.text).toBe(reason);
+    expect(await ui.find({ key: "call" })).toBeDefined();
+    await ui.unmount();
+  });
+
   // The band always starts the bridge on its own port, so it cannot hand the script an invalid
   // VOX_PORT. This only checks that a refusal the script prints is relayed ("vox: " stripped,
   // "Can't call: " added); the script's own refusal is tested in start-bridge.spec.ts and

@@ -93,6 +93,8 @@ for path in "${LOG_DIR}" "${LOG_FILE}"; do
 done
 (umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}") 2>/dev/null || refuse_log "${LOG_DIR}"
 chmod 700 "${LOG_DIR}" 2>/dev/null && chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
+# Record this start’s boundary; another concurrent start can still append within the same slice.
+LOG_OFFSET=$(($(wc -c < "${LOG_FILE}") + 1))
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &
@@ -106,7 +108,18 @@ for _ in $(seq 1 50); do
   sleep 0.3
 done
 if ! healthy; then
-  echo "vox: Agent Vox did not start; see ${LOG_FILE}. Last log lines:" >&2
+  cause=$(tail -c "+${LOG_OFFSET}" "${LOG_FILE}" | grep '^vox: ' | tail -n 1 || true)
+  if [ -n "${cause}" ]; then
+    cause=${cause#vox: }
+    case "${cause}" in
+      *.) ;;
+      *) cause="${cause}." ;;
+    esac
+    echo "vox: Agent Vox did not start. ${cause} See ${LOG_FILE}." >&2
+    echo "Last log lines:" >&2
+  else
+    echo "vox: Agent Vox did not start; see ${LOG_FILE}. Last log lines:" >&2
+  fi
   tail -n 5 "${LOG_FILE}" >&2 || true
   exit 1
 fi

@@ -1391,7 +1391,7 @@ export class AgentVoxServer {
   /** The session `sessionId` names now: the injected resolver, else the real `claude agents` lookup run as one of the bridge's commands. */
   #resolveBoundSession(sessionId: string): Promise<BoundSession> {
     if (this.#opts.resolveBoundSession !== undefined) return this.#opts.resolveBoundSession(sessionId);
-    return resolveSession(sessionId, { cwd: process.cwd(), runCommand: this.#commands.run });
+    return resolveSession(sessionId, { cwd: process.cwd(), runCommand: this.#commands.run, emit: this.#emit });
   }
 
   /** Resolves a surface's session id to the live session it names, refusing one that is gone. */
