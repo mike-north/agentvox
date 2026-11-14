@@ -22,8 +22,8 @@ import type { SpokenRequest } from "@agtvox/contracts";
 
 /**
  * How recently a session must have polled to count as attached. The plugin polls every second
- * while the bridge is bound to its session; several missed polls in a row mean the session, or
- * its plugin, is gone, and the inbox socket is the only path left.
+ * while the bridge is bound to its session; several missed polls mean the plugin may be gone.
+ * Listing-bound sessions may then use their inbox; self-reported sessions still require a claim.
  */
 export const DEFAULT_ATTACH_WINDOW_MS = 4_000;
 
