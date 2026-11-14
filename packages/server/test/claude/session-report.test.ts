@@ -79,7 +79,50 @@ describe("session report lifecycle", () => {
     await expect(reports.put({ ...report("session-one", "/tmp/cc-socks/43.sock"), sequence: 0 })).rejects.toThrow();
     expect(reports.get("session-two")).not.toBeNull();
   });
-  it("forgets a dead socket's retired identity and permits a fresh report", async () => {
+  it("rejects a stale report after a validation failure but accepts a newer one", async () => {
+    let failing = false;
+    const reports = new SessionReports(() => failing ? Promise.reject(new Error("temporary failure")) : Promise.resolve(pid));
+    const socketPath = "/ordered";
+    await reports.put({ ...report("old", socketPath), sequence: 10 });
+    expect(await reports.end({ sessionId: "old", socketPath, sequence: 12 })).toBe(true);
+    failing = true;
+    await expect(reports.put({ ...report("new", socketPath), sequence: 13 })).rejects.toThrow();
+    expect(reports.isRetired("old")).toBe(true);
+    failing = false;
+    await expect(reports.put({ ...report("old", socketPath), sequence: 11 })).rejects.toThrow();
+    expect(reports.get("old")).toBeNull();
+    await expect(reports.put({ ...report("new", socketPath), sequence: 14 })).resolves.toEqual([]);
+    expect(reports.get("new")?.socketPath).toBe(socketPath);
+  });
+
+  it("does not let a stale failed sweep drop a newer validated report", async () => {
+    let calls = 0;
+    let failSweep: () => void = () => { throw new Error("sweep did not start"); };
+    const blocked = new Promise<number>((_resolve, reject) => { failSweep = () => { reject(new Error("old check failed")); }; });
+    const reports = new SessionReports(() => { calls += 1; return calls === 2 ? blocked : Promise.resolve(pid); });
+    const socketPath = "/racing";
+    await reports.put({ ...report("old", socketPath), sequence: 1 });
+    const sweep = reports.prune();
+    await reports.put({ ...report("new", socketPath), sequence: 2 });
+    failSweep();
+    await sweep;
+    expect(reports.get("new")?.socketPath).toBe(socketPath);
+  });
+
+  it("drops vanished socket credentials without discarding its ordering", async () => {
+    let reachable = true;
+    const reports = new SessionReports(() => reachable ? Promise.resolve(pid) : Promise.reject(new Error("socket gone")));
+    const socketPath = "/gone";
+    await reports.put({ ...report("current", socketPath), sequence: 10 });
+    reachable = false;
+    await reports.prune();
+    expect(reports.get("current")).toBeNull();
+    reachable = true;
+    await expect(reports.put({ ...report("stale", socketPath), sequence: 9 })).rejects.toThrow();
+    await expect(reports.put({ ...report("fresh", socketPath), sequence: 11 })).resolves.toEqual([]);
+  });
+
+  it("keeps a dead socket's retired identity until a fresh report", async () => {
     let reachable = true;
     const reports = new SessionReports(() => reachable ? Promise.resolve(pid) : Promise.reject(new Error("gone")));
     const first = report("old", "/old");
@@ -88,10 +131,11 @@ describe("session report lifecycle", () => {
     expect(reports.isRetired("old")).toBe(true);
     reachable = false;
     await reports.prune();
-    expect(reports.isRetired("old")).toBe(false);
+    expect(reports.isRetired("old")).toBe(true);
     expect(reports.get("new")).toBeNull();
     reachable = true;
     await expect(reports.put(report("old", "/new"))).resolves.toEqual([]);
+    expect(reports.isRetired("old")).toBe(false);
   });
 
   it("does not replace a valid report when validation fails", async () => {

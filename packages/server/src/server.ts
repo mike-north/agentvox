@@ -326,7 +326,7 @@ export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
   /** The current run's private session reports; never published or persisted. */
   readonly #sessionReports: SessionReports;
-  /** Reaps credentials and ordering state for sockets that have gone away. */
+  /** Reaps credentials for sockets whose ownership can no longer be established. */
   readonly #reportSweep: ReturnType<typeof setInterval>;
   /**
    * Records an event with the ids the bridge has in scope added: the bound session and the live
@@ -637,8 +637,12 @@ export class AgentVoxServer {
 
   /** A failed use invalidates the stored report, not just this one attempted delivery. */
   async #checkInbox(path: string): Promise<number> {
+    const sequence = this.#sessionReports.sequence(path);
     try { return await this.#validateInbox(path); }
-    catch (error) { this.#sessionReports.forget(path); throw error; }
+    catch (error) {
+      if (this.#sessionReports.sequence(path) === sequence) this.#sessionReports.dropReports(path);
+      throw error;
+    }
   }
 
   /** The surface contract's published state, with its run and revision. */

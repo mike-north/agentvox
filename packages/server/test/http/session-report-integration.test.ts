@@ -94,6 +94,60 @@ describe("a retired conversation can become current again", () => {
   });
 });
 
+describe("ordering survives a failed inbox check", () => {
+  it("keeps a newer report when an older bind check fails late", async () => {
+    let checks = 0;
+    let rejectOld: () => void = () => { throw new Error("check did not start"); };
+    const blocked = new Promise<number>((_resolve, reject) => { rejectOld = () => { reject(new Error("old check failed")); }; });
+    const server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake" },
+      publicDir: mkdtempSync(join(tmpdir(), "vox-check-race-")), home: privateHome(),
+      validateSessionSocket: () => { checks += 1; return checks === 2 ? blocked : Promise.resolve(123); },
+      presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    });
+    await server.listen();
+    const socket = requireSocket(server.socketPath);
+    const path = "/tmp/cc-socks/123.sock";
+    const send = (id: string, sequence: number) => postSocketJson(socket, "/api/session-report", { ...report(id, path), sequence });
+    const bind = (id: string, commandId: string) => postSocketJson(socket, "/api/surface/commands", { surface, command: { type: "command", id: commandId, name: "session.bind", args: { sessionId: id } } });
+    try {
+      expect((await send("old", 1)).status).toBe(200);
+      const oldBind = bind("old", "old-bind");
+      await vi.waitFor(() => { expect(checks).toBe(2); });
+      expect((await send("new", 2)).status).toBe(200);
+      rejectOld();
+      expect((await oldBind).body).toMatchObject({ type: "rejected" });
+      expect((await bind("new", "new-bind")).body).toMatchObject({ type: "ack" });
+      expect(server.boundSession?.sessionId).toBe("new");
+    } finally { await server.close(); }
+  });
+
+  it("drops credentials but refuses an older report after a failed bind", async () => {
+    let reachable = true;
+    const server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake" },
+      publicDir: mkdtempSync(join(tmpdir(), "vox-failed-check-")), home: privateHome(),
+      validateSessionSocket: () => reachable ? Promise.resolve(123) : Promise.reject(new Error("socket gone")),
+      presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    });
+    await server.listen();
+    const socket = requireSocket(server.socketPath);
+    const path = "/tmp/cc-socks/123.sock";
+    const send = (id: string, sequence: number) => postSocketJson(socket, "/api/session-report", { ...report(id, path), sequence });
+    const bind = (id: string, commandId: string) => postSocketJson(socket, "/api/surface/commands", { surface, command: { type: "command", id: commandId, name: "session.bind", args: { sessionId: id } } });
+    try {
+      expect((await send("old", 10)).status).toBe(200);
+      reachable = false;
+      expect((await bind("old", "failed-check")).body).toMatchObject({ type: "rejected" });
+      reachable = true;
+      expect((await bind("old", "credentials-gone")).body).toMatchObject({ type: "rejected" });
+      expect((await send("stale", 9)).status).toBe(400);
+      expect((await send("fresh", 11)).status).toBe(200);
+      expect((await bind("fresh", "fresh-bind")).body).toMatchObject({ type: "ack" });
+    } finally { await server.close(); }
+  });
+});
+
 describe("ordered session reports", () => {
   it("does not let an older validation finish after retirement and revive the old report", async () => {
     let calls = 0;

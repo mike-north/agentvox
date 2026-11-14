@@ -67,7 +67,7 @@ interface SocketReports {
   retired: string | null;
 }
 
-/** Reports and ordering are kept only for sockets that can still be validated. */
+/** Reports require a valid socket; ordering survives failed checks for this bridge's lifetime. */
 export class SessionReports {
   readonly #reports = new Map<string, SessionReport>();
   readonly #sockets = new Map<string, SocketReports>();
@@ -91,7 +91,7 @@ export class SessionReports {
     if (state === null) return null;
     try { await this.#validate(event.socketPath); }
     catch (error) {
-      if (this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence) this.forget(event.socketPath);
+      if (this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence) this.dropReports(event.socketPath);
       throw error;
     }
     return this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence ? state : null;
@@ -128,19 +128,21 @@ export class SessionReports {
     const state = this.#sockets.get(socketPath);
     if (state !== undefined) state.retired = sessionId;
   }
-  /** Drops credentials and ordering state after a socket ceases to be verifiable. */
-  forget(socketPath: string): void {
-    this.#sockets.delete(socketPath);
+  /** Removes unverified credentials while retaining the ordering and retirement high-water mark. */
+  dropReports(socketPath: string): void {
     for (const [id, report] of this.#reports) if (report.socketPath === socketPath) this.#reports.delete(id);
   }
-  /** Prunes vanished sockets; a failed validation cannot leave a permanent retirement. */
+  /** Rechecks sockets and discards credentials when ownership can no longer be established. */
   async prune(): Promise<void> {
     await Promise.all([...this.#sockets.keys()].map(async (path) => {
       const state = this.#sockets.get(path);
+      const sequence = state?.sequence;
       try { await this.#validate(path); }
-      catch { if (this.#sockets.get(path) === state) this.forget(path); }
+      catch { if (this.#sockets.get(path) === state && state?.sequence === sequence) this.dropReports(path); }
     }));
   }
+  /** The current socket revision, used to keep a late failed check from discarding newer reports. */
+  sequence(socketPath: string): number | null { return this.#sockets.get(socketPath)?.sequence ?? null; }
   get(sessionId: string): SessionReport | null { return this.#reports.get(sessionId) ?? null; }
   isRetired(sessionId: string): boolean { return [...this.#sockets.values()].some((state) => state.retired === sessionId); }
 }
