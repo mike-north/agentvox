@@ -473,7 +473,7 @@ test("the session reports its inbox privately before /vox:voice places a call", 
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   await voxVoice($);
-  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" && JSON.stringify(hit.body) === JSON.stringify({ sessionId: HERE, cwd: "/repo", socketPath: "/tmp/cc-socks/123.sock", token: "fake-session-token" }))).toBe(true);
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" && (hit.body as { sessionId?: string; socketPath?: string; token?: string }).sessionId === HERE && (hit.body as { socketPath?: string }).socketPath === "/tmp/cc-socks/123.sock" && (hit.body as { token?: string }).token === "fake-session-token")).toBe(true);
   expect(engine.processes.some((args) => args.includes("agents"))).toBe(false);
 });
 
@@ -509,5 +509,29 @@ test("a missing session token fails plainly instead of placing a call", async ($
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(await voxVoice($)).toMatch(/session.*inbox/i);
+  expect(places(engine)).toHaveLength(0);
+});
+
+
+test("Call continues without a report when inbox ownership checking is unsupported", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.bridge.reportStatus = 501;
+  delete engine.env["CLAUDE_CODE_MESSAGING_SOCKET"];
+  delete engine.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  answers(engine, { outcome: "placing", call: "call-1" });
+  expect(await voxVoice($)).toMatch(/Calling from this session/);
+  expect(places(engine)).toHaveLength(1);
+});
+
+test("Call refuses when inbox ownership checking fails", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.bridge.reportStatus = 400;
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await voxVoice($)).toMatch(/can't verify/i);
   expect(places(engine)).toHaveLength(0);
 });

@@ -92,6 +92,8 @@ export interface FakeBridge {
   down: boolean;
   /** When true a posted command fails as a refused connection would; polls still answer. */
   refuseCommands: boolean;
+  /** Session report status, including unsupported validation. */
+  reportStatus: number;
   /** When set, a poll answers 200 with this body instead of a snapshot. */
   pollBody: string | null;
   /** Say notices the next poll that names a session in its header carries once; never a model row. */
@@ -205,6 +207,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     state,
     down: false,
     refuseCommands: false,
+    reportStatus: 200,
     pollBody: null,
     nextNotices: null,
     pollSessionHeaders: [],
@@ -369,6 +372,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       }
       if (sameRun && query["since"] === String(bridge.rev)) return json(200, base);
       return json(200, { ...base, state: bridge.state });
+    }
+    if (url.pathname === "/api/session-report") {
+      const value = body as { socketPath?: string; token?: string };
+      const status = bridge.reportStatus === 200 && (!value.socketPath || !value.token) ? 400 : bridge.reportStatus;
+      return json(status, { ok: status === 200 });
     }
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");

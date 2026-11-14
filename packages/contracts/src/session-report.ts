@@ -7,6 +7,8 @@ export const sessionReportSchema = z.strictObject({
   cwd: z.string().min(1).max(4096),
   socketPath: z.string().min(1).max(4096),
   token: z.string().min(1).max(4096),
+  instance: z.string().min(1).max(128),
+  sequence: z.number().int().nonnegative(),
 });
 export type SessionReport = z.infer<typeof sessionReportSchema>;
 
@@ -14,5 +16,7 @@ export type SessionReport = z.infer<typeof sessionReportSchema>;
 export const sessionRetirementSchema = z.strictObject({
   sessionId: z.string().min(1).max(128),
   socketPath: z.string().min(1).max(4096),
+  instance: z.string().min(1).max(128),
+  sequence: z.number().int().nonnegative(),
 });
 export type SessionRetirement = z.infer<typeof sessionRetirementSchema>;

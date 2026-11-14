@@ -9,7 +9,8 @@ import { SessionReports, validateSessionSocket } from "../../src/claude/session-
 let dir: string;
 let server: Server;
 const pid = process.pid;
-const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, token: "fixture-token", cwd: "/tmp" });
+let sequence = 0;
+const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, token: "fixture-token", cwd: "/tmp", instance: "module-one", sequence: ++sequence });
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vox-inbox-"));
@@ -75,9 +76,24 @@ describe("session report lifecycle", () => {
     await reports.put(report("session-two", "/tmp/cc-socks/43.sock"));
     expect(reports.get("session-one")).toBeNull();
     expect(reports.get("session-two")?.socketPath).toBe("/tmp/cc-socks/43.sock");
-    await expect(reports.put(report("session-one", "/tmp/cc-socks/43.sock"))).rejects.toThrow();
+    await expect(reports.put({ ...report("session-one", "/tmp/cc-socks/43.sock"), sequence: 0 })).rejects.toThrow();
     expect(reports.get("session-two")).not.toBeNull();
   });
+  it("forgets a dead socket's retired identity and permits a fresh report", async () => {
+    let reachable = true;
+    const reports = new SessionReports(() => reachable ? Promise.resolve(pid) : Promise.reject(new Error("gone")));
+    const first = report("old", "/old");
+    await reports.put(first);
+    await reports.put(report("new", "/old"));
+    expect(reports.isRetired("old")).toBe(true);
+    reachable = false;
+    await reports.prune();
+    expect(reports.isRetired("old")).toBe(false);
+    expect(reports.get("new")).toBeNull();
+    reachable = true;
+    await expect(reports.put(report("old", "/new"))).resolves.toEqual([]);
+  });
+
   it("does not replace a valid report when validation fails", async () => {
     const reports = new SessionReports((path) => path.endsWith("bad") ? Promise.reject(new Error("invalid")) : Promise.resolve(pid));
     await reports.put(report("session-one", "/good"));

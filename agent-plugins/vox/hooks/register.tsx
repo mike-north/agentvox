@@ -306,6 +306,9 @@ interface BandLink {
   reported: { readonly sessionId: string; readonly run: string } | null;
   /** Whether one report is in flight. */
   reporting: boolean;
+  /** Orders this module load's reports and retirements before they leave the session. */
+  readonly reportInstance: string;
+  reportSequence: number;
   /** The reply-token handoff to this session's main conversation; see {@link handOverToken}. */
   readonly token: TokenHandoff;
 }
@@ -750,21 +753,29 @@ async function tick($: EngineInterface, link: BandLink): Promise<void> {
 }
 
 /** Reports this main session's private inbox without putting credentials in surface commands. */
-async function reportSession($: EngineInterface, link: BandLink): Promise<boolean> {
+async function reportSession($: EngineInterface, link: BandLink): Promise<"reported" | "unsupported" | "failed"> {
+  const sequence = ++link.reportSequence;
   try {
     const sessionId = await $.session.id();
-    const socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
-    const token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN");
-    if (!sessionId || !socketPath || !token) return false;
+    let socketPath: string | undefined;
+    let token: string | undefined;
+    try {
+      socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
+      token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN");
+    } catch { /* An unsupported host can still use session listing. */ }
     const cwd = await $.session.cwd();
     const result = await fetchBridge($, link, SESSION_REPORT_URL, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId, cwd, socketPath, token }),
+      body: JSON.stringify({ sessionId, cwd, socketPath, token, instance: link.reportInstance, sequence }),
     });
-    if (!result.ok || link.held === null || (await $.session.id()) !== sessionId) return false;
+    if (result.status === 501) {
+      if (link.held !== null && (await $.session.id()) === sessionId) link.reported = { sessionId, run: link.held.run };
+      return "unsupported";
+    }
+    if (!result.ok || link.held === null || (await $.session.id()) !== sessionId) return "failed";
     link.reported = { sessionId, run: link.held.run };
-    return true;
-  } catch { return false; }
+    return "reported";
+  } catch { return "failed"; }
 }
 
 /** The companion page's address, naming the call's user when `VOX_USER_NAME` is set. */
@@ -840,15 +851,6 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
   };
   try {
     const sessionId = await $.session.id();
-    let socket: string | undefined;
-    let token: string | undefined;
-    try {
-      socket = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
-      token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN");
-    } catch {
-      return fail("Can't identify this session's inbox. Check the session and try again.");
-    }
-    if (!socket || !token) return fail("Can't identify this session's inbox. Check the session and try again.");
     if (link.reachable !== true) await poll($, link);
     if (link.reachable !== true) {
       press.calling = "starting";
@@ -858,7 +860,7 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       press.calling = "asking";
       await poll($, link);
     }
-    if (!(await reportSession($, link))) return fail("Can't verify this session's inbox. Check that the session is still running.");
+    if ((await reportSession($, link)) === "failed") return fail("Can't verify this session's inbox. Check that the session is still running.");
     if (link.held?.state.tcp !== "listening") return fail("Agent Vox's page port is in use or its listener is not available.");
     const answer = await ask($, link, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
@@ -1324,6 +1326,8 @@ export const register: Register = (on) => {
     spinner: null,
     reported: null,
     reporting: false,
+    reportInstance: crypto.randomUUID(),
+    reportSequence: 0,
     token: { seen: null, generation: null, owed: null, asking: false, appendedRow: null },
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
@@ -1430,13 +1434,14 @@ export const register: Register = (on) => {
 
   // A clear keeps the process but ends the old conversation. Its successor reports immediately.
   on("session.end", async ($, e, next) => {
-    if (e.reason === "clear") {
+    if (e.reason === "clear" || e.reason === "resume") {
+      const sequence = ++link.reportSequence;
       try {
         const socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
         if (socketPath) {
           await fetchBridge($, link, SESSION_RETIREMENT_URL, {
             method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ sessionId: e.sessionId, socketPath }),
+            body: JSON.stringify({ sessionId: e.sessionId, socketPath, instance: link.reportInstance, sequence }),
           });
         }
       } catch { /* The next report also identifies the replacement. */ }
@@ -1444,7 +1449,7 @@ export const register: Register = (on) => {
     return next(e);
   });
   on("classic.SessionStart", async ($, e, next) => {
-    if (e.source === "clear" && e.agent_type === undefined) await reportSession($, link);
+    if ((e.source === "clear" || e.source === "resume") && e.agent_type === undefined) await reportSession($, link);
     return next(e);
   });
 

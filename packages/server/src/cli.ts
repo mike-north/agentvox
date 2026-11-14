@@ -8,8 +8,8 @@
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
  *    address, since the user's name belongs to each call, not to the bridge (a name the page could
  *    not use is left out, with a warning, and never stops the bridge). Call on the band (and
- *    `/vox:voice`) launches it with a session id and folder and inherits its private inbox
- *    environment; `--socket` binds to an inbox directly using any token in the environment.
+ *    `/vox:voice`) sets `VOX_SESSION_HANDOFF=1` with a session id and folder; the start reads
+ *    the inbox socket and token from its inherited environment when ownership can be checked; `--socket` binds to an inbox directly using any token in the environment.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
@@ -207,7 +207,8 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
 async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit?: EventSink): Promise<BoundSession> {
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (process.env["VOX_SESSION_HANDOFF"] === "1") {
-    const { validateSessionSocket } = await import("./claude/session-report.js");
+    const { socketValidationSupported, validateSessionSocket } = await import("./claude/session-report.js");
+    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
@@ -389,7 +390,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  server.bindSession(session, { moduleReported: process.env["VOX_SESSION_HANDOFF"] === "1" });
+  const { socketValidationSupported } = await import("./claude/session-report.js");
+  server.bindSession(session, { moduleReported: process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({

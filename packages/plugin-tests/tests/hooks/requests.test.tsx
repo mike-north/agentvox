@@ -173,7 +173,7 @@ test("clear retires the old session and reports its successor without waiting fo
   await clock.settle();
   await $.session.end({ reason: "clear", sessionId: SESSION_ID, resume: { id: SESSION_ID } });
   expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-retirement" &&
-    JSON.stringify(hit.body) === JSON.stringify({ sessionId: SESSION_ID, socketPath: "/tmp/cc-socks/123.sock" }))).toBe(true);
+    (hit.body as { sessionId?: string; socketPath?: string }).sessionId === SESSION_ID && (hit.body as { socketPath?: string }).socketPath === "/tmp/cc-socks/123.sock")).toBe(true);
   engine.sessionId = "sess-after-clear";
   await $.classic.SessionStart({ source: "clear" });
   expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" &&
