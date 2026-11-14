@@ -223,14 +223,16 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
 
 /**
  * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
- * idempotent and invalidates late preparation results; it never ends a different or live call.
+ * idempotent and invalidates late preparation results; after a successful start it is a no-op,
+ * because preparation no longer owns cancellation of that live call.
+ * @internal
  */
 export interface ReservedPhoneCall {
   /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
   readonly answerOffer: () => Promise<string>;
   /** Whether a hang-up or release invalidated this offer's still-pending work. */
   readonly isCancelled: () => boolean;
-  /** Cancels unfinished setup and releases its claim without waiting for storage. */
+  /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
   readonly release: () => void;
 }
 

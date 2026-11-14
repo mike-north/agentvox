@@ -869,6 +869,7 @@ export class AgentVoxServer {
    * Claims a starting call before any asynchronous preparation. Every caller uses the same
    * setup list, so session choice, published phase and hang-up all see the claim immediately.
    * Releasing only this setup lets failed or expired storage work finish harmlessly later.
+   * A successful start transfers ownership to the live call; later release is a no-op.
    */
   #reserveVoiceSession(call: VoiceCallRequest): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
@@ -882,9 +883,12 @@ export class AgentVoxServer {
     this.#setups.push(setup);
     // Queue at acceptance, not after storage: later starts keep their existing request order.
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
+    let opened = false;
     const started = this.#callSetups.then(async () => {
       await prepared;
-      return this.#startVoiceSession(call, setup);
+      const result = await this.#startVoiceSession(call, setup);
+      opened = true;
+      return result;
     });
     this.#callSetups = started.catch(() => undefined);
     // Preparation claims a starting call but leaves an existing laptop call's mute and
@@ -907,6 +911,8 @@ export class AgentVoxServer {
       },
       isCancelled: () => wasCancelled(setup),
       release: () => {
+        // Preparation no longer owns cancellation once its voice start succeeded.
+        if (opened) return;
         setup.cancelled = true;
         this.#forgetSetup(setup);
         ready();

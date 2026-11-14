@@ -129,10 +129,15 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   });
   const reserveCall = vi.fn<MailboxServiceOptions["reserveCall"]>((request) => {
     let cancelled = false;
+    let opened = false;
     return {
-      answerOffer: () => answerOffer(request),
+      answerOffer: async () => {
+        const result = await answerOffer(request);
+        opened = true;
+        return result;
+      },
       isCancelled: () => cancelled,
-      release: () => { cancelled = true; },
+      release: () => { if (!opened) cancelled = true; },
     };
   });
   const opts: MailboxServiceOptions = {

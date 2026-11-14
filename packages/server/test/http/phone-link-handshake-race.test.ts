@@ -8,6 +8,7 @@
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { NoAnswerError } from "../../src/web/mailbox-transport.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
@@ -40,6 +41,8 @@ interface OfferOptions {
   readonly voiceGate?: ReturnType<typeof gate>;
   /** A replacement phone can prepare while the cancelled offer's storage remains held. */
   readonly holdOnlyFirst?: boolean;
+  /** The user confirms the currently displayed busy call before lookup is held. */
+  readonly agreedReplacement?: boolean;
 }
 
 /** A synthetic phone offer on its own ephemeral listener, held before a voice session can open. */
@@ -106,7 +109,17 @@ async function heldOffer(options: OfferOptions = {}) {
     await server.createVoiceSession({ sdpOffer: "v=0 laptop", clientId: "laptop-page", userName: null });
     await send("call.setMuted", { muted: true });
   }
-  const laterChoice = options.choice === undefined ? undefined : send(options.choice, { sessionId: "later-session" });
+  let replacing: string | undefined;
+  if (options.agreedReplacement === true) {
+    const busy = await send("call.place", { sessionId: "later-session" });
+    if (busy.type !== "ack") throw new Error("the existing call must be named before confirmation");
+    const result = commandResultSchemas["call.place"].parse(busy.result);
+    if (result.outcome !== "busy") throw new Error("there must be an existing call to replace");
+    replacing = result.call;
+  }
+  const laterChoice = options.choice === undefined ? undefined : send(options.choice, {
+    sessionId: "later-session", ...(replacing === undefined ? {} : { replacing }),
+  });
   if (laterChoice !== undefined) pending.choice = laterChoice;
   if (options.resolving !== undefined) await options.resolving.entered;
   const minted = await send("remoteLink.mint");
@@ -284,4 +297,16 @@ it("each router fixture owns an independent listener while another phone is star
   expect(await second.exchange).toBe(FAKE_SDP_ANSWER);
   expect(first.voiceCreates()).toBe(1);
   expect(second.voiceCreates()).toBe(1);
+});
+
+it("an agreed replacement cancels an offer accepted during lookup and the phone gets its ordinary no-answer failure", async () => {
+  const resolving = gate();
+  const h = await heldOffer({ laptop: true, resolving, choice: "call.place", agreedReplacement: true });
+  resolving.release();
+  expect(await h.laterChoice).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+  h.signing.release();
+  await expect(h.exchange).rejects.toBeInstanceOf(NoAnswerError);
+  expect(h.voiceCreates()).toBe(1);
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+  expect(h.server.boundSession?.sessionId).toBe("later-session");
 });

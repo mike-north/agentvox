@@ -18,7 +18,12 @@ ordinary named busy/refusal flow rather than silently moving the accepted phone.
 while the first accepted offer is preparing or opening its voice session. Preparation does
 not open a voice session or hand over a laptop call until signing succeeds. Failure, hang-up,
 shutdown or expiry releases the reservation and makes late preparation results ineligible to start
-a call. Cancelling an unconsumed link still follows the cancellation contract above; cancellation
+a call. Once voice setup succeeds, reservation release is a no-op: the live call's normal lifecycle
+and answer-upload ownership checks decide whether that call ends. An agreed Call replacement also
+cancels a phone offer accepted while its session lookup is pending, because hang-up cancels all
+starting setups. That phone receives the existing bounded no-answer failure if its channel had not
+yet been prepared; its delayed storage result cannot start the cancelled call.
+Cancelling an unconsumed link still follows the cancellation contract above; cancellation
 after consumption cannot end the accepted call. Voice setups retain their request order.
 
 ## Intent
