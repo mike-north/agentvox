@@ -11,7 +11,7 @@ import { postSocketJson, requireSocket } from "./helpers.js";
 
 const surface = { host: "claude-code", role: "control", id: "band" };
 let sequence = 0;
-const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, cwd: "/tmp", token: "fake-token", instance: "module-one", sequence: ++sequence });
+const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, cwd: "/tmp", token: "fake-token", sequence: ++sequence });
 
 describe("session report lifecycle on the bridge", () => {
   it("retires an initial binding even when clear is its first report", async () => {
@@ -82,7 +82,7 @@ describe("a retired conversation can become current again", () => {
       expect((await bind("old", "first")).body).toMatchObject({ type: "ack" });
       expect((await send("new", "/tmp/cc-socks/123.sock")).status).toBe(200);
       expect(server.boundSession?.sessionId).toBe("new");
-      const resumed = { ...report("old", resumedPath), instance: resumedPath.endsWith("456.sock") ? "module-two" : "module-one" };
+      const resumed = report("old", resumedPath);
       expect((await postSocketJson(socket, "/api/session-report", resumed)).status).toBe(200);
       expect((await bind("old", "resume")).body).toMatchObject({ type: "ack" });
       expect(server.boundSession?.sessionId).toBe("old");
@@ -108,12 +108,12 @@ describe("ordered session reports", () => {
     await server.listen();
     const socket = requireSocket(server.socketPath);
     const path = "/tmp/cc-socks/123.sock";
-    const body = (sequence: number) => ({ ...report("old", path), instance: "module-race", sequence });
+    const body = (sequence: number) => ({ ...report("old", path), sequence });
     try {
       expect((await postSocketJson(socket, "/api/session-report", body(1))).status).toBe(200);
       const delayed = postSocketJson(socket, "/api/session-report", body(2));
       await vi.waitFor(() => { expect(calls).toBe(2); });
-      expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: "old", socketPath: path, instance: "module-race", sequence: 3 })).status).toBe(200);
+      expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: "old", socketPath: path, sequence: 3 })).status).toBe(200);
       release();
       expect((await delayed).status).toBe(400);
       const bind = await postSocketJson(socket, "/api/surface/commands", { surface, command: { type: "command", id: "stale-bind", name: "session.bind", args: { sessionId: "old" } } });
@@ -121,7 +121,7 @@ describe("ordered session reports", () => {
     } finally { release(); await server.close(); }
   });
 
-  it("refuses an old module instance after a new instance takes over the socket", async () => {
+  it("refuses a delayed report from before a module reload", async () => {
     const server = new AgentVoxServer({
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake" },
       publicDir: mkdtempSync(join(tmpdir(), "vox-module-order-")), home: privateHome(),
@@ -131,9 +131,9 @@ describe("ordered session reports", () => {
     const socket = requireSocket(server.socketPath);
     const path = "/tmp/cc-socks/123.sock";
     try {
-      expect((await postSocketJson(socket, "/api/session-report", { ...report("old", path), instance: "first", sequence: 1 })).status).toBe(200);
-      expect((await postSocketJson(socket, "/api/session-report", { ...report("new", path), instance: "second", sequence: 1 })).status).toBe(200);
-      expect((await postSocketJson(socket, "/api/session-report", { ...report("old", path), instance: "first", sequence: 2 })).status).toBe(400);
+      expect((await postSocketJson(socket, "/api/session-report", { ...report("old", path), sequence: 1 })).status).toBe(200);
+      expect((await postSocketJson(socket, "/api/session-report", { ...report("new", path), sequence: 3 })).status).toBe(200);
+      expect((await postSocketJson(socket, "/api/session-report", { ...report("old", path), sequence: 2 })).status).toBe(400);
     } finally { await server.close(); }
   });
 
@@ -147,9 +147,9 @@ describe("ordered session reports", () => {
     await server.listen();
     const socket = requireSocket(server.socketPath);
     const path = "/tmp/cc-socks/123.sock";
-    const ordered = (id: string, sequence: number) => ({ ...report(id, path), instance: "module-one", sequence });
+    const ordered = (id: string, sequence: number) => ({ ...report(id, path), sequence });
     const send = (id: string, sequence: number) => postSocketJson(socket, "/api/session-report", ordered(id, sequence));
-    const retire = (id: string, sequence: number) => postSocketJson(socket, "/api/session-retirement", { sessionId: id, socketPath: path, instance: "module-one", sequence });
+    const retire = (id: string, sequence: number) => postSocketJson(socket, "/api/session-retirement", { sessionId: id, socketPath: path, sequence });
     const bind = (id: string) => postSocketJson(socket, "/api/surface/commands", { surface, command: { type: "command", id: `bind-${id}`, name: "session.bind", args: { sessionId: id } } });
     try {
       expect((await send("a", 1)).status).toBe(200);

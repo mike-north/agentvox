@@ -2585,7 +2585,7 @@ describe("direct inbox credentials", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it("refuses an invalid inherited inbox without calling the session listing", async () => {
+  it.skipIf(process.platform !== "darwin")("refuses an invalid inherited inbox without calling the session listing", async () => {
     const bin = mkdtempSync(join(tmpdir(), "vox-no-list-"));
     const calls = join(bin, "calls");
     writeFileSync(join(bin, "claude"), `#!/bin/sh\nprintf called > '${calls}'\nexit 1\n`, { mode: 0o755 });

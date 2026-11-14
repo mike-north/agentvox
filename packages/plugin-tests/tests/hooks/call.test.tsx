@@ -535,3 +535,63 @@ test("Call refuses when inbox ownership checking fails", async ($, on) => {
   expect(await voxVoice($)).toMatch(/can't verify/i);
   expect(places(engine)).toHaveLength(0);
 });
+
+
+test("a new module load continues the stored socket counter", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  const key = "report-seq:/tmp/cc-socks/123.sock";
+  engine.persistent.set(key, { seq: 41, updatedAt: 1_699_999_999_000 });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await voxVoice($);
+  const reports = engine.bridge.hits.filter((hit) => hit.path === "/api/session-report");
+  expect(reports.length).toBeGreaterThan(0);
+  expect((reports[0]?.body as { sequence?: number }).sequence).toBeGreaterThan(41);
+  expect((engine.persistent.get(key) as { seq: number }).seq).toBeGreaterThan(41);
+});
+
+test("a store failure refuses Call instead of sending an unordered report", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.storeFails = true;
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await voxVoice($)).toMatch(/can't verify/i);
+  expect(places(engine)).toHaveLength(0);
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report")).toBe(false);
+});
+
+test("a counter write failure refuses Call without reporting", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.storeWriteFails = true;
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await voxVoice($)).toMatch(/can't verify/i);
+  expect(places(engine)).toHaveLength(0);
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report")).toBe(false);
+});
+
+test("module load prunes old missing sockets but keeps recent and current counters", async ($, on) => {
+  const now = 1_700_000_000_000;
+  const clock = mock.clock(on, { now });
+  const engine = standIn(on, HERE, idleState(null));
+  const current = "report-seq:/tmp/cc-socks/123.sock";
+  const old = "report-seq:/tmp/cc-socks/456.sock";
+  const recent = "report-seq:/tmp/cc-socks/789.sock";
+  const live = "report-seq:/tmp/cc-socks/987.sock";
+  engine.existingPaths.add("/tmp/cc-socks/987.sock");
+  engine.persistent.set(live, { seq: 10, updatedAt: now - 90_000_000 });
+  engine.persistent.set(current, { seq: 7, updatedAt: now - 90_000_000 });
+  engine.persistent.set(old, { seq: 8, updatedAt: now - 90_000_000 });
+  engine.persistent.set(recent, { seq: 9, updatedAt: now - 1_000 });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(engine.persistent.has(current)).toBe(true);
+  expect(engine.persistent.has(old)).toBe(false);
+  expect(engine.persistent.has(recent)).toBe(true);
+  expect(engine.persistent.has(live)).toBe(true);
+  await voxVoice($);
+  expect((engine.persistent.get(current) as { seq: number }).seq).toBeGreaterThan(7);
+});

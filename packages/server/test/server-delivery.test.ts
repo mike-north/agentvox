@@ -712,11 +712,11 @@ describe("a module-reported session clears while a call is live", () => {
     if (session === null) throw new Error("no bound session");
     server.bindSession({ ...session, token: "fake-inbox-token", cwd: "/tmp" }, { moduleReported: true });
     const socket = requireSocket(server.socketPath);
-    expect((await postSocketJson(socket, "/api/session-report", { sessionId: SESSION_ID, cwd: "/tmp", socketPath: session.socketPath, token: "fake-inbox-token", instance: "module-one", sequence: ++reportSequence })).status).toBe(200);
+    expect((await postSocketJson(socket, "/api/session-report", { sessionId: SESSION_ID, cwd: "/tmp", socketPath: session.socketPath, token: "fake-inbox-token", sequence: ++reportSequence })).status).toBe(200);
     return session.socketPath;
   }
   async function report(id: string, path: string): Promise<void> {
-    expect((await postSocketJson(requireSocket(server.socketPath), "/api/session-report", { sessionId: id, cwd: "/tmp", socketPath: path, token: "fake-inbox-token", instance: "module-one", sequence: ++reportSequence })).status).toBe(200);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/session-report", { sessionId: id, cwd: "/tmp", socketPath: path, token: "fake-inbox-token", sequence: ++reportSequence })).status).toBe(200);
   }
   async function claimAs(id: string): Promise<SpokenRequest | null> {
     const result = await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: id });
@@ -725,7 +725,7 @@ describe("a module-reported session clears while a call is live", () => {
   it("holds a request across retirement, follows the new id, and ignores a late retirement", async () => {
     const path = await prepareModule();
     const socket = requireSocket(server.socketPath);
-    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, instance: "module-one", sequence: 2 })).status).toBe(200);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
     reportSequence = 2;
     speakAndDelegate("d_clear", "check the build");
     await eventually(() => state().agent.requests.some((r) => r.id === "d_clear") ? true : undefined);
@@ -735,7 +735,7 @@ describe("a module-reported session clears while a call is live", () => {
     const request = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
     expect(request.id).toBe("d_clear");
     expect(state().session?.id).toBe(NEW_ID);
-    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, instance: "module-one", sequence: 2 })).status).toBe(200);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
     expect(state().session?.id).toBe(NEW_ID);
     expect(inboxLines).toEqual([]);
     const notes = sideband.sent.filter((event) => event.type === "session.instructions.append");

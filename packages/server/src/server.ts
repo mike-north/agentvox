@@ -650,7 +650,7 @@ export class AgentVoxServer {
    * Binds an already-resolved session (CLI `--session` path). `context.surfaceId` is given when a
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
-  bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean }): void {
+  bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
     this.#sayNotices.clear();
     this.#dropped = null;
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
@@ -668,7 +668,7 @@ export class AgentVoxServer {
       session,
       moduleReported: context?.moduleReported === true || (session.sessionId !== null && this.#sessionReports.get(session.sessionId) !== null),
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
-      relocate: (sessionId) => this.#lookUpSession(sessionId),
+      relocate: (sessionId) => this.#lookUpSession(sessionId, context?.listingBased === true),
       postToInbox: async (bound, text) => {
         if (await this.#socketValidationSupported()) await this.#checkInbox(bound.socketPath);
         const canWrite = (): boolean => {
@@ -1465,9 +1465,9 @@ export class AgentVoxServer {
    * The session with this id as it runs now, for an adapter whose session lost its inbox socket
    * (a resumed session runs in a new process); null when no running session has the id.
    */
-  async #lookUpSession(sessionId: string): Promise<BoundSession | null> {
+  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
     try {
-      return await (await this.#socketValidationSupported() ? this.#resolveBoundSession(sessionId) : this.#resolveListedForCall(sessionId));
+      return await (listingBased ? this.#resolveListedForCall(sessionId) : this.#resolveBoundSession(sessionId));
     } catch {
       return null;
     }
@@ -1538,11 +1538,12 @@ export class AgentVoxServer {
       };
     }
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
-    const session = boundHere ? null : (await this.#socketValidationSupported())
-      ? await this.#resolveForSurface(sessionId)
-      : await this.#resolveListedForCall(sessionId);
+    const listingBased = !(await this.#socketValidationSupported());
+    const session = boundHere ? null : listingBased
+      ? await this.#resolveListedForCall(sessionId)
+      : await this.#resolveForSurface(sessionId);
     if (callId !== null) await this.#hangUp(surface);
-    if (session !== null) this.bindSession(session, { surfaceId: surface.id });
+    if (session !== null) this.bindSession(session, { surfaceId: surface.id, listingBased, moduleReported: !listingBased });
     return { outcome: "placing", call: this.#startPlacement(surface.id) };
   }
 

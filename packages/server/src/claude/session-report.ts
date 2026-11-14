@@ -61,11 +61,9 @@ export async function validateSessionSocket(path: string, opts: SocketValidation
   }
 }
 
-/** Per live socket, a module load and its monotonic event order identify current reports. */
+/** Per live socket, a persistent monotonic event order identifies current reports. */
 interface SocketReports {
-  instance: string;
   sequence: number;
-  readonly seen: Set<string>;
   retired: string | null;
 }
 
@@ -77,32 +75,26 @@ export class SessionReports {
   constructor(validate: (path: string) => Promise<number> = validateSessionSocket) { this.#validate = validate; }
 
   /** Reserves an event before async validation, so an older slow check cannot win a race. */
-  #order(event: { socketPath: string; instance: string; sequence: number }): SocketReports | null {
+  #order(event: { socketPath: string; sequence: number }): SocketReports | null {
     let state = this.#sockets.get(event.socketPath);
     if (state === undefined) {
-      state = { instance: event.instance, sequence: -1, seen: new Set(), retired: null };
+      state = { sequence: -1, retired: null };
       this.#sockets.set(event.socketPath, state);
-    }
-    if (state.instance !== event.instance) {
-      if (state.seen.has(event.instance)) return null;
-      state.seen.add(state.instance);
-      state.instance = event.instance;
-      state.sequence = -1;
     }
     if (event.sequence <= state.sequence) return null;
     state.sequence = event.sequence;
     return state;
   }
 
-  async #validated(event: { socketPath: string; instance: string; sequence: number }): Promise<SocketReports | null> {
+  async #validated(event: { socketPath: string; sequence: number }): Promise<SocketReports | null> {
     const state = this.#order(event);
     if (state === null) return null;
     try { await this.#validate(event.socketPath); }
     catch (error) {
-      if (this.#sockets.get(event.socketPath) === state && state.instance === event.instance && state.sequence === event.sequence) this.forget(event.socketPath);
+      if (this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence) this.forget(event.socketPath);
       throw error;
     }
-    return this.#sockets.get(event.socketPath) === state && state.instance === event.instance && state.sequence === event.sequence ? state : null;
+    return this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence ? state : null;
   }
 
   async put(report: SessionReport): Promise<string[]> {

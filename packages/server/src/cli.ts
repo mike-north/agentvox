@@ -391,7 +391,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
     data: { version, port, socket, pid: process.pid },
   });
   const { socketValidationSupported } = await import("./claude/session-report.js");
-  server.bindSession(session, { moduleReported: process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() });
+  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
+  server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({

@@ -10,7 +10,7 @@ let dir: string;
 let server: Server;
 const pid = process.pid;
 let sequence = 0;
-const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, token: "fixture-token", cwd: "/tmp", instance: "module-one", sequence: ++sequence });
+const report = (sessionId: string, socketPath: string) => ({ sessionId, socketPath, token: "fixture-token", cwd: "/tmp", sequence: ++sequence });
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "vox-inbox-"));

@@ -167,6 +167,11 @@ export interface Engine {
   duringSurfaces: (() => void) | null;
   /** The environment `$.env.get` reads; empty by default. */
   readonly env: Record<string, string>;
+  /** Plugin storage and filesystem seams survive an engine reload in these tests. */
+  readonly persistent: Map<string, unknown>;
+  readonly existingPaths: Set<string>;
+  storeFails: boolean;
+  storeWriteFails: boolean;
   /**
    * When set, the host refuses every `$.http.fetch` with this reason, as Claude Code does when
    * nonessential network traffic is disabled; null (the default) lets fetches through.
@@ -274,6 +279,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     onProcess: () => ({ exitCode: 0 }),
     duringClaim: null,
     duringSurfaces: null,
+    persistent: new Map(),
+    existingPaths: new Set(),
+    storeFails: false,
+    storeWriteFails: false,
     env: { HOME: "/tmp/vox-engine-home", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/123.sock", CLAUDE_CODE_MESSAGING_TOKEN: "fake-session-token" },
     fetchRefusal: null,
     refusedFetches: 0,
@@ -281,6 +290,25 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     stored: (key) => kept.get(key)?.value ?? null,
   };
 
+  on("store.get", (_, e) => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    return { value: engine.persistent.get(e.key) };
+  });
+  on("store.set", (_, e) => {
+    if (engine.storeFails || engine.storeWriteFails) throw new Error("store unavailable");
+    engine.persistent.set(e.key, e.value);
+    return { value: undefined };
+  });
+  on("store.keys", () => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    return { value: [...engine.persistent.keys()] };
+  });
+  on("store.delete", (_, e) => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    engine.persistent.delete(e.key);
+    return { value: undefined };
+  });
+  on("fs.exists", (_, e) => ({ value: engine.existingPaths.has(e.path) }));
   on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
   on("state.set", (_, e) => {
     const version = (kept.get(e.key)?.version ?? 0) + 1;

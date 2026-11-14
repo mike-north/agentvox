@@ -159,6 +159,7 @@ beforeEach(async () => {
     emit: (event) => {
       events.push(event);
     },
+    socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
     placementWaitMs: () => placementWaitMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -990,7 +991,8 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       home: privateHome(),
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
     expect(state().features.voice).toEqual({ missing: ["OPENAI_PROJECT_ID"] });
@@ -1072,7 +1074,8 @@ describe("call.place with a voice setting missing reads .env again (restart dead
       emit: (event) => {
         events.push(event);
       },
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
       rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -1197,7 +1200,8 @@ describe("a start OpenAI refused over the key or project reads .env again on the
       emit: (event) => {
         events.push(event);
       },
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
       rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;

@@ -196,3 +196,25 @@ test("a clear during context verification drops the claim before submission", as
     body: { sessionId: SESSION_ID, requestId: "d_context_clear", reason: "session-changed" },
   });
 });
+
+test("resume on the same socket continues its persistent ordering", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const key = "report-seq:/tmp/cc-socks/123.sock";
+  engine.persistent.set(key, { seq: 70, updatedAt: 1_699_999_999_000 });
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
+  on("classic.SessionStart", () => ({}));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.session.end({ reason: "resume", sessionId: SESSION_ID, resume: { id: SESSION_ID } });
+  engine.sessionId = "sess-resumed";
+  await $.classic.SessionStart({ source: "resume" });
+  const events = engine.bridge.hits.filter((hit) => hit.path === "/api/session-report" || hit.path === "/api/session-retirement");
+  const retirement = events.find((hit) => hit.path === "/api/session-retirement");
+  const resumed = events.find((hit) => hit.path === "/api/session-report" && (hit.body as { sessionId?: string }).sessionId === "sess-resumed");
+  const retiredSequence = (retirement?.body as { sequence: number }).sequence;
+  const resumedSequence = (resumed?.body as { sequence: number }).sequence;
+  expect(retiredSequence).toBeGreaterThan(70);
+  expect(resumedSequence).toBeGreaterThan(retiredSequence);
+  expect((engine.persistent.get(key) as { seq: number }).seq).toBeGreaterThanOrEqual(resumedSequence);
+});

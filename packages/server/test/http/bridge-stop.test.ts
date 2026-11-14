@@ -105,6 +105,7 @@ beforeEach(async () => {
         return voice;
       },
     },
+    socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) =>
       Promise.resolve({ sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } }),
     exit: () => {
