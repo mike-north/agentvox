@@ -13,6 +13,7 @@
  * for whether hooks report in (the server tracks that separately).
  */
 import { stat } from "node:fs/promises";
+import { basename } from "node:path";
 import { pidFromSocketPath } from "./sessions.js";
 
 /** How often a bound session is rechecked. Cheap (one `stat`, one signal-0 probe), so short. */
@@ -31,6 +32,7 @@ export interface PresenceProbe {
  * means the process exists but belongs to someone else, which still counts as running.
  */
 export function processAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -54,6 +56,11 @@ export const SYSTEM_PROBE: PresenceProbe = { processAlive, socketExists };
 /** Whether the session owning `socketPath` is reachable right now; see the module comment. */
 export async function isSessionReachable(socketPath: string, probe: PresenceProbe = SYSTEM_PROBE): Promise<boolean> {
   const pid = pidFromSocketPath(socketPath);
+  const name = basename(socketPath);
+  // Invalid numeric names cannot identify an owner. A custom name ending in zero retains the
+  // socket-only result: probing PID 0 would only find this process's own group.
+  const suffix = /(\d+)\.sock$/.exec(name);
+  if (pid === null && (/^-?\d+\.sock$/.test(name) || (suffix !== null && Number(suffix[1]) !== 0))) return false;
   if (pid !== null && !probe.processAlive(pid)) return false;
   return probe.socketExists(socketPath);
 }

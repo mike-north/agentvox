@@ -247,8 +247,11 @@ export interface BoundSessionFromEnvOptions {
 
 /** Extracts the owning pid from an inbox socket path (`.../<pid>.sock`), or null. */
 export function pidFromSocketPath(socketPath: string): number | null {
-  const match = /(\d+)\.sock$/.exec(basename(socketPath));
-  return match?.[1] === undefined ? null : Number(match[1]);
+  const name = basename(socketPath);
+  if (/^-\d+\.sock$/.test(name)) return null;
+  const match = /(\d+)\.sock$/.exec(name);
+  const pid = match?.[1] === undefined ? 0 : Number(match[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 /**
