@@ -37,6 +37,7 @@ import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
 interface RequestWords {
@@ -330,6 +331,326 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("DelegationRouter", () => {
+  it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.nowMs += 500;
+    h.router.onInputTranscript(inputDelta("Synthetic remark.", 100, 500));
+    h.nowMs += 8_000;
+    h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+    await flushMicrotasks();
+    expect(attributeUtteranceDelays(h.events).map((entry) => entry.cause)).toEqual(["bridge"]);
+    expect(h.handed).toEqual([]);
+  });
+  for (const cause of ["bridge", "voice", "work", "fallback"] as const) {
+    it(`attributes a scripted slow utterance to ${cause} from the emitted events`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "vox-timing-"));
+      const log = new EventLog({ dir, run: "r_timing", now: () => new Date("2026-11-06T00:00:00Z") });
+      const h = harness({ logTranscript: false, sink: log.emit });
+      Object.assign(h.agent, { postContext: () => Promise.resolve(cause !== "fallback") });
+      h.nowMs += 500;
+      h.router.onInputTranscript(inputDelta("Synthetic request.", 100, 500));
+      h.nowMs += cause === "bridge" ? 8_000 : 1_000;
+      h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+      await flushMicrotasks();
+      h.nowMs += cause === "voice" ? 8_000 : 100;
+      if (cause === "work") h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await h.router.onDelegation(delegation("d_timing", 500));
+      h.nowMs += cause === "work" ? 8_000 : 100;
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_timing" });
+      await log.close();
+      const logged = readFileSync(join(dir, "bridge-2026-11-06.jsonl"), "utf8");
+      const result = attributeUtteranceLog(logged);
+      expect(result.map((item) => item.cause)).toEqual([cause]);
+      if (cause === "work") expect(result[0]).toMatchObject({ workState: "running", causeDurationMs: 8_000 });
+      expect(JSON.stringify(h.events.filter((event) => event.kind.startsWith("utterance.")))).not.toContain("Synthetic request");
+      rmSync(dir, { recursive: true, force: true });
+    });
+  }
+
+  it("attributes a request behind queued work to the queue wait", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.router.onInputTranscript(inputDelta("First request.", 100, 500));
+    await h.router.onDelegation(delegation("d_waiting", 600));
+    h.router.onInputTranscript(inputDelta("Second request.", 3_000, 3_400));
+    await h.router.onDelegation(delegation("d_next", 3_500));
+    const queued = h.events.filter((event) => event.kind === "utterance.queued" && event.ids?.request === "d_next");
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.data).toMatchObject({ behindWork: "queued" });
+    h.nowMs += 10_000;
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_next" });
+    expect(attributeUtteranceDelays(h.events)).toContainEqual(expect.objectContaining({
+      cause: "work", causeDurationMs: 10_000, workState: "queued",
+    }));
+  });
+
+  it("does not hand over old words when a context receipt arrives after the conversation ends", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
+    const pending = h.router.onDelegation(delegation("d_old_end", 600));
+    await flushMicrotasks();
+    h.router.endConversation();
+    finish(true);
+    await pending;
+    expect(h.handed).toEqual([]);
+  });
+
+  it("does not reuse a sequence while a previous conversation receipt is in flight", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    const sequences: number[] = [];
+    Object.assign(h.agent, { postContext: (sequence: number) => {
+      sequences.push(sequence);
+      return sequences.length === 1 ? new Promise<boolean>((resolve) => { finish = resolve; }) : Promise.resolve(true);
+    } });
+    h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
+    const old = h.router.onDelegation(delegation("d_old_sequence", 600));
+    await flushMicrotasks();
+    h.router.endConversation();
+    h.router.onInputTranscript(inputDelta("New words.", 3_000, 3_400));
+    const current = h.router.onDelegation(delegation("d_new_sequence", 3_500));
+    await flushMicrotasks();
+    finish(true);
+    await Promise.all([old, current]);
+    expect(sequences).toEqual([1, 2]);
+    expect(h.handed[0]?.context).toEqual({ first: 2, last: 2, required: [2] });
+  });
+
+  it("stops queued context work and timing events when the router closes", async () => {
+    const h = harness();
+    const sequences: number[] = [];
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: (sequence: number) => {
+      sequences.push(sequence);
+      return new Promise<boolean>((resolve) => { finish = resolve; });
+    } });
+    h.router.onInputTranscript(inputDelta("First remark.", 100, 500));
+    h.router.onInputTranscript(inputDelta("Second remark.", 3_000, 3_400));
+    h.timers.findLast((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+    await flushMicrotasks();
+    expect(sequences).toEqual([1]);
+    h.router.close();
+    const eventsAtClose = h.events.length;
+    finish(true);
+    await flushMicrotasks();
+    expect(sequences).toEqual([1]);
+    expect(h.events).toHaveLength(eventsAtClose);
+  });
+
+  it("does not hand over a request when its context receipt arrives after close", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    h.router.onInputTranscript(inputDelta("Request.", 100, 500));
+    const pending = h.router.onDelegation(delegation("d_closing", 600));
+    await flushMicrotasks();
+    h.router.close();
+    const eventsAtClose = h.events.length;
+    finish(true);
+    await pending;
+    expect(h.handed).toEqual([]);
+    expect(h.events).toHaveLength(eventsAtClose);
+  });
+
+  it("offers settled speech before any delegation", async () => {
+    const h = harness();
+    const postContext = vi.fn(() => Promise.resolve(true));
+    Object.assign(h.agent, { postContext });
+    h.router.onInputTranscript(inputDelta("A remark.", 100, 500));
+    const timer = h.timers.find((entry) => entry.ms === 900 && !entry.cancelled);
+    expect(timer).toBeDefined();
+    timer?.fn();
+    await flushMicrotasks();
+    expect(postContext).toHaveBeenCalledOnce();
+    expect(h.handed).toEqual([]);
+  });
+  it("sends settled words as context and uses their acknowledged sequence for the request", async () => {
+    const h = harness();
+    const rows: { sequence: number; words: string }[] = [];
+    Object.assign(h.agent, { postContext: (sequence: number, exchange: readonly { text: string }[]) => {
+      rows.push({ sequence, words: exchange.map((line) => line.text).join(" ") });
+      return Promise.resolve(true);
+    } });
+    h.router.onInputTranscript(inputDelta("Run the tests.", 100, 500));
+    await h.router.onDelegation(delegation("d_context", 600));
+    expect(rows).toEqual([{ sequence: 1, words: "Run the tests." }]);
+    expect(h.handed[0]?.context).toEqual({ first: 1, last: 1, required: [1] });
+    expect(h.handed[0]?.exchange).toEqual([{ speaker: "user", text: "Run the tests." }]);
+  });
+
+  it("signals the latest request rather than earlier request-like conversation", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.router.onInputTranscript(inputDelta("Create the unrelated file.", 100, 500));
+    h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+    await flushMicrotasks();
+    h.router.onInputTranscript(inputDelta("Which branch is this?", 3_000, 3_400));
+    await h.router.onDelegation(delegation("d_latest", 3_500));
+    expect(h.handed[0]?.context).toEqual({ first: 2, last: 2, required: [1, 2] });
+  });
+
+  it("keeps distinct user turns independently addressable when they settle together", async () => {
+    const h = harness();
+    const rows: string[] = [];
+    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+      rows.push(lines.map((line) => line.text).join(" "));
+      return Promise.resolve(true);
+    } });
+    h.router.onInputTranscript(inputDelta("Create an unrelated file.", 100, 500));
+    h.router.onInputTranscript(inputDelta("Which branch?", 3_000, 3_400));
+    await h.router.onDelegation(delegation("d_batch", 3_500));
+    expect(rows).toEqual(["Create an unrelated file.", "Which branch?"]);
+    expect(h.handed[0]?.context).toEqual({ first: 2, last: 2, required: [1, 2] });
+  });
+
+  it("keeps the words in a request when context delivery fails", async () => {
+    const h = harness();
+    const postContext = vi.fn(() => Promise.resolve(false));
+    Object.assign(h.agent, { postContext });
+    h.router.onInputTranscript(inputDelta("Run the tests.", 100, 500));
+    await h.router.onDelegation(delegation("d_fallback", 600));
+    expect(postContext).toHaveBeenCalledOnce();
+    expect(h.handed[0]?.context).toBeUndefined();
+    const request = h.handed[0];
+    if (request === undefined) throw new Error("request was not handed over");
+    expect(userWordsOf(request)).toBe("Run the tests.");
+  });
+
+  it("keeps the full request when a word is split across acknowledged context rows", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.router.onInputTranscript(inputDelta("Re", 100, 200));
+    h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
+    h.router.onInputTranscript(inputDelta("lease branch", 200, 400));
+    await h.router.onDelegation(delegation("d_split", 500));
+    const request = h.handed[0];
+    if (request === undefined) throw new Error("request was not handed over");
+    expect(userWordsOf(request)).toBe("Release branch");
+    expect(h.handed[0]?.context).toBeUndefined();
+  });
+
+  it("does not hand over a request after its context receipt crosses a rebind", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
+    const pending = h.router.onDelegation(delegation("d_old", 600));
+    await flushMicrotasks();
+    h.router.onSessionBound(anotherSession(h));
+    finish(true);
+    await pending;
+    expect(h.handed).toEqual([]);
+  });
+
+  it("drops a late fragment from the old binding before delivering new context", async () => {
+    const h = harness();
+    const rows: string[] = [];
+    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+      rows.push(lines.map((line) => line.text).join(" "));
+      return Promise.resolve(true);
+    } });
+    h.router.onInputTranscript(inputDelta("Old words.", 100, 300));
+    h.nowMs += 1_000;
+    h.router.onSessionBound(anotherSession(h));
+    h.router.onInputTranscript(inputDelta("Old late words.", 500, 700));
+    h.router.onInputTranscript(inputDelta("New words.", 1_100, 1_500));
+    await h.router.onDelegation(delegation("d_new", 1_600));
+    expect(rows).toEqual(["New words."]);
+    expect(h.handed[0]?.context).toEqual({ first: 1, last: 1, required: [1] });
+    expect(h.handed[0]?.exchange).toEqual([{ speaker: "user", text: "New words." }]);
+  });
+
+  it("does not let a pre-binding late fragment contaminate a new session's reply tracking", async () => {
+    const h = harness();
+    h.nowMs += 1_000;
+    h.router.onSessionBound(anotherSession(h));
+    h.router.onInputTranscript(inputDelta("Check the branch.", 1_100, 1_500));
+    await h.router.onDelegation(delegation("d_new", 1_600));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_new" });
+    h.nowMs += 3_000;
+    h.router.acceptSay("Release branch is ready.");
+    h.router.onInputTranscript(inputDelta("release branch ready", 100, 300));
+    h.nowMs += 1_000;
+    h.router.onOutputTranscript(outputDelta("Release branch is ready. ", 5_000, 5_500));
+    h.timers.findLast((entry) => entry.ms === 700 && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced").map((event) => event.ids?.request)).toEqual(["d_new"]);
+  });
+
+  it("does not count pre-binding late voice output as a new session's spoken reply", async () => {
+    const h = harness();
+    h.nowMs += 1_000;
+    h.router.onSessionBound(anotherSession(h));
+    h.router.onInputTranscript(inputDelta("Check the branch.", 1_100, 1_500));
+    await h.router.onDelegation(delegation("d_new", 1_600));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_new" });
+    h.nowMs += 3_000;
+    h.router.acceptSay("Release branch is ready.");
+    h.nowMs += 1_000;
+    h.router.onOutputTranscript(outputDelta("Release branch is ready. ", 100, 300));
+    h.timers.findLast((entry) => entry.ms === 700 && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced")).toEqual([]);
+  });
+
+  it("keeps request order when an earlier context receipt is slower than a later one", async () => {
+    const h = harness();
+    let finish: (stored: boolean) => void = () => undefined;
+    Object.assign(h.agent, { postContext: (sequence: number) => sequence === 1
+      ? new Promise<boolean>((resolve) => { finish = resolve; })
+      : Promise.resolve(true) });
+    h.router.onInputTranscript(inputDelta("First request.", 100, 500));
+    const first = h.router.onDelegation(delegation("d_first", 600));
+    await flushMicrotasks();
+    h.router.onInputTranscript(inputDelta("Second request.", 3_000, 3_400));
+    const second = h.router.onDelegation(delegation("d_second", 3_500));
+    await flushMicrotasks();
+    expect(h.handed).toEqual([]);
+    finish(true);
+    await Promise.all([first, second]);
+    expect(h.handed.map((request) => request.id)).toEqual(["d_first", "d_second"]);
+  });
+
+  it("retains an older in-flight request's words for reply attribution when many newer requests arrive", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    for (let i = 0; i < 17; i += 1) {
+      const start = i * 3_000 + 100;
+      h.router.onInputTranscript(inputDelta(i === 0 ? "Merge." : `Unrelated task ${String(i)}.`, start, start + 400));
+      await h.router.onDelegation(delegation(`d_${String(i)}`, start + 500));
+    }
+    expect(h.handed.every((request) => request.context !== undefined)).toBe(true);
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_0" });
+    h.nowMs += 60_000;
+    expect(h.router.acceptSay("Merged.")).toBe("sent");
+    h.router.onOutputTranscript(outputDelta("Merged. ", 70_000, 71_000));
+    h.timers.findLast((entry) => entry.ms === 700 && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced" && event.ids?.request === "d_0")).toEqual([]);
+  });
+
+  it("attributes identical requests, a repeated question, and stale and later replies by request id", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.router.onInputTranscript(inputDelta("Merge the PR.", 100, 500));
+    await h.router.onDelegation(delegation("d_first", 600));
+    h.router.onInputTranscript(inputDelta("Merge the PR.", 3_000, 3_400));
+    await h.router.onDelegation(delegation("d_second", 3_500));
+    expect(h.handed.map((request) => request.id)).toEqual(["d_first", "d_second"]);
+    expect(h.handed.every((request) => request.context !== undefined)).toBe(true);
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_first" });
+    h.nowMs += 10_000;
+    h.router.acceptSay("Merged.");
+    expect(h.events.filter((event) => event.kind === "request.reply-stale").map((event) => event.ids?.request)).toEqual(["d_first"]);
+    h.router.onOutputTranscript(outputDelta("You asked me to merge the PR. ", 10_000, 11_000));
+    h.timers.findLast((entry) => entry.ms === 700 && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced" && event.ids?.request === "d_first")).toEqual([]);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_second" });
+    h.nowMs += 30_000;
+    h.router.acceptSay("The checks are green.");
+    expect(h.events.filter((event) => event.kind === "request.said").map((event) => event.ids?.request)).toEqual(["d_first", "d_second"]);
+  });
   it("hands over the spoken request since the last delegation and acknowledges quietly", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Please refactor", 1000, 1600));

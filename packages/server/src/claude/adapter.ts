@@ -47,7 +47,9 @@ import { resolve as resolvePath } from "node:path";
 import type {
   AgentDescription,
   AgentEvent,
+  ContextFallbackReason,
   DelegatedRequest,
+  ExchangeLine,
   PermissionDecision,
   RequestDelivered,
   RequestDropped,
@@ -58,7 +60,7 @@ import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js"
 import type { SayCall } from "../http/api.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import type { BoundSession, InterruptCapability } from "./bound-session.js";
-import { renderDelegationEnvelope } from "./envelope.js";
+import { renderActSignal, renderContextRow, renderDelegationEnvelope } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
 import { postToSession, type PostResult } from "./inbox.js";
 import { sendEscape } from "./interrupt.js";
@@ -141,9 +143,102 @@ class Listeners implements AgentEventSource {
   }
 }
 
+/** A row addressed to one session, with an identity unique across bindings. */
+export interface ContextRow {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** A claimed row remains pending until its receipt or deadline. */
+interface PendingRow {
+  readonly sessionId: string;
+  readonly row: ContextRow;
+  readonly resolve: (stored: boolean) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+  claimed: boolean;
+}
+
+/** A plugin must have polled recently enough to accept a context row. */
+const ATTACH_WINDOW_MS = 4_000;
+/** A request falls back when a stored-row receipt has not arrived in time. */
+const RECEIPT_TIMEOUT_MS = 3_000;
+
+/** Holds context rows for a single adapter's bound session. */
+export class ContextHandoff {
+  readonly #timeoutMs: number;
+  readonly #now: () => number;
+  readonly #pending = new Map<string, PendingRow>();
+  #attachment: { readonly sessionId: string; readonly at: number; readonly compatible: boolean } | null = null;
+  #closed = false;
+
+  constructor(options: { readonly timeoutMs?: number; readonly now?: () => number } = {}) {
+    this.#timeoutMs = options.timeoutMs ?? RECEIPT_TIMEOUT_MS;
+    this.#now = options.now ?? (() => Date.now());
+  }
+
+  /** Whether this session recently confirmed that every attached surface is compatible. */
+  isCompatible(sessionId: string): boolean {
+    const attached = this.#attachment;
+    return !this.#closed && attached?.sessionId === sessionId && attached.compatible && this.#now() - attached.at <= ATTACH_WINDOW_MS;
+  }
+
+  /** Offers a row only to a recently observed compatible plugin. */
+  offer(sessionId: string, id: string, text: string): Promise<boolean> {
+    if (this.#pending.has(id) || !this.isCompatible(sessionId)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this.#settle(id, false); }, this.#timeoutMs);
+      this.#pending.set(id, { sessionId, row: { id, text }, resolve, timer, claimed: false });
+    });
+  }
+
+  /** Records compatibility and gives this session its oldest unclaimed row. */
+  claim(sessionId: string, compatible: boolean): ContextRow | null {
+    if (this.#closed) return null;
+    this.#attachment = { sessionId, at: this.#now(), compatible };
+    if (!compatible) {
+      for (const [id, pending] of this.#pending) if (pending.sessionId === sessionId && !pending.claimed) this.#settle(id, false);
+      return null;
+    }
+    for (const pending of this.#pending.values()) {
+      if (pending.sessionId === sessionId && !pending.claimed) {
+        pending.claimed = true;
+        return pending.row;
+      }
+    }
+    return null;
+  }
+
+  /** Accepts a receipt only for a row this session actually claimed. */
+  ack(sessionId: string, id: string, stored: boolean): boolean {
+    const pending = this.#pending.get(id);
+    if (this.#closed || pending?.sessionId !== sessionId || !pending.claimed) return false;
+    this.#settle(id, stored);
+    return true;
+  }
+
+  /** Invalidates every pending and in-flight row at the binding boundary. */
+  close(): void {
+    this.#closed = true;
+    this.#attachment = null;
+    for (const id of this.#pending.keys()) this.#settle(id, false);
+  }
+
+  #settle(id: string, stored: boolean): void {
+    const pending = this.#pending.get(id);
+    if (pending === undefined) return;
+    clearTimeout(pending.timer);
+    this.#pending.delete(id);
+    pending.resolve(stored);
+  }
+}
+
 export class ClaudeCodeAdapter implements AgentAdapter {
   readonly #deps: ClaudeCodeAdapterDeps;
   readonly #handoff: RequestHandoff;
+  /** Context claims and receipts belong only to this adapter's binding. */
+  #context = new ContextHandoff();
+  /** Acknowledged rows for this binding, so the plugin can verify them before submitting. */
+  readonly #storedContext = new Map<number, ContextRow>();
   readonly #listeners = new Listeners();
   /** The bound session, with its id adopted from the first hook when binding did not know it. */
   #session: BoundSession;
@@ -212,14 +307,44 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   // ---------------------------------------------------------------- the bridge asks
 
+  /** Offers a context row to this session's compatible plugin. */
+  postContext(sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean> {
+    const sessionId = this.#session.sessionId;
+    if (this.#closed || !this.#confirmed || sessionId === null) return Promise.resolve(false);
+    const row = { id: randomUUID(), text: renderContextRow(sequence, exchange, this.#deps.userName()) };
+    return this.#context.offer(sessionId, row.id, row.text).then((stored) => {
+      if (!stored || this.#closed || !this.#confirmed || this.#session.sessionId !== sessionId) return false;
+      this.#storedContext.set(sequence, row);
+      while (this.#storedContext.size > 4_000) {
+        const oldest = this.#storedContext.keys().next().value;
+        if (oldest === undefined) break;
+        this.#storedContext.delete(oldest);
+      }
+      return true;
+    });
+  }
+
   async post(request: DelegatedRequest): Promise<void> {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
+    const sessionId = this.#session.sessionId;
+    const pluginAttached = sessionId !== null && this.#handoff.isAttached(sessionId);
+    const rows = request.context?.required.flatMap((sequence) => {
+      const row = this.#storedContext.get(sequence);
+      return row === undefined ? [] : [row];
+    }) ?? [];
+    const canSignal = pluginAttached && this.#context.isCompatible(sessionId) && rows.length === request.context?.required.length && rows.length > 0;
+    if (request.context !== undefined && !canSignal) {
+      this.#emit({ level: "debug", src: "bridge", kind: "request.context-fallback", msg: "request carries conversation because context delivery is unavailable", ids: { request: request.id }, data: { reason: "plugin" } });
+    }
+    const fallback = renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null);
     const envelope: SpokenRequest = {
       id: request.id,
-      text: renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
+      text: request.context === undefined || !canSignal
+        ? fallback
+        : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
+      ...(canSignal ? { context: { rows, fallback } } : {}),
     };
-    const sessionId = this.#session.sessionId;
-    if (sessionId !== null && (this.deliveryRequiresTimelyClaim || this.#handoff.isAttached(sessionId))) {
+    if (sessionId !== null && (this.deliveryRequiresTimelyClaim || pluginAttached)) {
       if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, mismatch: false, reoffered: false });
       this.#handoff.offer(envelope);
       this.#offeredAt.set(request.id, this.#now());
@@ -297,6 +422,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#listeners.clear();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
     this.#handoff.clear();
+    this.#context.close();
+    this.#storedContext.clear();
     this.#offeredAt.clear();
     this.#offers.clear();
     for (const id of [...this.#holds.keys()]) this.answerPermission(id, { behavior: "passthrough" });
@@ -309,11 +436,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** A clearing session cannot claim again until its replacement identifies itself. */
   retireSession(): void {
     this.#confirmed = false;
+    this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
   }
 
   /** Follow a clear on the same process, retaining only requests not proven submitted. */
   followClearedSession(session: BoundSession): void {
+    this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
     this.#session = session;
     this.deliveryRequiresTimelyClaim = true;
@@ -324,6 +453,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       if (offer.claimedBy === null || offer.mismatch) this.#reoffer(id, offer);
     }
     this.#changed();
+  }
+
+  /** Context receipts describe one conversation and cannot follow it through a clear. */
+  #invalidateContext(): void {
+    this.#context.close();
+    this.#context = new ContextHandoff();
+    this.#storedContext.clear();
   }
 
   #reoffer(id: string, offer: { request: DelegatedRequest; claimedBy: string | null; mismatch: boolean; reoffered: boolean }): void {
@@ -360,6 +496,24 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   // ---------------------------------------------------------------- Claude Code reports
+
+  /** Only the bound session can claim its context. */
+  claimContext(sessionId: string, compatible: boolean): ContextRow | null {
+    if (!this.#isBoundStrict(sessionId)) return null;
+    return this.#context.claim(sessionId, compatible);
+  }
+
+  /** Only a claimed row in this binding can be acknowledged. */
+  contextReceipt(sessionId: string, id: string, stored: boolean): boolean {
+    return this.#isBoundStrict(sessionId) && this.#context.ack(sessionId, id, stored);
+  }
+
+  /** Reports a full request selected by the bound plugin after context verification. */
+  contextFallback(sessionId: string, requestId: string, reason: ContextFallbackReason): boolean {
+    if (!this.#isBoundStrict(sessionId)) return false;
+    this.#emit({ level: "debug", src: "bridge", kind: "request.context-fallback", msg: `session used the full request: ${reason}`, ids: { request: requestId }, data: { reason } });
+    return true;
+  }
 
   /**
    * Whether a hook from `sessionId` (reporting working directory `cwd`, null when absent) comes

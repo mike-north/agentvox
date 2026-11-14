@@ -22,6 +22,7 @@
  */
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
 import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
 import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
@@ -60,6 +61,11 @@ async function load<T>(checkout: string, path: string): Promise<T> {
   return (await import(pathToFileURL(join(checkout, "packages/server/src", path)).href)) as T;
 }
 
+/** The voice-session functions of the checkout whose bridge the loop is exercising. */
+export function loadLiveSessionForCheckout(checkout: string): Promise<{ readonly connectSideband: typeof ConnectSideband; readonly createOpenAiClient: typeof CreateOpenAiClient }> {
+  return load(checkout, "openai/live-session.ts");
+}
+
 /** Options for {@link startBridge}. */
 export interface StartBridgeOptions {
   /** Repository root whose bridge runs. */
@@ -71,6 +77,10 @@ export interface StartBridgeOptions {
   readonly home: string;
   /** The voice stand-in's seam (Tier A), or null for OpenAI's real API (Tier B). */
   readonly liveSessionDeps: LiveSessionDeps | null;
+  /** Scenario-only instructions for the real voice session. */
+  readonly voiceInstructions?: string;
+  /** Whether the run records transcript text; existing scenarios opt in by default. */
+  readonly logTranscript?: boolean;
   /**
    * The phone-link mailbox: where its objects live and the store that reaches them. Absent, the
    * bridge has no remote links.
@@ -103,18 +113,32 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
       : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
   // `home` is spelled out beside this checkout's option type, which may predate it: a checkout
   // whose bridge has a private socket requires it, and an older one ignores it.
+  const probeLive = opts.liveSessionDeps === null && opts.voiceInstructions !== undefined
+    ? await loadLiveSessionForCheckout(opts.checkout)
+    : null;
+  const probeDeps: LiveSessionDeps | null = probeLive !== null
+    ? {
+        createSession: (params, credentials) => {
+          const client = probeLive.createOpenAiClient(credentials.apiKey, credentials.projectId);
+          return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions ?? ""}` } });
+        },
+        connect: (id) => {
+          if (voice.openaiApiKey === null) throw new Error("missing voice credentials");
+          return probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+        },
+      }
+    : opts.liveSessionDeps;
   const options: AgentVoxServerOptions & { readonly home: string } = {
     home: opts.home,
-    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: true, ...voice },
+    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: opts.logTranscript ?? true, ...voice },
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
     run,
     // The harness store keeps this checkout's store contract; an older checkout's (a page write
     // that returns no version) asks less of it, so the same store serves both.
     ...(opts.mailbox === undefined ? {} : { mailboxStore: opts.mailbox.store }),
-    ...(opts.liveSessionDeps === null
-      ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) }
-      : { liveSessionDeps: opts.liveSessionDeps }),
+    ...(opts.liveSessionDeps === null ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) } : {}),
+    ...(probeDeps === null ? {} : { liveSessionDeps: probeDeps }),
   };
   const server = new Server(options);
   const port = await server.listen();

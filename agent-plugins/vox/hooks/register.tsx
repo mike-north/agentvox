@@ -104,6 +104,7 @@ import {
   type RejectedEnvelope,
   type SurfaceIdentity,
 } from "./surface";
+import { parseContextClaim, rememberContextRow, storedContext, type ContextFallbackReason, type ContextRow } from "./context-delivery";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
 const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}/api/session-report`;
@@ -111,6 +112,10 @@ const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
 const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
 const SESSION_RETIREMENT_URL = `${BRIDGE_ORIGIN}/api/session-retirement`;
 const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
+/** The session claims and acknowledges hidden conversation rows on their own routes. */
+const CONTEXT_CLAIM_URL = `${BRIDGE_ORIGIN}/api/context/claim`;
+const CONTEXT_RECEIPT_URL = `${BRIDGE_ORIGIN}/api/context/receipt`;
+const CONTEXT_FALLBACK_URL = `${BRIDGE_ORIGIN}/api/context/fallback`;
 /**
  * Whether the band draws its line in every session with the plugin, even while no bridge runs
  * (the ready band, Begin voice call). This is a default the maintainer may overrule: set it to false and,
@@ -206,6 +211,7 @@ const spinnerStep = atom({ plugin: "vox", key: "spinnerStep" } as const, 0);
 interface SpokenRequest {
   id: string;
   text: string;
+  context?: { rows: ContextRow[]; fallback: string };
 }
 
 /** The request in a claim answer (`{ request: { id, text } | null }`), or null for none or a malformed answer. */
@@ -217,7 +223,17 @@ function parseClaim(text: string): SpokenRequest | null {
     if (typeof request !== "object" || request === null) return null;
     if (!("id" in request) || !("text" in request)) return null;
     const { id, text: envelope } = request;
-    return typeof id === "string" && typeof envelope === "string" ? { id, text: envelope } : null;
+    if (typeof id !== "string" || typeof envelope !== "string") return null;
+    if (!("context" in request)) return { id, text: envelope };
+    const context = request.context;
+    if (typeof context !== "object" || context === null || !("fallback" in context) || typeof context.fallback !== "string" ||
+      !("rows" in context) || !Array.isArray(context.rows) || context.rows.length === 0) return null;
+    const rows: ContextRow[] = [];
+    for (const row of context.rows as unknown[]) {
+      if (typeof row !== "object" || row === null || !("id" in row) || typeof row.id !== "string" || !("text" in row) || typeof row.text !== "string") return null;
+      rows.push({ id: row.id, text: row.text });
+    }
+    return { id, text: envelope, context: { rows, fallback: context.fallback } };
   } catch {
     return null;
   }
@@ -258,6 +274,12 @@ interface ReceiptEvidence {
 
 /** The band's link to the bridge: what it holds, what it has processed, what it waits for. */
 interface BandLink {
+  /** Rows this plugin saw stored unchanged, keyed by their binding-specific delivery ids. */
+  readonly contextRows: Map<string, string>;
+  /** Invalidates receipts and pending appends when the conversation's retained context changes. */
+  contextGeneration: number;
+  /** Main-conversation compactions still deciding which rows survive. */
+  contextCompactions: number;
   /** Per-request receipt evidence from this uninterrupted observation of a live call. */
   receipt: ReceiptEvidence | null;
   /** The last state read, with the run and revision it belongs to; null before the first. */
@@ -550,6 +572,12 @@ async function ask(
   return null;
 }
 
+/** Forgets receipts whenever their conversation or binding can no longer establish them. */
+function invalidateContext(link: BandLink): void {
+  link.contextGeneration += 1;
+  link.contextRows.clear();
+}
+
 /**
  * Reads the snapshot and folds it into the link: the state, then the answers, then which
  * pending commands have taken effect.
@@ -579,7 +607,10 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.receipt = null;
       return;
     }
+    const previousRun = link.held?.run;
+    const previousSession = link.held?.state.session;
     if (link.held?.run !== snapshot.run) {
+      if (previousRun !== undefined) invalidateContext(link);
       // A new bridge run: nothing the band held or waited for means anything to it.
       link.held = null;
       link.receipt = null;
@@ -597,6 +628,9 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
       link.receipt = null;
       return;
     }
+    const currentSession = link.held.state.session;
+    if (previousRun === link.held.run && (previousSession?.id !== currentSession?.id ||
+      previousSession?.bindingGeneration !== currentSession?.bindingGeneration)) invalidateContext(link);
     link.receipt = observeReceipt(link.receipt, link.held.state);
     link.reachable = true;
     observeTokenCall(link.token, link.held.state, pollSession);
@@ -1274,6 +1308,9 @@ const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
 export const register: Register = (on) => {
   const link: BandLink = {
+    contextRows: new Map(),
+    contextGeneration: 0,
+    contextCompactions: 0,
     receipt: null,
     held: null,
     seen: 0,
@@ -1371,15 +1408,24 @@ export const register: Register = (on) => {
     return next({ ...e, props: { ...e.props, output } });
   });
 
-  // The summary of a main-conversation compaction drops the call-start row: it is owed again.
-  // A subagent's compaction, a skipped one and a precompute change nothing in the main conversation.
+  // A main-conversation compaction can drop the call-start row and invalidate context receipts.
+  // An attempted compaction also invalidates receipts while its outcome is uncertain, even if skipped.
   on("session.compact", async (_$, e, next) => {
-    const result = await next(e);
-    if (e.agentId === undefined && e.trigger !== "precompute" && result.skip === undefined &&
-      link.token.seen !== null) {
-      link.token.owed = "again";
+    const main = e.agentId === undefined && e.trigger !== "precompute";
+    if (main) {
+      link.contextCompactions += 1;
+      invalidateContext(link);
     }
-    return result;
+    try {
+      const result = await next(e);
+      if (main && result.skip === undefined && link.token.seen !== null) link.token.owed = "again";
+      return result;
+    } finally {
+      if (main) {
+        link.contextCompactions -= 1;
+        invalidateContext(link);
+      }
+    }
   });
 
   // A clear keeps the process but ends the old conversation. Its successor reports immediately.
@@ -1409,12 +1455,33 @@ export const register: Register = (on) => {
     const submit = async (sessionId: string, request: SpokenRequest): Promise<void> => {
       let dropped: string | null;
       try {
-        // A clear can happen after the bridge hands out a request. Never submit it into the
-        // replacement conversation under the old identity.
-        if ((await $.session.id()) !== sessionId) {
-          dropped = "session-changed";
-        } else {
-          const result = await $.prompt.submit({ text: request.text, asUser: true });
+        let text = request.text;
+        if (request.context !== undefined) {
+          let reason: ContextFallbackReason | null = "unavailable";
+          const generation = link.contextGeneration;
+          try {
+            const surfaces = await $.session.surfaces();
+            if ((await $.session.id()) !== sessionId) reason = "session";
+            else if (surfaces.length === 0 || surfaces.some((surface) => surface !== "terminal")) reason = "surface";
+            else if (link.contextCompactions > 0 || generation !== link.contextGeneration || !request.context.rows.every((row) => link.contextRows.get(row.id) === row.text)) reason = "receipt";
+            else reason = null;
+          } catch {
+            // A host that cannot verify the rows needs the complete request.
+          }
+          if (reason !== null) {
+            text = request.context.fallback;
+            try {
+              await fetchBridge($, link, CONTEXT_FALLBACK_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId, requestId: request.id, reason }) });
+            } catch {
+              // The full request remains usable even if the report could not be sent.
+            }
+          }
+        }
+        // Context verification can await the host; check the conversation again immediately
+        // before submitting so a clear cannot send this request into its successor.
+        if ((await $.session.id()) !== sessionId) dropped = "session-changed";
+        else {
+          const result = await $.prompt.submit({ text, asUser: true });
           dropped = result.drop ?? null;
         }
       } catch (err) {
@@ -1442,6 +1509,44 @@ export const register: Register = (on) => {
     // so a slow answer cannot stack requests. The id is read on every claim, not once here: a
     // resume or /clear carries the session on under a new id without another session.start.
     let claiming = false;
+    let claimingContext = false;
+    const claimContext = async (): Promise<void> => {
+      if (claimingContext) return;
+      const s = await read($, status);
+      if (s === null || !s.reachable || !s.boundHere) return;
+      claimingContext = true;
+      try {
+        const sessionId = await $.session.id();
+        const surfaces = await $.session.surfaces();
+        const compatible = surfaces.length > 0 && surfaces.every((surface) => surface === "terminal");
+        const res = await fetchBridge($, link, CONTEXT_CLAIM_URL, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sessionId, compatible }),
+        });
+        const row = res.ok ? parseContextClaim(res.text) : null;
+        if (row === null) return;
+        let stored = false;
+        try {
+          const current = await $.session.surfaces();
+          if (compatible && link.contextCompactions === 0 && (await $.session.id()) === sessionId && current.length > 0 && current.every((surface) => surface === "terminal")) {
+            const generation = link.contextGeneration;
+            stored = storedContext(await $.session.append({ message: { type: "user", content: [{ type: "text", text: row.text }] } }), row.text);
+            if (stored && (await $.session.id()) === sessionId && generation === link.contextGeneration && link.contextCompactions === 0) rememberContextRow(link.contextRows, row.id, row.text);
+            else stored = false;
+          }
+        } catch {
+          // Refused and failed appends do not prove that the row was stored.
+        }
+        await fetchBridge($, link, CONTEXT_RECEIPT_URL, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sessionId, id: row.id, stored }),
+        });
+      } catch {
+        // A missing host capability or unreachable bridge leaves the request's fallback in charge.
+      } finally {
+        claimingContext = false;
+      }
+    };
     const claim = async (): Promise<void> => {
       if (claiming) return;
     const s = await read($, status);
@@ -1474,6 +1579,7 @@ export const register: Register = (on) => {
         }
       }).catch(() => { /* The next tick can try reporting again. */ });
       void claim();
+      void claimContext();
       void handOverToken($, link);
     });
     return next(e);

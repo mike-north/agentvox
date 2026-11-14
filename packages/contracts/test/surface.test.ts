@@ -49,6 +49,7 @@ const LIVE_STATE: BridgeState = {
     label: "demo",
     cwd: "/work/demo",
     id: "s-1",
+    bindingGeneration: 1,
     reachable: true,
     activitySeen: true,
   },

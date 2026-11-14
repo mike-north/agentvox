@@ -147,6 +147,10 @@ export interface Scenario {
   readonly tiers: readonly Tier[];
   /** The user's spoken request: synthesized to the fake microphone, and in Tier A transcribed by the stand-in. */
   readonly utterance: string;
+  /** Extra voice instructions confined to this scenario; never added to the product prompt. */
+  readonly voiceInstructions?: string;
+  /** Whether the bridge records the script as transcript events. */
+  readonly logTranscript?: boolean;
   /** Tools the scratch session may use without a prompt. */
   readonly allowedTools: readonly string[];
   /**
@@ -159,6 +163,8 @@ export interface Scenario {
    * open while the scenario hands another request over.
    */
   readonly holdSay?: boolean;
+  /** Deliver scripted context through the scratch plugin before each request. */
+  readonly settledDelivery?: boolean;
   /** Who places the call. */
   readonly caller: Caller;
   /** Longest the scenario may run, call set-up included. Tier B also caps call time at 90 s. */

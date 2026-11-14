@@ -132,6 +132,7 @@ const FULL_STATE = {
     label: "agentvox",
     cwd: "/repo",
     id: "s-1",
+    bindingGeneration: 1,
     reachable: true,
     activitySeen: true,
   },

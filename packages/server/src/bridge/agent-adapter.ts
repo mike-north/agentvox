@@ -16,7 +16,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  */
-import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision } from "@agtvox/contracts";
+import type { AgentDescription, AgentEvent, DelegatedRequest, ExchangeLine, PermissionDecision } from "@agtvox/contracts";
 
 /** Where an adapter's events are heard. */
 export interface AgentEventSource {
@@ -28,6 +28,8 @@ export interface AgentEventSource {
 export interface AgentAdapter {
   /** Whether confirmation must arrive within the original delivery window. */
   readonly deliveryRequiresTimelyClaim?: boolean;
+  /** Stores a sequenced context row, returning true only on an unchanged stored-row receipt. */
+  postContext?(sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean>;
   /**
    * Offers a spoken request to the session: the user's words with the voice model's lines that
    * give them context, which the adapter words for its agent so the two speakers stay distinct.

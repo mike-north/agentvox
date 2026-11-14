@@ -174,3 +174,4 @@ export {
 } from "./say-notice.js";
 export { BRIDGE_RUN_DIR, BRIDGE_STATE_DIR, bridgeSocketPath } from "./bridge-socket.js";
 export { sessionReportSchema, sessionRetirementSchema, type SessionReport, type SessionRetirement } from "./session-report.js";
+export { contextClaimSchema, contextClaimedSchema, contextFallbackReasonSchema, contextFallbackSchema, contextReceiptSchema, contextRowSchema, type ContextClaim, type ContextFallback, type ContextFallbackReason, type ContextReceipt, type ContextRow } from "./context-delivery.js";

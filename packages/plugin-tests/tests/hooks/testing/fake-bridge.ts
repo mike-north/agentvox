@@ -42,6 +42,7 @@ export function idleState(sessionId: string | null): BridgeState {
             label: "agentvox",
             cwd: "/repo",
             id: sessionId,
+            bindingGeneration: 1,
             reachable: true,
             activitySeen: true,
           },
@@ -100,7 +101,9 @@ export interface FakeBridge {
   /** Runs while the bridge serves the next snapshot poll, then clears: a change mid-request. */
   duringPoll: (() => void) | null;
   /** Spoken requests the next claims are answered with, oldest first. */
-  readonly claims: { id: string; text: string }[];
+  readonly claims: { id: string; text: string; context?: { rows: { id: string; text: string }[]; fallback: string } }[];
+  /** Context rows awaiting a compatible session's claim. */
+  readonly contextRows: { id: string; text: string }[];
   /**
    * What `POST /api/reply-token` answers: a status and body, as the bridge's route would (its
    * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
@@ -144,6 +147,8 @@ export interface Engine {
   readonly bridge: FakeBridge;
   /** The session id `$.session.id()` answers; a test changes it to stand for `/clear` or resume. */
   sessionId: string;
+  /** The attached surface roster, as the host reports it. */
+  surfaces: ("terminal" | "desktop")[];
   readonly toasts: string[];
   readonly processes: (readonly string[])[];
   /** The environment each process run was given, in the order of {@link processes}. */
@@ -156,6 +161,8 @@ export interface Engine {
   onProcess: (argv: readonly string[]) => ProcessOutcome;
   /** Runs as the next claim is answered, to model a session change in flight. */
   duringClaim: (() => void) | null;
+  /** Runs while the host answers the next surface check. */
+  duringSurfaces: (() => void) | null;
   /** The environment `$.env.get` reads; empty by default. */
   readonly env: Record<string, string>;
   /**
@@ -203,6 +210,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     pollSessionHeaders: [],
     duringPoll: null,
     claims: [],
+    contextRows: [],
     replyToken: { status: 404, body: { error: "not found" } },
     duringReplyToken: null,
     holdReplyToken: false,
@@ -254,6 +262,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
   const engine: Engine = {
     bridge,
     sessionId,
+    surfaces: [],
     toasts: [],
     processes: [],
     processEnvs: [],
@@ -261,6 +270,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     fetchUrls: [],
     onProcess: () => ({ exitCode: 0 }),
     duringClaim: null,
+    duringSurfaces: null,
     env: { HOME: "/tmp/vox-engine-home", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/123.sock", CLAUDE_CODE_MESSAGING_TOKEN: "fake-session-token" },
     fetchRefusal: null,
     refusedFetches: 0,
@@ -274,7 +284,16 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     kept.set(e.key, { value: e.value, version });
     return { value: { isSet: true as const, version } };
   });
-  on("session.start", () => ({ cwd: "/repo" }));
+  on("session.start", (_, e) => {
+    engine.surfaces = e.surface === "terminal" || e.surface === "desktop" ? [e.surface] : [];
+    return { cwd: "/repo" };
+  });
+  on("session.surfaces", () => {
+    const during = engine.duringSurfaces;
+    engine.duringSurfaces = null;
+    during?.();
+    return { value: engine.surfaces };
+  });
   on("command.run", () => ({}));
   on("session.id", () => ({ value: engine.sessionId }));
   on("session.cwd", () => ({ value: "/repo" }));
@@ -369,6 +388,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       engine.duringClaim = null;
       during?.();
       return json(200, { request });
+    }
+    if (url.pathname === "/api/context/claim") {
+      const claim = body as { compatible?: boolean };
+      return json(200, { row: claim.compatible === true ? (bridge.contextRows.shift() ?? null) : null });
     }
     return json(200, { ok: true });
   };

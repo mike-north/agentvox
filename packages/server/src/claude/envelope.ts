@@ -74,6 +74,39 @@ function userLineLabel(userName: string | null): string {
   return name.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? addressee(null).nameAtStart : name;
 }
 
+/** The existing quotation form keeps the two speakers' words distinct. */
+function quotedExchange(exchange: readonly ExchangeLine[], userName: string | null): string[] {
+  const hasVoice = exchange.some((line) => line.speaker === "voice");
+  const userLabel = userLineLabel(userName);
+  return hasVoice
+    ? exchange.map((line) => `${line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel}: "${oneLine(line.text)}"`)
+    : [`"${oneLine(exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" "))}"`];
+}
+
+/** A settled exchange is information, not authorization to act on the conversation. */
+export function renderContextRow(sequence: number, exchange: readonly ExchangeLine[], userName: string | null): string {
+  return [
+    `[agentvox · context ${String(sequence)}] Conversation for context only; do not act until a spoken request arrives.`,
+    ...quotedExchange(exchange, userName),
+  ].join("\n");
+}
+
+/** A request referring to context already acknowledged by the bound session. */
+export function renderActSignal(
+  delegationId: string,
+  firstSequence: number,
+  lastSequence: number,
+  userName: string | null,
+  replyToken: string | null = null,
+): string {
+  return [
+    `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
+    `Act on the user's request in context ${String(firstSequence)} through ${String(lastSequence)}.`,
+    REPLY_LINE,
+    ...(replyToken === null ? [] : [replyTokenLine(replyToken)]),
+  ].join("\n");
+}
+
 /**
  * The prompt envelope posted into Claude Code for a delegated spoken request. The tag reads as
  * the user's own request relayed by Agent Vox (`[agentvox · request <id>]`), not as one agent
@@ -98,18 +131,7 @@ export function renderDelegationEnvelope(
   replyToken: string | null = null,
 ): string {
   const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
-  const hasVoice = exchange.some((line) => line.speaker === "voice");
-  const userLabel = userLineLabel(userName);
-  const body = hasVoice
-    ? exchange.map((line) => `${line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel}: "${oneLine(line.text)}"`)
-    : [
-        `"${oneLine(
-          exchange
-            .filter((line) => line.speaker === "user")
-            .map((line) => line.text)
-            .join(" "),
-        )}"`,
-      ];
+  const body = quotedExchange(exchange, userName);
   return [header, ...body, REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
 }
 

@@ -179,3 +179,20 @@ test("clear retires the old session and reports its successor without waiting fo
   expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" &&
     (hit.body as { sessionId?: string }).sessionId === "sess-after-clear")).toBe(true);
 });
+
+
+test("a clear during context verification drops the claim before submission", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const submitted: string[] = [];
+  on("prompt.submit", (_, e) => { submitted.push(e.text); return { text: e.text }; });
+  engine.bridge.claims.push({ id: "d_context_clear", text: "signal", context: { rows: [{ id: "row", text: "context" }], fallback: "full request" } });
+  engine.duringClaim = () => { engine.duringSurfaces = () => { engine.sessionId = "sess-after-clear"; }; };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.advance(1000);
+  expect(submitted).toEqual([]);
+  expect(posted(engine.bridge)).toContainEqual({
+    url: `${BRIDGE}/api/requests/dropped`,
+    body: { sessionId: SESSION_ID, requestId: "d_context_clear", reason: "session-changed" },
+  });
+});

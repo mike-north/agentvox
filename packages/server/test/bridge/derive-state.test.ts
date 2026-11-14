@@ -59,7 +59,7 @@ describe("deriveBridgeState", () => {
   it("maps a bound session with its platform, reachability and activity", () => {
     const state = deriveBridgeState({
       ...QUIET,
-      bound: { label: "demo", cwd: "/work/demo", sessionId: "s-1" },
+      bound: { label: "demo", cwd: "/work/demo", sessionId: "s-1", bindingGeneration: 1 },
       sessionReachable: true,
       activitySeen: true,
     });
@@ -68,6 +68,7 @@ describe("deriveBridgeState", () => {
       label: "demo",
       cwd: "/work/demo",
       id: "s-1",
+      bindingGeneration: 1,
       reachable: true,
       activitySeen: true,
     });
