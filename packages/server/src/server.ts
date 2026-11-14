@@ -6,7 +6,7 @@
  * configured) the {@link MailboxService} that lets a phone join a call through S3.
  *
  * The HTTP surface has two listeners on one router: the loopback TCP port and the private socket
- * in `~/.agentvox/run/` (see `private-socket.ts`). Both serve every route; the bridge starts only
+ * in `~/.agentvox/run/` (see `private-socket.ts`). Terminal-only routes require the socket; the bridge starts only
  * when both are bound, except on Windows, which has no socket.
  *
  * Responsibilities and boundaries:
@@ -63,7 +63,7 @@ import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { Router } from "./http/router.js";
-import { listenPrivately, preparePrivateSocket, privateSocketSupported, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
+import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateSocketRefusal, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
 import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
@@ -1046,7 +1046,7 @@ export class AgentVoxServer {
 
   /**
    * Starts both listeners and resolves with the TCP port: `127.0.0.1:<port>` and the private socket
-   * `~/.agentvox/run/<port>.sock`, both serving the same routes.
+   * `~/.agentvox/run/<port>.sock`, with terminal-only routes confined to the socket.
    *
    * The socket is named after the TCP port, so TCP binds first and the socket's checks run once the
    * port is held. A taken TCP port rejects as it always has. A refused socket (see
@@ -1076,10 +1076,17 @@ export class AgentVoxServer {
       if (host !== null && requested !== 0 && (err as NodeJS.ErrnoException).code === "EADDRINUSE") {
         const path = bridgeSocketPath(host.home, requested);
         if (socketPathFits(path, platform)) await refuseIfBridgeAnswers(path);
+        if (await olderBridgeAnswers(requested)) {
+          throw new PrivateSocketRefusal("port-in-use", `Port ${String(requested)} is held by what appears to be an older Agent Vox; stop it with that version's vox stop before starting this version.`);
+        }
+        throw new PrivateSocketRefusal("port-in-use", `Port ${String(requested)} is already in use.`);
       }
       throw err;
     }
-    if (host === null) return port;
+    if (host === null) {
+      this.#publishStatus();
+      return port;
+    }
     try {
       await this.#opts.beforePrivateSocket?.(port);
       const socketPath = await preparePrivateSocket(host, port);
@@ -1098,6 +1105,7 @@ export class AgentVoxServer {
       this.#port = null;
       throw err;
     }
+    this.#publishStatus();
     return port;
   }
 
@@ -1256,6 +1264,7 @@ export class AgentVoxServer {
   #deriveState(): BridgeState {
     const agent = this.#adapter?.describe() ?? null;
     return deriveBridgeState({
+      tcp: this.#http?.listening === true ? "listening" : "port-in-use",
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
       bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id },
       sessionReachable: agent?.session.reachable ?? false,
@@ -1669,6 +1678,19 @@ export class AgentVoxServer {
     const session = this.#adapter?.session.sessionId ?? null;
     const call = this.#live?.sessionId ?? this.#endingCall;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
+  }
+}
+
+/** Identifies the health response of a bridge predating the private socket, without changing it. */
+async function olderBridgeAnswers(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500), redirect: "error" });
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    return typeof body === "object" && body !== null && "ok" in body && body.ok === true &&
+      "version" in body && typeof body.version === "string" && "run" in body && typeof body.run === "string";
+  } catch {
+    return false;
   }
 }
 

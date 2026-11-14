@@ -18,6 +18,7 @@ import { LOCALSTACK_ENDPOINT_ENV, STALE_BUCKET_MS, localstackEndpoint, phoneLink
 import { freePort } from "../../e2e/harness/system.js";
 import { VoiceStandIn } from "../../e2e/harness/voice-stand-in.js";
 import { mintLink } from "../../src/link-command.js";
+import { mintPhoneLink } from "../../e2e/harness/phone-link.js";
 
 const CHECKOUT = resolve(import.meta.dirname, "../../../..");
 const BUCKET = "agentvox-e2e-0123456789ab";
@@ -146,7 +147,7 @@ describe("the loop's bridge with a mailbox", () => {
       mailbox: { config: { bucket: BUCKET, region: "us-east-1" }, store },
     });
     try {
-      const outcome = await mintLink(port, null);
+      const outcome = await mintPhoneLink(mintLink, port, home);
       expect(outcome.code).toBe(0);
       const link = outcome.stdout.split("\n")[0] ?? "";
       const read = readPhoneLink(link, BUCKET);

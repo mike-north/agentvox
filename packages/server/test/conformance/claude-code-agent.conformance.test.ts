@@ -31,7 +31,8 @@ import { registerApiRoutes } from "../../src/http/api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
 import { Router } from "../../src/http/router.js";
 import { approvalPhrase, STOP_PHRASE } from "../../src/openai/trigger-phrases.js";
-import { listen, postJson, type RunningServer } from "../http/helpers.js";
+import { listen, listenPrivately, postJson, postSocketJson, type RunningServer, type RunningSocket } from "../http/helpers.js";
+import { privateHome } from "../support/private-home.js";
 import {
   describeAgentAdapter,
   eventsOf,
@@ -132,6 +133,7 @@ interface Composition {
   readonly adapter: ClaudeCodeAdapter;
   readonly router: DelegationRouter;
   readonly server: RunningServer;
+  readonly socket: RunningSocket;
   /** How many `permission.requested` events the adapter has published. */
   permissionsAnnounced: number;
 }
@@ -195,6 +197,7 @@ class ClaudeCodeHarness implements AgentHarness {
     const composition = this.#composition;
     if (composition === null) return;
     composition.adapter.close();
+    await composition.socket.close();
     await composition.server.close();
   }
 
@@ -217,8 +220,8 @@ class ClaudeCodeHarness implements AgentHarness {
         else await postJson(`${this.#bound().server.baseUrl}/hooks/${line.hook}`, line.body);
         return;
       case "plugin": {
-        const answer = await postJson(
-          `${this.#bound().server.baseUrl}/api/requests/${line.call}`,
+        const answer = await postSocketJson(
+          this.#bound().socket.path, `/api/requests/${line.call}`,
           line.body,
         );
         if (line.call === "claim") {
@@ -327,10 +330,12 @@ class ClaudeCodeHarness implements AgentHarness {
       dropped: (report) => adapter.dropped(report),
     });
     registerApiRoutes(http, { replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
+    const server = await listen(http);
     const composition: Composition = {
       adapter,
       router,
-      server: await listen(http),
+      server,
+      socket: await listenPrivately(http, privateHome(), Number(new URL(server.baseUrl).port)),
       permissionsAnnounced: 0,
     };
     adapter.events.subscribe((event) => {

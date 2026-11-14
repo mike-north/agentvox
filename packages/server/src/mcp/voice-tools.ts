@@ -31,6 +31,7 @@ import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
 import { doctorInputSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
+import { socketFetch } from "../socket-http.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -71,7 +72,7 @@ export async function callBridge(
   tool: "say",
   args: Record<string, unknown>,
   target: BridgeTarget,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = socketFetch(target.port),
 ): Promise<CallToolResult> {
   if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
   const url = `http://127.0.0.1:${String(target.port)}/api/tools/${tool}`;
@@ -120,7 +121,7 @@ function isTokenRefusal(detail: string): boolean {
 }
 
 /** Builds the MCP server with its tool registered against `target`. */
-export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = fetch): McpServer {
+export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port)): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
 
   server.registerTool(

@@ -93,6 +93,8 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 
 /** The full state of a bridge, as the bridge sends it to a `control` surface. */
 export interface BridgeState {
+  /** Whether this bridge's companion page has its own TCP listener. */
+  readonly tcp?: "listening" | "port-in-use";
   readonly call: {
     readonly phase: CallPhase;
     /** Last unexpected end; absent on bridges without drop signalling. */
@@ -393,6 +395,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
     },
   },
   optional: {
+    tcp: { enum: ["listening", "port-in-use"] },
     remoteLink: { nullable: { object: { id: "string", expiresAt: "string" } } },
   },
 };

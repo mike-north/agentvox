@@ -19,6 +19,8 @@ Claude Code session.
 
 ## Install
 
+Windows is unsupported.
+
 ```bash
 npm install -g agentvox
 ```
@@ -73,8 +75,8 @@ array instead of pasting over the file or adding a second `"permissions"` key (J
 one). Settings files are strict JSON: no comments, no trailing commas. Run `/status` in Claude
 Code to confirm the file loaded.
 
-**With Claude Code's sandbox on (CLI path).** The sandbox refuses the loopback connection `vox say`
-makes, so every spoken reply fails even though the bridge is running. Before that happens, add the
+**With Claude Code's sandbox on (CLI path).** The sandbox can refuse the private socket connection `vox say`
+makes, so spoken replies can fail even though the bridge is running. Add the
 exclusion and the allow rule together to your user settings, `~/.claude/settings.json` (the
 exclusion also ends the sandbox's auto-approval, so without the rule every reply asks for
 approval), or choose the MCP tool, which the sandbox does not confine:
@@ -85,7 +87,7 @@ approval), or choose the MCP tool, which the sandbox does not confine:
     "excludedCommands": ["vox say *", "vox doctor"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)", "Bash(vox doctor:*)"]
+    "allow": ["Bash(vox say:*)"]
   }
 }
 ```
@@ -96,8 +98,7 @@ stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's 
 works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
-likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux, Windows and
-organization-managed sandbox settings are untested.
+likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux and organization-managed sandbox settings are untested. Windows is unsupported.
 
 ### Check the setup
 
@@ -183,7 +184,7 @@ Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox
 ## Requirements
 
 - Node.js 24 or later
-- Claude Code 2.1.224 or later, with messaging enabled, and a running interactive session for
+- Claude Code 2.1.286 or later, with messaging enabled, and a running interactive session for
   the bridge to bind to (`vox start` and `vox probe` stop with a message when there is none)
 - An OpenAI API key and project with GPT-Live access
 - A browser with microphone access

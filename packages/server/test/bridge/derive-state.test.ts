@@ -13,6 +13,7 @@ import { deriveBridgeState, type BridgeStateInput } from "../../src/bridge/deriv
 
 /** A bridge with nothing going on: bound to no session, no call, no requests. */
 const QUIET: BridgeStateInput = {
+  tcp: "listening",
   agent: "claude-code",
   bound: null,
   sessionReachable: false,
@@ -34,6 +35,7 @@ const QUIET: BridgeStateInput = {
 describe("deriveBridgeState", () => {
   it("maps a quiet, unbound bridge", () => {
     expect(deriveBridgeState(QUIET)).toEqual({
+      tcp: "listening",
       call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
       muted: false,
       session: null,

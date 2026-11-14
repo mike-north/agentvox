@@ -22,6 +22,7 @@ const TCP = `TCP 127.0.0.1:${String(PORT)}`;
 const SOCKET = `~/.agentvox/run/${String(PORT)}.sock`;
 
 const IDLE = {
+  tcp: "listening",
   call: { phase: "idle", media: null, placement: null },
   muted: false,
   session: null,
@@ -60,6 +61,13 @@ async function inspect(answer: SocketAnswer, fetchImpl: typeof fetch = tcpBridge
 }
 
 describe("the listeners line", () => {
+  it("reports that Windows is unsupported even when no bridge is reachable", async () => {
+    const { outcome, probed } = await inspect({ kind: "absent" }, noTcp, "win32");
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain("Windows is unsupported");
+    expect(probed).toEqual([]);
+  });
   it("names both listeners when the socket answers with the snapshot's run", async () => {
     const { outcome } = await inspect(health(RUN));
     expect(outcome.ok).toBe(true);
@@ -92,26 +100,24 @@ describe("the listeners line", () => {
     ["the socket does not answer", { kind: "timeout" }, `Listeners: ${TCP}; ${SOCKET} did not answer in time`],
     ["another failure", { kind: "failed", message: "boom" }, `Listeners: ${TCP}; ${SOCKET} could not be reached: boom`],
   ])("says so when %s", (_case, answer, expected) => {
-    expect(listenersLine(PORT, RUN, answer)).toBe(expected);
+    expect(listenersLine(PORT, RUN, answer, "listening")).toBe(expected);
   });
 
   it("says Windows is not supported, and probes nothing, on Windows", async () => {
     const { outcome, probed } = await inspect(health(RUN), tcpBridge, "win32");
     expect(probed).toEqual([]);
-    expect(outcome.ok && outcome.report.split("\n")[1]).toBe(
-      `Listeners: ${TCP} only; Windows is not supported, so there is no private socket`,
-    );
+    expect(outcome).toEqual({ ok: false, message: "Windows is unsupported by Agent Vox." });
   });
 });
 
-describe("when the TCP port does not answer", () => {
-  it("keeps the not-running message, and notes a bridge that answers on the socket", async () => {
+describe("when the snapshot cannot be reached", () => {
+  it("keeps the not-running message, and notes a bridge that answers health on the socket", async () => {
     const { outcome } = await inspect(health(RUN), noTcp);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.message.split("\n").slice(0, 2)).toEqual([
       `Agent Vox is not running on port ${String(PORT)}; start it with /vox:voice`,
-      `Note: an Agent Vox bridge answers on its private socket ${SOCKET}, but not on TCP port ${String(PORT)}`,
+      `Note: an Agent Vox bridge answers health on its private socket ${SOCKET}, but its snapshot could not be reached`,
     ]);
   });
 

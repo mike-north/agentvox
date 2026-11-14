@@ -16,11 +16,11 @@ and cannot be undone.
 ## Rules
 
 1. **Check before touching it.**
-   `curl -s 'http://127.0.0.1:7331/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
+   `curl --unix-socket "$HOME/.agentvox/run/7331.sock" -s 'http://127.0.0.1/api/surface/snapshot?host=cli&role=launcher&surfaceId=diagnostic'`
    (or `vox doctor`) reports the call's phase and the bound session. It is read-only: it does not
-   bind or disturb a call. Only a refused connection means no bridge is running: any HTTP answer,
-   including a 404 from a bridge older than this checkout, means one is, and it may be carrying a
-   call.
+   bind or disturb a call. No socket, or a refused connection to it, means no current bridge is
+   reachable. Any HTTP answer means one is, and it may be carrying a call. An older bridge can
+   still be listening on TCP without a socket; leave it alone too.
 2. **Never stop or restart a running bridge without asking**, even when a rebuild needs it.
    Ask in the terminal, and by voice too if the session is voiced: say what you need and why.
    Once the user agrees, stop it with `VOX_PORT=<n> vox stop`, never a signal or a kill composed by
@@ -42,7 +42,10 @@ and cannot be undone.
 **On macOS the kernel stops it, and that is the guarantee.** Every package's `test` script,
 `pnpm test:scripts` and `pnpm vitest` run under `scripts/test-sandboxed.sh`, which applies a
 `sandbox-exec` rule denying outbound connections to `localhost:7331` (and any port in
-`VOX_TEST_GUARD_EXTRA_PORTS`). Every descendant inherits the rule and cannot shed it: `env -i`, a
+`VOX_TEST_GUARD_EXTRA_PORTS`) and the canonical bridge socket directory under the account's system
+home, regardless of `HOME`. When `HOME` names a different directory, its canonical socket directory
+is denied too. The wrapper refuses to run if it cannot resolve the account home. Every descendant
+inherits the rule and cannot shed it: `env -i`, a
 rewritten `PATH` and `/usr/bin/curl` all fail with a refused connection. `VOX_TEST_SANDBOXED=1` is
 verified against a canary port (9), not trusted. A sandbox cannot nest: where the wrapper cannot
 apply its rule (inside an agent's own sandbox) it exits 78 with a message rather than run unguarded.

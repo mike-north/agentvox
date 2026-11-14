@@ -24,6 +24,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -110,11 +111,11 @@ const EVENTS_DIR = mkdtempSync(join(tmpdir(), "agentvox-events-"));
  * so a bridge's private socket (`~/.agentvox/run/<port>.sock`) is never bound, probed or removed at
  * the real user's path. A child with no `HOME` would fall back to the account's real home.
  */
-const TEST_HOME = privateHome();
+let TEST_HOME: string;
 /** The environment the Node subcommands run with, unless a case adds to it. */
 const NODE_SUBCOMMAND_ENV = {
   PATH: NODE_PATH,
-  HOME: TEST_HOME,
+  get HOME(): string { return TEST_HOME; },
   VOX_EVENTS_DIR: EVENTS_DIR,
 };
 interface RunResult {
@@ -145,6 +146,7 @@ let snapshotQueries: URLSearchParams[];
 /** An idle, unbound bridge state, which a case overrides field by field. */
 function bridgeState(overrides: Partial<BridgeState> = {}): BridgeState {
   return {
+    tcp: "listening",
     call: { phase: "idle", media: null, placement: null },
     muted: false,
     session: null,
@@ -205,6 +207,7 @@ async function freePort(): Promise<number> {
 }
 
 beforeEach(async () => {
+  TEST_HOME = privateHome();
   events = [];
   sayOutcome = "sent";
   mintHandler = () => Promise.resolve(FAKE_MINTED);
@@ -299,6 +302,32 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
     child.stdin.end(opts.input ?? "");
   });
 }
+
+describe("terminal callers with a TCP-only bridge", () => {
+  it.each(["say", "doctor", "link", "stop"])("treats %s as not running without a private socket", async (command) => {
+    const home = privateHome();
+    const args = command === "say" ? [command, "hello"] : [command];
+    const result = await run(args, {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home },
+    });
+    expect(`${result.stdout}${result.stderr}`).toMatch(/not running/i);
+    expect(events).toEqual([]);
+    expect(snapshotQueries).toEqual([]);
+    expect(mints).toEqual([]);
+  });
+});
+
+it("does not send say through a socket directory owned by someone else", async () => {
+  const home = privateHome();
+  const bin = mkdtempSync(join(tmpdir(), "vox-owner-curl-"));
+  const marker = join(bin, "called");
+  symlinkSync("/var/empty", join(home, ".agentvox"));
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\ntouch '${marker}'\nprintf '{}\\n200'\n`, { mode: 0o755 });
+  const result = await run(["say", "hello"], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` } });
+  expect(result.stdout).toMatch(/not running/i);
+  expect(existsSync(marker)).toBe(false);
+});
 
 describe("vox say", () => {
   it("speaks the arguments as one text, tagged with the calling session", async () => {
@@ -411,14 +440,13 @@ describe("vox say", () => {
   });
 
   it("reports a rejected call on stderr with exit status 1", async () => {
-    await server.close();
-    server = await listen(
-      new Router().on("POST", "/api/tools/say", (_req, res) => {
-        sendJson(res, 400, { error: "text: refused" });
-      }),
-    );
+    await privateSocket.close();
+    const router = new Router().on("POST", "/api/tools/say", (_req, res) => {
+      sendJson(res, 400, { error: "text: refused" });
+    });
+    privateSocket = await listenPrivately(router, TEST_HOME, port);
 
-    const res = await run(["say", "Hi."], { env: { VOX_PORT: new URL(server.baseUrl).port } });
+    const res = await run(["say", "Hi."]);
 
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
@@ -591,14 +619,13 @@ describe("vox say", () => {
     });
 
     it("still reports any other rejection as the bridge's, exit status 1", async () => {
-      await server.close();
-      server = await listen(
-        new Router().on("POST", "/api/tools/say", (_req, res) => {
-          sendJson(res, 400, { unexpected: "shape" });
-        }),
-      );
+      await privateSocket.close();
+      const router = new Router().on("POST", "/api/tools/say", (_req, res) => {
+        sendJson(res, 400, { unexpected: "shape" });
+      });
+      privateSocket = await listenPrivately(router, TEST_HOME, port);
 
-      const res = await run(["say", "Hi."], { env: { VOX_PORT: new URL(server.baseUrl).port } });
+      const res = await run(["say", "Hi."]);
 
       expect(res.code).toBe(1);
       expect(res.stderr).toBe('Agent Vox rejected the call (400): {"unexpected":"shape"}\n');
@@ -606,7 +633,7 @@ describe("vox say", () => {
   });
 
   it("carries on with exit status 0 when no bridge is running", async () => {
-    await server.close();
+    await privateSocket.close();
     const res = await run(["say", "Hi."]);
 
     // Bug: the message named `/voice` (the plugin's command is `/vox:voice`) and not the port tried.
@@ -615,7 +642,6 @@ describe("vox say", () => {
       stdout: `Agent Vox is not running on port ${String(port)}; start it with /vox:voice\n`,
       stderr: "",
     });
-    server = await listen(new Router()); // afterEach closes something
   });
 
   // Bug: inside Claude Code's sandbox (which sets SANDBOX_RUNTIME=1 for the commands it runs) a
@@ -626,7 +652,7 @@ describe("vox say", () => {
   // the message must name the sandbox as a possible cause. Checked against the sandbox's behavior in
   // the recorded runs of Claude Code 2.1.322 on macOS.
   it("names the Claude Code sandbox as a possible cause when it cannot connect inside it", async () => {
-    await server.close();
+    await privateSocket.close();
     const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: "1" } });
 
     // Leads with the exclusion that keeps the CLI path, then the MCP tool; says the bridge may be
@@ -637,7 +663,7 @@ describe("vox say", () => {
     expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
     expect(res.stdout).not.toContain('"vox *"');
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
-    expect(res.stdout).toContain('"Bash(vox say:*)", "Bash(vox doctor:*)"');
+    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)"]');
     expect(res.stdout).toContain("~/.claude/settings.json");
     expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.
@@ -648,18 +674,16 @@ describe("vox say", () => {
     expect(res.stdout.indexOf("excludedCommands")).toBeLessThan(res.stdout.indexOf("MCP"));
     expect(res.stdout).toMatch(/MCP/);
     expect(res.stdout).not.toMatch(/allowLocalBinding/);
-    server = await listen(new Router()); // afterEach closes something
   });
 
   // Only the exact marker SANDBOX_RUNTIME=1 selects the sandbox wording: a looser test (any non-empty
   // value) would tell users outside the sandbox to edit their settings.
   it.each(["0", "", "true"])("keeps the not-running message when SANDBOX_RUNTIME is %j", async (value) => {
-    await server.close();
+    await privateSocket.close();
     const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: value } });
 
     expect(res.code).toBe(0);
     expect(res.stdout.trim()).toBe(`Agent Vox is not running on port ${String(port)}; start it with /vox:voice`);
-    server = await listen(new Router());
   });
 
   // Bug: `vox say --help` posted the literal text "--help" to the bridge, to be spoken in the call.
@@ -1133,7 +1157,9 @@ describe("vox link", () => {
   });
 
   it("says the bridge is too old when it has no surface command route", async () => {
-    const bare = await listen(new Router());
+    const router = new Router();
+    const bare = await listen(router);
+    const socket = await listenPrivately(router, TEST_HOME, Number(new URL(bare.baseUrl).port));
     try {
       const res = await link([], { VOX_PORT: new URL(bare.baseUrl).port });
 
@@ -1143,6 +1169,7 @@ describe("vox link", () => {
         `vox: Agent Vox on port ${new URL(bare.baseUrl).port} has no surface command route (HTTP 404); it is older than this vox, so restart it with this version\n`,
       );
     } finally {
+      await socket.close();
       await bare.close();
     }
   });
@@ -1154,14 +1181,17 @@ describe("vox link", () => {
     [200, { type: "rejected", commandId: "mint", reason: "unknown-command", message: "unsupported" },
       "Agent Vox refused the mint (unknown-command): unsupported; it may be older than this vox"],
   ])("reports a link response at HTTP %s with unchanged failure status", async (status, body, message) => {
-    const fake = await listen(new Router().on("POST", "/api/surface/commands", (_req, res) => {
+    const router = new Router().on("POST", "/api/surface/commands", (_req, res) => {
       sendJson(res, status, body);
-    }));
+    });
+    const fake = await listen(router);
+    const socket = await listenPrivately(router, TEST_HOME, Number(new URL(fake.baseUrl).port));
     try {
       const res = await link([], { VOX_PORT: new URL(fake.baseUrl).port });
       expect(res).toEqual({ code: 1, stdout: "", stderr: `vox: ${message}\n` });
       expect(mints).toEqual([]);
     } finally {
+      await socket.close();
       await fake.close();
     }
   });
@@ -1256,6 +1286,38 @@ describe("vox doctor", () => {
     `Agent Vox bridge on port ${String(port)}\n` +
     `Listeners: TCP 127.0.0.1:${String(port)} and the private socket ~/.agentvox/run/${String(port)}.sock\n` +
     `Run: run-test-1, revision ${String(rev)}\nVersion: ${readPackageVersion()}\n`;
+
+  it("says Windows is unsupported without contacting the bridge", async () => {
+    const dir = privateHome();
+    const platformStub = join(dir, "platform.cjs");
+    writeFileSync(platformStub, 'Object.defineProperty(process, "platform", { value: "win32" });\n');
+    const res = await doctor([], { NODE_OPTIONS: `--require=${platformStub}` });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("Windows is unsupported");
+    expect(snapshotQueries).toEqual([]);
+  });
+
+  it("reports when the private bridge says its TCP page port is occupied", async () => {
+    snapshotAnswer = snapshotOf(bridgeState({ tcp: "port-in-use" }));
+    const res = await doctor();
+    expect(res.stdout).toContain(`TCP port ${String(port)} is in use`);
+    expect(res.stdout).not.toContain(`TCP 127.0.0.1:${String(port)} and the private socket`);
+  });
+
+  it("warns when user sandbox settings can block the CLI and names the required settings", async () => {
+    const settingsDir = join(TEST_HOME, ".claude");
+    mkdirSync(settingsDir, { recursive: true });
+    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ sandbox: { enabled: true } }));
+    try {
+      const res = await doctor();
+      expect(res.stdout).toContain("sandbox may be blocking vox");
+      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+      expect(res.stdout).toContain("Bash(vox say:*)");
+      expect(res.stdout).toContain("~/.claude/settings.json");
+    } finally {
+      rmSync(settingsDir, { recursive: true, force: true });
+    }
+  });
 
   it("reports an idle, unbound bridge field by field, and exits 0", async () => {
     const res = await doctor();
@@ -1958,7 +2020,7 @@ writeFileSync(join(NO_SESSIONS_BIN, "claude"), "#!/bin/sh\necho '[]'\n", { mode:
 
 describe("vox start refusing an unsafe private socket", () => {
   /** Runs `vox start` under `home` on `bridgePort` until it prints the page (started) or exits (refused). */
-  function start(home: string, bridgePort: number): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
+  function start(home: string, bridgePort: number, eventsDir = EVENTS_DIR): Promise<{ started: boolean; code: number | null; stderr: string; pid: number | undefined; stop: () => Promise<void> }> {
     const child = own(spawn(
       installFixture({ built: true }),
       [
@@ -1973,7 +2035,7 @@ describe("vox start refusing an unsafe private socket", () => {
         "--cwd",
         mkdtempSync(join(tmpdir(), "agentvox-cwd-")),
       ],
-      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "" } },
+      { cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, PATH: `${NO_SESSIONS_BIN}:${NODE_PATH}`, HOME: home, VOX_USER_NAME: "", VOX_EVENTS_DIR: eventsDir } },
     ));
     const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
     const stop = async (): Promise<void> => {
@@ -2004,6 +2066,18 @@ describe("vox start refusing an unsafe private socket", () => {
     }
   }
 
+  it("identifies an older Agent Vox holding the port without a private socket", async () => {
+    const home = privateHome();
+    const result = await start(home, port);
+    try {
+      expect(result.started).toBe(false);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("an older Agent Vox");
+    } finally {
+      await result.stop();
+    }
+  });
+
   /** Whether anything accepts a TCP connection on `bridgePort`. */
   function listening(bridgePort: number): Promise<boolean> {
     return new Promise((resolve) => {
@@ -2020,6 +2094,53 @@ describe("vox start refusing an unsafe private socket", () => {
 
   const RUN_DIR_REFUSAL =
     "Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).";
+
+  it("refuses a writable state directory without changing it", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o777);
+    const settings = join(state, ".env");
+    writeFileSync(settings, "VOX_USER_NAME=Ada\n");
+    chmodSync(settings, 0o644);
+    const result = await start(home, await freePort());
+    try {
+      expect(result.started).toBe(false);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox).");
+      expect(statSync(state).mode & 0o777).toBe(0o777);
+      expect(statSync(settings).mode & 0o777).toBe(0o644);
+      expect(existsSync(join(state, "events"))).toBe(false);
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it("preserves state mode when events points to the state directory", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o755);
+    symlinkSync(state, join(state, "events"));
+    const result = await start(home, await freePort(), "");
+    try {
+      expect(result.started).toBe(true);
+      expect(statSync(state).mode & 0o777).toBe(0o755);
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it("leaves a non-writable existing state directory's mode unchanged", async () => {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    mkdirWithMode(state, 0o755);
+    const result = await start(home, await freePort());
+    try {
+      expect(result.started).toBe(true);
+      expect(statSync(state).mode & 0o777).toBe(0o755);
+    } finally {
+      await result.stop();
+    }
+  });
 
   it("exits 1 for a run directory others can read, saying how to fix it, and listens on nothing", async () => {
     const home = privateHome();
@@ -2291,7 +2412,9 @@ describe("vox stop", () => {
       },
       exit: () => undefined,
     });
-    return { server: await listen(router), hangUps };
+    const tcp = await listen(router);
+    const socket = await listenPrivately(router, TEST_HOME, Number(new URL(tcp.baseUrl).port));
+    return { server: { baseUrl: tcp.baseUrl, close: async () => { await socket.close(); await tcp.close(); } }, hangUps };
   }
 
   it("stops a real bridge, reports it, and the port then refuses", async () => {

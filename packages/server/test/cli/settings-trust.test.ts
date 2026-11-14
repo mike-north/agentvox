@@ -5,7 +5,7 @@
  * Expected behavior (the bridge reads the user's own configuration only): `~/.agentvox/.env` and
  * the shell are the sources; a `.env` in the session's directory, or above it, is never read, so
  * it cannot move the event log, redirect OpenAI traffic or add loader hooks; the user's file and
- * the state directory are owner-only, narrowed at start-up when they are not.
+ * the user's file is narrowed when needed, and a writable state directory is refused unchanged.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
  * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
@@ -180,8 +180,8 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(output).toContain("remote links: enabled (bucket shell-bucket)");
   });
 
-  // Regression: ~/.agentvox, its events directory, and the files in it were world-readable.
-  it("makes the state directory, events and the user's file owner-only, narrowing existing ones", async () => {
+  // Existing readable state directories are allowed; their sensitive files remain owner-only.
+  it("preserves a safe state directory and narrows events and the user's file", async () => {
     const state = join(home, ".agentvox");
     const events = join(state, "events");
     mkdirSync(events, { recursive: true });
@@ -199,7 +199,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
       i += 1
     )
       await new Promise((r) => setTimeout(r, 100));
-    expect(mode(state)).toBe(0o700);
+    expect(mode(state)).toBe(0o755);
     expect(mode(events)).toBe(0o700);
     expect(mode(join(state, ".env"))).toBe(0o600);
     expect(mode(old)).toBe(0o600);
@@ -233,9 +233,8 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(readdirSync(join(home, ".agentvox", "run")).filter((name) => name.endsWith(".sock"))).toHaveLength(1);
   });
 
-  // An earlier version, or a loose umask, can leave ~/.agentvox group-writable, which the socket
-  // check refuses; the bridge narrows its own state directory before that check, so it starts.
-  it("narrows a group-writable ~/.agentvox left by an earlier run and starts, never refusing", async () => {
+  // A writable parent can be replaced by another account and cannot authenticate the socket.
+  it("refuses a group-writable state directory without repairing it", async () => {
     const state = join(home, ".agentvox");
     const previous = process.umask(0);
     try {
@@ -243,20 +242,19 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     } finally {
       process.umask(previous);
     }
-    await startBridge();
-    expect(output).not.toContain("won't start");
-    expect(mode(state)).toBe(0o700);
-    expect(mode(join(state, "run"))).toBe(0o700);
+    await spawnBridge();
+    await waitForOutput(() => output, "won't start");
+    expect(output).toContain("chmod 700 ~/.agentvox");
+    expect(mode(state)).toBe(0o775);
+    expect(existsSync(join(state, "run"))).toBe(false);
   });
 
-  // Regression: ~/.agentvox was narrowed only when the events directory was the default, so with
-  // VOX_EVENTS_DIR set it stayed world-readable while still holding the settings file and logs.
-  it("narrows ~/.agentvox even when VOX_EVENTS_DIR puts the events elsewhere", async () => {
+  it("preserves a safe state directory when VOX_EVENTS_DIR puts events elsewhere", async () => {
     const state = join(home, ".agentvox");
     mkdirSync(state);
     chmodSync(state, 0o755);
     await startBridge({ VOX_EVENTS_DIR: join(root, "elsewhere", "events") });
-    expect(mode(state)).toBe(0o700);
+    expect(mode(state)).toBe(0o755);
   });
 });
 

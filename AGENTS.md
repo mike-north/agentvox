@@ -129,6 +129,9 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   `~/.agentvox/run/<port>.sock` (a `0700` directory it refuses to use if it is not the user's
   and private), and rejects requests whose `Host` is not a loopback name. Remote access goes only
   through the sealed S3 mailbox.
+- **Terminal callers use the private socket.** Hooks, the band, `vox` and the MCP server address
+  `~/.agentvox/run/<port>.sock`; they do not fall back to TCP. A missing or refused socket is not
+  evidence that an older TCP-only bridge has stopped.
 - **Secrets stay on the laptop.** The OpenAI key, project id and AWS credentials never reach the
   page, the bucket or a log line.
 - **The bridge never blocks Claude Code.** Hooks and `vox say` fail fast when no bridge is running;
