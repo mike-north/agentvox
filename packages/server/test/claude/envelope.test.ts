@@ -13,7 +13,7 @@
 import type { ExchangeLine } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
 import { CALL_START_TAG } from "@agtvox/contracts";
-import { delegationIdOfPrompt, renderCallStartRow, renderDelegationEnvelope } from "../../src/claude/envelope.js";
+import { delegationIdOfPrompt, renderCallStartRow, renderDelegationEnvelope, renderContextRow, renderActSignal } from "../../src/claude/envelope.js";
 import { queuedStopMessage } from "../../src/core/delegation-router.js";
 
 /** An exchange of the user's words alone. */
@@ -23,6 +23,31 @@ function userSaid(text: string): ExchangeLine[] {
 
 const REPLY_LINE =
   "Reply for voice with the `say` tool, or the `vox say` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
+
+describe("settled conversation", () => {
+  it("quotes the exchange as context with no authority to act", () => {
+    const row = renderContextRow(3, [
+      { speaker: "voice", text: "Which branch?" },
+      { speaker: "user", text: "The release branch." },
+    ], "Ada");
+    expect(row.split("\n")[0]).toBe("[agentvox · context 3] Conversation for context only; do not act until a spoken request arrives.");
+    expect(row).toContain("[agentvox · context 3]");
+    expect(row).toContain('Voice agent: "Which branch?"');
+    expect(row).toContain('Ada: "The release branch."');
+    expect(row).toMatch(/context/i);
+    expect(row).toMatch(/(?:do not|no work|wait)/i);
+    expect(delegationIdOfPrompt(row)).toBeNull();
+  });
+
+  it("signals the acknowledged sequence and retains request and reply identity", () => {
+    const signal = renderActSignal("d-42", 3, 4, "Ada", `vrt_${"T".repeat(32)}`);
+    expect(signal).toContain("[agentvox · request d-42] Spoken request from Ada:");
+    expect(signal).toMatch(/3.*4/);
+    expect(signal).toContain(REPLY_LINE);
+    expect(signal).toContain(`vrt_${"T".repeat(32)}`);
+    expect(delegationIdOfPrompt(signal)).toBe("d-42");
+  });
+});
 
 describe("renderDelegationEnvelope", () => {
   it("tags the message as the named user's request relayed by Agent Vox, quoting the trimmed transcript", () => {

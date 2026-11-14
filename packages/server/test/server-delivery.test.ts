@@ -503,6 +503,14 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(state().agent.lastEnded).toBeNull();
   });
 
+  it("publishes a new binding generation when the same session is bound again", () => {
+    const first = state().session?.bindingGeneration;
+    expect(first).toBeTypeOf("number");
+    server.bindSession({ sessionId: SESSION_ID, socketPath: newSocketPath, token: null, label: "delivery-test", cwd: null, interrupt: { kind: "none" } });
+    expect(state().session?.id).toBe(SESSION_ID);
+    expect(state().session?.bindingGeneration).toBe((first ?? 0) + 1);
+  });
+
   it("keeps the session's own last request when the same session is bound again", async () => {
     expect(await claim()).toBeNull();
     speakAndDelegate("d_own", "run the tests");

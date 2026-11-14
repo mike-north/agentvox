@@ -10,7 +10,7 @@
  * Responsible for: producing `.stage/vox` and failing when a test file would overwrite a plugin
  * file. Not responsible for running anything.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,6 +48,10 @@ export function stagePlugin(): string {
     mkdirSync(dirname(target), { recursive: true });
     cpSync(file, target);
   }
+  // The scratch-session probe is tested against the host here without entering the installed plugin.
+  const probe = join(STAGED_PLUGIN, "hooks/settled-probe.ts");
+  if (existsSync(probe)) throw new Error("the staged probe would overwrite a plugin file");
+  copyFileSync(resolve(packageRoot, "../server/e2e/harness/settled-probe.ts"), probe);
   return STAGED_PLUGIN;
 }
 

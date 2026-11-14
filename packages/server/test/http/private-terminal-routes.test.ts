@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
+import { registerContextRoutes } from "../../src/http/context-api.js";
 import { registerRequestRoutes } from "../../src/http/requests-api.js";
 import { postToBridge } from "../../e2e/scenarios/rebind-last-request.js";
 import { Router } from "../../src/http/router.js";
@@ -41,6 +42,27 @@ it.each(["/api/reply-token", "/api/requests/claim"])("serves %s only on the priv
     });
     expect(response.status).toBe(404);
     expect(await postSocket(socket.path, path)).toBe(200);
+  } finally {
+    await socket.close();
+    await tcp.close();
+  }
+});
+
+it.each([
+  ["/api/context/claim", { sessionId: "session", compatible: true }],
+  ["/api/context/receipt", { sessionId: "session", id: "row", stored: true }],
+])("serves context route %s only on the private socket", async (path, body) => {
+  const home = await mkdtemp(join(tmpdir(), "vox-context-routes-"));
+  const router = new Router();
+  registerContextRoutes(router, { claim: () => ({ id: "row", text: "private words" }), receipt: () => true, fallback: () => true });
+  const tcp = await listen(router);
+  const socket = await listenPrivately(router, home, Number(new URL(tcp.baseUrl).port));
+  try {
+    const response = await fetch(`${tcp.baseUrl}${path}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(404);
+    expect(await postSocket(socket.path, path, body)).toBe(200);
   } finally {
     await socket.close();
     await tcp.close();
