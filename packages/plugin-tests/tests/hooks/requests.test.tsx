@@ -146,3 +146,36 @@ test("a bridge that went down is not asked for requests", async ($, on) => {
 
   expect(urls(bridge).length).toBe(before);
 });
+
+
+test("a session change after claim drops the request without submitting it", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const submitted: string[] = [];
+  on("prompt.submit", (_, e) => { submitted.push(e.text); return { text: e.text }; });
+  engine.bridge.claims.push({ id: "d_clear", text: ENVELOPE });
+  engine.duringClaim = () => { engine.sessionId = "sess-after-clear"; };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.advance(1000);
+  expect(submitted).toEqual([]);
+  expect(posted(engine.bridge)).toContainEqual({
+    url: `${BRIDGE}/api/requests/dropped`,
+    body: { sessionId: SESSION_ID, requestId: "d_clear", reason: "session-changed" },
+  });
+});
+
+test("clear retires the old session and reports its successor without waiting for a tick", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
+  on("classic.SessionStart", () => ({}));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.session.end({ reason: "clear", sessionId: SESSION_ID, resume: { id: SESSION_ID } });
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-retirement" &&
+    JSON.stringify(hit.body) === JSON.stringify({ sessionId: SESSION_ID, socketPath: "/tmp/cc-socks/123.sock" }))).toBe(true);
+  engine.sessionId = "sess-after-clear";
+  await $.classic.SessionStart({ source: "clear" });
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" &&
+    (hit.body as { sessionId?: string }).sessionId === "sess-after-clear")).toBe(true);
+});

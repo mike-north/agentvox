@@ -681,7 +681,7 @@ describe("the bridge state the server publishes", () => {
 });
 
 describe("POST /api/surface/commands: session.bind (a surface binds the bridge to a session)", () => {
-  it("reports an unusable session listing through the real command route", async () => {
+  it("does not run a session listing when a surface names an unreported session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vox-listing-"));
     const stub = join(dir, "claude");
     writeFileSync(stub, "#!/bin/sh\nprintf 'private non-json text'\n", { mode: 0o755 });
@@ -696,7 +696,7 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
       const res = await postJson(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
         surface: BAND, command: { type: "command", id: "bad-list", name: "session.bind", args: { sessionId: "s-new" } },
       });
-      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "Could not list Claude Code sessions here. Session listing may be turned off in this environment." });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "Can't find this session. Press Call in the session you want." });
     } finally {
       await bridge.close();
     }

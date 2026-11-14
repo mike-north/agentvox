@@ -21,7 +21,7 @@ describe("the claude guard", () => {
   });
 
   it("refuses the bridge's session lookup and records it, so the real claude never runs", async () => {
-    await expect(listClaudeSessions(execRunCommand)).rejects.toThrow("claude agents --json` failed");
+    await expect(listClaudeSessions(execRunCommand)).rejects.toThrow("Could not list Claude Code sessions here.");
     expect(takeClaudeCalls()).toEqual(["agents --json"]);
   });
 

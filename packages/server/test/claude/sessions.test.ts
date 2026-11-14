@@ -143,9 +143,9 @@ describe("listClaudeSessions", () => {
     expect(calls).toEqual([["claude", "agents", "--json"]]);
   });
 
-  it("wraps command failure in a printable error", async () => {
+  it("reports a failed listing with the same plain unavailable message as unusable output", async () => {
     const run: RunCommand = () => Promise.reject(new Error("spawn claude ENOENT"));
-    await expect(listClaudeSessions(run)).rejects.toThrow(/claude agents --json.*ENOENT/);
+    await expect(listClaudeSessions(run)).rejects.toThrow("Could not list Claude Code sessions here. Session listing may be turned off in this environment.");
   });
 });
 

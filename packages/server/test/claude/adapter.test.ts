@@ -129,6 +129,29 @@ function spoken(id: string, words: string): DelegatedRequest {
 }
 
 describe("ClaudeCodeAdapter", () => {
+  describe("reported-session claim outcomes", () => {
+    it("ignores old conversation hooks while awaiting its replacement", () => {
+      const h = harness(SESSION, { moduleReported: true });
+      h.adapter.retireSession();
+      expect(h.adapter.isBoundSession(BOUND, SESSION.cwd)).toBe(false);
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
+      expect(h.events).toEqual([]);
+    });
+
+    it("never reoffers a request already entered or refused when a stale mismatch arrives", async () => {
+      for (const outcome of ["entered", "refused"] as const) {
+        const h = harness(SESSION, { moduleReported: true });
+        await h.adapter.post(spoken("d_done", "Run the tests"));
+        expect(h.adapter.claim(BOUND)?.id).toBe("d_done");
+        if (outcome === "entered") h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: "d_done" });
+        else h.adapter.dropped({ sessionId: BOUND, requestId: "d_done", reason: "refused" });
+        h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+        expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_done", reason: "session-changed" })).toBe(false);
+        expect(h.adapter.claim(OTHER)).toBeNull();
+      }
+    });
+  });
+
   describe("delivery: plugin offer or inbox, never both", () => {
     it("offers a request to an attached plugin and posts nothing to the inbox", async () => {
       const h = harness();
@@ -744,6 +767,26 @@ describe("ClaudeCodeAdapter", () => {
         watched[0]?.onChange(false);
         await settle();
         expect(h.adapter.describe().session.reachable).toBe(false);
+      });
+
+      it("does not apply an old lookup after a clear has replaced the session", async () => {
+        let finish: (value: BoundSession | null) => void = () => { throw new Error("lookup did not start"); };
+        const lookup = new Promise<BoundSession | null>((resolve) => { finish = resolve; });
+        const { h, settle } = following(() => lookup);
+        h.adapter.sessionReported();
+        const replacement = { ...SESSION, sessionId: OTHER, token: "new-token" };
+        h.adapter.followClearedSession(replacement);
+        finish({ ...RESUMED, token: "old-token" });
+        await settle();
+        expect(h.adapter.session).toEqual(replacement);
+      });
+
+      it("refreshes the inbox token when the same process reports new credentials", async () => {
+        const { h, settle } = following(() => Promise.resolve({ ...SESSION, token: "replacement-token" }));
+        h.adapter.sessionReported();
+        await settle();
+        expect(h.adapter.session.socketPath).toBe(SESSION.socketPath);
+        expect(h.adapter.session.token).toBe("replacement-token");
       });
 
       it("does not adopt the same socket again, or a different session", async () => {

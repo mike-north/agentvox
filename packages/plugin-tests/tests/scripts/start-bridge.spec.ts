@@ -317,3 +317,21 @@ describe("start-bridge.sh, a log it cannot make private", () => {
     expect(readFileSync(target, "utf8")).toBe("not ours\n");
   });
 });
+
+describe("session handoff at startup", () => {
+  it("passes the inbox token through the environment rather than process arguments", () => {
+    const argsFile = join(work, "handoff-args");
+    const envFile = join(work, "handoff-env");
+    fakeExecutable("curl", "exit 22");
+    const voxBin = fakeExecutable("fake-vox", `printf '%s\\n' "$@" > '${argsFile}'\nprintf '%s\\n' "$CLAUDE_CODE_MESSAGING_TOKEN" "$CLAUDE_CODE_MESSAGING_SOCKET" "$VOX_SESSION_HANDOFF" > '${envFile}'`);
+    const result = spawnSync("bash", [SCRIPT, "session-1", "/work/dir"], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "8080", VOX_BIN: voxBin, CLAUDE_CODE_MESSAGING_TOKEN: "fake-token", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/123.sock" }, encoding: "utf8",
+    });
+    expect(result.status).toBe(1); // The stand-in exits without starting a bridge.
+    expect(readFileSync(envFile, "utf8").trim().split("\n")).toEqual(["fake-token", "/tmp/cc-socks/123.sock", "1"]);
+    const args = readFileSync(argsFile, "utf8").trim().split("\n");
+    expect(args).toContain("--session-id");
+    expect(args).not.toContain("fake-token");
+    expect(args).not.toContain("--token");
+  });
+});

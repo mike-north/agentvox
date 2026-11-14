@@ -157,6 +157,7 @@ beforeEach(async () => {
     },
   };
   server = new AgentVoxServer({
+    validateSessionSocket: () => Promise.resolve(process.pid),
     mintReplyToken: () => TEST_REPLY_TOKEN,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),

@@ -106,8 +106,10 @@ import {
 } from "./surface";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
+const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}/api/session-report`;
 const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
 const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
+const SESSION_RETIREMENT_URL = `${BRIDGE_ORIGIN}/api/session-retirement`;
 const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
 /**
  * Whether the band draws its line in every session with the plugin, even while no bridge runs
@@ -278,6 +280,10 @@ interface BandLink {
   readonly http: BridgeHttp;
   /** The clock turning the spinner, running only while the band shows something under way. */
   spinner: Timer | null;
+  /** The conversation and bridge run for which a private inbox report was accepted. */
+  reported: { readonly sessionId: string; readonly run: string } | null;
+  /** Whether one report is in flight. */
+  reporting: boolean;
   /** The reply-token handoff to this session's main conversation; see {@link handOverToken}. */
   readonly token: TokenHandoff;
 }
@@ -709,6 +715,24 @@ async function tick($: EngineInterface, link: BandLink): Promise<void> {
   }
 }
 
+/** Reports this main session's private inbox without putting credentials in surface commands. */
+async function reportSession($: EngineInterface, link: BandLink): Promise<boolean> {
+  try {
+    const sessionId = await $.session.id();
+    const socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
+    const token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN");
+    if (!sessionId || !socketPath || !token) return false;
+    const cwd = await $.session.cwd();
+    const result = await fetchBridge($, link, SESSION_REPORT_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, cwd, socketPath, token }),
+    });
+    if (!result.ok || link.held === null || (await $.session.id()) !== sessionId) return false;
+    link.reported = { sessionId, run: link.held.run };
+    return true;
+  } catch { return false; }
+}
+
 /** The companion page's address, naming the call's user when `VOX_USER_NAME` is set. */
 async function pageUrl($: EngineInterface): Promise<string> {
   const user = await $.env.get("VOX_USER_NAME");
@@ -782,6 +806,15 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
   };
   try {
     const sessionId = await $.session.id();
+    let socket: string | undefined;
+    let token: string | undefined;
+    try {
+      socket = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
+      token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN");
+    } catch {
+      return fail("Can't identify this session's inbox. Check the session and try again.");
+    }
+    if (!socket || !token) return fail("Can't identify this session's inbox. Check the session and try again.");
     if (link.reachable !== true) await poll($, link);
     if (link.reachable !== true) {
       press.calling = "starting";
@@ -791,6 +824,7 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       press.calling = "asking";
       await poll($, link);
     }
+    if (!(await reportSession($, link))) return fail("Can't verify this session's inbox. Check that the session is still running.");
     if (link.held?.state.tcp !== "listening") return fail("Agent Vox's page port is in use or its listener is not available.");
     const answer = await ask($, link, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
@@ -1251,6 +1285,8 @@ export const register: Register = (on) => {
     polling: false,
     http: createBridgeHttp(),
     spinner: null,
+    reported: null,
+    reporting: false,
     token: { seen: null, generation: null, owed: null, asking: false, appendedRow: null },
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
@@ -1346,6 +1382,26 @@ export const register: Register = (on) => {
     return result;
   });
 
+  // A clear keeps the process but ends the old conversation. Its successor reports immediately.
+  on("session.end", async ($, e, next) => {
+    if (e.reason === "clear") {
+      try {
+        const socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
+        if (socketPath) {
+          await fetchBridge($, link, SESSION_RETIREMENT_URL, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sessionId: e.sessionId, socketPath }),
+          });
+        }
+      } catch { /* The next report also identifies the replacement. */ }
+    }
+    return next(e);
+  });
+  on("classic.SessionStart", async ($, e, next) => {
+    if (e.source === "clear" && e.agent_type === undefined) await reportSession($, link);
+    return next(e);
+  });
+
   on("session.start", async ($, e, next) => {
     // Submits a claimed request as the user's turn and tells the bridge whether it entered. A
     // request claimed mid-turn waits here for that turn to end, so the claim loop does not wait
@@ -1353,8 +1409,14 @@ export const register: Register = (on) => {
     const submit = async (sessionId: string, request: SpokenRequest): Promise<void> => {
       let dropped: string | null;
       try {
-        const result = await $.prompt.submit({ text: request.text, asUser: true });
-        dropped = result.drop ?? null;
+        // A clear can happen after the bridge hands out a request. Never submit it into the
+        // replacement conversation under the old identity.
+        if ((await $.session.id()) !== sessionId) {
+          dropped = "session-changed";
+        } else {
+          const result = await $.prompt.submit({ text: request.text, asUser: true });
+          dropped = result.drop ?? null;
+        }
       } catch (err) {
         dropped = err instanceof Error ? err.message : String(err);
       }
@@ -1403,7 +1465,14 @@ export const register: Register = (on) => {
 
     void poll($, link);
     $.clock.every(TICK_MS, () => {
-      void tick($, link);
+      void tick($, link).then(async () => {
+        const id = await $.session.id();
+        const run = link.held?.run;
+        if (run !== undefined && !link.reporting && (link.reported?.sessionId !== id || link.reported.run !== run)) {
+          link.reporting = true;
+          try { await reportSession($, link); } finally { link.reporting = false; }
+        }
+      }).catch(() => { /* The next tick can try reporting again. */ });
       void claim();
       void handOverToken($, link);
     });

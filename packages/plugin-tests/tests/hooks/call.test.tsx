@@ -464,3 +464,50 @@ for (const surface of SURFACES) {
     expect(status(engine)?.callError).toBeNull();
   });
 }
+
+test("the session reports its inbox privately before /vox:voice places a call", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.env["CLAUDE_CODE_MESSAGING_SOCKET"] = "/tmp/cc-socks/123.sock";
+  engine.env["CLAUDE_CODE_MESSAGING_TOKEN"] = "fake-session-token";
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await voxVoice($);
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" && JSON.stringify(hit.body) === JSON.stringify({ sessionId: HERE, cwd: "/repo", socketPath: "/tmp/cc-socks/123.sock", token: "fake-session-token" }))).toBe(true);
+  expect(engine.processes.some((args) => args.includes("agents"))).toBe(false);
+});
+
+test("a missing session socket fails plainly instead of calling another session", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  delete engine.env["CLAUDE_CODE_MESSAGING_SOCKET"];
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await voxVoice($)).toMatch(/session.*inbox/i);
+  expect(places(engine)).toHaveLength(0);
+});
+
+test("the Call button reports its inbox privately before placing the call", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount({ ...BAND, surface: "terminal" });
+  await ui.press({ key: "call" });
+  await ui.unmount();
+  const reportIndex = engine.bridge.hits.findIndex((hit) => hit.path === "/api/session-report");
+  const callIndex = engine.bridge.hits.findIndex((hit) => hit.path === "/api/surface/commands");
+  expect(reportIndex).toBeGreaterThanOrEqual(0);
+  expect(callIndex).toBeGreaterThan(reportIndex);
+  expect(engine.processes.some((args) => args.includes("agents"))).toBe(false);
+});
+
+test("a missing session token fails plainly instead of placing a call", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  delete engine.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await voxVoice($)).toMatch(/session.*inbox/i);
+  expect(places(engine)).toHaveLength(0);
+});

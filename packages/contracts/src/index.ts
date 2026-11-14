@@ -173,3 +173,4 @@ export {
   type SayNoticeOutcome,
 } from "./say-notice.js";
 export { BRIDGE_RUN_DIR, BRIDGE_STATE_DIR, bridgeSocketPath } from "./bridge-socket.js";
+export { sessionReportSchema, sessionRetirementSchema, type SessionReport, type SessionRetirement } from "./session-report.js";

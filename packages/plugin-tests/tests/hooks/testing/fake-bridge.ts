@@ -154,6 +154,8 @@ export interface Engine {
   readonly fetchUrls: string[];
   /** How a process run ends; by default it exits 0. A test replaces it (say, to start the bridge). */
   onProcess: (argv: readonly string[]) => ProcessOutcome;
+  /** Runs as the next claim is answered, to model a session change in flight. */
+  duringClaim: (() => void) | null;
   /** The environment `$.env.get` reads; empty by default. */
   readonly env: Record<string, string>;
   /**
@@ -258,7 +260,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     fetchSocketPaths: [],
     fetchUrls: [],
     onProcess: () => ({ exitCode: 0 }),
-    env: { HOME: "/tmp/vox-engine-home" },
+    duringClaim: null,
+    env: { HOME: "/tmp/vox-engine-home", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/123.sock", CLAUDE_CODE_MESSAGING_TOKEN: "fake-session-token" },
     fetchRefusal: null,
     refusedFetches: 0,
     curlMissing: false,
@@ -361,7 +364,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return json(bridge.replyToken.status, bridge.replyToken.body);
     }
     if (url.pathname === "/api/requests/claim") {
-      return json(200, { request: bridge.claims.shift() ?? null });
+      const request = bridge.claims.shift() ?? null;
+      const during = engine.duringClaim;
+      engine.duringClaim = null;
+      during?.();
+      return json(200, { request });
     }
     return json(200, { ok: true });
   };

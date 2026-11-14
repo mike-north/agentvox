@@ -26,6 +26,8 @@ export interface AgentEventSource {
 
 /** The bridge's live handle on one bound agent session. */
 export interface AgentAdapter {
+  /** Whether confirmation must arrive within the original delivery window. */
+  readonly deliveryRequiresTimelyClaim?: boolean;
   /**
    * Offers a spoken request to the session: the user's words with the voice model's lines that
    * give them context, which the adapter words for its agent so the two speakers stay distinct.

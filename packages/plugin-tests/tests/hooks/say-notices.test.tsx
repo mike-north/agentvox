@@ -55,11 +55,11 @@ for (const surface of ["terminal", "desktop"] as const) {
       await clock.advance(10_000);
       const requests = engine.bridge.hits.filter((hit) => hit.via === transport);
       // One snapshot poll at start and one each second after; a claim each second; the call's one
-      // reply-token ask; nothing else.
+      // reply-token ask and one private session report; notices add no request.
       expect(requests.filter((hit) => hit.path === "/api/surface/snapshot")).toHaveLength(11);
       expect(requests.filter((hit) => hit.path === "/api/reply-token")).toHaveLength(1);
       expect(new Set(requests.map((hit) => hit.path))).toEqual(
-        new Set(["/api/surface/snapshot", "/api/requests/claim", "/api/reply-token"]),
+        new Set(["/api/surface/snapshot", "/api/requests/claim", "/api/reply-token", "/api/session-report"]),
       );
       // Every poll names the session so the bridge can hand over its notices.
       expect(new Set(engine.bridge.pollSessionHeaders)).toEqual(new Set([HERE]));
