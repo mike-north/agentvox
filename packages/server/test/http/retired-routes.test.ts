@@ -83,7 +83,7 @@ describe("what replaced them", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
         run: server.stateStore.run,
-        rev: 0,
+        rev: 1,
         // A client that did not ask for the state extensions gets the call without them.
         state: { ...server.stateStore.state, call: { phase: "idle", media: null, placement: null } },
         answers: [],

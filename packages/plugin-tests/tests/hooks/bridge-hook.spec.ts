@@ -13,7 +13,7 @@
  *   as the hook's output; PermissionRequest decisions use `hookSpecificOutput.decision`)
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -32,6 +32,8 @@ interface Seen {
 let answer: { status: number; body: string; delayMs?: number };
 let seen: Seen[];
 let server: Server;
+let socketServer: Server;
+let home: string;
 let port: number;
 const dirs: string[] = [];
 
@@ -41,7 +43,7 @@ const ALLOW = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decis
 beforeEach(async () => {
   answer = { status: 200, body: "{}" };
   seen = [];
-  server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const handle = (req: IncomingMessage, res: ServerResponse): void => {
     let body = "";
     req.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
     req.on("end", () => {
@@ -53,13 +55,21 @@ beforeEach(async () => {
       if (answer.delayMs === undefined) reply();
       else setTimeout(reply, answer.delayMs);
     });
-  });
+  };
+  server = createServer(handle);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   port = (server.address() as AddressInfo).port;
+  home = mkdtempSync(join(tmpdir(), "vox-hook-home-"));
+  dirs.push(home);
+  const runDir = join(home, ".agentvox", "run");
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  socketServer = createServer(handle);
+  await new Promise<void>((resolve) => socketServer.listen(join(runDir, `${String(port)}.sock`), resolve));
 });
 
 afterEach(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => socketServer.close(() => resolve()));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -86,7 +96,7 @@ async function runHook(
   const copy = pluginCopyFor(toPort);
   dirs.push(copy.root);
   return new Promise((resolve, reject) => {
-    const child = spawn("/bin/bash", [copy.script, hook, String(seconds)], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("/bin/bash", [copy.script, hook, String(seconds)], { env: { ...env, HOME: home }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let stdinError: string | undefined;
@@ -197,7 +207,7 @@ describe("the engine reading bridge-hook.sh's output", () => {
     const copy = pluginCopyFor(port);
     dirs.push(copy.root);
 
-    const response = await firstPromptHookResponse(copy);
+    const response = await firstPromptHookResponse(copy, undefined, home);
 
     expect(response.outcome).toBe("success");
     expect(JSON.parse(response.stdout ?? "")).toEqual(JSON.parse(answer.body));
@@ -222,7 +232,7 @@ describe("the engine reading bridge-hook.sh's output", () => {
         allowUnsandboxedCommands: false,
         network: { allowedDomains: [], allowLocalBinding: false },
       },
-    });
+    }, home);
 
     expect(response.outcome).toBe("success");
     expect(JSON.parse(response.stdout ?? "")).toEqual(JSON.parse(answer.body));
@@ -234,7 +244,7 @@ describe("the engine reading bridge-hook.sh's output", () => {
     const copy = pluginCopyFor(port);
     dirs.push(copy.root);
 
-    const response = await firstPromptHookResponse(copy);
+    const response = await firstPromptHookResponse(copy, undefined, home);
 
     expect(response.outcome).toBe("success");
     expect(response.stdout ?? "").toBe("");

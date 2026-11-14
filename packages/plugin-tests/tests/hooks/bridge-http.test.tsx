@@ -23,6 +23,17 @@ const HERE = "sess-here";
 const NONESSENTIAL = "nonessential network traffic is disabled for this session";
 const START = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
 
+test("polls the bridge through the user's private socket", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.env["HOME"] = "/tmp/vox-engine-home";
+  await $.session.start(START);
+  await clock.advance(5000);
+  expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(1);
+  expect(new Set(engine.fetchSocketPaths)).toEqual(new Set(["/tmp/vox-engine-home/.agentvox/run/7331.sock"]));
+  expect(engine.fetchUrls.every((url) => new URL(url).port === "0")).toBe(true);
+});
+
 function status(engine: Engine): VoiceStatus | null {
   return engine.stored("status") as VoiceStatus | null;
 }

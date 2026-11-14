@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  * @see https://code.claude.com/docs/en/hooks (Notification types `idle_prompt`, `permission_prompt`)
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentEventSchema, type AgentEvent, type DelegatedRequest, type PermissionDecision } from "@agtvox/contracts";
 import { ClaudeCodeAdapter, type ClaudeCodeAdapterDeps } from "../../src/claude/adapter.js";
 import type { BoundSession, InterruptCapability } from "../../src/claude/bound-session.js";
@@ -127,6 +127,94 @@ function permissionRequest(
 function spoken(id: string, words: string): DelegatedRequest {
   return { id, exchange: [{ speaker: "user", text: words }] };
 }
+
+describe("conversation context", () => {
+  it("routes context only to the bound session and confirms the stored row", async () => {
+    const h = harness();
+    expect(h.adapter.claimContext(OTHER, true)).toBeNull();
+    expect(h.adapter.claimContext(BOUND, true)).toBeNull();
+    const result = h.adapter.postContext(2, [{ speaker: "user", text: "synthetic words" }]);
+    expect(h.adapter.claimContext(OTHER, true)).toBeNull();
+    const row = h.adapter.claimContext(BOUND, true);
+    expect(row?.text).toContain("[agentvox · context 2]");
+    expect(row?.text).toContain('"synthetic words"');
+    expect(row).not.toBeNull();
+    if (row === null) throw new Error("expected context row");
+    expect(h.adapter.contextReceipt(OTHER, row.id, true)).toBe(false);
+    expect(h.adapter.contextReceipt(BOUND, row.id, true)).toBe(true);
+    expect(await result).toBe(true);
+    h.adapter.close();
+  });
+
+  it("uses an act signal only when the router supplies acknowledged sequences", async () => {
+    const h = harness();
+    attach(h);
+    h.adapter.claimContext(BOUND, true);
+    const stored = h.adapter.postContext(2, [{ speaker: "user", text: "synthetic words" }]);
+    const row = h.adapter.claimContext(BOUND, true);
+    if (row === null) throw new Error("context was not claimed");
+    h.adapter.contextReceipt(BOUND, row.id, true);
+    expect(await stored).toBe(true);
+    await h.adapter.post({ ...spoken("d-1", "synthetic words"), context: { first: 2, last: 2, required: [2] } });
+    const request = h.adapter.claim(BOUND);
+    expect(request?.text).toContain("[agentvox · request d-1]");
+    expect(request?.text).toMatch(/context 2 through 2/);
+    expect(request?.text).not.toContain("synthetic words");
+    expect(request?.context?.rows).toEqual([row]);
+    expect(request?.context?.fallback).toContain('"synthetic words"');
+    h.adapter.close();
+  });
+
+  it("keeps the full request after a receipt deadline even if the claimed row later arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      attach(h);
+      h.adapter.claimContext(BOUND, true);
+      const pending = h.adapter.postContext(1, [{ speaker: "user", text: "synthetic words" }]);
+      const row = h.adapter.claimContext(BOUND, true);
+      if (row === null) throw new Error("context was not claimed");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toBe(false);
+      await h.adapter.post({ ...spoken("d_late", "synthetic words"), context: { first: 1, last: 1, required: [1] } });
+      const request = h.adapter.claim(BOUND);
+      expect(request?.text).toContain('"synthetic words"');
+      expect(request?.context).toBeUndefined();
+      expect(h.adapter.contextReceipt(BOUND, row.id, true)).toBe(false);
+      h.adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the full request if the compatible plugin has stopped polling", async () => {
+    const h = harness();
+    await h.adapter.post({ ...spoken("d-1", "synthetic words"), context: { first: 2, last: 3, required: [2, 3] } });
+    expect(h.inbox).toHaveLength(1);
+    expect(h.inbox[0]).toContain('"synthetic words"');
+    expect(h.inbox[0]).not.toContain("Act on the user's request in context 2 through 3.");
+    expect(h.logged.some((event) => event.kind === "request.context-fallback" && event.ids?.request === "d-1")).toBe(true);
+    h.adapter.close();
+  });
+
+  it("uses the full request when the attached plugin reports an unsupported surface", async () => {
+    const h = harness();
+    attach(h);
+    h.adapter.claimContext(BOUND, false);
+    await h.adapter.post({ ...spoken("d-1", "synthetic words"), context: { first: 2, last: 3, required: [2, 3] } });
+    expect(h.adapter.claim(BOUND)?.text).toContain('"synthetic words"');
+    h.adapter.close();
+  });
+
+  it("records why the session used the full request without logging its words", () => {
+    const h = harness();
+    expect(h.adapter.contextFallback(BOUND, "d-1", "receipt")).toBe(true);
+    const event = h.logged.find((entry) => entry.kind === "request.context-fallback");
+    expect(event?.data).toEqual({ reason: "receipt" });
+    expect(event?.msg).toContain("receipt");
+    h.adapter.close();
+  });
+});
 
 describe("ClaudeCodeAdapter", () => {
   describe("delivery: plugin offer or inbox, never both", () => {

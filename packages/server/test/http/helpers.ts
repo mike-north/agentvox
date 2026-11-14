@@ -77,6 +77,29 @@ export async function postJson(
   return { status: res.status, body: (await res.json()) };
 }
 
+/** POSTs JSON to a bridge's private listener and returns its parsed answer. */
+export function postSocketJson(socketPath: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, path, method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+      res.on("error", reject);
+      res.on("end", () => {
+        try { resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }); }
+        catch (error) { reject(error instanceof Error ? error : new Error(String(error))); }
+      });
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+/** Requires a started bridge to have a private socket before a terminal test addresses it. */
+export function requireSocket(path: string | null): string {
+  if (path === null) throw new Error("test bridge has no private socket");
+  return path;
+}
+
 /** Distinguishes the command ids {@link startCall} sends. */
 let startCallCount = 0;
 

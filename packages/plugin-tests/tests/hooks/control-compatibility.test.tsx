@@ -51,6 +51,7 @@ for (const surface of ["desktop", "terminal"] as const) {
   ] as const) {
     test(`${surface} ${name} retains band, distinct Hang up and its command`, async ($, on) => {
       bandClock(on);
+      on("env.get", () => ({ value: "/tmp/vox-engine-home" }));
       on("state.get", (_, e) => ({
         value: { value: e.key === "status" ? status : null, version: 1 },
       }));

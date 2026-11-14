@@ -38,6 +38,7 @@ import { LIVE_BRIDGE_PORT, startBridge, type RunningBridge } from "./harness/bri
 import { HeadlessChrome } from "./harness/chrome.js";
 import { CHROME_PATH, signalGroup } from "./harness/headless-chrome.js";
 import { LOCALSTACK_ENDPOINT_ENV, LocalstackMailbox, localstackEndpoint, phoneLinkKey, readPhoneLink } from "./harness/localstack.js";
+import { mintPhoneLink } from "./harness/phone-link.js";
 import {
   attributeChanges,
   changedProjects,
@@ -68,7 +69,7 @@ import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from 
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { classifySessionFailure } from "./harness/session-api-errors.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
-import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
+import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, scratchCommitArgs, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -374,7 +375,7 @@ async function makeSessionCwd(runDir: string, checkout: string): Promise<string>
   const branch = (await exec("git", ["branch", "--show-current"], { cwd: checkout })).trim() || "detached-checkout";
   await exec("git", ["init", "--quiet", "-b", branch], { cwd });
   const env = { ...process.env, GIT_AUTHOR_NAME: "call loop", GIT_AUTHOR_EMAIL: "call-loop@invalid", GIT_COMMITTER_NAME: "call loop", GIT_COMMITTER_EMAIL: "call-loop@invalid" };
-  await exec("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "call loop session"], { cwd, env });
+  await exec("git", scratchCommitArgs(process.env["VOX_E2E_COMMIT_AUTHOR"] ?? "call loop <call-loop@invalid>"), { cwd, env });
   return cwd;
 }
 
@@ -517,6 +518,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         eventsDir: join(runDir, "events"),
         home: bridgeHome,
         liveSessionDeps: owned.standIn?.deps ?? null,
+        ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
+        ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
     );
@@ -530,9 +533,12 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         guardedPorts: [probe.port],
         guardedSocketDirs: [dirname(probeSocket.path)],
         runDir,
+        bridgeHome,
+        guardHome: dirname(home.configFile),
         allowedTools: scenario.allowedTools,
         say: scenario.say,
         holdSay: scenario.holdSay === true,
+        settledDelivery: scenario.settledDelivery === true,
         onTerminal: (terminal, sessionId) => {
           owned.terminal = terminal.id ?? terminal.name;
           manifest.update({ terminal, session: { id: sessionId, pid: null } });
@@ -574,9 +580,9 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
             mint: async () => {
               // `vox link`'s own mint, called in-process: the link never reaches a terminal.
               const { mintLink } = (await import(pathToFileURL(join(checkout, "packages/server/src/link-command.ts")).href)) as {
-                mintLink: (port: number, user: string | null) => Promise<{ code: number; stdout: string; stderr: string }>;
+                mintLink: (port: number, user: string | null, fetchImpl?: typeof fetch) => Promise<{ code: number; stdout: string; stderr: string }>;
               };
-              const outcome = await mintLink(port, null);
+              const outcome = await mintPhoneLink(mintLink, port, bridgeHome);
               if (outcome.code !== 0) throw new Error(`minting the phone link failed: ${outcome.stderr.trim()}`);
               const link = outcome.stdout.split("\n")[0] ?? "";
               const key = phoneLinkKey(link);

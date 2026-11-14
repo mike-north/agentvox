@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
+import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
 import { privateHome } from "./support/private-home.js";
 
@@ -181,7 +181,7 @@ function speakAndDelegate(id: string, words: string): void {
 
 /** One poll by the bound session's plugin. */
 async function claim(): Promise<SpokenRequest | null> {
-  const res = await postJson(`${baseUrl}/api/requests/claim`, { sessionId: SESSION_ID });
+  const res = await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: SESSION_ID });
   expect(res.status).toBe(200);
   return (res.body as { request: SpokenRequest | null }).request;
 }
@@ -459,7 +459,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     // No decision: Claude Code's own terminal dialog decides (hooks-receiver.permissionResponseBody).
     expect(await held).toEqual({ status: 200, body: {} });
     expect(state().permission).toBeNull();
-    expect(await postJson(`${baseUrl}/api/requests/claim`, { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
     expect((await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
     expect(await postJson(`${baseUrl}/hooks/stop`, { session_id: SESSION_ID, last_assistant_message: "old" })).toEqual({ status: 200, body: {} });
     expect(state().session).toMatchObject({ label: "rebound", cwd: null, id: NEW_SESSION });
@@ -474,7 +474,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     rebind();
 
     const newClaim = async (): Promise<unknown> =>
-      (await postJson(`${baseUrl}/api/requests/claim`, { sessionId: NEW_SESSION })).body;
+      (await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: NEW_SESSION })).body;
     expect(await newClaim()).toEqual({ request: null });
     expect(await newClaim()).toEqual({ request: null });
     expect(await claim()).toBeNull();
@@ -503,6 +503,14 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(state().agent.lastEnded).toBeNull();
   });
 
+  it("publishes a new binding generation when the same session is bound again", () => {
+    const first = state().session?.bindingGeneration;
+    expect(first).toBeTypeOf("number");
+    server.bindSession({ sessionId: SESSION_ID, socketPath: newSocketPath, token: null, label: "delivery-test", cwd: null, interrupt: { kind: "none" } });
+    expect(state().session?.id).toBe(SESSION_ID);
+    expect(state().session?.bindingGeneration).toBe((first ?? 0) + 1);
+  });
+
   it("keeps the session's own last request when the same session is bound again", async () => {
     expect(await claim()).toBeNull();
     speakAndDelegate("d_own", "run the tests");
@@ -522,7 +530,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     const line = await eventually(() => newInboxLines[0]);
     expect(line).toContain("[agentvox · request d_new]");
     expect(inboxLines).toEqual([]);
-    expect(await postJson(`${baseUrl}/api/requests/claim`, { sessionId: NEW_SESSION })).toEqual({ status: 200, body: { request: null } });
+    expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: NEW_SESSION })).toEqual({ status: 200, body: { request: null } });
   });
 
   it("publishes the new session's adopted id and first activity in the bridge state", async () => {

@@ -14,6 +14,7 @@ import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import type { EventKind } from "../../src/observability/events.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentVoxServer } from "../../src/server.js";
+import { postSocketJson, requireSocket } from "../http/helpers.js";
 import { LaptopStoppingError } from "../../src/web/mailbox-transport.js";
 import { startBridge, type StartedBridge } from "../conformance/bridge-fixture.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone } from "./fake-phone.js";
@@ -86,7 +87,7 @@ describe("a phone's offer while the bridge is stopping", () => {
     const link = await mint();
     // Idle: the stop is agreed without a hang-up; the exit hook leaves the bridge up, as in the
     // moments before a real exit.
-    const stop = await fetch(`${baseUrl}/api/bridge/stop`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const stop = await postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", {});
     expect(stop.status).toBe(200);
     const phone = await openOnPhone(fake, link);
     const error = await phone.exchange("v=0 phone-offer", "phone-stopping").catch((e: unknown) => e);
@@ -109,7 +110,7 @@ describe("a phone's offer while the bridge is stopping", () => {
     const phone = await openOnPhone(fake, link);
     const exchanged = phone.exchange("v=0 phone-offer", "phone-stopping").catch((e: unknown) => e);
     await presigning;
-    const stop = fetch(`${baseUrl}/api/bridge/stop`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hangUp: true }) });
+    const stop = postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", { hangUp: true });
     await vi.waitFor(() => {
       expect(server.stateStore.state.call.phase).toBe("ending");
     });
@@ -129,7 +130,7 @@ describe("a phone's offer while the bridge is stopping", () => {
   it("is refused as stopping after a hang-up stop ended the laptop's call, and no call comes up", async () => {
     const link = await mint();
     expect((await command(PAGE, "laptop-start", "call.start", { sdpOffer: "v=0 laptop" })).type).toBe("ack");
-    const stop = await fetch(`${baseUrl}/api/bridge/stop`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ hangUp: true }) });
+    const stop = await postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", { hangUp: true });
     expect(stop.status).toBe(200);
     const phone = await openOnPhone(fake, link);
     await expect(phone.exchange("v=0 phone-offer", "phone-stopping")).rejects.toBeInstanceOf(LaptopStoppingError);

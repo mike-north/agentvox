@@ -29,7 +29,8 @@
 import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { socketFetch } from "../../src/socket-http.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
 const REQUEST = "Build the demo and tell me when it is ready.";
@@ -37,7 +38,14 @@ const SESSION_A = "e2e-session-a";
 
 /** Posts `body` as JSON to the run's bridge and returns the parsed answer. */
 async function post(ctx: ScenarioContext, path: string, body: unknown): Promise<unknown> {
-  const res = await fetch(`http://127.0.0.1:${String(ctx.bridge.port)}${path}`, {
+  return postToBridge(ctx.bridge.port, ctx.bridge.socketPath, path, body);
+}
+
+/** Posts as a terminal caller, so the scenario exercises the run's private bridge listener. */
+export async function postToBridge(port: number, socketPath: string | null, path: string, body: unknown): Promise<unknown> {
+  if (socketPath === null) throw new Error("the run's bridge has no private socket");
+  const home = dirname(dirname(dirname(socketPath)));
+  const res = await socketFetch(port, home)(`http://127.0.0.1:${String(port)}${path}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

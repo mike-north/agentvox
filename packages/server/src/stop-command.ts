@@ -2,7 +2,7 @@
  * `vox stop`: the one supported way to stop a running bridge, for the person at the terminal.
  *
  * It posts to the bridge's own `POST /api/bridge/stop` route and then waits, a bounded time, for
- * the port to refuse connections, so "stopped" means the bridge is gone. The bridge, not this
+ * the private socket to refuse connections, so "stopped" means the bridge is gone. The bridge, not this
  * command, decides: it refuses while a call is not idle, because stopping would hang up someone's
  * live conversation, unless `--hang-up` says that is meant. Nothing here signals a process by pid
  * or port.
@@ -20,6 +20,9 @@ import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
 import { sandboxUnreachableMessage } from "./doctor-command.js";
+import { socketFetch } from "./socket-http.js";
+import { bridgeSocketPath } from "@agtvox/contracts";
+import { homedir } from "node:os";
 
 /** How long `vox stop` waits for the port to stop answering once the bridge agreed to exit. */
 export const STOP_WAIT_MS = 5_000;
@@ -34,7 +37,7 @@ const POLL_MS = 50;
 export const STOP_HELP = `Usage:
   vox stop [--hang-up]
 
-Asks the running bridge to exit, then waits up to a few seconds until its port stops answering.
+Asks the running bridge to exit, then waits up to a few seconds until its socket stops answering.
 This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
@@ -98,7 +101,7 @@ export interface StopOutcome {
 /** Seams a test replaces; the real network when omitted. */
 export interface StopDeps {
   readonly fetchImpl?: typeof fetch;
-  /** Whether something accepts connections on `port`. */
+  /** Whether the selected bridge's socket accepts connections. */
   readonly isListening?: (port: number) => Promise<boolean>;
   readonly waitMs?: number;
   /** The environment `vox stop` runs in; decides whether a refused connection may be the sandbox's doing. */
@@ -109,10 +112,10 @@ function failure(message: string): StopOutcome {
   return { code: 1, stdout: "", stderr: `vox: ${message}\n` };
 }
 
-/** Whether a TCP connection to 127.0.0.1:`port` is accepted. */
-export function portAccepts(port: number): Promise<boolean> {
+/** Whether the private socket for the bridge on `port` accepts connections. */
+export function socketAccepts(port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = connect({ host: "127.0.0.1", port });
+    const socket = connect({ path: bridgeSocketPath(homedir(), port) });
     socket.once("connect", () => {
       socket.destroy();
       resolve(true);
@@ -136,8 +139,8 @@ const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
  * sees. Never rejects.
  */
 export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps = {}): Promise<StopOutcome> {
-  const fetchImpl = deps.fetchImpl ?? fetch;
-  const isListening = deps.isListening ?? portAccepts;
+  const fetchImpl = deps.fetchImpl ?? socketFetch(port);
+  const isListening = deps.isListening ?? socketAccepts;
   const waitMs = deps.waitMs ?? STOP_WAIT_MS;
   const env = deps.env ?? process.env;
   let response: Response;
@@ -150,7 +153,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
     });
   } catch (err) {
     if (isConnectionFailure(err)) {
-      // Inside Claude Code's sandbox a refused loopback connection says nothing about the bridge,
+      // Inside Claude Code's sandbox a refused socket connection says nothing about the bridge,
       // so "not running" would be a guess that could be false while a call is up.
       if (env["SANDBOX_RUNTIME"] === "1") {
         return failure(`${sandboxUnreachableMessage(port)} Run vox stop from your own terminal.`);

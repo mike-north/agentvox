@@ -107,12 +107,12 @@ describe("the polling surface transport", () => {
   });
 
   describe("GET /api/surface/snapshot", () => {
-    it("answers a first poll with the run, rev 0, the full state and no answers", async () => {
+    it("answers a first poll with the run, the current revision, the full state and no answers", async () => {
       const { status, body } = await poll(base, BAND);
       expect(status).toBe(200);
       expect(body).toEqual({
         run: server.stateStore.run,
-        rev: 0,
+        rev: 1,
         // A client that did not ask for the state extensions gets the call without them.
         state: { ...server.stateStore.state, call: { phase: "idle", media: null, placement: null } },
         answers: [],
@@ -121,9 +121,9 @@ describe("the polling surface transport", () => {
 
     it("leaves the state out when the caller names this run and the current rev", async () => {
       const first = await poll(base, BAND);
-      const second = await poll(base, BAND, { run: first.body.run, since: "0", seen: "0" });
+      const second = await poll(base, BAND, { run: first.body.run, since: String(first.body.rev), seen: "0" });
       expect(second.status).toBe(200);
-      expect(second.body).toEqual({ run: first.body.run, rev: 0, answers: [] });
+      expect(second.body).toEqual({ run: first.body.run, rev: first.body.rev, answers: [] });
       expect("state" in second.body).toBe(false);
     });
 

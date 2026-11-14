@@ -58,6 +58,7 @@ const IDLE_STATE = {
 let health: FakeAnswer;
 let snapshot: FakeAnswer;
 let bridge: Server;
+let socket: Server | null;
 let port: number;
 let client: Client | null;
 
@@ -67,6 +68,7 @@ function snapshotWith(state: unknown, extra: Record<string, unknown> = {}): Fake
 
 beforeEach(async () => {
   client = null;
+  socket = null;
   health = { status: 200, body: { ok: true, version: THIS_VOX } };
   snapshot = snapshotWith(IDLE_STATE);
   bridge = createServer((req, res) => {
@@ -80,6 +82,10 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await client?.close();
+  if (socket !== null) {
+    socket.closeAllConnections();
+    await new Promise<void>((resolve) => { socket?.close(() => { resolve(); }); });
+  }
   bridge.closeAllConnections();
   await new Promise<void>((resolve) => {
     bridge.close(() => {
@@ -128,8 +134,16 @@ async function mcp(extraEnv: Record<string, string> = {}): Promise<{ isError: bo
 async function both(extraEnv: Record<string, string> = {}): Promise<{ cli: Awaited<ReturnType<typeof cli>>; mcp: Awaited<ReturnType<typeof mcp>> }> {
   // An empty HOME unless the case gives one, so the developer's own settings file never reaches a report.
   const env = { HOME: mkdtempSync(join(tmpdir(), "agentvox-home-")), ...extraEnv };
+  const runDir = join(env.HOME, ".agentvox", "run");
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  if (bridge.listening) {
+    socket = createServer((req, res) => { bridge.emit("request", req, res); });
+    await new Promise<void>((resolve) => { socket?.listen(join(runDir, `${String(port)}.sock`), resolve); });
+  }
   const [c, m] = await Promise.all([cli(env), mcp(env)]);
-  return { cli: c, mcp: m };
+  // This suite exercises schema and version leniency; listener wording has its own tests.
+  const withoutListeners = (text: string): string => text.replace(/^Listeners:.*\n/m, "");
+  return { cli: { ...c, stdout: withoutListeners(c.stdout) }, mcp: { ...m, text: withoutListeners(m.text) } };
 }
 
 const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nPermission: none pending\nRemote links: not configured";
@@ -141,7 +155,6 @@ const REPORT_BODY = "Call: idle\nSession: not bound\nRequests in flight: none\nP
 function head(version: string): string {
   return (
     `Agent Vox bridge on port ${String(port)}\n` +
-    `Listeners: TCP 127.0.0.1:${String(port)} only; there is no private socket at ~/.agentvox/run/${String(port)}.sock (bridges older than this vox have none)\n` +
     `Run: run-test-1, revision 12\nVersion: ${version}\n`
   );
 }

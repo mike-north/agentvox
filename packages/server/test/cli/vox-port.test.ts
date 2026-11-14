@@ -42,6 +42,7 @@ beforeEach(() => {
   stubLog = join(dir, "curl.log");
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(dir, "home"));
+  mkdirSync(join(dir, "home", ".agentvox", "run"), { recursive: true, mode: 0o700 });
 });
 
 function stub(name: string, body: string): void {

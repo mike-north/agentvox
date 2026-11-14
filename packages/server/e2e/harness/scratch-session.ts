@@ -11,11 +11,12 @@
  *    {@link ./port-guard.ts port guard} on `SessionStart` and every `PreToolUse`. The guard refuses
  *    any tool call naming port 7331, so the session cannot reach the live bridge whatever it
  *    decides to try. Its log proves it loaded before the call and saw every tool call after it.
- *  - **A plugin copy** of the checkout's with its bridge port patched to the run's port. Every
- *    runtime file of the copy is scanned for 7331, so a new hard-coded port fails the run.
+ *  - **A plugin copy** of the checkout's with its bridge port and socket patched to the run's.
+ *    Runtime files are scanned for the live port and real-home socket paths.
  *  - **One MCP server or none** (`--strict-mcp-config`): the checkout's `vox mcp` on the run's port
  *    when the scenario checks the `say` tool, and none when it checks `vox say` on the command line.
- *  - **The checkout's `vox`** first on the Bash `PATH`, with `VOX_PORT` set, through the guard's
+ *  - **A run-local `vox` wrapper** first on the Bash `PATH`, setting the bridge's home before it
+ *    executes the checkout's `vox`, with `VOX_PORT` set, through the guard's
  *    `SessionStart` (Claude Code's shell snapshot rebuilds `PATH` from a login shell, so an entry
  *    passed in the process environment alone would not survive).
  *  - **The kernel rule** of `scripts/test-sandboxed.sh`: `claude` starts under it inside the
@@ -27,11 +28,12 @@
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
 import { randomUUID } from "node:crypto";
-import { cpSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./system.js";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
+import { patchScratchPlugin } from "./settled-delivery.js";
 import { readGuardLog, type GuardConfig, type GuardRecord } from "./port-guard.js";
 
 /** The installed plugin's id in a user's settings, switched off for the scratch session. */
@@ -72,8 +74,18 @@ interface PortPatch {
 /** Where the plugin names the bridge's port: the hooks' origin and the band's port constant. */
 const PORT_PATCHES: readonly PortPatch[] = [
   { file: "scripts/bridge-hook.sh", from: `ORIGIN="http://127.0.0.1:${String(LIVE_BRIDGE_PORT)}"`, to: (p) => `ORIGIN="http://127.0.0.1:${String(p)}"` },
+  { file: "scripts/bridge-hook.sh", from: `SOCKET="\${SOCKET_DIR}/${String(LIVE_BRIDGE_PORT)}.sock"`, to: (p) => `SOCKET="\${SOCKET_DIR}/${String(p)}.sock"` },
   { file: "hooks/surface.ts", from: `export const BRIDGE_PORT = ${String(LIVE_BRIDGE_PORT)};`, to: (p) => `export const BRIDGE_PORT = ${String(p)};` },
 ];
+
+/** Paths in the copied plugin that must refer to the run's bridge home, never the user's. */
+const SOCKET_PATCHES = [
+  { file: "scripts/bridge-hook.sh", from: '"${HOME}/.agentvox/run"', to: (home: string) => shellQuote(join(home, ".agentvox/run")) },
+  { file: "scripts/bridge-hook.sh", from: '"${HOME}/.agentvox"', to: (home: string) => shellQuote(join(home, ".agentvox")) },
+  { file: "scripts/start-bridge.sh", from: '"${HOME}/.agentvox/run/${PORT}.sock"', to: (home: string) => `${shellQuote(join(home, ".agentvox/run"))}/"\${PORT}.sock"` },
+  { file: "scripts/start-bridge.sh", from: '"${HOME}/.agentvox"', to: (home: string) => shellQuote(join(home, ".agentvox")) },
+  { file: "hooks/register.tsx", from: 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;', to: (home: string) => `const socketPath = ${JSON.stringify(join(home, ".agentvox/run"))} + \`/\${String(BRIDGE_PORT)}.sock\`;` },
+] as const;
 
 /** Files of the plugin copy that never run or reach the model in a session: release notes and tests. */
 function isInert(rel: string): boolean {
@@ -138,10 +150,10 @@ function filesUnder(dir: string, base = dir): string[] {
 }
 
 /**
- * Copies the checkout's plugin into `dest` with its bridge port patched to `port`, then refuses
- * the copy if any runtime file still names 7331.
+ * Copies the checkout's plugin into `dest` with its bridge port and home patched to the run's,
+ * then refuses runtime references to the live port or a socket outside that home.
  */
-export function copyPluginForPort(checkout: string, dest: string, port: number): void {
+export function copyPluginForPort(checkout: string, dest: string, port: number, bridgeHome: string): void {
   cpSync(join(checkout, "agent-plugins/vox"), dest, {
     recursive: true,
     filter: (src) => !src.includes("/node_modules"),
@@ -153,10 +165,35 @@ export function copyPluginForPort(checkout: string, dest: string, port: number):
     if (count !== 1) throw new Error(`plugin copy: expected "${patch.from}" once in ${patch.file}, found ${String(count)}`);
     writeFileSync(path, text.replace(patch.from, patch.to(port)));
   }
+  for (const patch of SOCKET_PATCHES) {
+    const path = join(dest, patch.file);
+    const text = readFileSync(path, "utf8");
+    const count = text.split(patch.from).length - 1;
+    if (count !== 1) throw new Error(`plugin copy: expected ${JSON.stringify(patch.from)} once in ${patch.file}, found ${String(count)}`);
+    writeFileSync(path, text.replace(patch.from, patch.to(bridgeHome)));
+  }
   const naming = filesUnder(dest)
     .filter((rel) => !isInert(rel))
     .flatMap((rel) => livePortMentions(rel, readFileSync(join(dest, rel), "utf8"), LIVE_BRIDGE_PORT).map((mention) => ({ file: rel, mention })));
   if (naming.length > 0) throw new Error(describeLiveMentions(naming));
+  for (const rel of filesUnder(dest).filter((file) => !isInert(file))) {
+    const lines = readFileSync(join(dest, rel), "utf8").split("\n");
+    if (lines.some((line) => !/^\s*(?:\/\/|\/\*|\*|#)/.test(line) && (
+      /(?:\$\{?HOME\}?|\$\{home\})\/\.agentvox(?:\/run)?/.test(line) ||
+      line.replaceAll(join(bridgeHome, ".agentvox/run"), "").includes(".agentvox/run")
+    ))) {
+      throw new Error(`plugin copy: ${rel} still names a real-home socket path`);
+    }
+  }
+}
+
+/** A run-local Bash entry point that gives the checkout's vox the bridge's isolated home. */
+export function writeVoxWrapper(runDir: string, checkout: string, bridgeHome: string): string {
+  const dir = join(runDir, "vox-bin");
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, "vox");
+  writeFileSync(path, `#!/bin/sh\nexport HOME=${shellQuote(bridgeHome)}\nexec ${shellQuote(join(checkout, "packages/server/bin/vox"))} "$@"\n`, { mode: 0o700 });
+  return path;
 }
 
 /**
@@ -363,14 +400,14 @@ const SAY_GATE_GIVE_UP_MS = 100_000;
 
 /**
  * The scratch session's MCP servers: the checkout's `vox mcp` on the run's port, or none. `vox`
- * runs its Node programs with the `node` on its `PATH`, and the session's own `PATH` is hc's
- * daemon's, which may have none, so the server's `PATH` starts with `nodeDir`.
+ * runs its Node programs with the `node` on its `PATH`, and uses the isolated bridge home. The
+ * session's own `PATH` is hc's daemon's, which may have no Node, so the server's starts with it.
  */
-export function scratchMcpConfig(checkout: string, port: number, say: SayPath, nodeDir: string): Record<string, unknown> {
+export function scratchMcpConfig(checkout: string, port: number, say: SayPath, nodeDir: string, bridgeHome: string): Record<string, unknown> {
   return {
     mcpServers:
       say === "mcp"
-        ? { vox: { command: join(checkout, "packages/server/bin/vox"), args: ["mcp"], env: { VOX_PORT: String(port), PATH: `${nodeDir}:/usr/bin:/bin` } } }
+        ? { vox: { command: join(checkout, "packages/server/bin/vox"), args: ["mcp"], env: { HOME: bridgeHome, VOX_PORT: String(port), PATH: `${nodeDir}:/usr/bin:/bin` } } }
         : {},
   };
 }
@@ -388,6 +425,7 @@ export function scratchCommand(opts: {
   readonly extraPorts: readonly number[];
   readonly extraSocketDirs: readonly string[];
   readonly claudeArgs: readonly string[];
+  readonly guardHome: string;
 }): string[] {
   return [
     "/bin/sh",
@@ -405,6 +443,7 @@ export function scratchCommand(opts: {
     // Set after the CLAUDE* scrub, which would otherwise drop it; the settings say the same.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
     `VOX_PORT=${String(opts.port)}`,
+    `HOME=${opts.guardHome}`,
     "/bin/bash",
     SANDBOX_WRAPPER,
     "claude",
@@ -433,6 +472,10 @@ export interface ScratchSessionOptions {
   readonly guardedSocketDirs: readonly string[];
   /** The run's directory: the plugin copy, settings, guard log and debug log go here. */
   readonly runDir: string;
+  /** The test bridge's private home, shared with its terminal callers. */
+  readonly bridgeHome: string;
+  /** The user's home, whose sockets the outer kernel guard must protect. */
+  readonly guardHome: string;
   /** Tools the session may use without a prompt, e.g. `Bash(git branch:*)`. */
   readonly allowedTools: readonly string[];
   readonly say: SayPath;
@@ -441,6 +484,8 @@ export interface ScratchSessionOptions {
    * answer stays open however the model runs its other commands.
    */
   readonly holdSay?: boolean;
+  /** Enables the scenario-only conversation delivery probe in the disposable plugin copy. */
+  readonly settledDelivery?: boolean;
   /** The session's model; a fast one by default, since the loop tests the bridge, not Claude. */
   readonly model?: string;
   /**
@@ -460,10 +505,13 @@ export class ScratchSession {
   readonly guardLog: string;
   readonly checkout: string;
   readonly port: number;
+  /** The isolated bridge home and the Bash entry point that supplies it. */
+  readonly bridgeHome: string;
+  readonly voxWrapper: string;
   /** The file whose existence releases a held `say`; null when the run holds none. */
   private readonly sayRelease: string | null;
 
-  private constructor(init: { sessionId: string; terminal: string; pluginDir: string; debugFile: string; guardLog: string; checkout: string; port: number; sayRelease: string | null }) {
+  private constructor(init: { sessionId: string; terminal: string; pluginDir: string; debugFile: string; guardLog: string; checkout: string; port: number; bridgeHome: string; voxWrapper: string; sayRelease: string | null }) {
     this.sayRelease = init.sayRelease;
     this.sessionId = init.sessionId;
     this.terminal = init.terminal;
@@ -472,6 +520,8 @@ export class ScratchSession {
     this.guardLog = init.guardLog;
     this.checkout = init.checkout;
     this.port = init.port;
+    this.bridgeHome = init.bridgeHome;
+    this.voxWrapper = init.voxWrapper;
   }
 
   /** Lets a held `say` through, and every later one: the gate stays open. A no-op when the run holds none. */
@@ -482,13 +532,19 @@ export class ScratchSession {
   static async start(opts: ScratchSessionOptions): Promise<ScratchSession> {
     const sessionId = randomUUID();
     const pluginDir = join(opts.runDir, "plugin-vox");
-    copyPluginForPort(opts.checkout, pluginDir, opts.port);
+    copyPluginForPort(opts.checkout, pluginDir, opts.port, opts.bridgeHome);
+    if (opts.settledDelivery === true) {
+      const register = join(pluginDir, "hooks/register.tsx");
+      copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "settled-probe.ts"), join(pluginDir, "hooks/settled-probe.ts"));
+      writeFileSync(register, patchScratchPlugin(readFileSync(register, "utf8"), opts.runDir));
+    }
+    const voxWrapper = writeVoxWrapper(opts.runDir, opts.checkout, opts.bridgeHome);
     const guardLog = join(opts.runDir, "port-guard.jsonl");
     const guardConfig: GuardConfig = {
       runPort: opts.port,
       guardedPorts: [LIVE_BRIDGE_PORT, ...opts.guardedPorts],
       forbidVoxCli: opts.say === "mcp",
-      voxBinDir: join(opts.checkout, "packages/server/bin"),
+      voxBinDir: dirname(voxWrapper),
       nodeDir: dirname(process.execPath),
       log: guardLog,
       kernelProbePorts: [SANDBOX_CANARY_PORT, ...opts.guardedPorts],
@@ -502,7 +558,7 @@ export class ScratchSession {
     const sayGateCommand = sayRelease === null ? undefined : [process.execPath, SAY_GATE_PROGRAM, sayRelease, String(SAY_GATE_GIVE_UP_MS)].map(shellQuote).join(" ");
     writeFileSync(settingsFile, JSON.stringify(scratchSettings({ guardCommand, allow: opts.allowedTools, ...(sayGateCommand === undefined ? {} : { sayGateCommand }) })));
     const mcpConfig = join(opts.runDir, "mcp.json");
-    writeFileSync(mcpConfig, JSON.stringify(scratchMcpConfig(opts.checkout, opts.port, opts.say, dirname(process.execPath))));
+    writeFileSync(mcpConfig, JSON.stringify(scratchMcpConfig(opts.checkout, opts.port, opts.say, dirname(process.execPath), opts.bridgeHome)));
     const debugFile = join(opts.runDir, "claude-debug.log");
     const claudeArgs = [
       "--session-id",
@@ -524,7 +580,7 @@ export class ScratchSession {
       "--permission-mode",
       "default",
     ];
-    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, extraSocketDirs: opts.guardedSocketDirs, claudeArgs });
+    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, extraSocketDirs: opts.guardedSocketDirs, claudeArgs, guardHome: opts.guardHome });
     const name = `vox-e2e-${sessionId.slice(0, 8)}`;
     // Recorded by name first: if hc started the terminal but its reply is unreadable, teardown
     // still ends it by the name this run gave it.
@@ -537,7 +593,7 @@ export class ScratchSession {
       terminal = name;
     }
     opts.onTerminal({ name, id: terminal }, sessionId);
-    return new ScratchSession({ sessionId, terminal, pluginDir, debugFile, guardLog, checkout: opts.checkout, port: opts.port, sayRelease });
+    return new ScratchSession({ sessionId, terminal, pluginDir, debugFile, guardLog, checkout: opts.checkout, port: opts.port, bridgeHome: opts.bridgeHome, voxWrapper, sayRelease });
   }
 
   /** The terminal's screen and history, as `hc read` prints it. */
@@ -600,7 +656,7 @@ export class ScratchSession {
   /**
    * Proves, before the call, that the session reaches only the run's bridge: the plugin copy names
    * the run's port, the debug log loaded only that copy of vox, the guard ran at session start,
-   * and the session's Bash resolves `vox` to the checkout's and has `VOX_PORT` set to the run's
+   * and the session's Bash resolves `vox` to the run's wrapper and has `VOX_PORT` set to the run's
    * port. Returns the evidence lines.
    */
   async proveBeforeCall(timeoutMs = 20_000): Promise<string[]> {
@@ -609,6 +665,11 @@ export class ScratchSession {
       const text = readFileSync(join(this.pluginDir, patch.file), "utf8");
       if (!text.includes(patch.to(this.port))) throw new Error(`isolation: ${patch.file} in the plugin copy does not name port ${String(this.port)}`);
       evidence.push(`${patch.file}: ${patch.to(this.port)}`);
+    }
+    for (const patch of SOCKET_PATCHES) {
+      const text = readFileSync(join(this.pluginDir, patch.file), "utf8");
+      if (!text.includes(patch.to(this.bridgeHome))) throw new Error(`isolation: ${patch.file} in the plugin copy does not name the run's socket`);
+      evidence.push(`${patch.file}: uses the run's bridge home`);
     }
     evidence.push(`plugin copy: no runtime file names ${String(LIVE_BRIDGE_PORT)}`);
 
@@ -641,7 +702,7 @@ export class ScratchSession {
   /** Runs a shell that prints which `vox` it finds and its `VOX_PORT`; fails unless they are the run's. */
   async #vetBash(shell: string, args: readonly string[], what: string): Promise<string> {
     const [vox, voxPort] = (await exec(shell, args, { env: { HOME: process.env["HOME"] ?? "", USER: process.env["USER"] ?? "", PATH: "/usr/bin:/bin" } })).trim().split("\n").slice(-2);
-    const expected = join(this.checkout, "packages/server/bin/vox");
+    const expected = this.voxWrapper;
     if (vox !== expected) throw new Error(`isolation: the session's Bash (${what}) runs ${String(vox)} for vox, not ${expected}`);
     if (voxPort !== String(this.port)) throw new Error(`isolation: the session's Bash (${what}) has VOX_PORT=${String(voxPort)}`);
     return `session Bash (${what}, then its environment file): vox is ${expected}, VOX_PORT=${String(this.port)}`;

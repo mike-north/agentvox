@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -29,15 +29,24 @@ import {
   scratchCommand,
   scratchMcpConfig,
   scratchSettings,
+  writeVoxWrapper,
   trustSelectionIsYes,
   vetGuardCoverage,
   vetKernelRule,
   vetPluginCopies,
   type AfterRunSources,
 } from "../../e2e/harness/scratch-session.js";
-import { freePort, invocationDir, portAnswers } from "../../e2e/harness/system.js";
+import { freePort, invocationDir, portAnswers, scratchCommitArgs } from "../../e2e/harness/system.js";
+
 import type { LoggedEvent } from "../../src/observability/events.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
+
+describe("scratch commit author", () => {
+  it("passes the requested identity as the commit author", () => {
+    const args = scratchCommitArgs("Example User <example@example.invalid>");
+    expect(args[args.indexOf("--author") + 1]).toBe("Example User <example@example.invalid>");
+  });
+});
 
 afterAll(removeScratchDirs);
 
@@ -49,8 +58,10 @@ function fakePluginCheckout(hook: string, surface: string): string {
   const root = scratchDir("agentvox-e2e-plugin-");
   mkdirSync(join(root, "agent-plugins/vox/scripts"), { recursive: true });
   mkdirSync(join(root, "agent-plugins/vox/hooks"), { recursive: true });
-  writeFileSync(join(root, "agent-plugins/vox/scripts/bridge-hook.sh"), hook);
+  writeFileSync(join(root, "agent-plugins/vox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/7331.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
   writeFileSync(join(root, "agent-plugins/vox/hooks/surface.ts"), surface);
+  writeFileSync(join(root, "agent-plugins/vox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
+  writeFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
   return root;
 }
 
@@ -60,34 +71,38 @@ const SURFACE_LINE = "export const BRIDGE_PORT = 7331;";
 describe("the scratch plugin copy", () => {
   it("patches this checkout's real plugin to the run's port and leaves no 7331 in either file", () => {
     const dest = join(scratchDir("agentvox-e2e-copy-"), "plugin-vox");
-    copyPluginForPort(CHECKOUT, dest, TEST_PORT);
+    copyPluginForPort(CHECKOUT, dest, TEST_PORT, "/tmp/run-home");
     const hook = readFileSync(join(dest, "scripts/bridge-hook.sh"), "utf8");
     const surface = readFileSync(join(dest, "hooks/surface.ts"), "utf8");
     expect(hook).toContain(`ORIGIN="http://127.0.0.1:${String(TEST_PORT)}"`);
     expect(surface).toContain(`export const BRIDGE_PORT = ${String(TEST_PORT)};`);
     expect(hook).not.toContain("7331");
     expect(surface).not.toContain("7331");
+    expect(hook).toContain("/tmp/run-home/.agentvox/run");
+    expect(hook).not.toContain('${HOME}/.agentvox');
+    expect(readFileSync(join(dest, "hooks/register.tsx"), "utf8")).toContain('/tmp/run-home');
+    expect(readFileSync(join(dest, "scripts/start-bridge.sh"), "utf8")).not.toContain('${HOME}/.agentvox');
   });
 
   it("refuses a plugin whose port constant moved, rather than copying it unpatched", () => {
     const root = fakePluginCheckout(HOOK_LINE, "export const BRIDGE_PORT: number = 7331;\n");
     const dest = join(root, "copy");
     expect(() => {
-      copyPluginForPort(root, dest, TEST_PORT);
+      copyPluginForPort(root, dest, TEST_PORT, "/tmp/run-home");
     }).toThrow(/expected "export const BRIDGE_PORT = 7331;" once in hooks\/surface\.ts, found 0/);
   });
 
   it("refuses a plugin that names the port twice in one patched file", () => {
     const root = fakePluginCheckout(`${HOOK_LINE}\n${HOOK_LINE}\n`, SURFACE_LINE);
     expect(() => {
-      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/found 2/);
   });
 
   it("refuses a patched file that still names 7331 elsewhere", () => {
     const root = fakePluginCheckout(`${HOOK_LINE}\nFALLBACK=7331\n`, SURFACE_LINE);
     expect(() => {
-      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/still names 7331 on 1 line: scripts\/bridge-hook\.sh:2: FALLBACK=7331\./);
   });
 
@@ -97,8 +112,36 @@ describe("the scratch plugin copy", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
     writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
     expect(() => {
-      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/scripts\/new-helper\.sh:1: curl/);
+  });
+
+  it("refuses a runtime file that could address the user's socket directory", () => {
+    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl --unix-socket "${HOME}/.agentvox/run/other.sock" http://127.0.0.1/\n');
+    expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
+  });
+
+  it("refuses a literal socket directory outside the run's home", () => {
+    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl --unix-socket "/Users/example/.agentvox/run/other.sock" http://127.0.0.1/\n');
+    expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
+  });
+
+  it("refuses an outside socket even when the same line also names the run's socket", () => {
+    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'echo "/tmp/run-home/.agentvox/run" "/Users/example/.agentvox/run"\n');
+    expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
+  });
+
+  it("runs the checkout's vox with the run's home, preserving arguments", () => {
+    const root = scratchDir("vox-wrapper-");
+    const checkout = join(root, "checkout");
+    mkdirSync(join(checkout, "packages/server/bin"), { recursive: true });
+    writeFileSync(join(checkout, "packages/server/bin/vox"), '#!/bin/sh\nprintf "%s\\n" "$HOME" "$@"\n', { mode: 0o700 });
+    const wrapper = writeVoxWrapper(root, checkout, "/tmp/run home");
+    const output = execFileSync(wrapper, ["say", "two words"], { encoding: "utf8", env: { HOME: "/tmp/other", PATH: "/usr/bin:/bin" } });
+    expect(output).toBe("/tmp/run home\nsay\ntwo words\n");
   });
 
   // The refusal must let the next plugin change be a quick update: it names the file, line
@@ -109,10 +152,11 @@ describe("the scratch plugin copy", () => {
       join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
       `#!/bin/bash\n# comment 7331\nPORT=$(bridge_port "\${VOX_PORT-7331}") || exit 2\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
     );
+    appendFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
     writeFileSync(join(root, "agent-plugins/vox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
     let message = "";
     try {
-      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     } catch (err) {
       message = err instanceof Error ? err.message : String(err);
     }
@@ -132,8 +176,9 @@ describe("the scratch plugin copy", () => {
       join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
       '    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2\nPORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n',
     );
+    appendFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
     expect(() => {
-      copyPluginForPort(root, join(root, "copy"), TEST_PORT);
+      copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).not.toThrow();
   });
 
@@ -197,13 +242,13 @@ describe("the scratch session's MCP servers", () => {
   // Bug: vox mcp runs `node` from its PATH, and the session's PATH (hc's daemon's) had none, so
   // the server closed at start and the say tool never appeared.
   it("are the checkout's vox mcp on the run's port, with node on its PATH, when the run checks the say tool", () => {
-    expect(scratchMcpConfig("/co", TEST_PORT, "mcp", "/node/bin")).toEqual({
-      mcpServers: { vox: { command: "/co/packages/server/bin/vox", args: ["mcp"], env: { VOX_PORT: String(TEST_PORT), PATH: "/node/bin:/usr/bin:/bin" } } },
+    expect(scratchMcpConfig("/co", TEST_PORT, "mcp", "/node/bin", "/tmp/run-home")).toEqual({
+      mcpServers: { vox: { command: "/co/packages/server/bin/vox", args: ["mcp"], env: { HOME: "/tmp/run-home", VOX_PORT: String(TEST_PORT), PATH: "/node/bin:/usr/bin:/bin" } } },
     });
   });
 
   it("are none when the run checks vox say on the command line", () => {
-    expect(scratchMcpConfig("/co", TEST_PORT, "cli", "/node/bin")).toEqual({ mcpServers: {} });
+    expect(scratchMcpConfig("/co", TEST_PORT, "cli", "/node/bin", "/tmp/run-home")).toEqual({ mcpServers: {} });
   });
 });
 
@@ -253,7 +298,7 @@ describe("the kernel rule around the scratch session", () => {
   });
 
   it("starts claude under the repository's wrapper, with the probe port denied and the wrapper's escape hatches unset", () => {
-    const argv = scratchCommand({ port: 47_123, extraPorts: [47_200], extraSocketDirs: ["/tmp/h/probe"], claudeArgs: ["--session-id", "s1"] });
+    const argv = scratchCommand({ port: 47_123, extraPorts: [47_200], extraSocketDirs: ["/tmp/h/probe"], claudeArgs: ["--session-id", "s1"], guardHome: "/Users/example" });
     const wrapperAt = argv.indexOf(SANDBOX_WRAPPER);
     expect(SANDBOX_WRAPPER).toBe(join(CHECKOUT, "scripts/test-sandboxed.sh"));
     expect(argv.slice(wrapperAt - 1)).toEqual(["/bin/bash", SANDBOX_WRAPPER, "claude", "--session-id", "s1"]);
@@ -269,21 +314,35 @@ describe("the kernel rule around the scratch session", () => {
       "VOX_TEST_GUARD_EXTRA_SOCKET_DIRS=/tmp/h/probe",
       "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
       "VOX_PORT=47123",
+      "HOME=/Users/example",
     ]);
   });
 
-  it("is the wrapper's rule: it denies 7331, the canary and the probe port", () => {
+  it("sets the bridge home only after the kernel guard has protected the user's socket directory", () => {
+    const argv = scratchCommand({
+      port: 47_123, extraPorts: [], extraSocketDirs: [], claudeArgs: ["--session-id", "s1"],
+      guardHome: "/Users/example",
+    });
+    const wrapper = argv.indexOf(SANDBOX_WRAPPER);
+    const home = argv.indexOf("HOME=/tmp/bridge-home");
+    expect(argv.indexOf("HOME=/Users/example")).toBeGreaterThan(-1);
+    expect(argv.indexOf("HOME=/Users/example")).toBeLessThan(wrapper);
+    expect(home).toBe(-1);
+  });
+
+  it.skipIf(process.platform !== "darwin")("is the wrapper's rule: it denies 7331, the canary and the probe port", () => {
     const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", VOX_TEST_GUARD_EXTRA_PORTS: "47200" } });
     for (const port of [7331, SANDBOX_CANARY_PORT, 47_200]) expect(profile).toContain(`(deny network-outbound (remote ip "localhost:${String(port)}"))`);
   });
 
   // Bug: `hc run` from the session started its program through Herdr's daemon,
   // outside the rule, and reached the stand-in port.
-  it("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
-    const env = { PATH: "/usr/bin:/bin", HOME: "/Users/someone", VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };
+  it.skipIf(process.platform !== "darwin")("is the wrapper's agent-session rule: it denies hc, open and osascript, Herdr's socket and the bridge sockets", () => {
+    const home = realpathSync(scratchDir("vox-agent-home-"));
+    const env = { PATH: "/usr/bin:/bin", HOME: home, VOX_TEST_GUARD_AGENT_SESSION: "1", VOX_TEST_GUARD_EXTRA_SOCKET_DIRS: "/tmp/h/probe" };
     const profile = execFileSync("/bin/bash", [SANDBOX_WRAPPER, "--print-profile"], { encoding: "utf8", env });
-    for (const program of ["/Users/someone/.local/bin/hc", "/usr/bin/open", "/usr/bin/osascript"]) expect(profile).toContain(`(deny process-exec (literal "${program}"))`);
-    for (const dir of ["/Users/someone/.local/state/herdr-core", "/Users/someone/.agentvox/run", "/tmp/h/probe"]) {
+    for (const program of [`${home}/.local/bin/hc`, "/usr/bin/open", "/usr/bin/osascript"]) expect(profile).toContain(`(deny process-exec (literal "${program}"))`);
+    for (const dir of [`${home}/.local/state/herdr-core`, `${home}/.agentvox/run`, "/tmp/h/probe"]) {
       expect(profile).toContain(`(deny network-outbound (remote unix-socket (subpath "${dir}")))`);
     }
   });

@@ -69,6 +69,7 @@ export type PrivateSocketRefusalReason =
   | "path-too-long"
   | "not-a-socket"
   | "already-running"
+  | "port-in-use"
   | "socket-unchecked";
 
 /** A reason the bridge will not start, worded for the user in `message`. */

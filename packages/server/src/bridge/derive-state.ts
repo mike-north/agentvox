@@ -28,9 +28,11 @@ import type {
 
 /** Everything the bridge state is derived from, as `server.ts` records it. */
 export interface BridgeStateInput {
+  /** Whether the companion page's TCP listener is available for this bridge. */
+  readonly tcp: "listening" | "port-in-use";
   /** The bound adapter's platform id (`"claude-code"`). */
   readonly agent: string;
-  readonly bound: { readonly label: string; readonly cwd: string | null; readonly sessionId: string | null } | null;
+  readonly bound: { readonly label: string; readonly cwd: string | null; readonly sessionId: string | null; readonly bindingGeneration: number } | null;
   readonly sessionReachable: boolean;
   /** Whether the adapter has heard from the bound session since binding. */
   readonly activitySeen: boolean;
@@ -61,6 +63,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
   const callUp = input.callPhase === "connecting" || input.callPhase === "live";
   return {
+    tcp: input.tcp,
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
       tokenGeneration: input.tokenGeneration,
@@ -77,6 +80,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
             label: bound.label,
             cwd: bound.cwd,
             id: bound.sessionId,
+            bindingGeneration: bound.bindingGeneration,
             reachable: input.sessionReachable,
             activitySeen: input.activitySeen,
           },

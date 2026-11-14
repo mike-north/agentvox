@@ -94,6 +94,8 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 
 /** The full state of a bridge, as the bridge sends it to a `control` surface. */
 export interface BridgeState {
+  /** Whether this bridge's companion page has its own TCP listener. */
+  readonly tcp?: "listening" | "port-in-use";
   readonly call: {
     readonly phase: CallPhase;
     /** Last unexpected end; absent on bridges without drop signalling. */
@@ -117,6 +119,8 @@ export interface BridgeState {
     readonly cwd: string | null;
     /** The platform's own session id, when it has told the bridge one. */
     readonly id: string | null;
+    /** This bridge run's identity for the current binding. */
+    readonly bindingGeneration: number;
     readonly reachable: boolean;
     readonly activitySeen: boolean;
   } | null;
@@ -381,6 +385,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
           label: "string",
           cwd: { nullable: "string" },
           id: { nullable: "string" },
+          bindingGeneration: "count",
           reachable: "boolean",
           activitySeen: "boolean",
         },
@@ -401,6 +406,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
     },
   },
   optional: {
+    tcp: { enum: ["listening", "port-in-use"] },
     remoteLink: { nullable: { object: { id: "string", expiresAt: "string" } } },
   },
 };

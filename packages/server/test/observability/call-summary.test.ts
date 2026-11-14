@@ -2,7 +2,7 @@
  * Call summaries use event facts, never transcript words, and distinguish unfinished work from
  * a final request with no reply or notice. The sequences here are invented from the catalogue.
  */
-import { mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -175,6 +175,28 @@ describe("call summaries", () => {
     const retained = summaries.find((value) => typeof value === "object" && value !== null && Reflect.get(value, "call") === "live_test");
     expect(retained).toMatchObject({ call: "live_test", status: "clean", requests: { spoken: 1 } });
   });
+  it("preserves a state directory and its files when summaries points to it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "summary-symlink-"));
+    const state = join(home, ".agentvox");
+    const events = join(state, "events");
+    await mkdir(events, { recursive: true });
+    await chmod(state, 0o755);
+    const summaries = join(events, "summaries");
+    await symlink(state, summaries);
+    const old = join(state, `${"a".repeat(64)}.json`);
+    await writeFile(old, "keep");
+    await utimes(old, new Date("2026-10-01T00:00:00Z"), new Date("2026-10-01T00:00:00Z"));
+    const log = new EventLog({ dir: events, run: "r_test", now: () => new Date("2026-11-12T12:00:00Z"), keepDays: 14 });
+    await log.close();
+    const sink = new CallSummarySink(summaries);
+    for (const item of sequence([])) sink.record(item);
+    await sink.flush();
+    expect(sink.writeErrors).toBe(0);
+    expect((await stat(state)).mode & 0o777).toBe(0o755);
+    expect(await readFile(old, "utf8")).toBe("keep");
+    expect((await readdir(state)).some((name) => /^[a-f0-9]{64}\.json$/.test(name) && name !== `${"a".repeat(64)}.json`)).toBe(true);
+  });
+
   it("prunes old summary files with the event retention window", async () => {
     const root = await mkdtemp(join(tmpdir(), "summary-retention-"));
     const dir = join(root, "summaries");

@@ -12,6 +12,7 @@
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  */
 import { z } from "zod";
+import { contextRowSchema } from "./context-delivery.js";
 
 /** A decision the server returns to a pending `PermissionRequest` hook. */
 export type PermissionDecision =
@@ -36,10 +37,12 @@ export const permissionDecisionSchema = z.discriminatedUnion("behavior", [
 export interface SpokenRequest {
   readonly id: string;
   readonly text: string;
+  /** Rows the session must still hold, and the full request to use if they are unavailable. */
+  readonly context?: { readonly rows: readonly { readonly id: string; readonly text: string }[]; readonly fallback: string } | undefined;
 }
 
 /** Runtime schema of a {@link SpokenRequest}. */
-export const spokenRequestSchema = z.object({ id: z.string(), text: z.string() });
+export const spokenRequestSchema = z.object({ id: z.string(), text: z.string(), context: z.strictObject({ rows: z.array(contextRowSchema).readonly(), fallback: z.string() }).optional() });
 
 /** Who spoke a line of the conversation behind a spoken request: the user, or the voice model. */
 export type ExchangeSpeaker = "user" | "voice";
@@ -63,6 +66,8 @@ export interface ExchangeLine {
 export interface DelegatedRequest {
   readonly id: string;
   readonly exchange: readonly ExchangeLine[];
+  /** The inclusive range containing the request when all its context rows were acknowledged. */
+  readonly context?: { readonly first: number; readonly last: number; readonly required: readonly number[] };
 }
 
 /**

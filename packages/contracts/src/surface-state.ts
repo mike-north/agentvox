@@ -96,6 +96,8 @@ export interface BridgeSessionState {
   readonly cwd: string | null;
   /** The platform's own session id, when it has told the bridge one. */
   readonly id: string | null;
+  /** This bridge run's identity for the current binding, including a rebind to the same session. */
+  readonly bindingGeneration: number;
   /** Whether the session is still there to talk to (its process runs and its inbox exists). */
   readonly reachable: boolean;
   /** Whether the adapter has heard from the session since binding, by whatever channel. */
@@ -128,6 +130,8 @@ export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
 /** The full state of a bridge, as every surface receives it. */
 export interface BridgeState {
+  /** TCP listener state, visible only to terminal control and launcher surfaces. */
+  readonly tcp?: "listening" | "port-in-use";
   readonly call: {
     readonly phase: CallPhase;
     readonly media: CallMedia | null;
@@ -176,6 +180,7 @@ export interface BridgeState {
 
 /** Runtime schema of a {@link BridgeState}; strict at every level. */
 export const bridgeStateSchema = z.strictObject({
+  tcp: z.enum(["listening", "port-in-use"]).exactOptional(),
   call: z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
@@ -190,6 +195,7 @@ export const bridgeStateSchema = z.strictObject({
       label: z.string(),
       cwd: z.string().nullable(),
       id: z.string().nullable(),
+      bindingGeneration: z.number().int().min(0),
       reachable: z.boolean(),
       activitySeen: z.boolean(),
     })

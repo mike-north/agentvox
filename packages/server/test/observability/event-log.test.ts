@@ -17,6 +17,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -315,6 +316,31 @@ describe("EventLog permissions", () => {
     expect(mode(file)).toBe(0o600);
     // Only the log's own files are touched.
     expect(mode(other)).toBe(0o644);
+  });
+
+  it("leaves a symlinked events directory and its existing log files unchanged", async () => {
+    const target = join(dir, "target");
+    mkdirSync(target, { mode: 0o755 });
+    chmodSync(target, 0o755);
+    const file = join(target, TODAY_FILE);
+    writeFileSync(file, "", { mode: 0o644 });
+    chmodSync(file, 0o644);
+    const events = join(dir, "events");
+    symlinkSync(target, events);
+    const log = openLog({ dir: events, narrowDir: true });
+    log.emit(started());
+    await log.close();
+    expect(mode(target)).toBe(0o755);
+    expect(mode(file)).toBe(0o644);
+  });
+
+  it("does not narrow the target of a symlinked event file", () => {
+    const target = join(dir, "target");
+    writeFileSync(target, "", { mode: 0o644 });
+    chmodSync(target, 0o644);
+    symlinkSync(target, join(dir, TODAY_FILE));
+    openLog({ dir, narrowDir: true });
+    expect(mode(target)).toBe(0o644);
   });
 
   // Regression: a VOX_EVENTS_DIR naming an existing directory (a home or a shared folder) had the

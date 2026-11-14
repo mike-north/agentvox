@@ -95,7 +95,7 @@ interface Harness {
 const PHONE_STATE: BridgeState = {
   call: { phase: "live", media: "phone", placement: null },
   muted: false,
-  session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", reachable: true, activitySeen: true },
+  session: { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", bindingGeneration: 1, reachable: true, activitySeen: true },
   agent: { requests: [], lastEnded: null },
   permission: null,
   features: { remoteLinks: true, voice: { missing: [] } },
@@ -1160,6 +1160,43 @@ describe("MailboxService desired state from the phone", () => {
     await putDesired(h, link, { seq: 1, muted: true, call: "up", microphoneLost: false });
     await ackedThrough(h, link, 1);
     expect(h.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("bug: a late hang-up acknowledgement keeps the ended call's state and revision", async () => {
+    const h = harness();
+    const answered = await answeredCall(h);
+    let enter: () => void = () => undefined;
+    let release: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.dispatch.mockImplementationOnce(async (_surface, command) => {
+      h.bridge.change = { run: "r_test", rev: 6, state: ENDED_STATE };
+      h.call.live = "none";
+      h.service.noteCallEnded();
+      enter();
+      await held;
+      return { type: "ack", commandId: command.id, rev: 6 };
+    });
+    try {
+      await putDesired(h, answered, { seq: 1, muted: false, call: "ended", microphoneLost: false });
+      await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS);
+      await entered;
+      await vi.waitFor(async () => {
+        expect((await stateIn(h, answered)).state.call.phase).toBe("idle");
+      });
+      h.bridge.change = { run: "r_test", rev: 7, state: { ...PHONE_STATE, muted: true } };
+      release();
+      const final = await vi.waitFor(async () => {
+        const state = await stateIn(h, answered);
+        expect(state.acks[0]?.seq).toBe(1);
+        return state;
+      });
+      expect(final.state.call.phase).toBe("idle");
+      expect(final.rev).toBe(6);
+      expect(final.acks[0]?.rev).toBe(6);
+    } finally {
+      release();
+    }
   });
 
   it("stops reading the phone's object once the call ends", async () => {

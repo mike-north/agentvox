@@ -665,6 +665,17 @@ export class DelegationRouter {
    * change of binding belongs to the previous one.
    */
   #bindings = 0;
+  /** Ending a conversation also invalidates work that has not yet been handed over. */
+  #conversation = 0;
+  /** Each context sequence and its receipt belongs to the current binding alone. */
+  #contextSequence = 0;
+  readonly #contextFragments = new Map<number, { readonly sequence: number; readonly stored: Promise<boolean>; readonly userTurns: readonly string[]; readonly utterances: readonly string[] }>();
+  /** Identities are unique for this bridge run, even across binding changes. */
+  #nextUtterance = 0;
+  readonly #requestUtterances = new Map<string, readonly string[]>();
+  /** Rows are offered in order; an unresponsive earlier row cannot make a later one overtake it. */
+  #contextSendChain: Promise<void> = Promise.resolve();
+  #cancelContextQuiet: (() => void) | null = null;
   /**
    * The request that ended most recently in the current binding, and how: what the bridge state's
    * `agent.lastEnded` shows. Null once the bridge is bound to another session, so the newly bound
@@ -713,7 +724,8 @@ export class DelegationRouter {
   readonly #replies: ReplyTracker;
   /**
    * The user's words of each recent spoken request, by id: what a reply written before the
-   * session saw the request quotes back to the voice model. At most {@link REMEMBERED_REQUESTS}.
+   * session saw the request quotes back to the call. In-flight requests are retained even
+   * when they exceed {@link REMEMBERED_REQUESTS}; older finished requests are pruned first.
    */
   readonly #requestWords = new Map<string, string>();
   readonly #splitter = new SentenceSplitter();
@@ -918,7 +930,9 @@ export class DelegationRouter {
   onInputTranscript(delta: InputTranscriptDeltaEvent): void {
     if (this.#isClosed()) return;
     const arrival = this.#assembler.feedInput(delta);
-    if (arrival !== "before-binding") this.#timeSpeechAfterHandover(delta);
+    if (arrival === "before-binding") return;
+    this.#scheduleContext();
+    this.#timeSpeechAfterHandover(delta);
     for (const listener of [...this.#speechListeners]) listener();
     if (arrival === "late" && this.#lastCut !== null && !this.#lastCut.lateReported) {
       this.#lastCut.lateReported = true;
@@ -942,6 +956,7 @@ export class DelegationRouter {
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
     if (this.#isClosed()) return;
+    if (!this.#assembler.feedOutput(delta)) return;
     if (SPOKEN_CHARS.test(delta.delta)) {
       this.#lastOutputAt = this.#now();
       this.#replies.voiceSpeaking({ text: delta.delta, startMs: this.#assembler.absoluteMs(delta.start_ms), endMs: this.#assembler.absoluteMs(delta.end_ms) });
@@ -949,7 +964,7 @@ export class DelegationRouter {
       this.#audioUntil = Math.max(this.#audioUntil, this.#lastOutputAt + Math.max(0, delta.end_ms - delta.start_ms));
     }
     this.#earlyOutcomeWords.output(delta.delta);
-    this.#assembler.feedOutput(delta);
+    this.#scheduleContext();
     this.#deps.ui({ kind: "caption", role: "assistant", text: delta.delta, final: false });
     // A sentence whose terminator was already buffered was complete when the previous fragment
     // ended; it is emitted only now because this fragment brought the whitespace after it. Its
@@ -1007,14 +1022,34 @@ export class DelegationRouter {
       data: { offsetMs: event.offset_ms, latestEndMinusOffsetMs: latestEnd === null ? null : latestEnd - offsetAbsMs },
     });
     const binding = this.#bindings;
-    const cutting = this.#cutChain.then(() => this.#cutRequest(id, event.offset_ms, delegatedAt, binding));
+    const conversation = this.#conversation;
+    const cutting = this.#cutChain.then(async () => {
+      const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
+      if (cut === null) return null;
+      this.#flushContext();
+      const contextRows = cut.fragmentIds.flatMap((fragment) => {
+        const row = this.#contextFragments.get(fragment);
+        return row === undefined ? [] : [row];
+      });
+      const completeContext = contextRows.length > 0 && contextRows.length === cut.fragmentIds.length &&
+        cut.turns.filter((turn) => turn.speaker === "user").every((turn) =>
+          contextRows.some((row) => row.userTurns.some((text) => text.includes(turn.text))));
+      const stored = completeContext ? await Promise.all(contextRows.map((row) => row.stored)) : [];
+      if (binding !== this.#bindings) return null;
+      const intendedRows = cut.intendedFragmentIds.flatMap((fragment) => {
+        const row = this.#contextFragments.get(fragment);
+        return row === undefined ? [] : [row];
+      });
+      return { cut, contextRows, intendedRows, completeContext, stored };
+    });
     this.#cutChain = cutting.then(
       () => undefined,
       () => undefined,
     );
-    const cut = await cutting;
+    const prepared = await cutting;
     if (this.#isClosed()) return;
-    if (cut === null) {
+    if (prepared === null) {
+      if (conversation !== this.#conversation) return;
       // Asked of the previous binding: handing it to the session bound since would run it there.
       this.#emit({
         level: "debug",
@@ -1026,6 +1061,7 @@ export class DelegationRouter {
       this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
       return;
     }
+    const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
     const repeated = cut.repeats.filter((r) => this.#inFlight(r) !== null);
     if (repeated.length > 0) {
       // Every word it carries is already with Claude, under the request that claimed it.
@@ -1051,7 +1087,9 @@ export class DelegationRouter {
       this.#requestWords.set(id, text);
       for (const old of this.#requestWords.keys()) {
         if (this.#requestWords.size <= REMEMBERED_REQUESTS) break;
-        this.#requestWords.delete(old);
+        // A waiting or running request can still receive a reply, so its words remain necessary
+        // to distinguish that reply from the question it answers.
+        if (old !== id && this.#inFlight(old) === null) this.#requestWords.delete(old);
       }
     }
     if (text.trim() === "") {
@@ -1073,9 +1111,18 @@ export class DelegationRouter {
     }
     // GPT-Live delegates each id once; a repeat is not tracked twice.
     if (this.#known(id)) return;
+    const utterances = [...new Set(contextRows.flatMap((row) => row.utterances))];
+    this.#requestUtterances.set(id, utterances);
+    for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.delegated", msg: "utterance delegated", ids: { request: id }, data: { utterance, atMs: delegatedAt } });
+    const sequences = completeContext && stored.every(Boolean) && intendedRows.length === cut.intendedFragmentIds.length
+      ? intendedRows.map((row) => row.sequence) : [];
+    const context = sequences.length === 0 ? undefined : { first: Math.min(...sequences), last: Math.max(...sequences), required: [...new Set(contextRows.map((row) => row.sequence))] };
+    if (context === undefined) for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.fallback", msg: "request carries conversation", ids: { request: id }, data: { utterance, atMs: this.#now() } });
     // Work ahead of it is a spoken request still in flight, or a turn the session is running for
     // anything else (a prompt typed in the terminal): either way the request waits for it.
-    const behind = this.#ledger.inFlight().length > 0 || this.#sessionBusy;
+    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 ? "queued" : null;
+    const behind = behindWork !== null;
+    for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.queued", msg: "utterance request queued", ids: { request: id }, data: { utterance, atMs: this.#now(), behindWork } });
     if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);
@@ -1083,7 +1130,7 @@ export class DelegationRouter {
     try {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, exchange });
+      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) });
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1128,6 +1175,58 @@ export class DelegationRouter {
         tell: `The request could not reach Claude Code: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
       });
     }
+  }
+
+  /** A quiet interval makes the accumulated fragments available without waiting for a request. */
+  #scheduleContext(): void {
+    if (this.#deps.agent()?.postContext === undefined) return;
+    this.#cancelContextQuiet?.();
+    this.#cancelContextQuiet = this.#setTimer(() => {
+      this.#cancelContextQuiet = null;
+      this.#flushContext();
+    }, 900);
+  }
+
+  /** Offers each new fragment once; a failed or uncertain receipt forces a full request. */
+  #flushContext(): void {
+    const agent = this.#deps.agent();
+    if (agent?.postContext === undefined) return;
+    this.#cancelContextQuiet?.();
+    this.#cancelContextQuiet = null;
+    const batch = this.#assembler.takeSettled();
+    if (batch.turns.length === 0) return;
+    const binding = this.#bindings;
+    const postContext = agent.postContext.bind(agent);
+    for (const [index, turn] of batch.turns.entries()) {
+      const sequence = ++this.#contextSequence;
+      const utterance = `u-${String(++this.#nextUtterance)}`;
+      this.#emit({ level: "debug", kind: "utterance.speech-ended", msg: "utterance speech ended", ids: {}, data: { utterance, speaker: turn.speaker, startMs: turn.startMs, endMs: turn.endMs } });
+      this.#emit({ level: "debug", kind: "utterance.settled", msg: "utterance settled", ids: {}, data: { utterance, atMs: this.#now() } });
+      // A receipt may arrive after shutdown; neither later rows nor their timing belong to a closed router.
+      const stored = this.#contextSendChain.then(() => !this.#isClosed() && binding === this.#bindings
+        ? postContext(sequence, [{ speaker: turn.speaker, text: turn.text }]) : false).then((ok) => {
+        if (ok && !this.#isClosed() && binding === this.#bindings) this.#emit({ level: "debug", kind: "utterance.stored", msg: "utterance context stored", ids: {}, data: { utterance, atMs: this.#now() } });
+        return ok;
+      }).catch(() => false);
+      this.#contextSendChain = stored.then(() => undefined);
+      const userTurns = turn.speaker === "user" ? [turn.text] : [];
+      for (const id of batch.turnFragments[index] ?? []) this.#contextFragments.set(id, { sequence, stored, userTurns, utterances: [utterance] });
+    }
+    while (this.#contextFragments.size > 4_000) {
+      const oldest = this.#contextFragments.keys().next().value;
+      if (oldest === undefined) break;
+      this.#contextFragments.delete(oldest);
+    }
+  }
+
+  /** A new binding or cleared conversation cannot inherit pending context. */
+  #clearContext(resetSequence = true): void {
+    this.#cancelContextQuiet?.();
+    this.#cancelContextQuiet = null;
+    this.#contextFragments.clear();
+    this.#requestUtterances.clear();
+    if (resetSequence) this.#contextSequence = 0;
+    this.#contextSendChain = Promise.resolve();
   }
 
   /** Times a user fragment against the latest hand-over, within its window (timings only). */
@@ -1508,6 +1607,7 @@ export class DelegationRouter {
     this.#sessionReachable = true;
     this.#lastSessionActivityAt = Number.NEGATIVE_INFINITY;
     this.#bindings += 1;
+    this.#clearContext();
     this.#forgetTurn();
     // What another session's requests came to is that session's: the new binding starts clean,
     // before any of them ends and the state is republished.
@@ -1608,9 +1708,13 @@ export class DelegationRouter {
    */
   endConversation(): void {
     if (this.#isClosed()) return;
+    this.#conversation += 1;
+    this.#bindings += 1;
     this.#releaseLeftByDrop("conversation-ended");
     this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
+    // A late receipt can still reach the same adapter; do not reuse its sequence.
+    this.#clearContext(false);
     this.#spokenSays.length = 0;
     this.#clearRecap();
     this.#recapActive = false;
@@ -1936,6 +2040,8 @@ export class DelegationRouter {
       ids: { request: requestId },
       data: { via, sinceHandoverMs },
     });
+    for (const utterance of this.#requestUtterances.get(requestId) ?? []) this.#emit({ level: "debug", kind: "utterance.entered", msg: "utterance request entered", ids: { request: requestId }, data: { utterance, atMs: this.#now() } });
+    this.#requestUtterances.delete(requestId);
   }
 
   #onRequestDropped(requestId: string, reason: string): void {

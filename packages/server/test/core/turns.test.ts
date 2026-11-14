@@ -56,6 +56,47 @@ function feedUser(a: TranscriptAssembler, fragments: readonly [string, number, n
   for (const [text, start, end] of fragments) a.feedInput(input(text, start, end));
 }
 
+describe("settled conversation delivery", () => {
+  it("preserves spacing across fragments of the same turn", () => {
+    const a = new TranscriptAssembler();
+    a.feedInput(input("Re", 100, 150));
+    a.feedInput(input("lease branch", 150, 300));
+    expect(lines(a.takeSettled().turns)).toEqual([["user", "Release branch"]]);
+  });
+
+  it("takes each fragment once, in conversation order, without claiming it from a request", () => {
+    const a = new TranscriptAssembler();
+    a.feedInput(input("Hello", 100, 300));
+    a.feedOutput(output("Which branch?", 1400, 1600));
+    a.feedInput(input("Release.", 2600, 2800));
+    const batch = a.takeSettled();
+    expect(lines(batch.turns)).toEqual([["user", "Hello"], ["voice", "Which branch?"], ["user", "Release."]]);
+    expect(new Set(batch.fragmentIds).size).toBe(3);
+    expect(batch.turnFragments.map((ids) => ids.length)).toEqual([1, 1, 1]);
+    expect(batch.turnFragments.flat()).toEqual(batch.fragmentIds);
+    expect(a.takeSettled().fragmentIds).toEqual([]);
+    const request = a.takeRequest(3000, "d1");
+    expect(request.fragmentIds).toEqual(batch.fragmentIds);
+    expect(userWords(request.turns)).toBe("Hello Release.");
+  });
+
+  it("keeps a late fragment identifiable and rejects a fragment from before a new binding", () => {
+    const a = new TranscriptAssembler();
+    a.beginBinding(100);
+    a.feedInput(input("First", 100, 200));
+    const first = a.takeSettled();
+    a.feedInput(input(" late", 150, 190));
+    const late = a.takeSettled();
+    expect(late.fragmentIds).toHaveLength(1);
+    expect(first.fragmentIds).not.toContain(late.fragmentIds[0]);
+    a.beginBinding(300);
+    expect(a.feedInput(input("old", 250, 320))).toBe("before-binding");
+    expect(a.takeSettled().fragmentIds).toEqual([]);
+    a.feedInput(input("new", 300, 400));
+    expect(lines(a.takeSettled().turns)).toEqual([["user", "new"]]);
+  });
+});
+
 describe("turn grouping", () => {
   it("keeps fragments separated by <= 900 ms in one turn and splits above it", () => {
     const a = new TranscriptAssembler();
