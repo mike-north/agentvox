@@ -21,6 +21,7 @@
  * call. The service rewrites the bridge's sealed `{ run, rev, state, acks }` to `calls/<id>/status`
  * whenever the state changes and at least every {@link STATUS_HEARTBEAT_MS}, so the phone follows
  * confirmed state and notices, by the object no longer changing, when the laptop has gone quiet;
+ * owed publications after a call ends use its frozen ending, never a later call's shared state;
  * once the call ends it writes the object one last time, keeps it for
  * {@link ENDED_STATUS_KEPT_MS} so the phone can read how its call ended, then erases it, so the
  * call's last state (its session, directory and id) does not outlive the call for the hours its
@@ -318,6 +319,11 @@ interface RemoteCall {
   /** Set once the call ended: no more polls, heartbeats or state-change writes. */
   ended: boolean;
   /**
+   * The ending captured for the first owed publication after retirement. Kept independently
+   * of the shared bridge state so delayed writes and acks cannot follow a later call.
+   */
+  finalState: StateChange | null;
+  /**
    * Set when nothing more of the call's state is written: the service stopped, or the ended
    * call's status is being erased.
    */
@@ -365,7 +371,12 @@ export class MailboxService {
   readonly #now: () => number;
   readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
-  #remoteLive = false;
+  /**
+   * The mailbox whose accepted voice call is still current, even while its answer upload
+   * waits. Retirement clears this identity so an old upload cannot reinstall its channel
+   * or abort a call subsequently accepted through another mailbox.
+   */
+  #answeredMailboxId: string | null = null;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
   #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
@@ -472,7 +483,7 @@ export class MailboxService {
     const p = this.#pending;
     return {
       pending: p ? { id: p.id, expiresAt: p.expiresAt } : null,
-      remoteLive: this.#remoteLive,
+      remoteLive: this.#answeredMailboxId !== null,
     };
   }
 
@@ -489,8 +500,8 @@ export class MailboxService {
       queueMicrotask(() => void this.#writeState(remote, true));
       this.#scheduleErase(remote);
     }
-    if (!this.#remoteLive) return;
-    this.#remoteLive = false;
+    if (this.#answeredMailboxId === null) return;
+    this.#answeredMailboxId = null;
     this.#changed();
   }
 
@@ -517,6 +528,7 @@ export class MailboxService {
    */
   stop(): Promise<void> {
     this.#stopped = true;
+    this.#answeredMailboxId = null;
     this.#generation++;
     this.#close(this.#pending);
     const remote = this.#remote;
@@ -543,7 +555,7 @@ export class MailboxService {
    * stopped while the answer was being delivered.
    */
   #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array): void {
-    if (this.#stopped || !this.#remoteLive) return;
+    if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
       callDrop,
@@ -560,6 +572,7 @@ export class MailboxService {
       dirty: false,
       warnedWrite: false,
       ended: false,
+      finalState: null,
       silenced: false,
       erasure: null,
     };
@@ -645,11 +658,13 @@ export class MailboxService {
    * Seals and writes the bridge's newest object for the phone. A write asked for mid-write runs
    * once that write settles, so the phone ends up with the latest. After the call ended only an
    * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
-   * ended. Failures are logged once per call and never thrown: the next change or heartbeat tries
-   * again.
+   * ended. Its first owed publication captures the ending before waiting on an in-flight write;
+   * every later pass uses that snapshot. Failures are logged once per call and never thrown:
+   * the next change or heartbeat tries again.
    */
   async #writeState(remote: RemoteCall, owed = false): Promise<void> {
     if (remote.silenced || (remote.ended && !owed)) return;
+    if (remote.ended) this.#finalState(remote);
     if (remote.writing) {
       remote.dirty = true;
       return;
@@ -658,7 +673,10 @@ export class MailboxService {
     try {
       do {
         remote.dirty = false;
-        const change = this.#opts.state();
+        const change = remote.ended ? remote.finalState : this.#opts.state();
+        // Retirement can occur while a live publication awaits storage. Its owed
+        // publication owns the ending; a live dirty pass must not capture one early.
+        if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
           ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
         });
@@ -684,6 +702,15 @@ export class MailboxService {
       remote.writing = false;
       this.#startStatusErasure(remote);
     }
+  }
+
+  /**
+   * The state belonging to an ended call's owed publication, captured once after the bridge
+   * publishes its ending. A copy keeps even nested state independent of later shared updates.
+   * Preparing an owed ack uses the same snapshot and revision as the final state write.
+   */
+  #finalState(remote: RemoteCall): StateChange {
+    return remote.finalState ??= structuredClone(this.#opts.state());
   }
 
   /**
@@ -753,7 +780,8 @@ export class MailboxService {
       if (answer.type === "ack") call = "ended";
     }
     remote.applied = { seq: desired.seq, muted, call, microphoneLost };
-    remote.acks = [{ seq: desired.seq, rev: this.#opts.state().rev, outcomes }];
+    const change = remote.ended ? this.#finalState(remote) : this.#opts.state();
+    remote.acks = [{ seq: desired.seq, rev: change.rev, outcomes }];
     // Owed even if the call ended meanwhile (a hang-up ends it): the phone waits on this ack.
     await this.#writeState(remote, true);
   }
@@ -920,7 +948,7 @@ export class MailboxService {
       }
       const answerSdp = await this.#opts.answerOffer(call);
       // The session is up from here on, whether or not the phone ever receives the answer.
-      this.#remoteLive = true;
+      this.#answeredMailboxId = p.id;
       try {
         const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp: answerSdp, call: callChannelOf(routes) });
         await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } });
@@ -929,12 +957,16 @@ export class MailboxService {
         this.#emit({
           level: "error",
           kind: "mailbox.answer-upload-failed",
-          msg: `uploading the answer failed; ending the call: ${error}`,
+          msg: `uploading the answer failed${this.#answeredMailboxId === p.id ? "; ending the call" : "; that call already ended"}: ${error}`,
           ids: { mailbox: p.id },
           data: { error },
         });
-        await this.#abortCall(p);
-        this.#remoteLive = false;
+        // An upload may fail after its call ended and another phone joined. Only
+        // the still-current answer owns the orphaned session this failure can end.
+        if (this.#answeredMailboxId === p.id) {
+          await this.#abortCall(p);
+          if (this.#answeredMailboxId === p.id) this.#answeredMailboxId = null;
+        }
         return;
       }
       this.#emit({
