@@ -16,8 +16,9 @@ name without dots: the link uses the bucket's virtual-hosted HTTPS address
 match, so the phone cannot load the page.
 
 Then give the AWS identity the bridge uses this policy; there is no delete permission. The
-`GetObjectVersion` action lets a link name the exact version of the page it was minted for (see
-"Pin the phone page"), and `GetBucketVersioning` and `GetLifecycleConfiguration` let `vox doctor`
+`GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
+page version its link was minted for (see "Pin the phone page"). `GetBucketVersioning` and
+`GetLifecycleConfiguration` let `vox doctor`
 check that the bucket keeps versions and has the lifecycle rules below. The `ListBucket` statement
 may let S3 answer 404 rather than 403 for an object that does not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It
 does not matter which: the bridge and the phone both treat either answer as "not there yet".
@@ -28,8 +29,13 @@ does not matter which: the bridge and the phone both treat either answer as "not
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion"],
+      "Action": ["s3:PutObject", "s3:GetObject"],
       "Resource": "arn:aws:s3:::<bucket>/calls/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetObjectVersion",
+      "Resource": "arn:aws:s3:::<bucket>/calls/*/index.html"
     },
     {
       "Effect": "Allow",
@@ -45,6 +51,11 @@ does not matter which: the bridge and the phone both treat either answer as "not
   ]
 }
 ```
+
+If your existing policy grants `s3:GetObjectVersion` on `calls/*`, replace that grant with the
+page-only statement above. Phone links keep working, and this policy no longer lets the bridge's
+identity read past versions of offers. Remove any broader version-read grants from other policies
+attached to that identity too.
 
 Save this CORS rule as `cors.json` and apply it. Today it is not exercised: the page and the
 offer and answer URLs all live on the bucket's own origin, so the page's requests are
@@ -116,8 +127,10 @@ aws s3api put-bucket-versioning --bucket <bucket> --versioning-configuration Sta
 
 Then check these three things:
 
-- The bridge's policy has `s3:GetObjectVersion` on `calls/*`. A presigned address that names a
-  version is authorized as `GetObjectVersion`, not `GetObject`.
+- The bridge's policy has `s3:GetObjectVersion` on `calls/*/index.html`. A presigned address that
+  names a version is authorized as `GetObjectVersion`, not `GetObject`. Without that grant,
+  minting can succeed but the phone's page fails to load with HTTP 403 (Access Denied); check the
+  page-only statement in the signing identity's policy.
 - The lifecycle rules above are applied, in particular `NoncurrentVersionExpiration`. The bridge
   rewrites the call's status and control objects every few seconds during a call, and on a
   versioned bucket each rewrite leaves a version behind; without the rule the bucket grows
@@ -174,8 +187,11 @@ So keep the bucket to yourself:
   the call's last status by overwriting them with an empty object. On a versioned bucket each
   overwrite only adds a new version: what was there before stays readable to anyone with
   `s3:GetObjectVersion` until the lifecycle rule's `NoncurrentVersionExpiration` removes it,
-  about a day. The bridge's own policy does not grant that permission. Keep it as narrow as write
-  access: no identity other than you should be able to read object versions in this bucket.
+  about a day. Under the policy above, the bridge's identity can read past versions of the page
+  only, so the phone can load its pinned page. An empty overwrite does not revoke historical
+  reads by an identity with broader version access. Treat that broader access as trusted bucket
+  access: together with the full link, a readable old offer can expose the accepted call's
+  channel. Keep it to yourself.
 
 ## Bridge configuration
 

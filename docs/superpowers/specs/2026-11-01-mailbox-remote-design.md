@@ -193,10 +193,11 @@ browser, S3, OpenAI.
    call ended plus one poll), then overwrites it with an empty object, so the call's last state
    (session label, directory and id) does not stay readable through its URL for the hours that URL
    lives. On a versioned bucket an overwrite only adds a version: the earlier ones stay readable
-   with `s3:GetObjectVersion` (which the bridge's policy does not grant) until the lifecycle
+   with `s3:GetObjectVersion` until the lifecycle
    rule's `NoncurrentVersionExpiration` removes them, about a day. The same holds for the consumed
-   offer. A bridge
-   that stops overwrites it at once and waits up to `STOP_ERASE_WAIT_MS` (2 seconds) for that, and
+   offer. The bridge's signing identity has version-read access on page objects only, so a phone
+   can load its pinned page version; it cannot read historical offers or status under the
+   documented policy. A bridge that stops overwrites it at once and waits up to `STOP_ERASE_WAIT_MS` (2 seconds) for that, and
    for an offer erasure still in flight, to land before its `close()` resolves; a bridge that
    crashes leaves the last status, sealed under the call key, to the lifecycle rule. A failed
    erasure is logged as `mailbox.erase-failed` with its slot. The other mailbox objects expire by lifecycle rule (one day)
@@ -225,8 +226,10 @@ a sealed layer inside another is carried as base64url text.
   bridge is local-only and the "remote link" affordances are hidden.
 - AWS credentials come from the SDK's default chain (environment, shared config/profile, SSO).
   The bridge never prints or logs them.
-- The IAM policy needed is `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/calls/*`.
-  No list, no delete.
+- Object access is `s3:PutObject` and `s3:GetObject` on `arn:aws:s3:::<bucket>/calls/*`, with
+  `s3:GetObjectVersion` limited to `arn:aws:s3:::<bucket>/calls/*/index.html` for pinned page reads.
+  Bucket inspection and missing-object handling use the additional permissions in the
+  [setup policy](../../phone-link.md#bucket-setup); no delete permission is granted.
 - Bucket setup (documented in the README, done once by the user): Block Public Access on; a CORS
   rule allowing `GET`, `PUT`, `HEAD` with `*` origins (the page's origin is the bucket's own
   presigned URL host, and the fetches carry no credentials); lifecycle rules expiring `calls/`
