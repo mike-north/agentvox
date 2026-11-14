@@ -9,7 +9,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  * @see https://code.claude.com/docs/en/hooks (Notification types `idle_prompt`, `permission_prompt`)
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { agentEventSchema, type AgentEvent, type DelegatedRequest, type PermissionDecision } from "@agtvox/contracts";
 import { ClaudeCodeAdapter, type ClaudeCodeAdapterDeps } from "../../src/claude/adapter.js";
 import type { BoundSession, InterruptCapability } from "../../src/claude/bound-session.js";
@@ -129,6 +129,45 @@ function spoken(id: string, words: string): DelegatedRequest {
 }
 
 describe("ClaudeCodeAdapter", () => {
+  describe("reported-session plain messages", () => {
+    it("confirms a queued stop only after the plugin submits it", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      let settled = false;
+      const posting = h.adapter.postMessage("Stop and wait").then(() => { settled = true; });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      const message = h.adapter.claim(BOUND);
+      expect(message?.text).toBe("Stop and wait");
+      if (message === null) throw new Error("message not offered");
+      expect(h.adapter.delivered({ sessionId: BOUND, requestId: message.id })).toBe(true);
+      await posting;
+      expect(settled).toBe(true);
+      expect(h.inbox).toEqual([]);
+    });
+
+    it("fails a stop that was never claimed instead of reporting it queued", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness(SESSION, { moduleReported: true });
+        const posting = h.adapter.postMessage("Stop and wait");
+        const failure = expect(posting).rejects.toThrow(/not confirmed/i);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await failure;
+        expect(h.adapter.claim(BOUND)).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("refuses a pending stop when the conversation clears", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      const posting = h.adapter.postMessage("Stop and wait");
+      const failure = expect(posting).rejects.toThrow(/session changed/i);
+      h.adapter.retireSession();
+      await failure;
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.claim(OTHER)).toBeNull();
+    });
+  });
+
   describe("reported-session claim outcomes", () => {
     it("ignores old conversation hooks while awaiting its replacement", () => {
       const h = harness(SESSION, { moduleReported: true });

@@ -175,6 +175,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   deliveryRequiresTimelyClaim: boolean;
   #confirmed = true;
   readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; mismatch: boolean; reoffered: boolean }>();
+  /** Plain messages need a confirmed submission before their caller can say they were queued. */
+  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
@@ -247,10 +249,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
     if (this.deliveryRequiresTimelyClaim) {
       const id = `message-${randomUUID()}`;
-      this.#handoff.offer({ id, text });
-      const timer = setTimeout(() => { this.#handoff.withdraw(id); }, 10_000);
-      timer.unref();
-      return;
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
+        timer.unref();
+        this.#messages.set(id, { resolve, reject, timer });
+        this.#handoff.offer({ id, text });
+      });
     }
     await this.#postToInbox(text, null);
   }
@@ -291,6 +295,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#closed = true;
     this.#stopPresence();
     this.#listeners.clear();
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
     this.#handoff.clear();
     this.#offeredAt.clear();
     this.#offers.clear();
@@ -302,10 +307,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   sessionReported(): void { this.#followSession(); }
 
   /** A clearing session cannot claim again until its replacement identifies itself. */
-  retireSession(): void { this.#confirmed = false; }
+  retireSession(): void {
+    this.#confirmed = false;
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+  }
 
   /** Follow a clear on the same process, retaining only requests not proven submitted. */
   followClearedSession(session: BoundSession): void {
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
     this.#session = session;
     this.deliveryRequiresTimelyClaim = true;
     this.#confirmed = true;
@@ -327,12 +336,27 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** A mismatch proves the old claim was never submitted and can be offered once to the new id. */
   sessionChanged(report: RequestDropped): boolean {
+    if (this.#messages.has(report.requestId)) {
+      this.#finishMessage(report.requestId, "The session changed before the message was confirmed.");
+      return true;
+    }
     const offer = this.#offers.get(report.requestId);
     if (offer?.claimedBy !== report.sessionId || offer.reoffered) return false;
     offer.mismatch = true;
     if (this.#confirmed && this.#session.sessionId !== report.sessionId) this.#reoffer(report.requestId, offer);
     else this.#confirmed = false;
     return true;
+  }
+
+  /** Settle a plain message once, withdrawing any offer that has not been claimed. */
+  #finishMessage(id: string, error: string | null): void {
+    const message = this.#messages.get(id);
+    if (message === undefined) return;
+    this.#messages.delete(id);
+    clearTimeout(message.timer);
+    this.#handoff.withdraw(id);
+    if (error === null) message.resolve();
+    else message.reject(new Error(error));
   }
 
   // ---------------------------------------------------------------- Claude Code reports
@@ -478,6 +502,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   delivered(report: RequestDelivered): boolean {
     if (!this.#isBoundStrict(report.sessionId)) return false;
+    if (this.#messages.has(report.requestId)) { this.#finishMessage(report.requestId, null); return true; }
     this.#offers.delete(report.requestId);
     this.acceptHookEvent({ kind: "request_received", sessionId: report.sessionId, requestId: report.requestId });
     return true;
@@ -486,6 +511,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** The plugin reports the session refused a claimed request; false as for {@link delivered}. */
   dropped(report: RequestDropped): boolean {
     if (!this.#isBoundStrict(report.sessionId)) return false;
+    if (this.#messages.has(report.requestId)) { this.#finishMessage(report.requestId, "The session refused the stop message."); return true; }
     this.#offers.delete(report.requestId);
     this.acceptHookEvent({
       kind: "request_dropped",
