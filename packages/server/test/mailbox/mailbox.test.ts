@@ -71,6 +71,8 @@ interface Harness {
   readonly fake: FakeStore;
   readonly service: MailboxService;
   readonly answerOffer: ReturnType<typeof vi.fn<(call: PhoneCallRequest) => Promise<string>>>;
+  /** Captures the preparation's independent cancellation state. */
+  readonly reserveCall: ReturnType<typeof vi.fn<MailboxServiceOptions["reserveCall"]>>;
   readonly events: EmitInput<EventKind>[];
   /** Mutable call state the service sees through `liveCall`. */
   readonly call: { live: LiveCall };
@@ -125,10 +127,18 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     }
     return Promise.resolve({ type: "ack", commandId: command.id, rev: bridge.change.rev });
   });
+  const reserveCall = vi.fn<MailboxServiceOptions["reserveCall"]>((request) => {
+    let cancelled = false;
+    return {
+      answerOffer: () => answerOffer(request),
+      isCancelled: () => cancelled,
+      release: () => { cancelled = true; },
+    };
+  });
   const opts: MailboxServiceOptions = {
     store: overrides.store ?? fake.store,
     pageHtml: () => Promise.resolve(PAGE),
-    answerOffer,
+    reserveCall,
     liveCall: () => call.live,
     handOver,
     stopping: () => stop.stopping,
@@ -142,7 +152,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
   };
   const service = new MailboxService(opts);
   services.push(service);
-  return { fake, service, answerOffer, events, call, stop, handOver, onChanged, abortCall, bridge, dispatch };
+  return { fake, service, answerOffer, reserveCall, events, call, stop, handOver, onChanged, abortCall, bridge, dispatch };
 }
 
 function linkOf(link: string): LinkTicket {
@@ -1672,5 +1682,28 @@ describe("MailboxService.cancel", () => {
     await vi.advanceTimersByTimeAsync(15 * 60_000);
     await expect(h.service.cancel(b.id)).rejects.toThrow(/no longer pending/i);
     expect(h.fake.objects.has(`calls/${b.id}/answer`)).toBe(false);
+  });
+});
+
+describe("accepted offer preparation lifetime", () => {
+  it("releases an expired preparation before storage settles and never starts it later", async () => {
+    const fake = fakeStore();
+    const signing = deferred<string>();
+    const h = harness({ fake, store: { ...fake.store, presign: (method, key, ...rest) =>
+      key.endsWith("/status") ? signing.promise : fake.store.presign(method, key, ...rest) } });
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(fake, link, offerJson({ sdp: "v=0 synthetic", clientId: "expiring-phone" }));
+    await tick();
+    await vi.waitFor(() => { expect(h.reserveCall).toHaveBeenCalledOnce(); });
+    const result = h.reserveCall.mock.results[0];
+    if (result?.type !== "return") throw new Error("no accepted offer reservation");
+    const reserved = result.value;
+    expect(reserved.isCancelled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS + OFFER_POLL_MS);
+    expect(reserved.isCancelled()).toBe(true);
+    signing.resolve("https://fake.s3/status");
+    await vi.waitFor(() => { expect(h.events.some(e => e.kind === "mailbox.answer-failed")).toBe(true); });
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(fake.objects.has(`calls/${link.id}/answer`)).toBe(false);
   });
 });

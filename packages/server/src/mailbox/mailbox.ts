@@ -4,8 +4,9 @@
  * {@link MailboxService} mints one disposable pairing link at a time: it presigns the URLs the phone
  * needs, uploads a copy of the companion page carrying the offer and answer URLs sealed inside it
  * into a fresh `calls/<id>/` prefix, and polls for the phone's sealed offer. When a valid offer
- * arrives it moves any laptop call over (the laptop page is told and its session closed), opens
- * the OpenAI session itself (via `answerOffer`) and drops the sealed answer back, addressed to the
+ * arrives it reserves the bound session before preparing call URLs. It then moves any laptop
+ * call over (the laptop page is told and its session closed), opens the OpenAI session through
+ * that reservation and drops the sealed answer back, addressed to the
  * offer's `clientId` and attempt, with the SDP and the call's channel sealed under the reply key
  * only that offer carried; a phone that finds another phone already on the call gets a sealed busy
  * refusal. Each mailbox
@@ -151,10 +152,11 @@ export interface MailboxServiceOptions {
   /** Bytes of the companion page uploaded into each new mailbox. */
   readonly pageHtml: () => Promise<Uint8Array>;
   /**
-   * Opens the voice session for the phone's offer and resolves to the SDP answer. The request's
-   * `clientId` is the phone's own id and `userName` the name its offer carried (null: none).
+   * Synchronously reserves this session's starting call before storage can yield. The bridge's
+   * ordinary Call/bind guard and hang-up own the reservation just like any voice setup.
+   * No voice session opens until its `answerOffer` is called after storage preparation.
    */
-  readonly answerOffer: (call: PhoneCallRequest) => Promise<string>;
+  readonly reserveCall: (call: PhoneCallRequest) => ReservedPhoneCall;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
    * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
@@ -218,6 +220,19 @@ export interface MailboxStatus {
 
 /** A phone's validated offer, as handed to the bridge: always from a known phone client. */
 export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
+
+/**
+ * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
+ * idempotent and invalidates late preparation results; it never ends a different or live call.
+ */
+export interface ReservedPhoneCall {
+  /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
+  readonly answerOffer: () => Promise<string>;
+  /** Whether a hang-up or release invalidated this offer's still-pending work. */
+  readonly isCancelled: () => boolean;
+  /** Cancels unfinished setup and releases its claim without waiting for storage. */
+  readonly release: () => void;
+}
 
 /** Who holds the bridge's live call, if anyone. */
 export type LiveCall = "none" | "laptop" | "phone";
@@ -371,6 +386,8 @@ export class MailboxService {
   readonly #now: () => number;
   readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
+  /** Accepted offers preparing their channel or opening their voice session: already starting calls. */
+  readonly #preparing = new Set<ReservedPhoneCall>();
   /**
    * The mailbox whose accepted voice call is still current, even while its answer upload
    * waits. Retirement clears this identity so an old upload cannot reinstall its channel
@@ -528,6 +545,8 @@ export class MailboxService {
    */
   stop(): Promise<void> {
     this.#stopped = true;
+    for (const preparation of this.#preparing) preparation.release();
+    this.#preparing.clear();
     this.#answeredMailboxId = null;
     this.#generation++;
     this.#close(this.#pending);
@@ -910,13 +929,27 @@ export class MailboxService {
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
+    let reservation: ReservedPhoneCall | null = null;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
     try {
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
         return;
       }
-      // First, so a storage failure here costs neither the laptop's call nor a voice session.
+      // Cancelled preparations may still await storage, but no longer own the starting call.
+      if ([...this.#preparing].some((preparation) => !preparation.isCancelled()) || this.#opts.liveCall() === "phone") {
+        await this.#refuseBusy(p, offer);
+        return;
+      }
+      // Acceptance already owns the bound session. Reserving synchronously lets the shared
+      // Call/bind guard protect it while storage yields, without opening a billed voice session.
+      reservation = this.#opts.reserveCall(call);
+      this.#preparing.add(reservation);
+      expiry = setTimeout(reservation.release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
+      expiry.unref();
+      // Storage must still succeed before an existing laptop call is handed over.
       const routes = await this.#callRoutes(p);
+      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
       // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
       // call, and handing that call over would tell the laptop page it moved to this phone.
       if (this.#opts.stopping()) {
@@ -936,17 +969,13 @@ export class MailboxService {
       // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
       // session still closing is fine, since opening the phone's session replaces it.
       if (this.#opts.liveCall() === "phone") {
-        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "busy" } });
-        this.#emit({
-          level: "info",
-          kind: "mailbox.answered-busy",
-          msg: "answered busy; a phone already holds the call",
-          ids: { mailbox: p.id },
-          data: {},
-        });
+        await this.#refuseBusy(p, offer);
         return;
       }
-      const answerSdp = await this.#opts.answerOffer(call);
+      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
+      clearTimeout(expiry);
+      const answerSdp = await reservation.answerOffer();
+      this.#preparing.delete(reservation);
       // The session is up from here on, whether or not the phone ever receives the answer.
       this.#answeredMailboxId = p.id;
       try {
@@ -993,8 +1022,25 @@ export class MailboxService {
         data: { error },
       });
     } finally {
+      clearTimeout(expiry);
+      if (reservation !== null) {
+        this.#preparing.delete(reservation);
+        reservation.release();
+      }
       this.#changed();
     }
+  }
+
+  /** A second phone cannot displace one whose accepted offer is starting or already live. */
+  async #refuseBusy(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
+    await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "busy" } });
+    this.#emit({
+      level: "info",
+      kind: "mailbox.answered-busy",
+      msg: "answered busy; a phone already holds or is starting the call",
+      ids: { mailbox: p.id },
+      data: {},
+    });
   }
 
   /** Seals the `stopping` refusal for the phone whose offer arrived once the bridge agreed to stop. */
