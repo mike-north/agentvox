@@ -18,10 +18,11 @@ match, so the phone cannot load the page.
 Then give the AWS identity the bridge uses this policy; there is no delete permission. The
 `GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
 page version its link was minted for (see "Pin the phone page"). `GetBucketVersioning` and
-`GetLifecycleConfiguration` let `vox doctor`
-check that the bucket keeps versions and has the lifecycle rules below. The `ListBucket` statement
-may let S3 answer 404 rather than 403 for an object that does not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not match on a read). It
-does not matter which: the bridge and the phone both treat either answer as "not there yet".
+`GetLifecycleConfiguration` let `vox doctor` check that the bucket keeps versions and has the
+lifecycle rules below. The `ListBucket` statement may let S3 answer 404 rather than 403 for an
+object that does not exist yet, but S3 can still answer 403 (the `s3:prefix` condition may not
+match on a read). It does not matter which: the bridge and the phone both treat either answer
+as "not there yet".
 
 ```json
 {
