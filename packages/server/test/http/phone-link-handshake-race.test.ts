@@ -42,14 +42,14 @@ interface OfferOptions {
   readonly holdOnlyFirst?: boolean;
 }
 
-/** A synthetic phone offer held before a voice session can open. */
+/** A synthetic phone offer on its own ephemeral listener, held before a voice session can open. */
 async function heldOffer(options: OfferOptions = {}) {
   const fake = fakeStore();
   const signing = gate();
   const failed = gate();
   let voiceCreates = 0;
   let heldStatus: string | null = null;
-  const { server } = await startBridge(47981, {
+  const { server, port } = await startBridge(0, {
     resolveBoundSession: async (sessionId) => {
       if (options.resolving !== undefined) {
         options.resolving.enter();
@@ -95,7 +95,7 @@ async function heldOffer(options: OfferOptions = {}) {
   let sequence = 0;
   /** Every action passes through the production command router; secrets are never logged. */
   async function send(name: string, args: unknown = {}) {
-    const response = await fetch("http://127.0.0.1:47981/api/surface/commands", {
+    const response = await fetch(`http://127.0.0.1:${String(port)}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json", connection: "close" },
       body: JSON.stringify({ surface: { host: "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
         command: { type: "command", id: `race-${String(++sequence)}`, name, args } }),
@@ -273,4 +273,15 @@ it("a cancelled offer releases a later phone while its old storage operation is 
   expect(h.voiceCreates()).toBe(1);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
   expect(h.server.boundSession?.sessionId).toBe("later-session");
+});
+
+it("each router fixture owns an independent listener while another phone is starting", async () => {
+  const first = await heldOffer();
+  const second = await heldOffer();
+  first.signing.release();
+  second.signing.release();
+  expect(await first.exchange).toBe(FAKE_SDP_ANSWER);
+  expect(await second.exchange).toBe(FAKE_SDP_ANSWER);
+  expect(first.voiceCreates()).toBe(1);
+  expect(second.voiceCreates()).toBe(1);
 });
