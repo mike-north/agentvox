@@ -1035,7 +1035,11 @@ describe("vox link", () => {
     const lines = res.stdout.split("\n");
     expect(lines[0]).toBe(FAKE_LINK);
     expect(lines[1]).toBe("Good for one call; expires at 2026-11-02T19:16:13.412Z.");
-    expect(res.stdout).toMatch(/Anyone who has this link can take that call/);
+    expect(res.stdout).toContain("Anyone with this unused link can join and take over the call");
+    expect(res.stdout).toContain("conversation history");
+    expect(res.stdout).toContain("syncs to remote viewers");
+    expect(res.stdout).toContain("visible to the model");
+    expect(res.stdout).toContain("type /vox:link yourself");
   });
 
   it("sends remoteLink.mint as a cli launcher surface, with a fresh surface id on every run", async () => {
@@ -1203,6 +1207,11 @@ describe("vox link", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("vox link [options]");
+    expect(res.stdout).toContain("/vox:link");
+    expect(res.stdout).toContain("conversation history");
+    expect(res.stdout).toContain("syncs to remote viewers");
+    expect(res.stdout).toContain("visible to the model");
+    expect(res.stdout).not.toContain("keep it out of chats");
     expect(res.stdout).toContain("--user <name>");
     expect(res.stdout).toContain("VOX_PORT");
     expect(res.stdout).toMatch(/Exit status: 0 when the link was printed; 1 when/);

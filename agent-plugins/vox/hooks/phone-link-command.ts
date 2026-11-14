@@ -8,23 +8,29 @@ import { matches } from "./surface";
 import type { BandCommand, Shape } from "./surface";
 
 /** A refusal carries no invitation and needs no bridge request. */
-export const PHONE_LINK_ORIGIN_REFUSAL = "Phone links need you to type /vox:link directly in this session.";
+export const PHONE_LINK_ORIGIN_REFUSAL = "This command needs you to type /vox:link directly in this session.";
 
-/** An attested direct user gesture, rather than a relayed or program-authored message. */
+/**
+ * Classifies metadata already stamped by the engine. The caller must supply the command
+ * event's origin, never a message prefix or a program's claim to be speaking as the user.
+ */
 export function isDirectUserCommand(origin: unknown): boolean {
   if (typeof origin !== "object" || origin === null || !("kind" in origin)) return false;
   return origin.kind === "composer" || origin.kind === "bridge";
 }
 
-/** A scoped invitation request; it cannot silently choose or move the bridge's session. */
+/** A user invitation request: an idle bridge may bind here, but another active call cannot move. */
 export function phoneLinkCommand(id: string, sessionId: string): BandCommand {
   return { type: "command", id, name: "remoteLink.mintForSession", args: { sessionId } };
 }
 
 /** The secret result belongs only to the command's returned transcript text. */
 export interface PhoneLinkResult {
+  /** Public mailbox identifier, safe to show independently of the invitation. */
   readonly id: string;
+  /** Complete joining credential, including its fragment key. */
   readonly link: string;
+  /** Signing deadline; credential expiry may shorten the usual 15-minute window. */
   readonly expiresAt: string;
 }
 

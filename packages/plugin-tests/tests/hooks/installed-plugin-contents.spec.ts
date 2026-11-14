@@ -9,7 +9,7 @@
  * @see https://code.claude.com/docs/en/plugin-marketplaces (an install copies the plugin directory)
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -79,6 +79,27 @@ describe("the installed plugin directory holds only user-facing material", () =>
     const result = validate(plugin);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(locator);
+    expect(result.stderr).toContain(message);
+  });
+
+  it("requires the user phone-link command file", () => {
+    const { plugin } = copyOfRepo();
+    rmSync(join(plugin, "commands", "link.md"));
+    const result = validate(plugin);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("commands/link.md is missing");
+  });
+
+  it.each([
+    ["model invocation intent", (text: string) => text.replace("disable-model-invocation: true", "disable-model-invocation: false"), "disable-model-invocation"],
+    ["tool grants", (text: string) => text.replace("description:", "allowed-tools: Bash\ndescription:"), "must run nothing"],
+    ["dynamic shell context", (text: string) => `${text}\n!\`vox link\`\n`, "must run nothing"],
+  ] as const)("refuses phone-link file content that changes %s", (_label, edit, message) => {
+    const { plugin } = copyOfRepo();
+    const path = join(plugin, "commands", "link.md");
+    writeFileSync(path, edit(readFileSync(path, "utf8")));
+    const result = validate(plugin);
+    expect(result.status).toBe(1);
     expect(result.stderr).toContain(message);
   });
 });

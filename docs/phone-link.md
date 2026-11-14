@@ -157,6 +157,10 @@ Treat a phone link like a password for your agent session:
   pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
   place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
   exposed.
+- **A conversation copy is a copy of the credential.** `/vox:link` deliberately puts the full
+  link into persistent conversation history, remote synchronization and model context. Those
+  copies can outlive the joining window. Use the local page or your own terminal when you do
+  not want a link in the conversation.
 - **Once your phone has joined, the link gives nobody else anything.** The link only lets a
   phone join. The call's status and controls go only to the phone that joined, inside the sealed
   answer only that phone can open. Someone else who opened the same link cannot see the call's
@@ -207,14 +211,30 @@ whether remote links are enabled.
 
 ## Using it
 
-Press **New remote link** on the local page, or run `vox link` in a terminal, which prints the
-link and when it expires (`vox link --user Ada` names you on the phone, as a named page does).
-Open the link (or scan the page's QR code) on the phone and the call starts there. Each link is good for one call and expires 15 minutes after it is minted;
-mint another for the next call. The link's `#m=` fragment is its key, so treat it like a
-password until it expires (see "The link is a credential"): run `vox link` yourself rather than asking Claude to, so the link
-stays out of the session's transcript. The phone page tries the link once: after that attempt, whether
-it connected, failed or was hung up while connecting, **Start** stays disabled and the page asks
-for a fresh link.
+Type `/vox:link` directly in the session you want to call, including when viewing it through
+Remote Control. The command starts the bridge if needed, binds this session while it is idle,
+and prints the link without opening a laptop page. If another session has a live or starting
+call, the command names it and refuses to move it. Mailbox configuration is still needed; there
+is no extra command setting or consent step on each call.
+
+The command output is kept in conversation history, synced to remote viewers and visible to the
+model. This includes the key in the link's `#m=` fragment. Before first use, a copied link is
+enough to join and take over the call. The command explains that exposure in its own output.
+It accepts only the engine's direct-user origins: a typed terminal command or a Remote Control
+message. A spoken request relayed from the voice call, a model invocation, a scheduled message
+or another program's command cannot mint through this path. Asking the voice call for a link
+therefore does not create one.
+
+`vox link` remains available in a terminal, as does **New remote link** on the local page.
+`vox link --user Ada` names you on the phone, as a named page does. The terminal command is not
+restricted to human callers: code running as your laptop user can run it, including through
+Bash when permitted. The plugin's direct-user rule cannot prevent that local-user access.
+
+Open the link, or scan the local page's QR code, on the phone and the call starts there. Each
+link works once and normally expires 15 minutes after it is minted; signing credentials can
+shorten that window, so the command prints its actual expiry. Mint another for the next call.
+The phone page tries a link once: after that attempt, whether it connected, failed or was hung
+up while connecting, **Start** stays disabled and the page asks for a fresh link.
 
 An unused phone link has its own line in both desktop and terminal bands: **Phone link open:
 whoever opens it takes this call**. It remains visible while you have a laptop call, while idle,
@@ -242,9 +262,10 @@ bind or tool routes.
 
 ## Security model
 
-- **No secrets on any server.** The OpenAI key, project id and AWS credentials stay on the
-  laptop. The offer and answer are encrypted under a key that lives only in the link's `#`
-  fragment, which browsers never send anywhere.
+- **Provider credentials stay on the laptop.** The OpenAI key, project id and AWS credentials
+  never go to the page or bucket. The mailbox key is in the link's `#` fragment, which is not
+  part of an S3 page request. Printing the full link with `/vox:link` deliberately sends that
+  fragment through conversation history, remote synchronization and model context too.
 - **No server-side code.** The bucket holds static objects; nothing of yours executes in the
   cloud, so there is nothing to patch or to compromise there.
 - **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries

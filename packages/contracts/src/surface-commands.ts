@@ -23,8 +23,8 @@
  *    the answer is `busy` again, for that call; if no call is up any more, the call is placed.
  *
  * `remoteLink.mintForSession` is a direct user command in the named session asking for its
- * phone invitation. It requires the bridge already to be bound there; it never rebinds a call.
- * Its link is a secret result, answered on the requesting connection. The sending plugin owns
+ * phone invitation. It binds an idle bridge there through the same session-choice path as Call;
+ * another session's live or starting call is refused, never moved. Its link is a secret result, answered on the requesting connection. The sending plugin owns
  * the user-origin check; another local process can claim that surface's role and session id.
  *
  * `call.reportMicrophone` is the device holding the call's microphone stating a fact about it:

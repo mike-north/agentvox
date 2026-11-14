@@ -10,7 +10,7 @@ import { idleState, standIn } from "./testing/fake-bridge";
 
 const HERE = "link-command-session";
 const SYNTHETIC_LINK = "https://example.invalid/#synthetic-phone-link";
-const REFUSAL = "Phone links need you to type /vox:link directly in this session.";
+const REFUSAL = "This command needs you to type /vox:link directly in this session.";
 const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
 type TestApi = Parameters<Parameters<typeof test>[1]>[0];
 
@@ -51,6 +51,7 @@ for (const kind of ["composer", "bridge"] as const) {
     expect(text).toContain("visible to the model");
     expect(text).toContain("anyone with a copy");
     expect(text).toContain("take over the call");
+    expect(engine.processes.filter(argv => ["open", "xdg-open", "osascript"].includes(argv[0]?.split("/").at(-1) ?? ""))).toEqual([]);
   });
 }
 
@@ -72,7 +73,9 @@ for (const origin of REFUSED) {
     const engine = standIn(on, HERE, idleState(HERE));
     await $.session.start(start);
     await clock.advance(0);
+    engine.bridge.down = true;
     expect(await run($, origin)).toBe(REFUSAL);
+    expect(engine.processes).toEqual([]);
     expect(engine.bridge.commands()).toEqual([]);
   });
 }
@@ -94,16 +97,40 @@ for (const [reason, message] of [
   });
 }
 
-test("an unreachable bridge gets a plain failure without starting or binding one", async ($, on) => {
+for (const kind of ["composer", "bridge"] as const) {
+  test(`with no bridge, a ${kind} command starts it and mints without opening a laptop page`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    engine.bridge.down = true;
+    engine.onProcess = argv => {
+      if (argv[0] === "bash") engine.bridge.down = false;
+      return { exitCode: 0 };
+    };
+    engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
+      result: { id: "synthetic-invitation", link: SYNTHETIC_LINK, expiresAt: "2026-11-14T11:15:00.000Z" } });
+    await $.session.start(start);
+    await clock.settle();
+    expect(await run($, { kind })).toContain(SYNTHETIC_LINK);
+    expect(engine.processes.length).toBe(1);
+    expect(engine.processes[0]?.[0]).toBe("bash");
+    expect(engine.processes[0]?.[1]).toMatch(/\/scripts\/start-bridge\.sh$/);
+    expect(engine.processes[0]?.slice(2)).toEqual([HERE, "/repo"]);
+    expect(engine.bridge.commands().map(posted => posted.command.name)).toEqual(["remoteLink.mintForSession"]);
+    expect(engine.processes.filter(argv => ["open", "xdg-open", "osascript"].includes(argv[0]?.split("/").at(-1) ?? ""))).toEqual([]);
+  });
+}
+
+test("a failed bridge start returns its plain reason and opens no page", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const engine = standIn(on, HERE, idleState(HERE));
+  engine.bridge.down = true;
+  engine.onProcess = () => ({ exitCode: 1, stderr: "vox: Agent Vox could not start; check its settings.\n" });
   await $.session.start(start);
-  await clock.advance(0);
-  engine.fetchRefusal = "synthetic connection refused";
-  expect(await run($, { kind: "composer" })).toBe(
-    "Can't make a phone link: no Agent Vox bridge answered. Start Agent Vox, then try again.");
+  await clock.settle();
+  expect(await run($, { kind: "composer" })).toBe("Can't make a phone link: Agent Vox could not start; check its settings.");
   expect(engine.bridge.commands()).toEqual([]);
-  expect(engine.processes).toEqual([]);
+  expect(engine.processes.length).toBe(1);
+  expect(engine.processes.filter(argv => ["open", "xdg-open", "osascript"].includes(argv[0]?.split("/").at(-1) ?? ""))).toEqual([]);
 });
 
 test("an invalid mint answer never prints a partial invitation", async ($, on) => {
@@ -114,4 +141,17 @@ test("an invalid mint answer never prints a partial invitation", async ($, on) =
   await $.session.start(start);
   await clock.advance(0);
   expect(await run($, { kind: "composer" })).toBe("Can't make a phone link: Agent Vox returned an invalid answer.");
+});
+
+
+test("a private bridge can mint a phone link when its laptop page port is unavailable", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, { ...idleState(HERE), tcp: "port-in-use" });
+  engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
+    result: { id: "synthetic-invitation", link: SYNTHETIC_LINK, expiresAt: "2026-11-14T11:15:00.000Z" } });
+  await $.session.start(start);
+  await clock.settle();
+  expect(await run($, { kind: "composer" })).toContain(SYNTHETIC_LINK);
+  expect(engine.bridge.commands().map(posted => posted.command.name)).toEqual(["remoteLink.mintForSession"]);
+  expect(engine.processes).toEqual([]);
 });

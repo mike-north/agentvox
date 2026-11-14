@@ -29,7 +29,7 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
  *    hang up and end the conversation, but not mint links, focus the laptop's page or choose the
  *    session;
  *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, cancel an unconsumed link by ID, and place a call
- *    from its session (`call.place`, the band's Call), and mint for its already-bound session
+ *    from its session (`call.place`, the band's Call), and bind an idle bridge and mint for its session
  *    (`remoteLink.mintForSession`, the user command); it keeps `session.bind` only for bands
  *    older than `call.place`;
  *  - `launcher` (a one-shot command-line caller) may hang up, bring the page forward, bind the

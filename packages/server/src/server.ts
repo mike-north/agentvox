@@ -1453,7 +1453,7 @@ export class AgentVoxServer {
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const session = boundHere ? null : await this.#resolveForSurface(sessionId);
     if (callId !== null) await this.#hangUp(surface);
-    if (session !== null) this.bindSession(session, { surfaceId: surface.id });
+    if (session !== null) this.#bindResolvedForSurface(surface, sessionId, session);
     return { outcome: "placing", call: this.#startPlacement(surface.id) };
   }
 
@@ -1623,12 +1623,20 @@ export class AgentVoxServer {
         return undefined;
       },
       "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null),
-      "remoteLink.mintForSession": (_surface, { sessionId }) => {
-        if (this.boundSession?.sessionId !== sessionId) {
-          throw new CommandRefusal("not-allowed-now", "Agent Vox is not connected to this session. Run /vox:voice here first.");
-        }
-        return this.#mintRemoteLink(null);
-      },
+      "remoteLink.mintForSession": (surface, { sessionId }) =>
+        this.#choosingSession(async () => {
+          if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+          this.#authorizeSessionBind(surface, sessionId);
+          if (this.#callUpOrPlaced() && this.boundSession === null) {
+            throw new CommandRefusal("not-allowed-now", "A call is already active without a bound session; hang it up before choosing this session.");
+          }
+          if (this.#mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+          if (this.boundSession?.sessionId !== sessionId) {
+            const session = await this.#resolveForSurface(sessionId);
+            this.#bindResolvedForSurface(surface, sessionId, session);
+          }
+          return this.#mintRemoteLink(null);
+        }),
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {
         // The call this surface holds, if any: another page's call is not this report's.
@@ -1665,12 +1673,23 @@ export class AgentVoxServer {
         this.#choosingSession(async () => {
           this.#authorizeSessionBind(surface, sessionId);
           const session = await this.#resolveForSurface(sessionId);
-          this.bindSession(session, { surfaceId: surface.id });
+          this.#bindResolvedForSurface(surface, sessionId, session);
           return undefined;
         }),
       "call.place": (surface, { sessionId, replacing }) =>
         this.#choosingSession(() => this.#placeCall(surface, sessionId, replacing)),
     };
+  }
+
+  /**
+   * Commits a resolved user choice through the same binding path for Call, session.bind and
+   * the phone-link command. Resolution can wait while a call starts, so authority is checked
+   * again immediately before the binding changes. Call resolves before ending any call it
+   * was explicitly allowed to replace, then uses this same commit.
+   */
+  #bindResolvedForSurface(surface: SurfaceIdentity, sessionId: string, session: BoundSession): void {
+    this.#authorizeSessionBind(surface, sessionId);
+    this.bindSession(session, { surfaceId: surface.id });
   }
 
   /**
