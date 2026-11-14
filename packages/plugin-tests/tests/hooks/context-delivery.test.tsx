@@ -19,6 +19,12 @@ test("a terminal stores context as a hidden row without starting a turn", async 
   expect(prompts).toEqual([]);
   expect(engine.toasts).toEqual([]);
   expect(engine.bridge.hits.some((hit) => hit.path === "/api/context/receipt" && JSON.stringify(hit.body) === JSON.stringify({ sessionId: HERE, id: "row-1", stored: true }))).toBe(true);
+  for (const path of ["/api/context/claim", "/api/context/receipt"]) {
+    const index = engine.fetchUrls.findIndex((url) => new URL(url).pathname === path);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(new URL(engine.fetchUrls[index] ?? "").port).toBe("0");
+    expect(engine.fetchSocketPaths[index]).toBe("/tmp/vox-engine-home/.agentvox/run/7331.sock");
+  }
 });
 
 test("desktop declines context so the request carries the words", async ($, on) => {

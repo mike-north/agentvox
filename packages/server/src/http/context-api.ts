@@ -23,7 +23,7 @@ export function registerContextRoutes(router: Router, deps: ContextRouteDeps): v
     const parsed = await parseBody(contextClaimSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, { row: deps.claim(parsed.value) });
-  });
+  }, { socketOnly: true });
   registerLocalPost(router, CONTEXT_RECEIPT_PATH, async (res, ctx) => {
     const parsed = await parseBody(contextReceiptSchema, res, ctx);
     if (!parsed.ok) return;
@@ -32,7 +32,7 @@ export function registerContextRoutes(router: Router, deps: ContextRouteDeps): v
       return;
     }
     sendJson(res, 200, { ok: true });
-  });
+  }, { socketOnly: true });
   registerLocalPost(router, CONTEXT_FALLBACK_PATH, async (res, ctx) => {
     const parsed = await parseBody(contextFallbackSchema, res, ctx);
     if (!parsed.ok) return;
