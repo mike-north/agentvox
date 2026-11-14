@@ -42,6 +42,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "call.hangUp": 0,
     "conversation.end": 0,
     "remoteLink.mint": 0,
+    "remoteLink.mintForSession": 0,
     "remoteLink.cancel": 0,
     "page.focus": 0,
     "call.reportPeer": 0,
@@ -49,6 +50,7 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
     "call.place": 0,
   };
   const base: CommandHandlers = {
+    "remoteLink.mintForSession": () => Promise.resolve({ id: "m-session", link: "https://example.invalid/#synthetic-link", expiresAt: "2026-11-14T11:15:00.000Z" }),
     "remoteLink.cancel": () => Promise.resolve(undefined),
     "call.start": () => Promise.resolve({ sdpAnswer: "v=0 answer" }),
     "call.setMuted": () => Promise.resolve(undefined),
@@ -64,6 +66,10 @@ function fakeHandlers(overrides: Partial<CommandHandlers> = {}): {
   };
   const merged = { ...base, ...overrides };
   const handlers: CommandHandlers = {
+    "remoteLink.mintForSession": (s, a) => {
+      calls["remoteLink.mintForSession"] += 1;
+      return merged["remoteLink.mintForSession"](s, a);
+    },
     "remoteLink.cancel": (s, a) => {
       calls["remoteLink.cancel"] += 1;
       return merged["remoteLink.cancel"](s, a);
@@ -141,16 +147,16 @@ describe("SURFACE_ALLOW_LIST", () => {
     );
     // The band places a call from its session; session.bind stays only for older bands.
     expect([...SURFACE_ALLOW_LIST.control].sort()).toEqual(
-      ["call.hangUp", "call.place", "call.setMuted", "page.focus", "session.bind", "remoteLink.cancel"].sort(),
+      ["call.hangUp", "call.place", "call.setMuted", "page.focus", "session.bind", "remoteLink.cancel", "remoteLink.mintForSession"].sort(),
     );
-    // `vox link` mints from the terminal as a launcher; the band and the phone still may not.
+    // Only the launcher uses the unscoped terminal mint; session commands use their own capability.
     expect([...SURFACE_ALLOW_LIST.launcher].sort()).toEqual(
       ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"].sort(),
     );
   });
 
   it("marks the commands whose result carries a secret", () => {
-    expect([...SECRET_RESULT_COMMANDS].sort()).toEqual(["call.start", "remoteLink.mint"]);
+    expect([...SECRET_RESULT_COMMANDS].sort()).toEqual(["call.start", "remoteLink.mint", "remoteLink.mintForSession"]);
   });
 });
 
@@ -549,5 +555,26 @@ describe("SELF_RECORDING_COMMANDS", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0, emit });
     await dispatcher.dispatch(PAGE, { id: "h1", name: "call.hangUp", args: {} }, "connection");
     expect(events.map((event) => event.kind)).toEqual(["surface.command", "surface.ack"]);
+  });
+});
+
+
+describe("CommandDispatcher: session-command phone invitation", () => {
+  it("answers a control caller on its own connection", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
+    const result = await dispatcher.dispatch(BAND,
+      { id: "user-link", name: "remoteLink.mintForSession", args: { sessionId: "session-here" } }, "connection");
+    expect(result).toMatchObject({ type: "ack", result: { id: "m-session" } });
+    expect(calls["remoteLink.mintForSession"]).toBe(1);
+  });
+
+  it("refuses stored transport before calling the mint handler", async () => {
+    const { handlers, calls } = fakeHandlers();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1 });
+    const result = await dispatcher.dispatch(BAND,
+      { id: "user-link", name: "remoteLink.mintForSession", args: { sessionId: "session-here" } }, "stored");
+    expect(result).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(calls["remoteLink.mintForSession"]).toBe(0);
   });
 });

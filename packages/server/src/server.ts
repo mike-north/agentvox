@@ -1519,6 +1519,23 @@ export class AgentVoxServer {
     return this.#currentOwner()?.startsWith(MAILBOX_OWNER_PREFIX) === true ? "phone" : "laptop";
   }
 
+  /**
+   * Issues the existing single-use invitation without changing the bound session. Both mint
+   * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
+   * The link returns only to the capability's connection, never through bridge state or events.
+   */
+  async #mintRemoteLink(user: string | null): Promise<{ id: string; link: string; expiresAt: string }> {
+    const mailbox = this.#mailbox;
+    if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+    try {
+      const { id, link, expiresAt } = await mailbox.mint(user);
+      return { id, link, expiresAt };
+    } catch (err) {
+      if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
+      throw err;
+    }
+  }
+
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
@@ -1587,16 +1604,12 @@ export class AgentVoxServer {
         }
         return undefined;
       },
-      "remoteLink.mint": async (_surface, { user }) => {
-        const mailbox = this.#mailbox;
-        if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
-        try {
-          const { id, link, expiresAt } = await mailbox.mint(user ?? null);
-          return { id, link, expiresAt };
-        } catch (err) {
-          if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
-          throw err;
+      "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null),
+      "remoteLink.mintForSession": (_surface, { sessionId }) => {
+        if (this.boundSession?.sessionId !== sessionId) {
+          throw new CommandRefusal("not-allowed-now", "Agent Vox is not connected to this session. Run /vox:voice here first.");
         }
+        return this.#mintRemoteLink(null);
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {

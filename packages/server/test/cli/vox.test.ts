@@ -173,6 +173,7 @@ const FAKE_MINTED: CommandResult<"remoteLink.mint"> = {
 function fakeCommandHandlers(): CommandHandlers {
   const none = () => Promise.resolve(undefined);
   return {
+    "remoteLink.mintForSession": () => Promise.reject(new CommandRefusal("unavailable", "no session command in this fake")),
     "call.start": () => Promise.reject(new CommandRefusal("unavailable", "no voice in this fake")),
     "call.setMuted": none,
     "call.reportMicrophone": none,

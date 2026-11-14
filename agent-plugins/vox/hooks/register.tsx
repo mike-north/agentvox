@@ -50,6 +50,12 @@
  * in a header), and each is written as one dim `$.ui.log` line. That display adds no request, model
  * message or persisted notice; a notice the poll misses is lost, not replayed. See ./say-notices.ts.
  *
+ * `/vox:link` is a separate direct user command: only the engine's `composer` or `bridge`
+ * origin may request an invitation for this already-bound session. Its result is returned as
+ * command text and therefore persists in the conversation, syncs to remote viewers and enters
+ * model context. The command file can reach the model, so it never mints or asks the model to.
+ * No tick, poll, relayed voice delivery or other program-origin message requests an invitation.
+ *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
  *
@@ -104,6 +110,14 @@ import {
   type RejectedEnvelope,
   type SurfaceIdentity,
 } from "./surface";
+
+import {
+  PHONE_LINK_ORIGIN_REFUSAL,
+  isDirectUserCommand,
+  parsePhoneLinkResult,
+  phoneLinkCommand,
+  phoneLinkText,
+} from "./phone-link-command";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
 const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
@@ -184,6 +198,11 @@ const CALL = "📞";
  * cannot take this name: `voice` is a built-in's and a registered name has no `vox:` prefix.
  */
 const VOICE_COMMAND = "vox:voice";
+/**
+ * A command file provides the namespaced name. Its body can reach the model, so it is harmless
+ * help only; this hook owns minting and checks the engine's origin before any bridge request.
+ */
+const LINK_COMMAND = "vox:link";
 
 /**
  * Who this band is to the bridge, for as long as the module is loaded: the same across `/clear`
@@ -535,6 +554,31 @@ async function ask(
     }
   }
   return null;
+}
+
+/**
+ * A direct user command returns its invitation on this request only. It is never queued in
+ * the band's state, polled, logged or retried. The caller sees a specific refusal or failure
+ * instead of falling through to a model turn that could attempt the mint itself.
+ */
+async function makePhoneLink($: EngineInterface, link: BandLink, origin: unknown): Promise<string> {
+  if (!isDirectUserCommand(origin)) return PHONE_LINK_ORIGIN_REFUSAL;
+  try {
+    const sessionId = await $.session.id();
+    const command = phoneLinkCommand(crypto.randomUUID(), sessionId);
+    const response = await fetchBridge($, link, SURFACE_COMMANDS_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(answeredCommand(BAND_SURFACE, command)),
+    });
+    if (!response.ok) return `Can't make a phone link: Agent Vox refused the request (HTTP ${String(response.status)}).`;
+    const answer = parseAnswer(response.text);
+    if (answer?.type === "rejected") return `Can't make a phone link: ${answer.message}`;
+    const minted = answer?.type === "ack" ? parsePhoneLinkResult(answer.result) : null;
+    if (minted === null) return "Can't make a phone link: Agent Vox returned an invalid answer.";
+    return phoneLinkText(minted);
+  } catch {
+    return "Can't make a phone link: no Agent Vox bridge answered. Start Agent Vox, then try again.";
+  }
 }
 
 /**
@@ -1412,6 +1456,10 @@ export const register: Register = (on) => {
   }).catch(() => ({
     text: "Can't call: the band hit an error. Try Call on the band above the prompt.",
   }));
+
+  on("command.run", { command: LINK_COMMAND }, async ($, e) => ({
+    text: await makePhoneLink($, link, e.origin),
+  })).catch(() => ({ text: "Can't make a phone link: the band hit an error. Reload the plugin and try again." }));
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);

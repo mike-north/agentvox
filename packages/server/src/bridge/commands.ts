@@ -21,7 +21,7 @@
  *    record, so the dispatcher's two lines per run would make the log's size the sender's choice.
  *    A refused run of one is still logged as `surface.rejected`;
  *  - arguments and results never reach an event: `call.start` carries an SDP offer, and the
- *    results of `call.start` and `remoteLink.mint` carry an SDP answer and a link whose fragment
+ *    results of `call.start` and both invitation mints carry an SDP answer and a link whose fragment
  *    is the key. Events name the command, the outcome and the ids, nothing more.
  *
  * It does not deliver answers (each transport sends them to the sender only) or know what a
