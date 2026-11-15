@@ -239,10 +239,16 @@ describe("the scratch session's own settings", () => {
 });
 
 describe("scratch MCP tool visibility", () => {
-  it("loads schemas upfront rather than depending on deferred discovery for the first reply", () => {
-    const command = scratchCommand({ port: TEST_PORT, extraPorts: [], extraSocketDirs: [], claudeArgs: [], guardHome: "/tmp/synthetic-home" });
+  it("loads schemas upfront only when the scenario forbids CLI fallback", () => {
+    const command = scratchCommand({ say: "mcp", port: TEST_PORT, extraPorts: [], extraSocketDirs: [], claudeArgs: [], guardHome: "/tmp/synthetic-home" });
     expect(command).toContain("ENABLE_TOOL_SEARCH=false");
     expect(command.indexOf("ENABLE_TOOL_SEARCH=false")).toBeLessThan(command.indexOf("claude"));
+  });
+
+  it("leaves the tool-search default and any caller setting unchanged when CLI fallback is allowed", () => {
+    const command = scratchCommand({ say: "cli", port: TEST_PORT, extraPorts: [], extraSocketDirs: [], claudeArgs: [], guardHome: "/tmp/synthetic-home" });
+    expect(command.some((arg) => arg.startsWith("ENABLE_TOOL_SEARCH="))).toBe(false);
+    expect(command).not.toContain("ENABLE_TOOL_SEARCH");
   });
 });
 
@@ -306,7 +312,7 @@ describe("the kernel rule around the scratch session", () => {
   });
 
   it("starts claude under the repository's wrapper, with the probe port denied and the wrapper's escape hatches unset", () => {
-    const argv = scratchCommand({ port: 47_123, extraPorts: [47_200], extraSocketDirs: ["/tmp/h/probe"], claudeArgs: ["--session-id", "s1"], guardHome: "/Users/example" });
+    const argv = scratchCommand({ say: "mcp", port: 47_123, extraPorts: [47_200], extraSocketDirs: ["/tmp/h/probe"], claudeArgs: ["--session-id", "s1"], guardHome: "/Users/example" });
     const wrapperAt = argv.indexOf(SANDBOX_WRAPPER);
     expect(SANDBOX_WRAPPER).toBe(join(CHECKOUT, "scripts/test-sandboxed.sh"));
     expect(argv.slice(wrapperAt - 1)).toEqual(["/bin/bash", SANDBOX_WRAPPER, "claude", "--session-id", "s1"]);
@@ -329,7 +335,7 @@ describe("the kernel rule around the scratch session", () => {
 
   it("sets the bridge home only after the kernel guard has protected the user's socket directory", () => {
     const argv = scratchCommand({
-      port: 47_123, extraPorts: [], extraSocketDirs: [], claudeArgs: ["--session-id", "s1"],
+      say: "mcp", port: 47_123, extraPorts: [], extraSocketDirs: [], claudeArgs: ["--session-id", "s1"],
       guardHome: "/Users/example",
     });
     const wrapper = argv.indexOf(SANDBOX_WRAPPER);
