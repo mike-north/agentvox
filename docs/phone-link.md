@@ -225,10 +225,17 @@ message. A spoken request relayed from the voice call, a model invocation, a sch
 or another program's command cannot mint through this path. Asking the voice call for a link
 therefore does not create one.
 
-`vox link` remains available in a terminal, as does **New remote link** on the local page.
-`vox link --user Ada` names you on the phone, as a named page does. The terminal command is not
-restricted to human callers: code running as your laptop user can run it, including through
-Bash when permitted. The plugin's direct-user rule cannot prevent that local-user access.
+`vox link` remains available in your own terminal, as does **New remote link** on the local
+page. `vox link --user Ada` names you on the phone, as a named page does. Claude is refused
+when it runs `vox link` or makes an explicit call to a mint route: the plugin blocks those Bash
+calls, and the terminal command also refuses Claude Code's agent-tool environment. The refusal
+points you to typing `/vox:link` yourself.
+
+These checks recognize ordinary calls; they do not authenticate one process against another
+running as the same user. Deliberately disguised code, for example code that clears the agent
+marker or reconstructs a request at execution time, can still mint. That is a limit of
+same-user processes, not a supported way to get a link. Text from a file or page remains
+untrusted; these checks do not promise that every possible executable disguise can be detected.
 
 Open the link, or scan the local page's QR code, on the phone and the call starts there. Each
 link works once and normally expires 15 minutes after it is minted; signing credentials can

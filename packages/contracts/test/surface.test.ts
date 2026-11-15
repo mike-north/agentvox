@@ -127,7 +127,7 @@ describe("surfaceEnvelopeSchema", () => {
 });
 
 describe("commandArgsSchemas and commandResultSchemas", () => {
-  it("cover exactly the ten commands", () => {
+  it("cover the complete surface command catalog", () => {
     const names: CommandName[] = [
       "call.start",
       "call.setMuted",
@@ -135,6 +135,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
       "call.hangUp",
       "conversation.end",
       "remoteLink.mint",
+      "remoteLink.mintForSession",
       "remoteLink.cancel",
       "page.focus",
       "call.reportPeer",

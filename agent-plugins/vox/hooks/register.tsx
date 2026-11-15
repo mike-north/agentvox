@@ -54,6 +54,8 @@
  * command text and therefore persists in the conversation, syncs to remote viewers and enters
  * model context. The command file can reach the model, so it never mints or asks the model to.
  * No tick, poll, relayed voice delivery or other program-origin message requests an invitation.
+ * The model's ordinary Bash calls to the CLI or mint capabilities are refused by a tool guard;
+ * this is a visible-call boundary, not authentication against disguised same-user code.
  *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
@@ -74,6 +76,7 @@ import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
 import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
+import { isMintBashCommand, MINT_TOOL_REFUSAL } from "./mint-tool-guard";
 import { REPLY_TOKEN_URL, callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
 import {
   createBridgeHttp,
@@ -1591,6 +1594,10 @@ export const register: Register = (on) => {
   }).catch(() => ({
     text: "Can't call: the band hit an error. Try Call on the band above the prompt.",
   }));
+
+  // A model tool cannot use the human invitation paths; direct commands use process primitives.
+  on("tool.call", { tool: "Bash" }, (_$, e, next) =>
+    isMintBashCommand(e.command) ? { deny: MINT_TOOL_REFUSAL } : next(e));
 
   on("command.run", { command: LINK_COMMAND }, async ($, e) => ({
     text: await makePhoneLink($, link, e.origin),

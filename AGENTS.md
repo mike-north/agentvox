@@ -150,6 +150,9 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   direct user command (`composer` or `bridge`), and its own output tells the person that the
   link stays in conversation history, syncs to remote viewers and is visible to the model.
   Relayed voice requests and other program-origin messages cannot mint through that command.
+  The plugin refuses explicit Bash mint calls, and `vox link` refuses the agent-tool environment.
+  Deliberately disguised same-user code can evade these checks; that residual is not a supported
+  mint path and must not be described as process authentication.
   This human entry point adds no agent-facing mint tool; any future agent-facing link capability
   must have MCP and CLI parity.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,

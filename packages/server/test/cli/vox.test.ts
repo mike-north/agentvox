@@ -1017,8 +1017,8 @@ describe("vox usage", () => {
  * and dispatcher on its own port, with a fake `remoteLink.mint` handler; the script runs from the
  * installed-looking package, so `bin/vox` hands `link` to the Node CLI as a user's shell would.
  *
- * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
- * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
+ * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
+ * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
@@ -1026,6 +1026,20 @@ describe("vox link", () => {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, ...env },
     });
+
+  it("refuses the installed engine's agent-tool environment before any mint", async () => {
+    const res = await link([], { CLAUDECODE: "1" });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: phone links must be requested by typing /vox:link yourself in the session.\n");
+    expect(mints).toEqual([]);
+  });
+
+  it("an ordinary terminal with no agent marker still mints", async () => {
+    const res = await link([], { CLAUDECODE: "" });
+    expect(res.code).toBe(0);
+    expect(mints).toHaveLength(1);
+  });
 
   it("prints the minted link on a line of its own, then when it expires, and exits 0", async () => {
     const res = await link([]);

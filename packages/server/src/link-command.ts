@@ -8,8 +8,10 @@
  * fragment is its key) comes back to this caller only.
  *
  * It is a tool for the human at the terminal, like `vox start` and `vox probe`, with no MCP twin:
- * it has no user-origin check, so programs running as the laptop user may run it too. The CLI
- * writes the link to stdout; its caller controls where that output goes. The separate user-typed
+ * the CLI refuses Claude Code's inherited agent-tool marker, and the plugin refuses explicit
+ * Bash mint calls. Deliberately disguised same-user code can evade those checks; they are not
+ * process authentication or a supported programmatic mint path. The CLI writes the link to
+ * stdout; its caller controls where that output goes. The separate user-typed
  * `/vox:link` deliberately prints an invitation into the session's conversation, with disclosure
  * of history, remote-viewer and model exposure. Refusals and errors never contain a partial link.
  *
@@ -53,7 +55,9 @@ phone link guide).
 The link's #m= fragment is its key. Anyone with an unused copy can join and take over the call
 before it expires. If it enters a conversation, it stays in conversation history, syncs to remote viewers,
 and is visible to the model. For a link in this session's conversation, type /vox:link yourself
-with the Agent Vox band loaded. The terminal command also works for programs running as you.
+with the Agent Vox band loaded. Claude is refused when it runs this command or explicitly calls
+a mint route. A deliberately disguised call by code running as you can still mint: this is a
+limit of same-user processes, not a supported route.
 
 Options:
   --user <name>     name the voice agent calls you on the phone (or set VOX_USER_NAME);

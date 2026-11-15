@@ -413,8 +413,10 @@ in about 15 minutes; the command shows its actual expiry too.
 
 The link stays in conversation history, syncs to remote viewers and is visible to the model.
 Before first use, anyone with a copy can join and take over the call. Only a command you type
-directly may mint through `/vox:link`; a request spoken into the voice call cannot. Programs
-running as your laptop user can still use the terminal `vox link` command.
+directly may mint through `/vox:link`; a request spoken into the voice call cannot. Claude is
+refused when it runs `vox link` or makes an explicit call to a mint route. A deliberately
+disguised call by code running as your user can still mint: this is a limit of same-user
+processes, not a supported way to get a link.
 
 You can also use **New link** on the companion page for a link and QR code, or run `vox link`
 yourself in a terminal. The bucket carries sealed connection and call-state objects, never audio
