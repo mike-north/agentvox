@@ -11,6 +11,21 @@ answer in the existing answer slot. Phone answer polls bypass caches and recogni
 outcome before recipient/attempt selection. No IAM action or agent capability is added. A failed
 notice write leaves the link retired and fails the command honestly; it does not schedule retries.
 
+An accepted offer reserves the bound session as a starting call before call-channel presigning
+or any other storage preparation yields. The bridge's shared Call/bind guard sees that reservation,
+including when an earlier session lookup finishes after acceptance. Another session must use the
+ordinary named busy/refusal flow rather than silently moving the accepted phone. Another phone receives the existing busy refusal
+while the first accepted offer is preparing or opening its voice session. Preparation does
+not open a voice session or hand over a laptop call until signing succeeds. Failure, hang-up,
+shutdown or expiry releases the reservation and makes late preparation results ineligible to start
+a call. Once voice setup succeeds, reservation release is a no-op: the live call's normal lifecycle
+and answer-upload ownership checks decide whether that call ends. An agreed Call replacement also
+cancels a phone offer accepted while its session lookup is pending, because hang-up cancels all
+starting setups. That phone receives the existing bounded no-answer failure if its channel had not
+yet been prepared; its delayed storage result cannot start the cancelled call.
+Cancelling an unconsumed link still follows the cancellation contract above; cancellation
+after consumption cannot end the accepted call. Voice setups retain their request order.
+
 ## Intent
 
 A phone (or any second device) should be able to join a voice call to the laptop's Claude Code
