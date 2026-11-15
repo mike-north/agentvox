@@ -722,6 +722,38 @@ describe("a module-reported session clears while a call is live", () => {
     const result = await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: id });
     return (result.body as { request: SpokenRequest | null }).request;
   }
+  it("keeps a claimed mid-turn prompt tracked until the host submits it", async () => {
+    await prepareModule();
+    const armed = vi.spyOn(globalThis, "setTimeout");
+    try {
+      speakAndDelegate("d_busy", "fixture queued request");
+      const queued = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+      expect(queued.id).toBe("d_busy");
+      await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "fixture running turn" });
+      // The host's prompt.submit remains pending behind its active turn. The delivery
+      // deadline cannot revoke a prompt already handed to the host's submission queue.
+      const expiry = armed.mock.calls.find((call) => call[1] === 10_000)?.[0];
+      if (typeof expiry !== "function") throw new Error("no confirmation deadline armed");
+      expiry();
+      // The host now completes its running turn and starts the queued prompt.
+      await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: queued.text });
+      expect((await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", { sessionId: SESSION_ID, requestId: queued.id })).status).toBe(200);
+      expect(eventKinds).not.toContain("request.entered-late");
+      expect(state().agent.lastEnded?.delivery).not.toBe("undelivered");
+      expect(state().agent.requests.some((request) => request.id === "d_busy")).toBe(true);
+    } finally { armed.mockRestore(); }
+  });
+  it("restores delivery after a same-id resume report without an explicit rebind", async () => {
+    const path = await prepareModule();
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
+    reportSequence = 2;
+    await report(SESSION_ID, path);
+    sideband.emit({ type: "session.input_transcript.delta", event_id: "in_resume", delta: "fixture request after resume", start_ms: 5_000, end_ms: 5_500 });
+    sideband.emit({ type: "session.delegation.created", event_id: "ev_resume", offset_ms: 5_600, delegation: { id: "d_resume", target: "client", type: "delegation" } });
+    await eventually(() => state().agent.requests.some((request) => request.id === "d_resume") ? true : undefined);
+    expect((await claimAs(SESSION_ID))?.id).toBe("d_resume");
+  });
   it("holds a request across retirement, follows the new id, and ignores a late retirement", async () => {
     const path = await prepareModule();
     const socket = requireSocket(server.socketPath);

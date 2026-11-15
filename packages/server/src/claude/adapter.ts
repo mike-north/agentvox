@@ -269,7 +269,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** The plugin is the authority for delivery after a session has reported itself. */
   deliveryRequiresTimelyClaim: boolean;
   #confirmed = true;
-  readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; mismatch: boolean; reoffered: boolean }>();
+  /** Invalidates asynchronous adoption whenever a newer report or retirement arrives. */
+  #sessionGeneration = 0;
+  #confirmationRequested: number | null = null;
+  readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }>();
   /** Plain messages need a confirmed submission before their caller can say they were queued. */
   readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
@@ -345,7 +348,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ...(canSignal ? { context: { rows, fallback } } : {}),
     };
     if (sessionId !== null && (this.deliveryRequiresTimelyClaim || pluginAttached)) {
-      if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, mismatch: false, reoffered: false });
+      if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
       this.#handoff.offer(envelope);
       this.#offeredAt.set(request.id, this.#now());
       const waiting = this.#handoff.pendingCount;
@@ -386,9 +389,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   withdraw(requestId: string): boolean {
     const offeredAt = this.#offeredAt.get(requestId);
+    const offer = this.#offers.get(requestId);
+    // A mismatch is a claim the host explicitly handed back without submitting it.
+    const withdrawn = this.#handoff.withdraw(requestId) || offer?.mismatch === true;
+    if (!withdrawn) return false;
     this.#offeredAt.delete(requestId);
     this.#offers.delete(requestId);
-    if (!this.#handoff.withdraw(requestId)) return false;
     const unclaimedMs = offeredAt === undefined ? null : this.#now() - offeredAt;
     this.#emit({
       level: "info",
@@ -430,11 +436,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#terminalPermissions.clear();
   }
 
-  /** A fresh private report lets a resumed conversation replace its previous process. */
-  sessionReported(): void { this.#followSession(); }
+  /** A fresh private report may reconfirm the same conversation after a resume. */
+  sessionReported(): void {
+    this.#confirmationRequested = ++this.#sessionGeneration;
+    this.#followSession();
+  }
 
   /** A clearing session cannot claim again until its replacement identifies itself. */
   retireSession(): void {
+    this.#sessionGeneration += 1;
+    this.#confirmationRequested = null;
     this.#confirmed = false;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
@@ -442,6 +453,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Follow a clear on the same process, retaining only requests not proven submitted. */
   followClearedSession(session: BoundSession): void {
+    this.#sessionGeneration += 1;
+    this.#confirmationRequested = null;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
     this.#session = session;
@@ -462,11 +475,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#storedContext.clear();
   }
 
-  #reoffer(id: string, offer: { request: DelegatedRequest; claimedBy: string | null; mismatch: boolean; reoffered: boolean }): void {
+  #reoffer(id: string, offer: { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }): void {
     if (offer.reoffered && offer.mismatch) return;
     if (offer.mismatch) offer.reoffered = true;
     offer.mismatch = false;
     offer.claimedBy = null;
+    offer.claimGeneration = null;
     this.#handoff.offer({ id, text: renderDelegationEnvelope(id, offer.request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null) });
   }
 
@@ -479,7 +493,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const offer = this.#offers.get(report.requestId);
     if (offer?.claimedBy !== report.sessionId || offer.reoffered) return false;
     offer.mismatch = true;
-    if (this.#confirmed && this.#session.sessionId !== report.sessionId) this.#reoffer(report.requestId, offer);
+    if (this.#confirmed && this.#confirmationRequested === null && (this.#session.sessionId !== report.sessionId || offer.claimGeneration !== this.#sessionGeneration)) this.#reoffer(report.requestId, offer);
     else this.#confirmed = false;
     return true;
   }
@@ -634,7 +648,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     }
     if (request !== null) {
       const offer = this.#offers.get(request.id);
-      if (offer !== undefined) offer.claimedBy = sessionId;
+      if (offer !== undefined) { offer.claimedBy = sessionId; offer.claimGeneration = this.#sessionGeneration; }
       const offeredAt = this.#offeredAt.get(request.id);
       this.#offeredAt.delete(request.id);
       const waitedMs = offeredAt === undefined ? null : this.#now() - offeredAt;
@@ -756,10 +770,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       this.#setReachable(false);
       return;
     }
-    this.#relocating = this.#relocate()
+    const generation = this.#sessionGeneration;
+    this.#relocating = this.#relocate(generation)
       .then((moved) => {
-        // A discovery result cannot invalidate a newer positive observation from the watcher.
-        if (!moved && !this.#socketReachable) this.#setReachable(false);
+        // A stale lookup or unconfirmed conversation cannot end a request held across a resume.
+        if (generation === this.#sessionGeneration && this.#confirmed && !moved && !this.#socketReachable) this.#setReachable(false);
       })
       .finally(() => {
         this.#relocating = null;
@@ -771,7 +786,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** Whether the session was found running behind a different inbox socket, and adopted there. */
-  async #relocate(): Promise<boolean> {
+  async #relocate(generation: number): Promise<boolean> {
     const { sessionId, socketPath } = this.#session;
     const lookUp = this.#deps.relocate;
     if (sessionId === null || lookUp === undefined) return false;
@@ -781,11 +796,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     } catch {
       return false;
     }
-    if (this.#closed || this.#session.sessionId !== sessionId || found?.sessionId !== sessionId) return false;
+    if (this.#closed || this.#sessionGeneration !== generation || this.#session.sessionId !== sessionId || found?.sessionId !== sessionId) return false;
+    const reconfirmed = this.#confirmationRequested === generation && !this.#confirmed;
+    if (this.#confirmationRequested === generation) {
+      this.#confirmationRequested = null;
+      this.#confirmed = true;
+      for (const [id, offer] of this.#offers) if (offer.mismatch) this.#reoffer(id, offer);
+    }
     if (found.socketPath === socketPath) {
       // A fresh report can refresh the credential without changing the conversation's inbox.
       this.#session = { ...this.#session, token: found.token, interrupt: found.interrupt };
-      return false;
+      if (reconfirmed) { this.#setReachable(true); this.#changed(); }
+      return reconfirmed;
     }
     this.#stopPresence();
     this.#session = { ...this.#session, socketPath: found.socketPath, token: found.token, interrupt: found.interrupt };

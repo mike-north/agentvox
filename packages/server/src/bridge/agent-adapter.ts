@@ -26,7 +26,7 @@ export interface AgentEventSource {
 
 /** The bridge's live handle on one bound agent session. */
 export interface AgentAdapter {
-  /** Whether confirmation must arrive within the original delivery window. */
+  /** Whether a request still held by the adapter expires at its delivery deadline. */
   readonly deliveryRequiresTimelyClaim?: boolean;
   /** Stores a sequenced context row, returning true only on an unchanged stored-row receipt. */
   postContext?(sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean>;

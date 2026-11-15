@@ -2081,7 +2081,23 @@ export class DelegationRouter {
   #onWindowLapsed(requestId: string, windowMs: number): void {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
-    if (this.#sessionBusy && this.#deps.agent()?.deliveryRequiresTimelyClaim !== true) {
+    const agent = this.#deps.agent();
+    if (agent?.deliveryRequiresTimelyClaim === true) {
+      // A claim may already be queued inside the host, where withdrawal cannot cancel it.
+      // Keep following that request rather than telling the user it cannot run.
+      if (!agent.withdraw(requestId)) {
+        this.#armWindow(requestId);
+        return;
+      }
+      this.#undeliver(requestId, {
+        reason: "idle",
+        why: `not confirmed ${this.#sinceHandover(record)}; withdrawn before submission`,
+        withdraw: false,
+        tell: `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
+      });
+      return;
+    }
+    if (this.#sessionBusy) {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
       if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
         // Still in a turn: the request may be queued behind it or wait for its next tool boundary.

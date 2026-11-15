@@ -1478,16 +1478,21 @@ export class AgentVoxServer {
   }
 
   /** The session `sessionId` names now: an injected resolver or its own validated report. */
-  #resolveBoundSession(sessionId: string): Promise<BoundSession> {
-    if (this.#sessionReports.isRetired(sessionId)) return Promise.reject(new SessionResolutionError("Can't find this session. Press Call in the session you want."));
+  async #resolveBoundSession(sessionId: string): Promise<BoundSession> {
+    if (this.#sessionReports.isRetired(sessionId)) throw new SessionResolutionError("Can't find this session. Press Call in the session you want.");
     const report = this.#sessionReports.get(sessionId);
     if (report === null && this.#opts.resolveBoundSession !== undefined) return this.#opts.resolveBoundSession(sessionId);
-    if (report === null) return Promise.reject(new SessionResolutionError("Can't find this session. Press Call in the session you want."));
-    return this.#checkInbox(report.socketPath).then(async (pid) => ({
-      sessionId: report.sessionId, socketPath: report.socketPath, token: report.token,
-      cwd: report.cwd, label: basename(report.cwd),
-      interrupt: await detectInterruptCapability(pid, { runCommand: this.#commands.run }),
-    }));
+    if (report === null) throw new SessionResolutionError("Can't find this session. Press Call in the session you want.");
+    const generation = this.#sessionReports.generation(sessionId);
+    const assertCurrent = (): void => {
+      if (!this.#sessionReports.isCurrent(report, generation)) throw new SessionResolutionError("This session changed. Press Call in the session you want.");
+    };
+    const pid = await this.#checkInbox(report.socketPath);
+    assertCurrent();
+    const interrupt = await detectInterruptCapability(pid, { runCommand: this.#commands.run });
+    assertCurrent();
+    return { sessionId: report.sessionId, socketPath: report.socketPath, token: report.token,
+      cwd: report.cwd, label: basename(report.cwd), interrupt };
   }
 
   /** A Call on an unsupported host retains the listing lookup without widening page binding. */
@@ -1504,9 +1509,16 @@ export class AgentVoxServer {
   }
 
   /** Resolves a surface's session id to the live session it names, refusing one that is gone. */
-  async #resolveForSurface(sessionId: string): Promise<BoundSession> {
+  async #resolveForSurface(sessionId: string): Promise<{ readonly session: BoundSession; readonly current: () => boolean }> {
+    const report = this.#sessionReports.get(sessionId);
+    const generation = this.#sessionReports.generation(sessionId);
+    const current = (): boolean => report === null
+      ? this.#opts.resolveBoundSession !== undefined && !this.#sessionReports.isRetired(sessionId)
+      : this.#sessionReports.isCurrent(report, generation);
     try {
-      return await this.#resolveBoundSession(sessionId);
+      const session = await this.#resolveBoundSession(sessionId);
+      if (!current()) throw new SessionResolutionError("This session changed. Press Call in the session you want.");
+      return { session, current };
     } catch (err) {
       if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
       throw err;
@@ -1543,11 +1555,14 @@ export class AgentVoxServer {
     }
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const listingBased = !(await this.#socketValidationSupported());
-    const session = boundHere ? null : listingBased
-      ? await this.#resolveListedForCall(sessionId)
+    const selection = boundHere ? null : listingBased
+      ? { session: await this.#resolveListedForCall(sessionId), current: () => true }
       : await this.#resolveForSurface(sessionId);
+    if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (callId !== null) await this.#hangUp(surface);
-    if (session !== null) this.bindSession(session, { surfaceId: surface.id, listingBased, moduleReported: !listingBased });
+    if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+    if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+    if (selection !== null) this.bindSession(selection.session, { surfaceId: surface.id, listingBased, moduleReported: !listingBased });
     return { outcome: "placing", call: this.#startPlacement(surface.id) };
   }
 
@@ -1745,8 +1760,9 @@ export class AgentVoxServer {
       "session.bind": (surface, { sessionId }) =>
         this.#choosingSession(async () => {
           this.#authorizeSessionBind(surface, sessionId);
-          const session = await this.#resolveForSurface(sessionId);
-          this.bindSession(session, { surfaceId: surface.id });
+          const selection = await this.#resolveForSurface(sessionId);
+          if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+          this.bindSession(selection.session, { surfaceId: surface.id });
           return undefined;
         }),
       "call.place": (surface, { sessionId, replacing }) =>

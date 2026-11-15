@@ -71,6 +71,9 @@ interface SocketReports {
 export class SessionReports {
   readonly #reports = new Map<string, SessionReport>();
   readonly #sockets = new Map<string, SocketReports>();
+  /** A report's session generation is independent of counters from its different sockets. */
+  readonly #generations = new Map<string, symbol>();
+  readonly #pending = new Map<string, { readonly generation: symbol; readonly socketPath: string }>();
   readonly #validate: (path: string) => Promise<number>;
   constructor(validate: (path: string) => Promise<number> = validateSessionSocket) { this.#validate = validate; }
 
@@ -86,9 +89,10 @@ export class SessionReports {
     return state;
   }
 
-  async #validated(event: { socketPath: string; sequence: number }): Promise<SocketReports | null> {
+  async #validated(event: { socketPath: string; sequence: number }, reserved?: () => void): Promise<SocketReports | null> {
     const state = this.#order(event);
     if (state === null) return null;
+    reserved?.();
     try { await this.#validate(event.socketPath); }
     catch (error) {
       if (this.#sockets.get(event.socketPath) === state && state.sequence === event.sequence) this.dropReports(event.socketPath);
@@ -98,17 +102,40 @@ export class SessionReports {
   }
 
   async put(report: SessionReport): Promise<string[]> {
-    const state = await this.#validated(report);
-    if (state === null) throw new Error(REFUSAL);
-    const retired: string[] = [];
-    for (const [id, existing] of this.#reports) {
-      if (id !== report.sessionId && existing.socketPath === report.socketPath) {
-        this.#reports.delete(id); state.retired = id; retired.push(id);
+    const reservation: { generation: symbol | null } = { generation: null };
+    try {
+      const state = await this.#validated(report, () => {
+        reservation.generation = Symbol("session report");
+        this.#generations.set(report.sessionId, reservation.generation);
+        this.#pending.set(report.sessionId, { generation: reservation.generation, socketPath: report.socketPath });
+      });
+      const generation = reservation.generation;
+      if (state === null || generation === null || this.#generations.get(report.sessionId) !== generation) throw new Error(REFUSAL);
+      const retired: string[] = [];
+      for (const [id, existing] of this.#reports) {
+        if (id !== report.sessionId && existing.socketPath === report.socketPath) {
+          this.#reports.delete(id);
+          this.#invalidateGeneration(id, existing.socketPath);
+          state.retired = id;
+          retired.push(id);
+        }
+      }
+      for (const other of this.#sockets.values()) if (other.retired === report.sessionId) other.retired = null;
+      this.#reports.set(report.sessionId, report);
+      return retired;
+    } finally {
+      const generation = reservation.generation;
+      if (generation !== null && this.#pending.get(report.sessionId)?.generation === generation) {
+        this.#pending.delete(report.sessionId);
+        if (!this.#reports.has(report.sessionId)) this.#generations.delete(report.sessionId);
       }
     }
-    for (const other of this.#sockets.values()) if (other.retired === report.sessionId) other.retired = null;
-    this.#reports.set(report.sessionId, report);
-    return retired;
+  }
+
+  /** Invalidate a socket's selection without cancelling a newer report on another socket. */
+  #invalidateGeneration(sessionId: string, socketPath: string): void {
+    const pending = this.#pending.get(sessionId);
+    if (pending === undefined || pending.socketPath === socketPath) this.#generations.delete(sessionId);
   }
 
   /** Marks an ending id only if its ordered event still names the current socket generation. */
@@ -118,19 +145,26 @@ export class SessionReports {
     const report = this.#reports.get(event.sessionId);
     if (report !== undefined && report.socketPath !== event.socketPath) return false;
     this.#reports.delete(event.sessionId);
+    this.#invalidateGeneration(event.sessionId, event.socketPath);
     state.retired = event.sessionId;
     return true;
   }
 
   /** Records a superseded initial binding that may not yet have reported. */
   retire(sessionId: string, socketPath: string): void {
+    const report = this.#reports.get(sessionId);
+    if (report !== undefined && report.socketPath !== socketPath) return;
     this.#reports.delete(sessionId);
+    this.#invalidateGeneration(sessionId, socketPath);
     const state = this.#sockets.get(socketPath);
     if (state !== undefined) state.retired = sessionId;
   }
   /** Removes unverified credentials while retaining the ordering and retirement high-water mark. */
   dropReports(socketPath: string): void {
-    for (const [id, report] of this.#reports) if (report.socketPath === socketPath) this.#reports.delete(id);
+    for (const [id, report] of this.#reports) if (report.socketPath === socketPath) {
+      this.#reports.delete(id);
+      this.#invalidateGeneration(id, socketPath);
+    }
   }
   /** Rechecks sockets and discards credentials when ownership can no longer be established. */
   async prune(): Promise<void> {
@@ -143,6 +177,13 @@ export class SessionReports {
   }
   /** The current socket revision, used to keep a late failed check from discarding newer reports. */
   sequence(socketPath: string): number | null { return this.#sockets.get(socketPath)?.sequence ?? null; }
+  /** Captures the current selection; a later report reservation invalidates it immediately. */
+  generation(sessionId: string): symbol | null { return this.#generations.get(sessionId) ?? null; }
+  /** A selection is current only while its exact report and generation remain in force. */
+  isCurrent(report: SessionReport, generation: symbol | null): boolean {
+    return generation !== null && this.#generations.get(report.sessionId) === generation &&
+      this.#reports.get(report.sessionId) === report && !this.isRetired(report.sessionId) && !this.#pending.has(report.sessionId);
+  }
   get(sessionId: string): SessionReport | null { return this.#reports.get(sessionId) ?? null; }
   isRetired(sessionId: string): boolean { return [...this.#sockets.values()].some((state) => state.retired === sessionId); }
 }

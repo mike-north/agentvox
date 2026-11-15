@@ -149,6 +149,33 @@ describe("ordering survives a failed inbox check", () => {
 });
 
 describe("ordered session reports", () => {
+  it("does not finish binding an id retired while its socket validation was pending", async () => {
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const delayed = new Promise<number>((resolve) => { release = () => { resolve(123); }; });
+    const server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake" },
+      publicDir: mkdtempSync(join(tmpdir(), "vox-bind-race-")), home: privateHome(),
+      validateSessionSocket: () => { calls += 1; return calls === 2 ? delayed : Promise.resolve(123); },
+      commands: { run: () => Promise.resolve(""), close: () => Promise.resolve() },
+      presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    });
+    await server.listen();
+    const socket = requireSocket(server.socketPath);
+    const path = "/fixture/123.sock";
+    const send = (sessionId: string, sequence: number) => postSocketJson(socket, "/api/session-report", { sessionId, socketPath: path, cwd: "/fixture", token: "fixture-only", sequence });
+    try {
+      expect((await send("old", 1)).status).toBe(200);
+      const bind = postSocketJson(socket, "/api/surface/commands", { surface, command: { type: "command", id: "bind-race", name: "session.bind", args: { sessionId: "old" } } });
+      await vi.waitFor(() => { expect(calls).toBe(2); });
+      expect((await send("new", 2)).status).toBe(200);
+      release();
+      const result = await bind;
+      expect(result.body).toMatchObject({ type: "rejected" });
+      expect(server.boundSession?.sessionId).not.toBe("old");
+    } finally { release(); await server.close(); }
+  });
+
   it("does not let an older validation finish after retirement and revive the old report", async () => {
     let calls = 0;
     let release: () => void = () => { throw new Error("validation did not start"); };
