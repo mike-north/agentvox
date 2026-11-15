@@ -94,21 +94,26 @@ it("a retired report cannot be revived by requesting a phone link", async () => 
   expect(h.fake.objects.size).toBe(0);
 });
 
-it("retirement while validating a report refuses the delayed mint", async () => {
-  let calls = 0;
-  let release: () => void = () => undefined;
-  const held = new Promise<number>(resolve => { release = () => { resolve(123); }; });
-  const h = await fixture(true, () => { calls++; return calls === 2 ? held : Promise.resolve(123); });
-  let pending: ReturnType<typeof h.send> | undefined;
-  try {
-    expect((await h.report("old-session", 1)).status).toBe(200);
-    pending = h.send("remoteLink.mintForSession", "old-session");
-    await vi.waitFor(() => { expect(calls).toBe(2); });
-    expect((await h.report("new-session", 2)).status).toBe(200);
-    release();
-    expect((await pending).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(h.server.boundSession).toBeNull();
-    expect(h.listed).toEqual([]);
-    expect(h.fake.objects.size).toBe(0);
-  } finally { release(); await pending; }
-});
+for (const action of ["remoteLink.mintForSession", "call.place"] as const) {
+  it(`retirement while validating a report refuses ${action} with its own retry instruction`, async () => {
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<number>(resolve => { release = () => { resolve(123); }; });
+    const h = await fixture(true, () => { calls++; return calls === 2 ? held : Promise.resolve(123); });
+    let pending: ReturnType<typeof h.send> | undefined;
+    try {
+      expect((await h.report("old-session", 1)).status).toBe(200);
+      pending = h.send(action, "old-session");
+      await vi.waitFor(() => { expect(calls).toBe(2); });
+      expect((await h.report("new-session", 2)).status).toBe(200);
+      release();
+      expect((await pending).body).toMatchObject({ type: "rejected", reason: "not-allowed-now",
+        message: action === "remoteLink.mintForSession"
+          ? "This session changed. Type /vox:link in the session you want."
+          : "This session changed. Press Call in the session you want." });
+      expect(h.server.boundSession).toBeNull();
+      expect(h.listed).toEqual([]);
+      expect(h.fake.objects.size).toBe(0);
+    } finally { release(); await pending; }
+  });
+}
