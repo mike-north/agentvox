@@ -5,8 +5,8 @@
  * `curl` answers, on a port that is not the live bridge's 7331), so no test touches a call.
  *
  * Expected behavior, from the one-call-action brief: the script only starts a bridge. It binds
- * the bridge to the session that pressed Call by its session id alone (no messaging socket or
- * token, which a hooks module cannot read), starts nothing when a bridge already answers, sends
+ * the bridge to the session that pressed Call using its session id and inherited inbox
+ * environment, starts nothing when a bridge already answers, sends
  * no command and opens no page (the band places the call and raises the page itself), and when
  * the bridge does not come up it fails with a reason a person can act on.
  *
@@ -122,7 +122,7 @@ function curled(): string[] {
 }
 
 describe("start-bridge.sh", () => {
-  it("starts a bridge bound to the session by its id alone, on the port, without opening a browser", async () => {
+  it("starts a bridge for the session on the port without opening a browser", async () => {
     const res = await run();
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("started");
@@ -131,7 +131,7 @@ describe("start-bridge.sh", () => {
       "--port",
       PORT,
       "--no-open",
-      "--session",
+      "--session-id",
       SESSION_ID,
       "--cwd",
       join(dir, "project"),

@@ -123,8 +123,10 @@ import {
 } from "./phone-link-command";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
+const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}/api/session-report`;
 const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
 const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
+const SESSION_RETIREMENT_URL = `${BRIDGE_ORIGIN}/api/session-retirement`;
 const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
 /** The session claims and acknowledges hidden conversation rows on their own routes. */
 const CONTEXT_CLAIM_URL = `${BRIDGE_ORIGIN}/api/context/claim`;
@@ -321,6 +323,13 @@ interface BandLink {
   readonly http: BridgeHttp;
   /** The clock turning the spinner, running only while the band shows something under way. */
   spinner: Timer | null;
+  /** The conversation and bridge run for which a private inbox report was accepted. */
+  reported: { readonly sessionId: string; readonly run: string } | null;
+  /** Whether one report is in flight. */
+  reporting: boolean;
+  /** Serializes counter updates shared by this socket's reports and retirements. */
+  reportQueue: Promise<void>;
+  reportPrune: Promise<void>;
   /** The reply-token handoff to this session's main conversation; see {@link handOverToken}. */
   readonly token: TokenHandoff;
 }
@@ -792,6 +801,73 @@ async function tick($: EngineInterface, link: BandLink): Promise<void> {
   }
 }
 
+/** A socket's sequence survives reloads and PID reuse; old dead sockets age out after a day. */
+const REPORT_COUNTER_PREFIX = "report-seq:";
+const REPORT_COUNTER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Prunes only old counters whose sockets are absent, never the current socket's counter. */
+async function pruneReportCounters($: EngineInterface): Promise<void> {
+  try {
+    const current = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET");
+    if (!current) return;
+    const now = await $.clock.now();
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith(REPORT_COUNTER_PREFIX)) continue;
+      const socket = key.slice(REPORT_COUNTER_PREFIX.length);
+      if (socket === current) continue;
+      const value = await $.store.get(key);
+      if (typeof value !== "object" || value === null || !("updatedAt" in value) ||
+          typeof value.updatedAt !== "number" || now - value.updatedAt <= REPORT_COUNTER_MAX_AGE_MS) continue;
+      if (!(await $.fs.exists(socket))) await $.store.delete(key);
+    }
+  } catch { /* Pruning is optional; allocating the next sequence must still succeed. */ }
+}
+
+/** Allocates in invocation order even when report and retirement overlap on host calls. */
+function nextReportSequence($: EngineInterface, link: BandLink): Promise<{ socketPath: string | undefined; sequence: number | undefined }> {
+  const run = link.reportQueue.then(async () => {
+    await link.reportPrune;
+    let socketPath: string | undefined;
+    try { socketPath = await $.env.get("CLAUDE_CODE_MESSAGING_SOCKET"); } catch { return { socketPath: undefined, sequence: undefined }; }
+    if (!socketPath) return { socketPath, sequence: undefined };
+    const key = `${REPORT_COUNTER_PREFIX}${socketPath}`;
+    const previous = await $.store.get(key);
+    let seq = 0;
+    if (previous !== undefined) {
+      if (typeof previous !== "object" || previous === null || !("seq" in previous) ||
+          typeof previous.seq !== "number" || !Number.isSafeInteger(previous.seq) || previous.seq < 0) throw new Error("Invalid session report counter");
+      seq = previous.seq;
+    }
+    if (seq >= Number.MAX_SAFE_INTEGER) throw new Error("Session report counter exhausted");
+    const sequence = seq + 1;
+    await $.store.set(key, { seq: sequence, updatedAt: await $.clock.now() });
+    return { socketPath, sequence };
+  });
+  link.reportQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+/** Reports this main session's private inbox without putting credentials in surface commands. */
+async function reportSession($: EngineInterface, link: BandLink): Promise<"reported" | "unsupported" | "failed"> {
+  try {
+    const [sessionId, { socketPath, sequence }] = await Promise.all([$.session.id(), nextReportSequence($, link)]);
+    let token: string | undefined;
+    try { token = await $.env.get("CLAUDE_CODE_MESSAGING_TOKEN"); } catch { /* Unsupported hosts can still use the listing. */ }
+    const cwd = await $.session.cwd();
+    const result = await fetchBridge($, link, SESSION_REPORT_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, cwd, socketPath, token, sequence }),
+    });
+    if (result.status === 501) {
+      if (link.held !== null && (await $.session.id()) === sessionId) link.reported = { sessionId, run: link.held.run };
+      return "unsupported";
+    }
+    if (!result.ok || link.held === null || (await $.session.id()) !== sessionId) return "failed";
+    link.reported = { sessionId, run: link.held.run };
+    return "reported";
+  } catch { return "failed"; }
+}
+
 /** The companion page's address, naming the call's user when `VOX_USER_NAME` is set. */
 async function pageUrl($: EngineInterface): Promise<string> {
   const user = await $.env.get("VOX_USER_NAME");
@@ -844,8 +920,8 @@ async function startAgentVox($: EngineInterface, sessionId: string): Promise<str
 
 /**
  * The shared bridge preparation for direct user actions: contact it, or start it with the
- * existing no-open script and read it again. The caller decides what capability to request;
- * this preparation never places a call or opens a page. Call may show its startup progress.
+ * existing no-open script, and reports this session's current inbox before the action runs.
+ * The caller decides which capability to request; preparation never places a call or opens a page. Call may show its startup progress.
  */
 async function prepareAgentVox(
   $: EngineInterface,
@@ -854,11 +930,13 @@ async function prepareAgentVox(
   onStarting?: () => Promise<void>,
 ): Promise<string | null> {
   if (link.reachable !== true) await poll($, link);
-  if (link.reachable === true) return null;
-  if (onStarting !== undefined) await onStarting();
-  const notStarted = await startAgentVox($, sessionId);
-  if (notStarted !== null) return notStarted;
-  await poll($, link);
+  if (link.reachable !== true) {
+    if (onStarting !== undefined) await onStarting();
+    const notStarted = await startAgentVox($, sessionId);
+    if (notStarted !== null) return notStarted;
+    await poll($, link);
+  }
+  if ((await reportSession($, link)) === "failed") return "Can't verify this session's inbox. Check that the session is still running.";
   return null;
 }
 
@@ -1354,6 +1432,10 @@ export const register: Register = (on) => {
     polling: false,
     http: createBridgeHttp(),
     spinner: null,
+    reported: null,
+    reporting: false,
+    reportQueue: Promise.resolve(),
+    reportPrune: Promise.resolve(),
     token: { seen: null, generation: null, owed: null, asking: false, appendedRow: null },
   };
   // A spoken request shows as what was said, not as the envelope that carried it, however the
@@ -1458,7 +1540,28 @@ export const register: Register = (on) => {
     }
   });
 
+  // A clear keeps the process but ends the old conversation. Its successor reports immediately.
+  on("session.end", async ($, e, next) => {
+    if (e.reason === "clear" || e.reason === "resume") {
+      try {
+        const { socketPath, sequence } = await nextReportSequence($, link);
+        if (socketPath && sequence !== undefined) {
+          await fetchBridge($, link, SESSION_RETIREMENT_URL, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sessionId: e.sessionId, socketPath, sequence }),
+          });
+        }
+      } catch { /* The next report also identifies the replacement. */ }
+    }
+    return next(e);
+  });
+  on("classic.SessionStart", async ($, e, next) => {
+    if ((e.source === "clear" || e.source === "resume") && e.agent_type === undefined) await reportSession($, link);
+    return next(e);
+  });
+
   on("session.start", async ($, e, next) => {
+    link.reportPrune = pruneReportCounters($);
     // Submits a claimed request as the user's turn and tells the bridge whether it entered. A
     // request claimed mid-turn waits here for that turn to end, so the claim loop does not wait
     // on it: polling must go on, or the bridge stops handing requests to this session.
@@ -1487,8 +1590,13 @@ export const register: Register = (on) => {
             }
           }
         }
-        const result = await $.prompt.submit({ text, asUser: true });
-        dropped = result.drop ?? null;
+        // Context verification can await the host; check the conversation again immediately
+        // before submitting so a clear cannot send this request into its successor.
+        if ((await $.session.id()) !== sessionId) dropped = "session-changed";
+        else {
+          const result = await $.prompt.submit({ text, asUser: true });
+          dropped = result.drop ?? null;
+        }
       } catch (err) {
         dropped = err instanceof Error ? err.message : String(err);
       }
@@ -1575,7 +1683,14 @@ export const register: Register = (on) => {
 
     void poll($, link);
     $.clock.every(TICK_MS, () => {
-      void tick($, link);
+      void tick($, link).then(async () => {
+        const id = await $.session.id();
+        const run = link.held?.run;
+        if (run !== undefined && !link.reporting && (link.reported?.sessionId !== id || link.reported.run !== run)) {
+          link.reporting = true;
+          try { await reportSession($, link); } finally { link.reporting = false; }
+        }
+      }).catch(() => { /* The next tick can try reporting again. */ });
       void claim();
       void claimContext();
       void handOverToken($, link);

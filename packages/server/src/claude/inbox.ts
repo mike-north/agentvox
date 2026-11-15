@@ -22,6 +22,8 @@ export interface PostOptions {
   readonly timeoutMs?: number;
   /** Maximum time to collect response bytes after writing; the peer closing ends it sooner. */
   readonly replyWindowMs?: number;
+  /** A caller can withdraw authority before any bytes are written to a connected inbox. */
+  readonly canWrite?: () => boolean;
 }
 
 /** Outcome of a post: whatever the session wrote back (usually nothing), and how long it took. */
@@ -121,6 +123,10 @@ export function postToSession(
       fail(new Error(`Could not post to Claude Code inbox socket ${socketPath}: ${error.message}`, { cause: error }));
     });
     socket.on("connect", () => {
+      if (opts.canWrite?.() === false) {
+        fail(new Error("This session is no longer using that inbox."));
+        return;
+      }
       connectMs = Math.round(performance.now() - startedAt);
       clearTimeout(connectTimer);
       connectTimer = undefined;

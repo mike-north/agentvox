@@ -1598,7 +1598,13 @@ export class DelegationRouter {
    * binding's requests or recap. A disconnected conversation keeps observing the gap in the new
    * binding, with none of the previous binding's facts or quotation eligibility.
    */
-  onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null }): void {
+  /** A clear starts a new conversation while pending claims keep their original deadline. */
+  onSessionCleared(): void {
+    this.onSessionBound({ sameSession: false, previous: null, preservePending: true });
+    this.#voice({ kind: "instructions", delegationId: null, content: "The Claude Code session was cleared. Do not speak as if earlier work is still in this session. Do not announce the clear unless asked." });
+  }
+
+  onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null; readonly preservePending?: boolean }): void {
     if (this.#isClosed()) return;
     const observingGap = this.#gap !== null;
     this.#clearRecap();
@@ -1622,6 +1628,7 @@ export class DelegationRouter {
           this.#stopFollowing(record, binding.sameSession);
           continue;
         }
+        if (binding.preservePending === true) continue;
         const withdrawn = binding.previous?.adapter.withdraw(record.id) ?? false;
         if (!withdrawn && record.state === "delivered") {
           // Handed over and beyond recall: the session has it and runs it after its current work.
@@ -2074,6 +2081,22 @@ export class DelegationRouter {
   #onWindowLapsed(requestId: string, windowMs: number): void {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
+    const agent = this.#deps.agent();
+    if (agent?.deliveryRequiresTimelyClaim === true) {
+      // A claim may already be queued inside the host, where withdrawal cannot cancel it.
+      // Keep following that request rather than telling the user it cannot run.
+      if (!agent.withdraw(requestId)) {
+        this.#armWindow(requestId);
+        return;
+      }
+      this.#undeliver(requestId, {
+        reason: "idle",
+        why: `not confirmed ${this.#sinceHandover(record)}; withdrawn before submission`,
+        withdraw: false,
+        tell: `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
+      });
+      return;
+    }
     if (this.#sessionBusy) {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
       if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {

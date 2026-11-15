@@ -8,8 +8,8 @@
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
  *    address, since the user's name belongs to each call, not to the bridge (a name the page could
  *    not use is left out, with a warning, and never stops the bridge). Call on the band (and
- *    `/vox:voice`) launches it with `--session <id> --cwd <dir>`; `--socket`/`--token` bind to an
- *    inbox directly.
+ *    `/vox:voice`) sets `VOX_SESSION_HANDOFF=1` with a session id and folder; the start reads
+ *    the inbox socket and token from its inherited environment when ownership can be checked; `--socket` binds to an inbox directly using any token in the environment.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
@@ -80,7 +80,7 @@ const PACKAGE_ROOT = resolve(HERE, "..");
 const SESSION_SELECTION_HELP = `Session selection (one of):
   --session <name|id|pid>   pick a running interactive Claude Code session
   --socket <path>           bind directly to an inbox socket
-    --token <token>         messaging token exported by the session (optional on macOS)
+    CLAUDE_CODE_MESSAGING_TOKEN in the environment supplies the inbox token, when needed
     --session-id <uuid>     session id, when known
   --cwd <dir>               the session's working directory, when known
   (none)                    the single session running in the current directory
@@ -145,7 +145,6 @@ interface ParsedCli {
   readonly text: string;
   readonly session: string | undefined;
   readonly socket: string | undefined;
-  readonly token: string | undefined;
   readonly sessionId: string | undefined;
   readonly cwd: string;
   readonly port: number;
@@ -167,7 +166,6 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     options: {
       session: { type: "string" },
       socket: { type: "string" },
-      token: { type: "string" },
       "session-id": { type: "string" },
       cwd: { type: "string" },
       port: { type: "string" },
@@ -193,7 +191,6 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     text,
     session: values.session,
     socket: values.socket,
-    token: values.token,
     sessionId: values["session-id"],
     cwd: values.cwd ?? process.cwd(),
     port,
@@ -209,11 +206,23 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
  */
 async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit?: EventSink): Promise<BoundSession> {
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
+  if (process.env["VOX_SESSION_HANDOFF"] === "1") {
+    const { socketValidationSupported, validateSessionSocket } = await import("./claude/session-report.js");
+    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
+    const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
+    const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+    if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
+    await validateSessionSocket(socket, runCommand === undefined ? {} : { runCommand });
+    return boundSessionFromEnv(
+      { CLAUDE_CODE_MESSAGING_SOCKET: socket, CLAUDE_CODE_MESSAGING_TOKEN: token },
+      { sessionId: cli.sessionId, cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }) },
+    );
+  }
   if (cli.socket !== undefined) {
     return boundSessionFromEnv(
       {
         CLAUDE_CODE_MESSAGING_SOCKET: cli.socket,
-        CLAUDE_CODE_MESSAGING_TOKEN: cli.token,
+        CLAUDE_CODE_MESSAGING_TOKEN: process.env["CLAUDE_CODE_MESSAGING_TOKEN"],
       },
       {
         ...(cli.sessionId !== undefined ? { sessionId: cli.sessionId } : {}),
@@ -381,7 +390,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  server.bindSession(session);
+  const { socketValidationSupported } = await import("./claude/session-report.js");
+  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
+  server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({

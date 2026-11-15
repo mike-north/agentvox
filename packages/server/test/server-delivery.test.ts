@@ -115,6 +115,7 @@ beforeEach(async () => {
     connect: () => sideband,
   };
   server = new AgentVoxServer({
+    validateSessionSocket: () => Promise.resolve(process.pid),
     mintReplyToken: () => TEST_REPLY_TOKEN,
     config: {
       ...DEFAULT_CONFIG,
@@ -700,4 +701,111 @@ describe("bridge shutdown", () => {
       cancelled.mockRestore();
     }
   });
+});
+
+describe("a module-reported session clears while a call is live", () => {
+  const NEW_ID = "sess-after-clear";
+  let reportSequence = 0;
+  beforeEach(() => { reportSequence = 0; });
+  async function prepareModule(): Promise<string> {
+    const session = server.boundSession;
+    if (session === null) throw new Error("no bound session");
+    server.bindSession({ ...session, token: "fake-inbox-token", cwd: "/tmp" }, { moduleReported: true });
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-report", { sessionId: SESSION_ID, cwd: "/tmp", socketPath: session.socketPath, token: "fake-inbox-token", sequence: ++reportSequence })).status).toBe(200);
+    return session.socketPath;
+  }
+  async function report(id: string, path: string): Promise<void> {
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/session-report", { sessionId: id, cwd: "/tmp", socketPath: path, token: "fake-inbox-token", sequence: ++reportSequence })).status).toBe(200);
+  }
+  async function claimAs(id: string): Promise<SpokenRequest | null> {
+    const result = await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: id });
+    return (result.body as { request: SpokenRequest | null }).request;
+  }
+  it("keeps a claimed mid-turn prompt tracked until the host submits it", async () => {
+    await prepareModule();
+    const armed = vi.spyOn(globalThis, "setTimeout");
+    try {
+      speakAndDelegate("d_busy", "fixture queued request");
+      const queued = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+      expect(queued.id).toBe("d_busy");
+      await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: "fixture running turn" });
+      // The host's prompt.submit remains pending behind its active turn. The delivery
+      // deadline cannot revoke a prompt already handed to the host's submission queue.
+      const expiry = armed.mock.calls.find((call) => call[1] === 10_000)?.[0];
+      if (typeof expiry !== "function") throw new Error("no confirmation deadline armed");
+      expiry();
+      // The host now completes its running turn and starts the queued prompt.
+      await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: SESSION_ID, prompt: queued.text });
+      expect((await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", { sessionId: SESSION_ID, requestId: queued.id })).status).toBe(200);
+      expect(eventKinds).not.toContain("request.entered-late");
+      expect(state().agent.lastEnded?.delivery).not.toBe("undelivered");
+      expect(state().agent.requests.some((request) => request.id === "d_busy")).toBe(true);
+    } finally { armed.mockRestore(); }
+  });
+  it("restores delivery after a same-id resume report without an explicit rebind", async () => {
+    const path = await prepareModule();
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
+    reportSequence = 2;
+    await report(SESSION_ID, path);
+    sideband.emit({ type: "session.input_transcript.delta", event_id: "in_resume", delta: "fixture request after resume", start_ms: 5_000, end_ms: 5_500 });
+    sideband.emit({ type: "session.delegation.created", event_id: "ev_resume", offset_ms: 5_600, delegation: { id: "d_resume", target: "client", type: "delegation" } });
+    await eventually(() => state().agent.requests.some((request) => request.id === "d_resume") ? true : undefined);
+    expect((await claimAs(SESSION_ID))?.id).toBe("d_resume");
+  });
+  it("holds a request across retirement, follows the new id, and ignores a late retirement", async () => {
+    const path = await prepareModule();
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
+    reportSequence = 2;
+    speakAndDelegate("d_clear", "check the build");
+    await eventually(() => state().agent.requests.some((r) => r.id === "d_clear") ? true : undefined);
+    expect(await claimAs(SESSION_ID)).toBeNull();
+    expect(inboxLines).toEqual([]);
+    await report(NEW_ID, path);
+    const request = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
+    expect(request.id).toBe("d_clear");
+    expect(state().session?.id).toBe(NEW_ID);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
+    expect(state().session?.id).toBe(NEW_ID);
+    expect(inboxLines).toEqual([]);
+    const notes = sideband.sent.filter((event) => event.type === "session.instructions.append");
+    expect(notes.some((event) => "content" in event && typeof event.content === "string" && /clear/i.test(event.content) && /unless.*ask/i.test(event.content))).toBe(true);
+  });
+  it("re-offers a claimed request dropped for an id mismatch after a lost retirement", async () => {
+    const path = await prepareModule();
+    speakAndDelegate("d_mismatch", "check the build");
+    const old = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+    expect(old.id).toBe("d_mismatch");
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/requests/dropped", { sessionId: SESSION_ID, requestId: old.id, reason: "session-changed" })).status).toBe(200);
+    await report(NEW_ID, path);
+    const moved = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
+    expect(moved.id).toBe(old.id);
+    expect(inboxLines).toEqual([]);
+    expect((await postSocketJson(socket, "/api/requests/delivered", { sessionId: NEW_ID, requestId: moved.id })).status).toBe(200);
+  });
+  it("follows the new report without retirement and accepts a late mismatch from the old claim", async () => {
+    const path = await prepareModule();
+    speakAndDelegate("d_late_mismatch", "check the build");
+    const old = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+    await report(NEW_ID, path);
+    expect(state().session?.id).toBe(NEW_ID);
+    expect(await claimAs(NEW_ID)).toBeNull();
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/requests/dropped", { sessionId: SESSION_ID, requestId: old.id, reason: "session-changed" })).status).toBe(200);
+    const moved = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
+    expect(moved.id).toBe(old.id);
+    expect((await postSocketJson(socket, "/api/requests/delivered", { sessionId: NEW_ID, requestId: moved.id })).status).toBe(200);
+    expect(inboxLines).toEqual([]);
+  });
+  it("does not use the inbox and refuses plainly if the plugin never claims", async () => {
+    await prepareModule();
+    speakAndDelegate("d_no_claim", "check the build");
+    await eventually(() => state().agent.lastEnded?.id === "d_no_claim" ? true : undefined, 13_000);
+    expect(state().agent.lastEnded).toMatchObject({ id: "d_no_claim", delivery: "undelivered" });
+    expect(inboxLines).toEqual([]);
+    expect(sideband.sent.some((event) => event.type === "session.commentary.append" && "content" in event && typeof event.content === "string" && /did not.*pick.*up.*time/i.test(event.content))).toBe(true);
+  }, 16_000);
 });

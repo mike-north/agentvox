@@ -129,6 +129,25 @@ function spoken(id: string, words: string): DelegatedRequest {
 }
 
 describe("conversation context", () => {
+  it("does not reuse context receipts from a cleared conversation", async () => {
+    const h = harness(SESSION, { moduleReported: true });
+    attach(h);
+    h.adapter.claimContext(BOUND, true);
+    const stored = h.adapter.postContext(2, [{ speaker: "user", text: "old conversation" }]);
+    const row = h.adapter.claimContext(BOUND, true);
+    if (row === null) throw new Error("context was not claimed");
+    h.adapter.contextReceipt(BOUND, row.id, true);
+    expect(await stored).toBe(true);
+    h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+    h.adapter.claim(OTHER);
+    h.adapter.claimContext(OTHER, true);
+    await h.adapter.post({ ...spoken("d_new", "new request"), context: { first: 2, last: 2, required: [2] } });
+    const request = h.adapter.claim(OTHER);
+    expect(request?.context).toBeUndefined();
+    expect(request?.text).toContain('"new request"');
+    h.adapter.close();
+  });
+
   it("routes context only to the bound session and confirms the stored row", async () => {
     const h = harness();
     expect(h.adapter.claimContext(OTHER, true)).toBeNull();
@@ -217,6 +236,68 @@ describe("conversation context", () => {
 });
 
 describe("ClaudeCodeAdapter", () => {
+  describe("reported-session plain messages", () => {
+    it("confirms a queued stop only after the plugin submits it", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      let settled = false;
+      const posting = h.adapter.postMessage("Stop and wait").then(() => { settled = true; });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      const message = h.adapter.claim(BOUND);
+      expect(message?.text).toBe("Stop and wait");
+      if (message === null) throw new Error("message not offered");
+      expect(h.adapter.delivered({ sessionId: BOUND, requestId: message.id })).toBe(true);
+      await posting;
+      expect(settled).toBe(true);
+      expect(h.inbox).toEqual([]);
+    });
+
+    it("fails a stop that was never claimed instead of reporting it queued", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness(SESSION, { moduleReported: true });
+        const posting = h.adapter.postMessage("Stop and wait");
+        const failure = expect(posting).rejects.toThrow(/not confirmed/i);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await failure;
+        expect(h.adapter.claim(BOUND)).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("refuses a pending stop when the conversation clears", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      const posting = h.adapter.postMessage("Stop and wait");
+      const failure = expect(posting).rejects.toThrow(/session changed/i);
+      h.adapter.retireSession();
+      await failure;
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.claim(OTHER)).toBeNull();
+    });
+  });
+
+  describe("reported-session claim outcomes", () => {
+    it("ignores old conversation hooks while awaiting its replacement", () => {
+      const h = harness(SESSION, { moduleReported: true });
+      h.adapter.retireSession();
+      expect(h.adapter.isBoundSession(BOUND, SESSION.cwd)).toBe(false);
+      h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: null });
+      expect(h.events).toEqual([]);
+    });
+
+    it("never reoffers a request already entered or refused when a stale mismatch arrives", async () => {
+      for (const outcome of ["entered", "refused"] as const) {
+        const h = harness(SESSION, { moduleReported: true });
+        await h.adapter.post(spoken("d_done", "Run the tests"));
+        expect(h.adapter.claim(BOUND)?.id).toBe("d_done");
+        if (outcome === "entered") h.adapter.acceptHookEvent({ kind: "prompt_submitted", sessionId: BOUND, requestId: "d_done" });
+        else h.adapter.dropped({ sessionId: BOUND, requestId: "d_done", reason: "refused" });
+        h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+        expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_done", reason: "session-changed" })).toBe(false);
+        expect(h.adapter.claim(OTHER)).toBeNull();
+      }
+    });
+  });
+
   describe("delivery: plugin offer or inbox, never both", () => {
     it("offers a request to an attached plugin and posts nothing to the inbox", async () => {
       const h = harness();
@@ -832,6 +913,26 @@ describe("ClaudeCodeAdapter", () => {
         watched[0]?.onChange(false);
         await settle();
         expect(h.adapter.describe().session.reachable).toBe(false);
+      });
+
+      it("does not apply an old lookup after a clear has replaced the session", async () => {
+        let finish: (value: BoundSession | null) => void = () => { throw new Error("lookup did not start"); };
+        const lookup = new Promise<BoundSession | null>((resolve) => { finish = resolve; });
+        const { h, settle } = following(() => lookup);
+        h.adapter.sessionReported();
+        const replacement = { ...SESSION, sessionId: OTHER, token: "new-token" };
+        h.adapter.followClearedSession(replacement);
+        finish({ ...RESUMED, token: "old-token" });
+        await settle();
+        expect(h.adapter.session).toEqual(replacement);
+      });
+
+      it("refreshes the inbox token when the same process reports new credentials", async () => {
+        const { h, settle } = following(() => Promise.resolve({ ...SESSION, token: "replacement-token" }));
+        h.adapter.sessionReported();
+        await settle();
+        expect(h.adapter.session.socketPath).toBe(SESSION.socketPath);
+        expect(h.adapter.session.token).toBe("replacement-token");
       });
 
       it("does not adopt the same socket again, or a different session", async () => {

@@ -261,10 +261,12 @@ test("appends the row again after the main conversation is compacted, and only t
   expect(session.appended().length).toBe(1);
 
   // A subagent's compaction and a precompute change nothing in the main conversation.
+  const reportsBefore = engine.bridge.hits.filter((hit) => hit.path === "/api/session-report").length;
   await $.session.compact({ trigger: "auto", agentId: "sub-1", messages: [...HELD] });
   await $.session.compact({ trigger: "precompute", messages: [...HELD] });
   await clock.advance(3_000);
   expect(session.appended().length).toBe(1);
+  expect(engine.bridge.hits.filter((hit) => hit.path === "/api/session-report")).toHaveLength(reportsBefore);
 
   await $.session.compact({ trigger: "auto", messages: [...HELD] });
   await clock.advance(3_000);

@@ -25,6 +25,10 @@ export interface BridgeExtras {
   readonly exit?: () => void;
   /** Resolves synthetic sessions without reading the user's running sessions. */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /** Selects whether Call can validate a reported socket on this synthetic host. */
+  readonly socketValidationSupported?: () => Promise<boolean>;
+  /** Resolves the listing fallback without reading real sessions. */
+  readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
   /** Replaces session creation to exercise voice preparation failures without a network. */
   readonly createSession?: LiveSessionDeps["createSession"];
 }
@@ -123,6 +127,8 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(emit === undefined ? {} : { emit }),
     ...(exit === undefined ? {} : { exit }),
     ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
+    ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
+    ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });
   return {
     server,

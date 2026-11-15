@@ -2519,6 +2519,18 @@ describe("DelegationRouter", () => {
       return timer !== undefined;
     }
 
+    it("does not declare an irrevocably queued reported-session request unreceived while the host is busy", async () => {
+      const h = harness();
+      Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+      h.canWithdraw = false;
+      h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+      await say(h, "fixture queued request", "d_reported_busy", 100);
+      expect(inFlightIds(h)).toContain("d_reported_busy");
+      expect(lapseWindow(h)).toBe(true);
+      expect(undelivered(h)).toEqual([]);
+      expect(inFlightIds(h)).toContain("d_reported_busy");
+    });
+
     function stopHook(lastAssistantMessage = "Done."): AgentEvent {
       return { kind: "turn.finished", finalText: lastAssistantMessage };
     }

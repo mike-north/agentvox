@@ -159,6 +159,7 @@ beforeEach(async () => {
     emit: (event) => {
       events.push(event);
     },
+    socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
     placementWaitMs: () => placementWaitMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -681,7 +682,7 @@ describe("the bridge state the server publishes", () => {
 });
 
 describe("POST /api/surface/commands: session.bind (a surface binds the bridge to a session)", () => {
-  it("reports an unusable session listing through the real command route", async () => {
+  it("does not run a session listing when a surface names an unreported session", async () => {
     const dir = mkdtempSync(join(tmpdir(), "vox-listing-"));
     const stub = join(dir, "claude");
     writeFileSync(stub, "#!/bin/sh\nprintf 'private non-json text'\n", { mode: 0o755 });
@@ -696,7 +697,7 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
       const res = await postJson(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
         surface: BAND, command: { type: "command", id: "bad-list", name: "session.bind", args: { sessionId: "s-new" } },
       });
-      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "Could not list Claude Code sessions here. Session listing may be turned off in this environment." });
+      expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "Can't find this session. Press Call in the session you want." });
     } finally {
       await bridge.close();
     }
@@ -990,7 +991,8 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
       config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: null },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       home: privateHome(),
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
     expect(state().features.voice).toEqual({ missing: ["OPENAI_PROJECT_ID"] });
@@ -1072,7 +1074,8 @@ describe("call.place with a voice setting missing reads .env again (restart dead
       emit: (event) => {
         events.push(event);
       },
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id)),
       rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
@@ -1197,7 +1200,8 @@ describe("a start OpenAI refused over the key or project reads .env again on the
       emit: (event) => {
         events.push(event);
       },
-      resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
+      socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`)),
       rereadVoiceSettings: () => rereadVoiceSettings({}, envFile),
     });
     baseUrl = `http://127.0.0.1:${String(await server.listen())}`;

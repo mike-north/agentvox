@@ -99,6 +99,13 @@ describe("postToSession", () => {
     );
   });
 
+  it("sends neither authentication nor a message when the session is retired before the connection is ready", async () => {
+    let bytes = 0;
+    const inbox = await startFakeInbox((socket) => { bytes += 1; socket.end(); });
+    await expect(postToSession({ socketPath: inbox.socketPath, token: "fake-token" }, "private request", { canWrite: () => false })).rejects.toThrow(/no longer using/i);
+    expect(bytes).toBe(0);
+  });
+
   it("captures the response written by the session", async () => {
     const inbox = await startFakeInbox((socket) => {
       socket.write('{"type":"ack"}\n');

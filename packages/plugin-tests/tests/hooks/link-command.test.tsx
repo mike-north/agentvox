@@ -155,3 +155,31 @@ test("a private bridge can mint a phone link when its laptop page port is unavai
   expect(engine.bridge.commands().map(posted => posted.command.name)).toEqual(["remoteLink.mintForSession"]);
   expect(engine.processes).toEqual([]);
 });
+
+
+test("the phone-link command reports its current inbox before requesting a mint", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(HERE));
+  engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
+    result: { id: "synthetic-invitation", link: SYNTHETIC_LINK, expiresAt: "2026-11-14T11:15:00.000Z" } });
+  await $.session.start(start);
+  await clock.settle();
+  engine.bridge.hits.splice(0);
+  expect(await run($, { kind: "composer" })).toContain(SYNTHETIC_LINK);
+  const reportIndex = engine.bridge.hits.findIndex(hit => hit.path === "/api/session-report");
+  const mintIndex = engine.bridge.hits.findIndex(hit => hit.path === "/api/surface/commands");
+  expect(reportIndex).toBeGreaterThanOrEqual(0);
+  expect(mintIndex).toBeGreaterThan(reportIndex);
+});
+
+test("a failed fresh inbox report refuses the phone link before minting", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(HERE));
+  engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
+    result: { id: "synthetic-invitation", link: SYNTHETIC_LINK, expiresAt: "2026-11-14T11:15:00.000Z" } });
+  await $.session.start(start);
+  await clock.settle();
+  engine.bridge.reportStatus = 400;
+  expect(await run($, { kind: "composer" })).toBe("Can't make a phone link: Can't verify this session's inbox. Check that the session is still running.");
+  expect(engine.bridge.commands()).toEqual([]);
+});

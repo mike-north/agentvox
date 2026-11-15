@@ -62,6 +62,7 @@ async function start(oldSocket: string, lookUp: (sessionId: string) => Promise<B
     emit: (event) => {
       events.push({ kind: event.kind, data: event.data });
     },
+    socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: lookUp,
     presence: { intervalMs: 20, ...(probe === undefined ? {} : { probe }) },
   });
