@@ -421,6 +421,8 @@ export function scratchMcpConfig(checkout: string, port: number, say: SayPath, n
  * (`VOX_TEST_SANDBOXED`, which would skip applying the extra ports).
  */
 export function scratchCommand(opts: {
+  /** The same say path that determines whether the port guard forbids CLI fallback. */
+  readonly say: SayPath;
   readonly port: number;
   readonly extraPorts: readonly number[];
   readonly extraSocketDirs: readonly string[];
@@ -442,6 +444,10 @@ export function scratchCommand(opts: {
     `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS=${opts.extraSocketDirs.join(",")}`,
     // Set after the CLAUDE* scrub, which would otherwise drop it; the settings say the same.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+    // MCP-only scenarios forbid the CLI fallback, so their reply schema must be available on
+    // the first turn. Other scenarios keep the caller's tool-search setting and the normal default.
+    // @see https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search
+    ...(opts.say === "mcp" ? ["ENABLE_TOOL_SEARCH=false"] : []),
     `VOX_PORT=${String(opts.port)}`,
     `HOME=${opts.guardHome}`,
     "/bin/bash",
@@ -580,7 +586,7 @@ export class ScratchSession {
       "--permission-mode",
       "default",
     ];
-    const argv = scratchCommand({ port: opts.port, extraPorts: opts.guardedPorts, extraSocketDirs: opts.guardedSocketDirs, claudeArgs, guardHome: opts.guardHome });
+    const argv = scratchCommand({ say: opts.say, port: opts.port, extraPorts: opts.guardedPorts, extraSocketDirs: opts.guardedSocketDirs, claudeArgs, guardHome: opts.guardHome });
     const name = `vox-e2e-${sessionId.slice(0, 8)}`;
     // Recorded by name first: if hc started the terminal but its reply is unreadable, teardown
     // still ends it by the name this run gave it.

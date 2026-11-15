@@ -13,7 +13,9 @@
  * between its two readings.
  *
  * Passes when the run exits 0 and all of that is empty. Does not see a directory made elsewhere
- * with another name. Not part of `pnpm test`: it drives a real Claude Code session, Chrome and the
+ * with another name. Non-passing evidence is deliberately kept under the local report directory,
+ * outside these temporary locations; it does not waive either the run's outcome or this proof.
+ * Not part of `pnpm test`: it drives a real Claude Code session, Chrome and the
  * voice stand-in, like the loop itself.
  */
 import { spawnSync } from "node:child_process";

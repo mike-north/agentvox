@@ -459,6 +459,19 @@ booleans only) to the product in its own PR.
 
 ## The report
 
+After teardown and classification, a non-passing scenario retains its working directory under
+its local report directory. The report names that private evidence directory. It includes the
+complete structured event array used by the checks, the scratch session transcript captured before
+its project is purged, and the complete terminal screen captured by the runner, alongside the
+existing event files, guard log, debug log and disposable plugin. Evidence contents are never
+printed or uploaded. Passing directories are removed unless explicitly kept. Temporary run roots
+are still removed, so retained report evidence is deliberate rather than a temporary-file leak.
+
+A stale-quote scenario whose session never produced the required stale ordering is CONFOUNDED:
+the setup cannot judge the product. Checks on its nonexistent frame are not applicable. If the
+ordering was reached but the product failed to send the stale frame, that remains FAIL, as does
+any independent failed check.
+
 `scratch/call-loop-reports/<stamp>-tier-<A|B>/report.md` (and `report.json`) in this checkout,
 also printed at the end. No reply token reaches it: the terminal shows the request envelope and the
 call's start row with their tokens, and that text can reach any field (the screen tail, a note, a

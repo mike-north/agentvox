@@ -1,4 +1,8 @@
-/** Scratch-session framing and transport for comparing conversation delivery with request delivery. */
+/**
+ * Scratch-session framing for comparing scripted conversation delivery with request delivery.
+ * The disposable plugin has one context producer: its scripted probe. Production context polling
+ * must not append a second row under the same sequence header and make the act signal ambiguous.
+ */
 
 /** A speech end or acknowledged delivery, on the run's wall clock. */
 export interface DeliveryTiming<K extends "speech-end" | "delivered"> { readonly kind: K; readonly at: number }
@@ -28,8 +32,11 @@ export function patchScratchPlugin(source: string, queueDir: string): string {
   if (value === undefined) throw new Error("unexpected scratch plugin shape");
   const submit = `$.prompt.submit({ ${value === "text" ? "text" : `text: ${value}`}, asUser: true })`;
   const start = '  on("session.start", async ($, e, next) => {';
-  if (source.split(submit).length !== 2 || source.split(start).length !== 2) throw new Error("unexpected scratch plugin shape");
+  const contextPoll = "      void claimContext();";
+  if (source.split(submit).length !== 2 || source.split(start).length !== 2 || source.split(contextPoll).length !== 2) throw new Error("unexpected scratch plugin shape");
   const call = `\n    const settledProbe = startSettledProbe($, ${JSON.stringify(queueDir)});`;
-  const modified = source.replace(start, `${start}${call}`).replace(submit, `$.prompt.submit({ text: settledProbe.actSignal(${value}), asUser: true })`);
+  const modified = source.replace(start, `${start}${call}`)
+    .replace(submit, `$.prompt.submit({ text: settledProbe.actSignal(${value}), asUser: true })`)
+    .replace(contextPoll, "      // Scripted context is delivered by the probe alone.");
   return `import { startSettledProbe } from "./settled-probe";\n${modified}`;
 }
