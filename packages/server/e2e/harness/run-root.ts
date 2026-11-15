@@ -6,7 +6,8 @@
  * scratch session), the bridges' throwaway homes, and a `tmp/` directory that the runner points
  * `TMPDIR` at, so a scenario's `os.tmpdir()` directories and the ones Chrome and the session make
  * land inside too. Removing the root removes all of it, on a pass, a failure, a deadline or an
- * interrupt. A run that dies before it can remove it (SIGKILL) leaves only that one root.
+ * interrupt. Before removal, the runner copies non-passing scenarios' evidence to the local
+ * report directory. A run that dies before it can remove it (SIGKILL) leaves only that one root.
  *
  * The root lives under `/tmp`, not `$TMPDIR`: a Unix socket's path must fit in 104 bytes on macOS,
  * and the bridge's socket sits several levels below the root (see `bridge-home.ts`).

@@ -68,6 +68,7 @@ import { acquireRunLockTakingOver, describeHolder, type AcquiredRunLock, type Ru
 import { cleanUpDeadRun, ManifestWriter, readManifests, type CleanupDeps } from "./harness/run-manifest.js";
 import type { Check, PhoneContext, Scenario, ScenarioContext, Tier } from "./harness/scenario.js";
 import { classifySessionFailure } from "./harness/session-api-errors.js";
+import { settleScenarioFiles } from "./harness/scenario-evidence.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, scratchCommitArgs, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
@@ -442,7 +443,7 @@ interface RunOptions {
  * Runs one scenario and its teardown. `deadline` names each stage and refuses every stage and
  * every start once the run is abandoned, so a scenario cut off by its deadline starts nothing more.
  */
-async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string, deadline: RunDeadline): Promise<ScenarioResult> {
+async function runScenario(scenario: Scenario, tier: Tier, checkout: string, options: RunOptions, runsDir: string, reportDir: string, deadline: RunDeadline): Promise<ScenarioResult> {
   deadline.enter(`${scenario.name}: setup`);
   const runDir = realpathSync(mkdtempSync(join(runsDir, `agentvox-e2e-${scenario.name}-`)));
   const sessionCwd = join(runDir, "session");
@@ -773,7 +774,8 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     screenTail: screen.split("\n").slice(-40).join("\n"),
     audio: owned.standIn?.record.audio ?? null,
   };
-  if (!options.keep) rmSync(runDir, { recursive: true, force: true });
+  const evidenceDir = settleScenarioFiles({ runDir, reportDir, outcome: result.outcome, keep: options.keep, events: result.events, transcript, screen });
+  if (evidenceDir !== null) notes.push(`local evidence directory (private; never upload): ${evidenceDir}`);
   return result;
 }
 
@@ -883,6 +885,9 @@ async function main(): Promise<void> {
   const swept = sweepStaleRunRoots({ now: Date.now(), minAgeMs: SCENARIO_DEADLINE_MS, isRunning, keep: [runsDir] });
   if (swept.length > 0) process.stdout.write(`removed ${String(swept.length)} stale run root${swept.length === 1 ? "" : "s"}: ${swept.join(", ")}\n`);
 
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
+  mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const results: ScenarioResult[] = [];
   let usedMinutes = 0;
   const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
@@ -894,16 +899,13 @@ async function main(): Promise<void> {
     process.stdout.write(`… ${scenario.name} (Tier ${tier})\n`);
     // A deadline that passes throws out of this loop, so no later scenario starts.
     const result = await deadline.within(perScenarioMs, `scenario ${scenario.name}`, () =>
-      runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir, deadline),
+      runScenario(scenario, tier, checkout, { keep: values.keep, expectUnpinned: values["expect-unpinned"] }, runsDir, outDir, deadline),
     );
     usedMinutes += callMs(result.events) / 60_000;
     process.stdout.write(`${scenarioLine(scenario.name, result.outcome, result.durationMs)}\n`);
     results.push(result);
   }
   if (results.length === 0) throw new Error("no scenario ran");
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
-  mkdirSync(outDir, { recursive: true });
   const rate = Number(process.env["VOX_E2E_USD_PER_MINUTE"] ?? "");
   const { markdown, json } = renderReport({
     tier,

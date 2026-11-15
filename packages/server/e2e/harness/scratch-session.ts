@@ -442,6 +442,10 @@ export function scratchCommand(opts: {
     `VOX_TEST_GUARD_EXTRA_SOCKET_DIRS=${opts.extraSocketDirs.join(",")}`,
     // Set after the CLAUDE* scrub, which would otherwise drop it; the settings say the same.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+    // The reply tool's schema must be present on the first turn; deferred discovery can leave
+    // a required reply using the forbidden CLI fallback or guessing the tool's argument names.
+    // @see https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search
+    "ENABLE_TOOL_SEARCH=false",
     `VOX_PORT=${String(opts.port)}`,
     `HOME=${opts.guardHome}`,
     "/bin/bash",

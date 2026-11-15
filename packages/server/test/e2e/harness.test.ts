@@ -238,6 +238,14 @@ describe("the scratch session's own settings", () => {
   });
 });
 
+describe("scratch MCP tool visibility", () => {
+  it("loads schemas upfront rather than depending on deferred discovery for the first reply", () => {
+    const command = scratchCommand({ port: TEST_PORT, extraPorts: [], extraSocketDirs: [], claudeArgs: [], guardHome: "/tmp/synthetic-home" });
+    expect(command).toContain("ENABLE_TOOL_SEARCH=false");
+    expect(command.indexOf("ENABLE_TOOL_SEARCH=false")).toBeLessThan(command.indexOf("claude"));
+  });
+});
+
 describe("the scratch session's MCP servers", () => {
   // Bug: vox mcp runs `node` from its PATH, and the session's PATH (hc's daemon's) had none, so
   // the server closed at start and the say tool never appeared.
@@ -313,6 +321,7 @@ describe("the kernel rule around the scratch session", () => {
       "VOX_TEST_GUARD_AGENT_SESSION=1",
       "VOX_TEST_GUARD_EXTRA_SOCKET_DIRS=/tmp/h/probe",
       "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
+      "ENABLE_TOOL_SEARCH=false",
       "VOX_PORT=47123",
       "HOME=/Users/example",
     ]);
