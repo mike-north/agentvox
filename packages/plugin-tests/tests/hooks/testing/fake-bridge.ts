@@ -92,6 +92,8 @@ export interface FakeBridge {
   down: boolean;
   /** When true a posted command fails as a refused connection would; polls still answer. */
   refuseCommands: boolean;
+  /** Session report status, including unsupported validation. */
+  reportStatus: number;
   /** When set, a poll answers 200 with this body instead of a snapshot. */
   pollBody: string | null;
   /** Say notices the next poll that names a session in its header carries once; never a model row. */
@@ -159,8 +161,17 @@ export interface Engine {
   readonly fetchUrls: string[];
   /** How a process run ends; by default it exits 0. A test replaces it (say, to start the bridge). */
   onProcess: (argv: readonly string[]) => ProcessOutcome;
+  /** Runs as the next claim is answered, to model a session change in flight. */
+  duringClaim: (() => void) | null;
+  /** Runs while the host answers the next surface check. */
+  duringSurfaces: (() => void) | null;
   /** The environment `$.env.get` reads; empty by default. */
   readonly env: Record<string, string>;
+  /** Plugin storage and filesystem seams survive an engine reload in these tests. */
+  readonly persistent: Map<string, unknown>;
+  readonly existingPaths: Set<string>;
+  storeFails: boolean;
+  storeWriteFails: boolean;
   /**
    * When set, the host refuses every `$.http.fetch` with this reason, as Claude Code does when
    * nonessential network traffic is disabled; null (the default) lets fetches through.
@@ -201,6 +212,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     state,
     down: false,
     refuseCommands: false,
+    reportStatus: 200,
     pollBody: null,
     nextNotices: null,
     pollSessionHeaders: [],
@@ -265,13 +277,38 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     fetchSocketPaths: [],
     fetchUrls: [],
     onProcess: () => ({ exitCode: 0 }),
-    env: { HOME: "/tmp/vox-engine-home" },
+    duringClaim: null,
+    duringSurfaces: null,
+    persistent: new Map(),
+    existingPaths: new Set(),
+    storeFails: false,
+    storeWriteFails: false,
+    env: { HOME: "/tmp/vox-engine-home", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/123.sock", CLAUDE_CODE_MESSAGING_TOKEN: "fake-session-token" },
     fetchRefusal: null,
     refusedFetches: 0,
     curlMissing: false,
     stored: (key) => kept.get(key)?.value ?? null,
   };
 
+  on("store.get", (_, e) => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    return { value: engine.persistent.get(e.key) };
+  });
+  on("store.set", (_, e) => {
+    if (engine.storeFails || engine.storeWriteFails) throw new Error("store unavailable");
+    engine.persistent.set(e.key, e.value);
+    return { value: undefined };
+  });
+  on("store.keys", () => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    return { value: [...engine.persistent.keys()] };
+  });
+  on("store.delete", (_, e) => {
+    if (engine.storeFails) throw new Error("store unavailable");
+    engine.persistent.delete(e.key);
+    return { value: undefined };
+  });
+  on("fs.exists", (_, e) => ({ value: engine.existingPaths.has(e.path) }));
   on("state.get", (_, e) => ({ value: kept.get(e.key) ?? { value: null, version: 0 } }));
   on("state.set", (_, e) => {
     const version = (kept.get(e.key)?.version ?? 0) + 1;
@@ -282,7 +319,12 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     engine.surfaces = e.surface === "terminal" || e.surface === "desktop" ? [e.surface] : [];
     return { cwd: "/repo" };
   });
-  on("session.surfaces", () => ({ value: engine.surfaces }));
+  on("session.surfaces", () => {
+    const during = engine.duringSurfaces;
+    engine.duringSurfaces = null;
+    during?.();
+    return { value: engine.surfaces };
+  });
   on("command.run", () => ({}));
   on("session.id", () => ({ value: engine.sessionId }));
   on("session.cwd", () => ({ value: "/repo" }));
@@ -359,6 +401,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       if (sameRun && query["since"] === String(bridge.rev)) return json(200, base);
       return json(200, { ...base, state: bridge.state });
     }
+    if (url.pathname === "/api/session-report") {
+      const value = body as { socketPath?: string; token?: string };
+      const status = bridge.reportStatus === 200 && (!value.socketPath || !value.token) ? 400 : bridge.reportStatus;
+      return json(status, { ok: status === 200 });
+    }
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
       const posted = body as Posted;
@@ -372,7 +419,11 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       return json(bridge.replyToken.status, bridge.replyToken.body);
     }
     if (url.pathname === "/api/requests/claim") {
-      return json(200, { request: bridge.claims.shift() ?? null });
+      const request = bridge.claims.shift() ?? null;
+      const during = engine.duringClaim;
+      engine.duringClaim = null;
+      during?.();
+      return json(200, { request });
     }
     if (url.pathname === "/api/context/claim") {
       const claim = body as { compatible?: boolean };

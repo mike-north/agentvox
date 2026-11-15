@@ -92,7 +92,7 @@ async function freePort(): Promise<number> {
 
 /**
  * Spawns the real CLI on a free port. By default it binds through an absent inbox socket; with
- * `lookup` it names a session instead (`--session`, as Call and `/vox:voice` do), so start-up looks
+ * `lookup` it names a session instead (`--session`, for a person selecting a session), so start-up looks
  * the session up with `claude agents --json`.
  */
 async function spawnBridge(shell: Record<string, string> = {}, lookup = false, ownGroup = false): Promise<void> {
@@ -262,8 +262,8 @@ describe("vox start settings", { timeout: 30_000 }, () => {
  * Regression for the teardown flake where `rmSync(root)` failed with ENOTEMPTY: the bridge exited
  * on SIGTERM while its `claude agents --json` lookup was still running, and that orphaned child
  * then wrote `~/.claude.json` into the HOME being deleted. A bridge that stops must stop the
- * commands it started first, whether the lookup is the relocation of a lost session or the
- * start-up lookup of `--session` (the path of Call and `/vox:voice`).
+ * commands it started first. A manual `--session` can still start a listing; a missing inbox on a
+ * running bridge no longer starts one.
  */
 describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
   /** A PID is usable only after the child has written a positive integer to its file. */
@@ -277,14 +277,13 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     throw new Error("the lookup never wrote a positive PID");
   }
 
-  /** Starts a bridge whose slow `claude` lookup is running, stops it, and checks nothing is left. */
-  async function stopMidLookup(lookup: boolean): Promise<void> {
+  /** Stops a bridge while its manual selector is listing sessions and checks nothing is left. */
+  async function stopMidLookup(): Promise<void> {
     const pidFile = join(root, "claude.pid");
     const releaseFile = join(root, "release-lookup");
     // The PID file can exist before its contents are written; wait for the PID, not the directory entry.
     fakeClaude(`#!/bin/sh\n: > '${pidFile}'\nsleep 1\necho $$ > '${pidFile}'\nwhile [ ! -f '${releaseFile}' ]; do sleep 0.1; done\necho '{}' > "$HOME/.claude.json"\necho '[]'\n`);
-    if (lookup) await spawnBridge({}, true);
-    else await startBridge();
+    await spawnBridge({}, true);
     const lookupPid = await lookupPidFrom(pidFile);
 
     const exited = new Promise((resolve) => bridge?.once("exit", resolve));
@@ -299,12 +298,16 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   }
 
-  it("leaves no claude agents child running, so nothing writes into HOME after it exits (the ENOTEMPTY teardown flake)", async () => {
-    await stopMidLookup(false);
+  it("does not start a listing when the bound inbox disappears", async () => {
+    const marker = join(root, "listing-called");
+    fakeClaude(`#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+    await startBridge();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("leaves no start-up claude agents child running on the --session path either", async () => {
-    await stopMidLookup(true);
+    await stopMidLookup();
   });
 
   // Regression: the bridge dies by default on SIGHUP, which a terminal sends its jobs when its tab
@@ -329,25 +332,17 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   });
 
-  // `vox stop` reports "stopped" when the port refuses, so the bridge must have stopped its
-  // commands by then: the lookup here ignores SIGTERM and is only gone after the runner's SIGKILL.
-  it("has stopped a lookup that ignores SIGTERM by the time vox stop returns", async () => {
-    const pidFile = join(root, "claude.pid");
-    fakeClaude(`#!/bin/sh\necho $$ > '${pidFile}'\ntrap '' TERM\nwhile :; do sleep 0.2; done\n`);
+  it("stops cleanly without starting a listing for a missing inbox", async () => {
+    const marker = join(root, "listing-called");
+    fakeClaude(`#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
     await startBridge();
-    const lookupPid = await lookupPidFrom(pidFile);
-
     const stop = spawn(process.execPath, [CLI_BUNDLE, "stop"], {
       cwd: SERVER_ROOT,
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, VOX_PORT: String(bridgePort) },
+      env: { PATH: `${fakeBin}:${process.env["PATH"] ?? "/usr/bin:/bin"}`, HOME: home, VOX_PORT: String(bridgePort) },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stopped = "";
-    stop.stdout.on("data", (d: Buffer) => (stopped += d.toString("utf8")));
-    const code = await new Promise((resolve) => stop.once("exit", resolve));
-
+    const code = await new Promise((resolve) => { stop.once("exit", resolve); });
     expect(code).toBe(0);
-    expect(stopped).toContain("Agent Vox stopped");
-    expect(() => process.kill(lookupPid, 0)).toThrow();
+    expect(existsSync(marker)).toBe(false);
   });
 });

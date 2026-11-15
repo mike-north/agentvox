@@ -57,6 +57,7 @@ let events: EmitInput<EventKind>[];
 /** Builds the bridge under test; `logTranscript: false` is the `VOX_LOG_TRANSCRIPT=off` policy. */
 function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
   return new AgentVoxServer({
+    validateSessionSocket: () => Promise.resolve(process.pid),
     mintReplyToken: () => TEST_REPLY_TOKEN,
     config: {
       ...DEFAULT_CONFIG,

@@ -1,11 +1,10 @@
 /**
  * Discovery and resolution of Claude Code sessions.
  *
- * `claude agents --json` is the source of truth for which sessions exist. Only *interactive*
- * sessions own an inbox socket (`<socketDir>/<pid>.sock`) and so can be bound as a voice target;
- * background sessions are listed for completeness but never resolved. This module turns a user's
- * loose selector (`--session <name|id|pid>`), or the `/voice` launch environment, into a
- * {@link BoundSession}, failing with messages the CLI can print verbatim.
+ * A person's selector (`--session <name|id|pid>`) uses Claude Code's session listing; direct
+ * inbox binding uses the supplied environment and identity. Only interactive sessions own inboxes.
+ * The hooks module reports its own session independently, without requiring a listing. This module
+ * resolves CLI choices into a {@link BoundSession} with messages the CLI can print verbatim.
  */
 import { stat } from "node:fs/promises";
 import { basename, join, relative, isAbsolute } from "node:path";
@@ -98,26 +97,23 @@ export function parseClaudeAgents(json: string): ClaudeAgent[] {
   return agents;
 }
 
+/** The user-facing result when a session listing is unavailable or unusable. */
+const LISTING_UNAVAILABLE = "Could not list Claude Code sessions here. Session listing may be turned off in this environment.";
+
 /** Lists every Claude Code session known to this machine. */
 export async function listClaudeSessions(runCommand: RunCommand = execRunCommand, emit?: EventSink): Promise<ClaudeAgent[]> {
   let output: string;
   try {
     output = await runCommand("claude", ["agents", "--json"]);
-  } catch (error) {
-    throw new SessionResolutionError(
-      `Could not list Claude Code sessions (\`claude agents --json\` failed: ${errorMessage(error)})`,
-    );
+  } catch {
+    throw new SessionResolutionError(LISTING_UNAVAILABLE);
   }
   try {
     return parseClaudeAgents(output);
   } catch {
     emit?.({ level: "debug", src: "bridge", kind: "session.list-unusable", msg: "Claude Code session listing output was unusable", data: { length: Buffer.byteLength(output) } });
-    throw new SessionResolutionError("Could not list Claude Code sessions here. Session listing may be turned off in this environment.");
+    throw new SessionResolutionError(LISTING_UNAVAILABLE);
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** Options for {@link resolveSession}. */

@@ -146,3 +146,75 @@ test("a bridge that went down is not asked for requests", async ($, on) => {
 
   expect(urls(bridge).length).toBe(before);
 });
+
+
+test("a session change after claim drops the request without submitting it", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const submitted: string[] = [];
+  on("prompt.submit", (_, e) => { submitted.push(e.text); return { text: e.text }; });
+  engine.bridge.claims.push({ id: "d_clear", text: ENVELOPE });
+  engine.duringClaim = () => { engine.sessionId = "sess-after-clear"; };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.advance(1000);
+  expect(submitted).toEqual([]);
+  expect(posted(engine.bridge)).toContainEqual({
+    url: `${BRIDGE}/api/requests/dropped`,
+    body: { sessionId: SESSION_ID, requestId: "d_clear", reason: "session-changed" },
+  });
+});
+
+test("clear retires the old session and reports its successor without waiting for a tick", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
+  on("classic.SessionStart", () => ({}));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.session.end({ reason: "clear", sessionId: SESSION_ID, resume: { id: SESSION_ID } });
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-retirement" &&
+    (hit.body as { sessionId?: string; socketPath?: string }).sessionId === SESSION_ID && (hit.body as { socketPath?: string }).socketPath === "/tmp/cc-socks/123.sock")).toBe(true);
+  engine.sessionId = "sess-after-clear";
+  await $.classic.SessionStart({ source: "clear" });
+  expect(engine.bridge.hits.some((hit) => hit.path === "/api/session-report" &&
+    (hit.body as { sessionId?: string }).sessionId === "sess-after-clear")).toBe(true);
+});
+
+
+test("a clear during context verification drops the claim before submission", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const submitted: string[] = [];
+  on("prompt.submit", (_, e) => { submitted.push(e.text); return { text: e.text }; });
+  engine.bridge.claims.push({ id: "d_context_clear", text: "signal", context: { rows: [{ id: "row", text: "context" }], fallback: "full request" } });
+  engine.duringClaim = () => { engine.duringSurfaces = () => { engine.sessionId = "sess-after-clear"; }; };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.advance(1000);
+  expect(submitted).toEqual([]);
+  expect(posted(engine.bridge)).toContainEqual({
+    url: `${BRIDGE}/api/requests/dropped`,
+    body: { sessionId: SESSION_ID, requestId: "d_context_clear", reason: "session-changed" },
+  });
+});
+
+test("resume on the same socket continues its persistent ordering", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, SESSION_ID, liveState(SESSION_ID));
+  const key = "report-seq:/tmp/cc-socks/123.sock";
+  engine.persistent.set(key, { seq: 70, updatedAt: 1_699_999_999_000 });
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
+  on("classic.SessionStart", () => ({}));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.session.end({ reason: "resume", sessionId: SESSION_ID, resume: { id: SESSION_ID } });
+  engine.sessionId = "sess-resumed";
+  await $.classic.SessionStart({ source: "resume" });
+  const events = engine.bridge.hits.filter((hit) => hit.path === "/api/session-report" || hit.path === "/api/session-retirement");
+  const retirement = events.find((hit) => hit.path === "/api/session-retirement");
+  const resumed = events.find((hit) => hit.path === "/api/session-report" && (hit.body as { sessionId?: string }).sessionId === "sess-resumed");
+  const retiredSequence = (retirement?.body as { sequence: number }).sequence;
+  const resumedSequence = (resumed?.body as { sequence: number }).sequence;
+  expect(retiredSequence).toBeGreaterThan(70);
+  expect(resumedSequence).toBeGreaterThan(retiredSequence);
+  expect((engine.persistent.get(key) as { seq: number }).seq).toBeGreaterThanOrEqual(resumedSequence);
+});

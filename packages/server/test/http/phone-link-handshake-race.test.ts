@@ -52,15 +52,19 @@ async function heldOffer(options: OfferOptions = {}) {
   const failed = gate();
   let voiceCreates = 0;
   let heldStatus: string | null = null;
+  /** Both platform resolution paths refer to the same synthetic session and gate. */
+  const resolveSession = async (sessionId: string) => {
+    if (options.resolving !== undefined) {
+      options.resolving.enter();
+      await options.resolving.waiting;
+    }
+    return { sessionId, socketPath: "/tmp/synthetic-handshake.sock",
+      token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" as const } };
+  };
   const { server, port } = await startBridge(0, {
-    resolveBoundSession: async (sessionId) => {
-      if (options.resolving !== undefined) {
-        options.resolving.enter();
-        await options.resolving.waiting;
-      }
-      return { sessionId, socketPath: "/tmp/synthetic-handshake.sock",
-        token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" } };
-    },
+    socketValidationSupported: () => Promise.resolve(false),
+    resolveBoundSession: resolveSession,
+    resolveListedSession: resolveSession,
     createSession: async () => {
       voiceCreates++;
       if (options.voiceGate !== undefined) {

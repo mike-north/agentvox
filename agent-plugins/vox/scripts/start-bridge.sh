@@ -5,8 +5,8 @@
 #
 # It only starts the bridge. It sends no command and opens no page: the band then places the
 # call (`call.place`) and raises the page itself, so starting and calling share one path. The
-# bridge reaches the session by its id alone (it resolves the inbox socket through
-# `claude agents`); no messaging socket or token is passed, since a hooks module cannot read them.
+# bridge receives the session id and folder here and its inbox socket and token through the
+# inherited session environment. The credential is never placed in a process argument.
 #
 # Exit status: 0 when a bridge answers (already, or once started; stdout says which); 1 when it
 # could not be found or did not come up (stderr says why, with the bridge's last log lines);
@@ -108,7 +108,7 @@ chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Record this start's boundary; another concurrent start can still append within the same slice.
 LOG_OFFSET=$(($(wc -c < "${LOG_FILE}") + 1))
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
-nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session "${SESSION_ID}" --cwd "${CWD}" \
+VOX_SESSION_HANDOFF=1 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session-id "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &
 SERVER_PID=$!
 disown || true

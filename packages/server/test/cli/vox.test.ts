@@ -1960,10 +1960,12 @@ describe("vox start, naming the user in the page address", () => {
         "#!/bin/bash",
         `echo $$ > ${JSON.stringify(pidFile)}`,
         "args=()",
+        'unset VOX_SESSION_HANDOFF',
         'while [ $# -gt 0 ]; do',
-        `  if [ "$1" = --session ]; then args+=(--session-id "$2" --socket ${JSON.stringify(join(work, "absent.sock"))}); shift 2`,
+        `  if [ "$1" = --session ]; then args+=(--session-id "$2"); shift 2`,
         '  else args+=("$1"); shift; fi',
         "done",
+        `args+=(--socket ${JSON.stringify(join(work, "absent.sock"))})`,
         `exec ${JSON.stringify(installFixture({ built: true }))} "\${args[@]}"`,
         "",
       ].join("\n"),
@@ -2546,5 +2548,76 @@ describe("vox stop", () => {
     const help = await stop(["--help"], port);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("vox stop [--hang-up]");
+  });
+});
+
+describe("direct inbox credentials", () => {
+  it.each([["--token", "fake-private-token"], ["--token=fake-private-token"]])("refuses %j without echoing its value", async (...args: string[]) => {
+    const result = await run(["start", ...args, "--port", String(await freePort())], {
+      command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV,
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/unknown option.*--token/i);
+    expect(result.stderr).not.toContain("fake-private-token");
+    expect(result.stdout).not.toContain("fake-private-token");
+  });
+  it("starts and binds a direct socket while its token stays in the environment", async () => {
+    const bridgePort = await freePort();
+    const home = privateHome();
+    const dir = mkdtempSync(join(tmpdir(), "vox-direct-start-"));
+    const inbox = join(dir, "inbox.sock");
+    const child = own(spawn(installFixture({ built: true }), ["start", "--port", String(bridgePort), "--no-open", "--socket", inbox, "--session-id", "session-1", "--cwd", dir], {
+      cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, HOME: home, CLAUDE_CODE_MESSAGING_TOKEN: "fake-private-token" },
+    }));
+    let stdout = ""; let stderr = "";
+    const exited = new Promise<number | null>((resolve) => { child.on("close", resolve); });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); if (stdout.includes("companion page: ")) resolve(); });
+        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+        void exited.then((code) => { reject(new Error(`start exited early (${String(code)})`)); });
+      });
+      expect(stdout).toContain("session.bound");
+      expect(stdout).not.toContain("fake-private-token");
+      expect(stderr).not.toContain("fake-private-token");
+    } finally {
+      child.kill("SIGTERM"); await exited;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it.skipIf(process.platform !== "darwin")("refuses an invalid inherited inbox without calling the session listing", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "vox-no-list-"));
+    const calls = join(bin, "calls");
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\nprintf called > '${calls}'\nexit 1\n`, { mode: 0o755 });
+    const result = await run(["start", "--session-id", "session-1", "--cwd", SCRATCH_CWD, "--port", String(await freePort()), "--no-open"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, PATH: `${bin}:${NODE_PATH}`, VOX_SESSION_HANDOFF: "1", CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/99999999.sock", CLAUDE_CODE_MESSAGING_TOKEN: "fake-private-token" },
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/verify.*inbox/i);
+    expect(result.stderr).not.toContain("fake-private-token");
+    expect(existsSync(calls)).toBe(false);
+    rmSync(bin, { recursive: true, force: true });
+  });
+  it("uses the environment token when addressing an inbox by socket", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vox-token-env-"));
+    const path = join(dir, "inbox.sock");
+    let received = "";
+    const inbox = createServer((socket) => {
+      socket.on("data", (chunk: Buffer) => { received += chunk.toString("utf8"); socket.end(); });
+    });
+    await new Promise<void>((resolve) => { inbox.listen(path, resolve); });
+    try {
+      const result = await run(["probe", "--socket", path, "--session-id", "session-1", "--cwd", dir, "hello"], {
+        command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, CLAUDE_CODE_MESSAGING_TOKEN: "fake-private-token" },
+      });
+      expect(result.code).toBe(0);
+      expect(received).toContain(JSON.stringify({ type: "auth", token: "fake-private-token" }));
+      expect(result.stdout).not.toContain("fake-private-token");
+      expect(result.stderr).not.toContain("fake-private-token");
+    } finally {
+      await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

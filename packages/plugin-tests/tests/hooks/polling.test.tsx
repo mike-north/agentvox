@@ -180,7 +180,7 @@ for (const surface of SURFACES) {
     }
     expect(engine.bridge.polls().length).toBe(2);
     expect(times).toEqual([5]);
-    expect(engine.bridge.otherPaths()).toEqual([]);
+    expect(engine.bridge.otherPaths().filter((path) => path !== "/api/session-report")).toEqual([]);
   });
 
   test(`a band bound to another session with no call polls only every five seconds (${surface})`, async ($, on) => {
@@ -189,7 +189,7 @@ for (const surface of SURFACES) {
     await $.session.start(start);
     for (let second = 0; second < 6; second += 1) await clock.advance(1000);
     expect(engine.bridge.polls().length).toBe(2);
-    expect(engine.bridge.otherPaths()).toEqual([]);
+    expect(engine.bridge.otherPaths().filter((path) => path !== "/api/session-report")).toEqual([]);
   });
 
   // Other sessions get a fresher view of a call, so their band says "On a call in …" soon.
@@ -213,7 +213,7 @@ for (const surface of SURFACES) {
         seen = engine.bridge.polls().length;
       }
       expect(times).toEqual([2, 4, 6]);
-      expect(engine.bridge.otherPaths()).toEqual([]);
+      expect(engine.bridge.otherPaths().filter((path) => path !== "/api/session-report")).toEqual([]);
     });
   }
 

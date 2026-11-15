@@ -19,7 +19,7 @@
  *  - Binds one Claude session at a time, through one {@link ClaudeCodeAdapter} (`claude/adapter.ts`):
  *    a later `bindSession` closes the earlier adapter (releasing anything it held) and creates the next.
  *    The adapter owns everything Claude-specific: the one delivery path per spoken request (the
- *    session's own plugin's claim, else its inbox socket, never both), the request envelope, hook
+ *    session's own plugin's claim, or the inbox fallback for listing-bound sessions), the request envelope, hook
  *    translation, held permissions and the session's description. The hook, request and `say`
  *    routes hand their input to the current adapter; the router hears its events.
  *  - Holds no user name of its own: each call names its user (or not) when it starts.
@@ -28,9 +28,8 @@
  *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
- *  - Never moves a call between sessions on its own: a person pressing Call in a session
- *    (`call.place`) is answered, atomically with any bind, with whether a call is up elsewhere;
- *    only their yes ends that call, and a bind to another session is refused while one is up.
+ *  - A person pressing Call in another session is asked before the existing call ends. A clear
+ *    in the bound process instead follows its newly reported conversation without ending the call.
  */
 import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
@@ -42,12 +41,15 @@ import type { Server as HttpServer } from "node:http";
 import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
+import { SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
+import { postToSession } from "./claude/inbox.js";
+import { registerSessionReportRoute, registerSessionRetirementRoute } from "./http/session-report-api.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { createCommandRunner, type CommandRunner } from "./claude/run-command.js";
-import { sendEscape } from "./claude/interrupt.js";
+import { detectInterruptCapability, sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
-import { resolveSession, SessionResolutionError } from "./claude/sessions.js";
+import { SessionResolutionError } from "./claude/sessions.js";
 import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
@@ -127,11 +129,17 @@ export interface AgentVoxServerOptions {
   readonly mailboxTimings?: Partial<MailboxTimings>;
   /**
    * How a surface's `session.bind` names a session: resolves its id to the live session the
-   * bridge would bind, or throws {@link SessionResolutionError} when there is none. The real
-   * `claude agents` lookup (exact id before the bridge's working directory) when omitted; tests
-   * replace it.
+   * bridge would bind, or throws {@link SessionResolutionError} when there is none. The live
+   * bridge uses reports from the session's module; tests may replace the lookup.
    */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /** Tests may replace OS-level inbox validation while exercising the real private route. */
+  readonly validateSessionSocket?: (path: string) => Promise<number>;
+  /** Test seams for unsupported hosts and their listing-based Call lookup. */
+  readonly socketValidationSupported?: () => Promise<boolean>;
+  readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
+  /** Isolated inbox directory for listing-based integration tests. */
+  readonly listingSocketDir?: string;
   /**
    * The runner for every external command the bridge starts. A caller that ran commands before the
    * bridge existed (the CLI's start-up session lookup) passes the runner it used, so one `close()`
@@ -318,6 +326,10 @@ const NO_CALL_KEY = "no call";
 
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
+  /** The current run's private session reports; never published or persisted. */
+  readonly #sessionReports: SessionReports;
+  /** Reaps credentials for sockets whose ownership can no longer be established. */
+  readonly #reportSweep: ReturnType<typeof setInterval>;
   /**
    * Records an event with the ids the bridge has in scope added: the bound session and the live
    * call. Ids the event names itself win (a `say` from another session names that session).
@@ -431,6 +443,9 @@ export class AgentVoxServer {
   constructor(opts: AgentVoxServerOptions) {
     this.#opts = opts;
     this.#commands = opts.commands ?? createCommandRunner();
+    this.#sessionReports = new SessionReports((path) => this.#validateInbox(path));
+    this.#reportSweep = setInterval(() => { void this.#sessionReports.prune(); }, 30_000);
+    this.#reportSweep.unref();
     this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
       agent: () => this.#adapter,
@@ -534,10 +549,31 @@ export class AgentVoxServer {
         this.#hookArrivals.record(hook, sessionId, bound);
       },
     });
+    registerSessionReportRoute(this.#router, async (report) => {
+      const retired = await this.#sessionReports.put(report);
+      const bound = this.#adapter?.session;
+      if (bound?.sessionId && bound.sessionId !== report.sessionId &&
+          (retired.includes(bound.sessionId) || bound.socketPath === report.socketPath)) {
+        this.#sessionReports.retire(bound.sessionId, bound.socketPath);
+        this.#replyTokens.retire();
+        if (this.#live !== null) this.#replyTokens.begin();
+        this.#delegation.onSessionCleared();
+        this.#adapter?.followClearedSession({ ...bound, sessionId: report.sessionId, cwd: report.cwd, token: report.token, socketPath: report.socketPath, label: basename(report.cwd) });
+        this.#publishStatus();
+      }
+      if (bound?.sessionId === report.sessionId) this.#adapter?.sessionReported();
+    }, () => this.#socketValidationSupported());
+    registerSessionRetirementRoute(this.#router, async (event) => {
+      if (!(await this.#socketValidationSupported())) return;
+      const accepted = await this.#sessionReports.end(event);
+      const bound = this.#adapter?.session;
+      if (!accepted || bound?.sessionId !== event.sessionId || bound.socketPath !== event.socketPath) return;
+      this.#adapter?.retireSession();
+    });
     registerRequestRoutes(this.#router, {
       claim: ({ sessionId }) => this.#adapter?.claim(sessionId) ?? null,
       delivered: (report) => this.#adapter?.delivered(report) ?? false,
-      dropped: (report) => this.#adapter?.dropped(report) ?? false,
+      dropped: (report) => report.reason === "session-changed" ? (this.#adapter?.sessionChanged(report) ?? false) : (this.#adapter?.dropped(report) ?? false),
     });
     registerContextRoutes(this.#router, {
       claim: ({ sessionId, compatible }) => this.#adapter?.claimContext(sessionId, compatible) ?? null,
@@ -596,6 +632,27 @@ export class AgentVoxServer {
     return { ok: true, outcome: "stopping" };
   }
 
+  /** Only unsupported checking falls back to the listing; a failed proof stays a refusal. */
+  #socketValidationSupported(): Promise<boolean> {
+    return this.#opts.socketValidationSupported?.() ?? (this.#opts.validateSessionSocket !== undefined
+      ? Promise.resolve(true) : socketValidationSupported({ platform: this.#opts.platform ?? process.platform }));
+  }
+
+  /** Verify with the runner this bridge owns, so shutdown also stops the ownership probe. */
+  #validateInbox(path: string): Promise<number> {
+    return this.#opts.validateSessionSocket?.(path) ?? validateSessionSocket(path, { runCommand: this.#commands.run });
+  }
+
+  /** A failed use invalidates the stored report, not just this one attempted delivery. */
+  async #checkInbox(path: string): Promise<number> {
+    const sequence = this.#sessionReports.sequence(path);
+    try { return await this.#validateInbox(path); }
+    catch (error) {
+      if (this.#sessionReports.sequence(path) === sequence) this.#sessionReports.dropReports(path);
+      throw error;
+    }
+  }
+
   /** The surface contract's published state, with its run and revision. */
   get stateStore(): BridgeStateStore {
     return this.#stateStore;
@@ -605,7 +662,7 @@ export class AgentVoxServer {
    * Binds an already-resolved session (CLI `--session` path). `context.surfaceId` is given when a
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
-  bindSession(session: BoundSession, context?: { readonly surfaceId: string }): void {
+  bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
     this.#sayNotices.clear();
     this.#dropped = null;
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
@@ -621,8 +678,20 @@ export class AgentVoxServer {
     if (!sameSession) this.#clearCallNotices();
     const adapter = new ClaudeCodeAdapter({
       session,
+      moduleReported: context?.moduleReported === true || (session.sessionId !== null && this.#sessionReports.get(session.sessionId) !== null),
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
-      relocate: (sessionId) => this.#lookUpSession(sessionId),
+      relocate: (sessionId) => this.#lookUpSession(sessionId, context?.listingBased === true),
+      postToInbox: async (bound, text) => {
+        if (await this.#socketValidationSupported()) await this.#checkInbox(bound.socketPath);
+        const canWrite = (): boolean => {
+          const id = bound.sessionId;
+          const current = id === null ? null : this.#sessionReports.get(id);
+          return id === null || (!this.#sessionReports.isRetired(id) &&
+            (current === null || (current.socketPath === bound.socketPath && current.token === bound.token)));
+        };
+        if (!canWrite()) throw new Error("This session is no longer using that inbox.");
+        return postToSession(bound, text, { canWrite });
+      },
       sendInterrupt: (capability) => sendEscape(capability, { runCommand: this.#commands.run }),
       emit: this.#emit,
       userName: () => this.#delegation.callUserName(),
@@ -656,7 +725,7 @@ export class AgentVoxServer {
           }
         : {
             msg: `bound to ${session.label} (interrupt=${session.interrupt.kind})`,
-            ids: { surface: context.surfaceId },
+            ...(context.surfaceId === undefined ? {} : { ids: { surface: context.surfaceId } }),
             data: { label: session.label, interrupt: session.interrupt.kind },
           }),
     });
@@ -665,7 +734,8 @@ export class AgentVoxServer {
 
   /** The bound session as its adapter knows it now (its id adopted from a hook, if need be). */
   get boundSession(): BoundSession | null {
-    return this.#adapter?.session ?? null;
+    const session = this.#adapter?.session ?? null;
+    return session?.sessionId && this.#sessionReports.isRetired(session.sessionId) ? null : session;
   }
 
   /**
@@ -1209,6 +1279,7 @@ export class AgentVoxServer {
    * process right after leaves no phone call's state in the bucket and no child running.
    */
   async close(): Promise<void> {
+    clearInterval(this.#reportSweep);
     this.#cancelSetups();
     this.#sayNotices.close();
     this.#clearCallNotices();
@@ -1330,7 +1401,7 @@ export class AgentVoxServer {
   }
 
   #deriveState(): BridgeState {
-    const agent = this.#adapter?.describe() ?? null;
+    const agent = this.boundSession === null ? null : (this.#adapter?.describe() ?? null);
     return deriveBridgeState({
       tcp: this.#http?.listening === true ? "listening" : "port-in-use",
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
@@ -1457,24 +1528,56 @@ export class AgentVoxServer {
    * The session with this id as it runs now, for an adapter whose session lost its inbox socket
    * (a resumed session runs in a new process); null when no running session has the id.
    */
-  async #lookUpSession(sessionId: string): Promise<BoundSession | null> {
+  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
     try {
-      return await this.#resolveBoundSession(sessionId);
+      return await (listingBased ? this.#resolveListedForCall(sessionId) : this.#resolveBoundSession(sessionId));
     } catch {
       return null;
     }
   }
 
-  /** The session `sessionId` names now: the injected resolver, else the real `claude agents` lookup run as one of the bridge's commands. */
-  #resolveBoundSession(sessionId: string): Promise<BoundSession> {
-    if (this.#opts.resolveBoundSession !== undefined) return this.#opts.resolveBoundSession(sessionId);
-    return resolveSession(sessionId, { cwd: process.cwd(), runCommand: this.#commands.run, emit: this.#emit });
+  /** The session `sessionId` names now: an injected resolver or its own validated report. */
+  async #resolveBoundSession(sessionId: string): Promise<BoundSession> {
+    if (this.#sessionReports.isRetired(sessionId)) throw new SessionResolutionError("Can't find this session. Press Call in the session you want.");
+    const report = this.#sessionReports.get(sessionId);
+    if (report === null && this.#opts.resolveBoundSession !== undefined) return this.#opts.resolveBoundSession(sessionId);
+    if (report === null) throw new SessionResolutionError("Can't find this session. Press Call in the session you want.");
+    const generation = this.#sessionReports.generation(sessionId);
+    const assertCurrent = (): void => {
+      if (!this.#sessionReports.isCurrent(report, generation)) throw new SessionResolutionError("This session changed. Press Call in the session you want.");
+    };
+    const pid = await this.#checkInbox(report.socketPath);
+    assertCurrent();
+    const interrupt = await detectInterruptCapability(pid, { runCommand: this.#commands.run });
+    assertCurrent();
+    return { sessionId: report.sessionId, socketPath: report.socketPath, token: report.token,
+      cwd: report.cwd, label: basename(report.cwd), interrupt };
+  }
+
+  /** A Call on an unsupported host retains the listing lookup without widening page binding. */
+  async #resolveListedForCall(sessionId: string): Promise<BoundSession> {
+    try {
+      if (this.#opts.resolveListedSession !== undefined) return await this.#opts.resolveListedSession(sessionId);
+      const { resolveSession } = await import("./claude/sessions.js");
+      return await resolveSession(sessionId, { cwd: process.cwd(), runCommand: this.#commands.run, emit: this.#emit,
+        ...(this.#opts.listingSocketDir === undefined ? {} : { socketDir: this.#opts.listingSocketDir }) });
+    } catch (err) {
+      if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
+      throw err;
+    }
   }
 
   /** Resolves a surface's session id to the live session it names, refusing one that is gone. */
-  async #resolveForSurface(sessionId: string): Promise<BoundSession> {
+  async #resolveForSurface(sessionId: string): Promise<{ readonly session: BoundSession; readonly current: () => boolean }> {
+    const report = this.#sessionReports.get(sessionId);
+    const generation = this.#sessionReports.generation(sessionId);
+    const current = (): boolean => report === null
+      ? this.#opts.resolveBoundSession !== undefined && !this.#sessionReports.isRetired(sessionId)
+      : this.#sessionReports.isCurrent(report, generation);
     try {
-      return await this.#resolveBoundSession(sessionId);
+      const session = await this.#resolveBoundSession(sessionId);
+      if (!current()) throw new SessionResolutionError("This session changed. Press Call in the session you want.");
+      return { session, current };
     } catch (err) {
       if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
       throw err;
@@ -1510,9 +1613,15 @@ export class AgentVoxServer {
       };
     }
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
-    const session = boundHere ? null : await this.#resolveForSurface(sessionId);
+    const listingBased = !(await this.#socketValidationSupported());
+    const selection = boundHere ? null : listingBased
+      ? { session: await this.#resolveListedForCall(sessionId), current: () => true }
+      : await this.#resolveForSurface(sessionId);
+    if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (callId !== null) await this.#hangUp(surface);
-    if (session !== null) this.#bindResolvedForSurface(surface, sessionId, session);
+    if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+    if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+    if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased, moduleReported: !listingBased });
     return { outcome: "placing", call: this.#startPlacement(surface.id) };
   }
 
@@ -1710,8 +1819,9 @@ export class AgentVoxServer {
       "session.bind": (surface, { sessionId }) =>
         this.#choosingSession(async () => {
           this.#authorizeSessionBind(surface, sessionId);
-          const session = await this.#resolveForSurface(sessionId);
-          this.#bindResolvedForSurface(surface, sessionId, session);
+          const selection = await this.#resolveForSurface(sessionId);
+          if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+          this.#bindResolvedForSurface(surface, sessionId, selection.session);
           return undefined;
         }),
       "call.place": (surface, { sessionId, replacing }) =>
@@ -1723,9 +1833,9 @@ export class AgentVoxServer {
    * Commits a resolved session only after checking the shared call guard again. An accepted
    * phone offer can claim its session while lookup yields, without being a session command.
    */
-  #bindResolvedForSurface(surface: SurfaceIdentity, sessionId: string, session: BoundSession): void {
+  #bindResolvedForSurface(surface: SurfaceIdentity, sessionId: string, session: BoundSession, context?: { readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
     this.#authorizeSessionBind(surface, sessionId);
-    this.bindSession(session, { surfaceId: surface.id });
+    this.bindSession(session, { ...context, surfaceId: surface.id });
   }
 
   /**

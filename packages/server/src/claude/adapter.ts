@@ -4,9 +4,10 @@
  *
  * Responsible for:
  *  - Delivery. A spoken request is wrapped in its envelope (`envelope.ts`) here and nowhere else,
- *    then offered to the session's own plugin when that plugin is polling (`request-handoff.ts`),
- *    otherwise posted to the session's inbox socket (`inbox.ts`). Never both, so a request cannot
- *    run twice. An offer can be withdrawn until it is claimed; a plain message goes to the inbox.
+ *    then offered to the session's own plugin (`request-handoff.ts`). A listing-bound session may
+ *    instead use its inbox (`inbox.ts`) when no plugin polls. A self-reported session uses only
+ *    its plugin so a changed session id is checked at submission. An offer can be withdrawn until
+ *    claimed; a claim rejected for an id change can be offered once to its confirmed successor.
  *  - Translation. Hook payloads (already normalized to {@link ClaudeEvent} by `hooks-receiver.ts`),
  *    and the plugin's claim-leg reports become data-only {@link AgentEvent}s. `say` calls are
  *    session-filtered before a synchronous voice handoff reports their actual outcome. Claude
@@ -30,7 +31,8 @@
  * Invariants:
  *  - Only the bound session's traffic produces events; a hook, claim or report from any other
  *    session is ignored (the routes still acknowledge it, as they always have).
- *  - A request is handed out at most once, and never after it was withdrawn or the adapter closed.
+ *  - A request is never handed out after it was withdrawn or the adapter closed; a second offer
+ *    requires the first claimant to report that it did not submit the request.
  *  - A held permission is answered at most once; closing answers every hold still open with no
  *    decision, so Claude Code's own terminal dialog decides it. A hold outlives neither the call
  *    it was for nor the turn it was asked in.
@@ -77,6 +79,8 @@ const PERMISSION_NOTIFICATION = "permission_prompt";
 export interface ClaudeCodeAdapterDeps {
   /** The session this adapter is bound to, as binding resolved it. */
   readonly session: BoundSession;
+  /** Reported sessions accept requests only through their own plugin. */
+  readonly moduleReported?: boolean;
   /** Writes one user message to the session's inbox socket. */
   readonly postToInbox?: (session: BoundSession, text: string) => Promise<PostResult>;
   /** Holds requests for the session's plugin to claim; a fresh one when omitted. */
@@ -232,7 +236,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   readonly #deps: ClaudeCodeAdapterDeps;
   readonly #handoff: RequestHandoff;
   /** Context claims and receipts belong only to this adapter's binding. */
-  readonly #context = new ContextHandoff();
+  #context = new ContextHandoff();
   /** Acknowledged rows for this binding, so the plugin can verify them before submitting. */
   readonly #storedContext = new Map<number, ContextRow>();
   readonly #listeners = new Listeners();
@@ -262,9 +266,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #socketReachable = true;
   /** A bound hook or socket loss heard during lookup requires another lookup after it settles. */
   #followAgain = false;
+  /** The plugin is the authority for delivery after a session has reported itself. */
+  deliveryRequiresTimelyClaim: boolean;
+  #confirmed = true;
+  /** Invalidates asynchronous adoption whenever a newer report or retirement arrives. */
+  #sessionGeneration = 0;
+  #confirmationRequested: number | null = null;
+  readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }>();
+  /** Plain messages need a confirmed submission before their caller can say they were queued. */
+  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
+    this.deliveryRequiresTimelyClaim = deps.moduleReported === true;
     this.#session = deps.session;
     this.#handoff = deps.handoff ?? new RequestHandoff({ now: () => this.#now() });
     this.#stopPresence = this.#watchPresence(deps.session.socketPath);
@@ -299,10 +313,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** Offers a context row to this session's compatible plugin. */
   postContext(sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean> {
     const sessionId = this.#session.sessionId;
-    if (this.#closed || sessionId === null) return Promise.resolve(false);
+    if (this.#closed || !this.#confirmed || sessionId === null) return Promise.resolve(false);
     const row = { id: randomUUID(), text: renderContextRow(sequence, exchange, this.#deps.userName()) };
     return this.#context.offer(sessionId, row.id, row.text).then((stored) => {
-      if (!stored || this.#closed) return false;
+      if (!stored || this.#closed || !this.#confirmed || this.#session.sessionId !== sessionId) return false;
       this.#storedContext.set(sequence, row);
       while (this.#storedContext.size > 4_000) {
         const oldest = this.#storedContext.keys().next().value;
@@ -333,7 +347,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
       ...(canSignal ? { context: { rows, fallback } } : {}),
     };
-    if (pluginAttached) {
+    if (sessionId !== null && (this.deliveryRequiresTimelyClaim || pluginAttached)) {
+      if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
       this.#handoff.offer(envelope);
       this.#offeredAt.set(request.id, this.#now());
       const waiting = this.#handoff.pendingCount;
@@ -360,13 +375,26 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async postMessage(text: string): Promise<void> {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
+    if (this.deliveryRequiresTimelyClaim) {
+      const id = `message-${randomUUID()}`;
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
+        timer.unref();
+        this.#messages.set(id, { resolve, reject, timer });
+        this.#handoff.offer({ id, text });
+      });
+    }
     await this.#postToInbox(text, null);
   }
 
   withdraw(requestId: string): boolean {
     const offeredAt = this.#offeredAt.get(requestId);
+    const offer = this.#offers.get(requestId);
+    // A mismatch is a claim the host explicitly handed back without submitting it.
+    const withdrawn = this.#handoff.withdraw(requestId) || offer?.mismatch === true;
+    if (!withdrawn) return false;
     this.#offeredAt.delete(requestId);
-    if (!this.#handoff.withdraw(requestId)) return false;
+    this.#offers.delete(requestId);
     const unclaimedMs = offeredAt === undefined ? null : this.#now() - offeredAt;
     this.#emit({
       level: "info",
@@ -398,12 +426,87 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#closed = true;
     this.#stopPresence();
     this.#listeners.clear();
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
     this.#handoff.clear();
     this.#context.close();
     this.#storedContext.clear();
     this.#offeredAt.clear();
+    this.#offers.clear();
     for (const id of [...this.#holds.keys()]) this.answerPermission(id, { behavior: "passthrough" });
     this.#terminalPermissions.clear();
+  }
+
+  /** A fresh private report may reconfirm the same conversation after a resume. */
+  sessionReported(): void {
+    this.#confirmationRequested = ++this.#sessionGeneration;
+    this.#followSession();
+  }
+
+  /** A clearing session cannot claim again until its replacement identifies itself. */
+  retireSession(): void {
+    this.#sessionGeneration += 1;
+    this.#confirmationRequested = null;
+    this.#confirmed = false;
+    this.#invalidateContext();
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+  }
+
+  /** Follow a clear on the same process, retaining only requests not proven submitted. */
+  followClearedSession(session: BoundSession): void {
+    this.#sessionGeneration += 1;
+    this.#confirmationRequested = null;
+    this.#invalidateContext();
+    for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+    this.#session = session;
+    this.deliveryRequiresTimelyClaim = true;
+    this.#confirmed = true;
+    this.#socketReachable = true;
+    this.#activitySeen = false;
+    for (const [id, offer] of this.#offers) {
+      if (offer.claimedBy === null || offer.mismatch) this.#reoffer(id, offer);
+    }
+    this.#changed();
+  }
+
+  /** Context receipts describe one conversation and cannot follow it through a clear. */
+  #invalidateContext(): void {
+    this.#context.close();
+    this.#context = new ContextHandoff();
+    this.#storedContext.clear();
+  }
+
+  #reoffer(id: string, offer: { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }): void {
+    if (offer.reoffered && offer.mismatch) return;
+    if (offer.mismatch) offer.reoffered = true;
+    offer.mismatch = false;
+    offer.claimedBy = null;
+    offer.claimGeneration = null;
+    this.#handoff.offer({ id, text: renderDelegationEnvelope(id, offer.request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null) });
+  }
+
+  /** A mismatch proves the old claim was never submitted and can be offered once to the new id. */
+  sessionChanged(report: RequestDropped): boolean {
+    if (this.#messages.has(report.requestId)) {
+      this.#finishMessage(report.requestId, "The session changed before the message was confirmed.");
+      return true;
+    }
+    const offer = this.#offers.get(report.requestId);
+    if (offer?.claimedBy !== report.sessionId || offer.reoffered) return false;
+    offer.mismatch = true;
+    if (this.#confirmed && this.#confirmationRequested === null && (this.#session.sessionId !== report.sessionId || offer.claimGeneration !== this.#sessionGeneration)) this.#reoffer(report.requestId, offer);
+    else this.#confirmed = false;
+    return true;
+  }
+
+  /** Settle a plain message once, withdrawing any offer that has not been claimed. */
+  #finishMessage(id: string, error: string | null): void {
+    const message = this.#messages.get(id);
+    if (message === undefined) return;
+    this.#messages.delete(id);
+    clearTimeout(message.timer);
+    this.#handoff.withdraw(id);
+    if (error === null) message.resolve();
+    else message.reject(new Error(error));
   }
 
   // ---------------------------------------------------------------- Claude Code reports
@@ -435,7 +538,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * worktrees inside the repository. With no bound directory either, the first session is adopted.
    */
   isBoundSession(sessionId: string, cwd: string | null): boolean {
-    if (this.#closed) return false;
+    if (this.#closed || !this.#confirmed) return false;
     const session = this.#session;
     if (session.sessionId === null) {
       if (session.cwd !== null && (cwd === null || resolvePath(cwd) !== resolvePath(session.cwd))) return false;
@@ -472,7 +575,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** Translates a normalized hook event from the bound session; any other session's is ignored. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed || !this.#confirmed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -490,6 +593,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         return;
       }
       case "prompt_submitted":
+        if (event.requestId !== null) this.#offers.delete(event.requestId);
         this.#publish({ kind: "turn.started", requestId: event.requestId });
         return;
       case "permission_request":
@@ -512,6 +616,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         this.#onNotification(event.notificationType, event.message);
         return;
       case "request_received":
+        this.#offers.delete(event.requestId);
         this.#publish({ kind: "request.taken-up", requestId: event.requestId });
         return;
       case "request_dropped":
@@ -528,7 +633,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * the request waited; polls that find nothing are not logged, since the plugin polls every second.
    */
   claim(sessionId: string): SpokenRequest | null {
-    if (this.#closed || this.#session.sessionId !== sessionId) return null;
+    if (this.#closed || !this.#confirmed || this.#session.sessionId !== sessionId) return null;
     const wasAttached = this.#handoff.isAttached(sessionId);
     const request = this.#handoff.claim(sessionId);
     if (!wasAttached) {
@@ -542,6 +647,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
     }
     if (request !== null) {
+      const offer = this.#offers.get(request.id);
+      if (offer !== undefined) { offer.claimedBy = sessionId; offer.claimGeneration = this.#sessionGeneration; }
       const offeredAt = this.#offeredAt.get(request.id);
       this.#offeredAt.delete(request.id);
       const waitedMs = offeredAt === undefined ? null : this.#now() - offeredAt;
@@ -563,6 +670,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   delivered(report: RequestDelivered): boolean {
     if (!this.#isBoundStrict(report.sessionId)) return false;
+    if (this.#messages.has(report.requestId)) { this.#finishMessage(report.requestId, null); return true; }
+    this.#offers.delete(report.requestId);
     this.acceptHookEvent({ kind: "request_received", sessionId: report.sessionId, requestId: report.requestId });
     return true;
   }
@@ -570,6 +679,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** The plugin reports the session refused a claimed request; false as for {@link delivered}. */
   dropped(report: RequestDropped): boolean {
     if (!this.#isBoundStrict(report.sessionId)) return false;
+    if (this.#messages.has(report.requestId)) { this.#finishMessage(report.requestId, "The session refused the stop message."); return true; }
+    this.#offers.delete(report.requestId);
     this.acceptHookEvent({
       kind: "request_dropped",
       sessionId: report.sessionId,
@@ -589,7 +700,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   acceptSay(call: SayCall, deliver: () => SayOutcome): SayOutcome {
     const boundId = this.#session.sessionId;
-    const speaksForBound = !this.#closed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
+    const speaksForBound = !this.#closed && this.#confirmed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
     const outcome: SayOutcome = speaksForBound ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, speaksForBound ? (this.#deps.requestInScope?.() ?? null) : null));
     return outcome;
@@ -659,10 +770,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       this.#setReachable(false);
       return;
     }
-    this.#relocating = this.#relocate()
+    const generation = this.#sessionGeneration;
+    this.#relocating = this.#relocate(generation)
       .then((moved) => {
-        // A discovery result cannot invalidate a newer positive observation from the watcher.
-        if (!moved && !this.#socketReachable) this.#setReachable(false);
+        // A stale lookup or unconfirmed conversation cannot end a request held across a resume.
+        if (generation === this.#sessionGeneration && this.#confirmed && !moved && !this.#socketReachable) this.#setReachable(false);
       })
       .finally(() => {
         this.#relocating = null;
@@ -674,7 +786,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   /** Whether the session was found running behind a different inbox socket, and adopted there. */
-  async #relocate(): Promise<boolean> {
+  async #relocate(generation: number): Promise<boolean> {
     const { sessionId, socketPath } = this.#session;
     const lookUp = this.#deps.relocate;
     if (sessionId === null || lookUp === undefined) return false;
@@ -684,7 +796,19 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     } catch {
       return false;
     }
-    if (this.#closed || found?.sessionId !== sessionId || found.socketPath === socketPath) return false;
+    if (this.#closed || this.#sessionGeneration !== generation || this.#session.sessionId !== sessionId || found?.sessionId !== sessionId) return false;
+    const reconfirmed = this.#confirmationRequested === generation && !this.#confirmed;
+    if (this.#confirmationRequested === generation) {
+      this.#confirmationRequested = null;
+      this.#confirmed = true;
+      for (const [id, offer] of this.#offers) if (offer.mismatch) this.#reoffer(id, offer);
+    }
+    if (found.socketPath === socketPath) {
+      // A fresh report can refresh the credential without changing the conversation's inbox.
+      this.#session = { ...this.#session, token: found.token, interrupt: found.interrupt };
+      if (reconfirmed) { this.#setReachable(true); this.#changed(); }
+      return reconfirmed;
+    }
     this.#stopPresence();
     this.#session = { ...this.#session, socketPath: found.socketPath, token: found.token, interrupt: found.interrupt };
     // A new watch starts optimistic, just like the initial bind. Its first negative observation
@@ -739,7 +863,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   /** True only when `sessionId` is the bound session's known id; never adopts one. */
   #isBoundStrict(sessionId: string): boolean {
-    return !this.#closed && this.#session.sessionId === sessionId;
+    return !this.#closed && this.#confirmed && this.#session.sessionId === sessionId;
   }
 
   #changed(): void {
