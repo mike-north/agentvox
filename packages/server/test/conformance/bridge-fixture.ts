@@ -8,23 +8,25 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
-import type { BoundSession } from "../../src/claude/bound-session.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { MailboxTimings } from "../../src/mailbox/mailbox.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import type { EventSink } from "../../src/observability/events.js";
+import type { BoundSession } from "../../src/claude/bound-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
 
 /** What a bridge needs beyond its port: remote links over a fake store, and where events go. */
 export interface BridgeExtras {
-  /** A synthetic session resolver for surface commands; no real session listing is needed. */
-  readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
   readonly emit?: EventSink;
   /** Gives the bridge a stop route; the hook is what the process would do to exit. */
   readonly exit?: () => void;
+  /** Resolves synthetic sessions without reading the user's running sessions. */
+  readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
+  /** Replaces session creation to exercise voice preparation failures without a network. */
+  readonly createSession?: LiveSessionDeps["createSession"];
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -114,13 +116,13 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     },
     publicDir,
     home: privateHome(),
-    ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
-    liveSessionDeps: fakeOpenAi(sidebands),
+    liveSessionDeps: { ...fakeOpenAi(sidebands), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
     ...(exit === undefined ? {} : { exit }),
+    ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
   });
   return {
     server,

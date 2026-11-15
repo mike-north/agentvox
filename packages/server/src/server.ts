@@ -227,6 +227,8 @@ interface CallSetup {
   readonly clientId: string | null;
   /** Set by a hang-up that arrived before the set-up finished. */
   cancelled: boolean;
+  /** Wakes any preparation gate so cancelled storage cannot block the setup queue. */
+  readonly releasePreparation: () => void;
 }
 
 /**
@@ -460,8 +462,14 @@ export class AgentVoxServer {
             store: opts.mailboxStore ?? createS3Store(mailboxConfig),
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
-            answerOffer: async (call) =>
-              (await this.createVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` })).sdpAnswer,
+            reserveCall: (call) => {
+              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` });
+              return {
+                answerOffer: async () => (await reserved.start()).sdpAnswer,
+                isCancelled: reserved.isCancelled,
+                release: reserved.release,
+              };
+            },
             liveCall: () => this.#liveCall(),
             // The store is built just below; both are read only once a phone holds a call.
             state: () => ({
@@ -854,16 +862,63 @@ export class AgentVoxServer {
    */
   createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
     if (this.#stopping) return Promise.reject(new BridgeStoppingError());
-    const setup: CallSetup = { clientId: call.clientId, cancelled: false };
+    return this.#reserveVoiceSession(call).start();
+  }
+
+  /**
+   * Claims a starting call before any asynchronous preparation. Every caller uses the same
+   * setup list, so session choice, published phase and hang-up all see the claim immediately.
+   * Releasing only this setup lets failed or expired storage work finish harmlessly later.
+   * A successful start transfers ownership to the live call; later release is a no-op.
+   */
+  #reserveVoiceSession(call: VoiceCallRequest): {
+    readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
+    readonly isCancelled: () => boolean;
+    readonly release: () => void;
+  } {
+    if (this.#stopping) throw new BridgeStoppingError();
+    let ready: () => void = () => undefined;
+    const prepared = new Promise<void>((resolve) => { ready = resolve; });
+    const setup: CallSetup = { clientId: call.clientId, cancelled: false, releasePreparation: ready };
     this.#setups.push(setup);
-    this.#muted = false;
-    // A page starting a call takes up the placement waiting for one, under its id.
-    this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
-    this.#clearCallNotices();
-    this.#publishStatus();
-    const started = this.#callSetups.then(() => this.#startVoiceSession(call, setup));
+    // Queue at acceptance, not after storage: later starts keep their existing request order.
+    // Release wakes a cancelled setup so failed preparation cannot hold every later call.
+    let opened = false;
+    const started = this.#callSetups.then(async () => {
+      await prepared;
+      const result = await this.#startVoiceSession(call, setup);
+      opened = true;
+      return result;
+    });
     this.#callSetups = started.catch(() => undefined);
-    return started;
+    // Preparation claims a starting call but leaves an existing laptop call's mute and
+    // placement alone: storage may fail before a hand-over is possible.
+    this.#publishState();
+    let requested = false;
+    return {
+      start: () => {
+        if (wasCancelled(setup)) return Promise.reject(new CallSetupCancelledError());
+        if (!requested) {
+          requested = true;
+          this.#muted = false;
+          // A page starting a call takes up the placement waiting for one, under its id.
+          this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
+          this.#clearCallNotices();
+          this.#publishStatus();
+          ready();
+        }
+        return started;
+      },
+      isCancelled: () => wasCancelled(setup),
+      release: () => {
+        // Preparation no longer owns cancellation once its voice start succeeded.
+        if (opened) return;
+        setup.cancelled = true;
+        this.#forgetSetup(setup);
+        ready();
+        this.#publishState();
+      },
+    };
   }
 
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
@@ -883,7 +938,10 @@ export class AgentVoxServer {
 
   /** Marks every call set-up requested so far cancelled; each closes its session as soon as it opens. */
   #cancelSetups(): void {
-    for (const setup of this.#setups) setup.cancelled = true;
+    for (const setup of this.#setups) {
+      setup.cancelled = true;
+      setup.releasePreparation();
+    }
     this.#publishState();
   }
 
@@ -1151,6 +1209,7 @@ export class AgentVoxServer {
    * process right after leaves no phone call's state in the bucket and no child running.
    */
   async close(): Promise<void> {
+    this.#cancelSetups();
     this.#sayNotices.close();
     this.#clearCallNotices();
     this.#unsubscribeAdapter?.();
@@ -1682,10 +1741,10 @@ export class AgentVoxServer {
   }
 
   /**
-   * Commits a resolved user choice through the same binding path for Call, session.bind and
-   * the phone-link command. Resolution can wait while a call starts, so authority is checked
-   * again immediately before the binding changes. Call resolves before ending any call it
-   * was explicitly allowed to replace, then uses this same commit.
+   * Commits a resolved user choice through the shared binding guard for Call, session.bind and
+   * the phone-link command. An accepted phone offer can claim its session while lookup yields,
+   * so authority is checked again immediately before the binding changes. Call resolves before
+   * ending any call the person agreed to replace, then uses this same commit.
    */
   #bindResolvedForSurface(surface: SurfaceIdentity, sessionId: string, session: BoundSession): void {
     this.#authorizeSessionBind(surface, sessionId);
