@@ -45,7 +45,16 @@ describe("settled exchange delivery", () => {
     const tick = (text: string): void => {
       const body = /\$\.clock\.every\(TICK_MS, \(\) => \{([\s\S]*?)\n {4}\}\);/.exec(text)?.[1];
       if (body === undefined) throw new Error("unknown plugin clock");
-      runInNewContext(body, { tick: () => undefined, claim: () => undefined, handOverToken: () => undefined, claimContext: () => { rows.push(production); }, $: {}, link: {} });
+      // Polling resolves before the clock reads host identity. No held bridge snapshot means
+      // there is no run to report; every host interaction stays synthetic.
+      runInNewContext(body, {
+        tick: () => Promise.resolve(),
+        claim: () => undefined,
+        handOverToken: () => undefined,
+        claimContext: () => { rows.push(production); },
+        $: { session: { id: () => Promise.resolve("synthetic-session") } },
+        link: { held: null },
+      });
     };
     const deliver = (text: string): void => {
       if (order === "manual first") rows.push(manual);
