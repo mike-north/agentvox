@@ -17,7 +17,10 @@ const MINT_NAME = /\bremoteLink\.mint(?:ForSession)?\b/;
 const COMMAND_PATH = new URL(SURFACE_COMMANDS_URL).pathname;
 
 /** Programs commonly used to send an explicit HTTP, socket or WebSocket request. */
-const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat"]);
+const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat", "websocat", "wscat"]);
+
+/** Socket clients whose request bodies normally come from stdin, including a visible pipe. */
+const STDIN_REQUEST_PROGRAMS = new Set(["nc", "ncat", "socat", "websocat"]);
 
 /** Shells that may carry a visible nested command in their command-string argument. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
@@ -96,8 +99,9 @@ export function isMintBashCommand(command: unknown): boolean {
       const request = raw.join(" ");
       if (MINT_NAME.test(request)) return true;
       // A visible piped JSON body belongs to the request reading stdin, not to its producer.
-      const readsStdin = words.some(word => word === "@-" || /^--data(?:-binary|-raw)?=@-$/.test(word));
-      if (readsStdin && request.includes(COMMAND_PATH) && MINT_NAME.test(command)) return true;
+      if (STDIN_REQUEST_PROGRAMS.has(program) && MINT_NAME.test(command)) return true;
+      const readsStdin = words.some(word => word === "@-" || /^-d@-$/.test(word) || /^--data(?:-binary|-raw)?=@-$/.test(word));
+      if (readsStdin && command.includes(COMMAND_PATH) && MINT_NAME.test(command)) return true;
     }
     if (SHELLS.has(program)) {
       const commandFlag = words.findIndex((word, index) => index > at && /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
