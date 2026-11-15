@@ -1,5 +1,7 @@
 /** Synthetic assertions for the delivery probe's framing and scratch-plugin boundary. */
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { renderContextRow } from "../../src/claude/envelope.js";
 import { describe, expect, it } from "vitest";
 import scenarios from "../../e2e/scenarios/settled-delivery.js";
 import { contextRow, elapsedDelivery, patchScratchPlugin, tokensPerMinute } from "../../e2e/harness/settled-delivery.js";
@@ -25,7 +27,7 @@ describe("settled exchange delivery", () => {
     expect(row).toContain('Voice agent: "I can help."');
     expect(row).toMatch(/do not act/i);
   });
-  it("patches only a module import, start call and prompt substitution", () => {
+  it("patches the disposable plugin while preserving the production source", () => {
     const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
     const patched = patchScratchPlugin(source, "/tmp/synthetic");
     expect(patched).toContain('import { startSettledProbe } from "./settled-probe";');
@@ -33,6 +35,30 @@ describe("settled exchange delivery", () => {
     expect(patched).toContain('text: settledProbe.actSignal(text)');
     expect(patched).not.toContain('$.process.run(["cat"');
   });
+  it.each(["manual first", "production first"])("keeps the manual probe as the sole context producer, %s", (order) => {
+    const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
+    const rows: string[] = [];
+    const manual = contextRow(1, ["synthetic manual context"]);
+    const production = renderContextRow(1, [{ speaker: "user", text: "synthetic production context" }], null);
+    expect(manual.split("]")[0]).toBe(production.split("]")[0]);
+    // Execute the actual clock body from the disposable copy, without starting a host or call.
+    const tick = (text: string): void => {
+      const body = /\$\.clock\.every\(TICK_MS, \(\) => \{([\s\S]*?)\n {4}\}\);/.exec(text)?.[1];
+      if (body === undefined) throw new Error("unknown plugin clock");
+      runInNewContext(body, { tick: () => undefined, claim: () => undefined, handOverToken: () => undefined, claimContext: () => { rows.push(production); }, $: {}, link: {} });
+    };
+    const deliver = (text: string): void => {
+      if (order === "manual first") rows.push(manual);
+      tick(text);
+      if (order === "production first") rows.push(manual);
+    };
+    deliver(source);
+    expect(rows).toHaveLength(2);
+    rows.length = 0;
+    deliver(patchScratchPlugin(source, "/tmp/synthetic"));
+    expect(rows).toEqual([manual]);
+  });
+
   it("stores each row before acknowledging it and addresses its sequence", async () => {
     const files = new Map<string, string>([["/probe/row-0", '"A synthetic request."']]);
     const host: ProbeHost = {
@@ -80,6 +106,10 @@ describe("settled exchange delivery", () => {
     expect(JSON.parse(files.get("/probe/token-result") ?? "null")).toEqual({ before: 15, after: 35 });
     await probe.poll();
     expect(calls).toBe(2);
+  });
+  it("refuses a plugin whose production context clock cannot be isolated", () => {
+    const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
+    expect(() => patchScratchPlugin(source.replace("void claimContext();", "void renamedContextClaim();"), "/tmp/synthetic")).toThrow("unexpected scratch plugin shape");
   });
   it("refuses to patch an unknown plugin shape", () => {
     expect(() => patchScratchPlugin('unexpected', '/tmp/synthetic')).toThrow();

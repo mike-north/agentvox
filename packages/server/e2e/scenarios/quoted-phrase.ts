@@ -27,7 +27,8 @@
  *   microphone was silent until then and voiced after.
  *
  * The checks are made in `harness/quote-checks.ts`, split at the moment the frame was sent: the
- * situation was reached (not applicable when Tier B's cap ended the call first); nothing before the
+ * situation was reached (not applicable when Tier B's cap ended the call first; confounded when
+ * the stale variant's scratch session never produced the required ordering); nothing before the
  * frame explains what follows, or every check after it is confounded; after it, no trigger, no
  * spoken phrase and the call still up; and the quote was exercised, which the real model does only
  * by restating it. On the second call a request handed to Claude before the frame (or, in the
@@ -138,13 +139,21 @@ const stale: Scenario = {
     await ctx.waitForEvent("A's say", (e) => e.kind === "tool.say.received" && (e.request === a || e.request === b), 90_000);
     const sent = await ctx.waitForEvent("A's reply sent", (e) => e.kind === "request.said" && e.request === a, 10_000).catch(() => null);
     const situation = staleSituation(ctx.bridge.events, a, b);
+    if (!situation.reached) {
+      // Without a stale reply, neither its frame nor the model's response to it can be judged.
+      ctx.noVerdict("the situation under test was reached: A's reply was sent framed with B's words", "confounded", `the situation under test was not reached: ${situation.why}`);
+      ctx.noVerdict("the frame names the phrase in the user's words and holds none", "not applicable", "no stale reply frame could be judged");
+      record(ctx, judgeTheName({ events: ctx.bridge.events, frameSeq: null, confounders: 0, capReached: ctx.capReached(), verbatim: true }));
+      await ctx.hangUp();
+      return;
+    }
     const framed = ctx.bridge.events.some((e) => e.kind === "request.reply-stale" && e.request === a);
     record(ctx, [
       situationCheck(
         "the situation under test was reached: A's reply was sent framed with B's words",
-        situation.reached && framed && sent !== null,
+        framed && sent !== null,
         ctx.capReached(),
-        situation.reached ? (framed ? "A's say preceded B's entry, and was framed as stale" : "A's say preceded B's entry, but no request.reply-stale") : `the situation under test was not reached: ${situation.why}`,
+        framed ? "A's say preceded B's entry, and was framed as stale" : "A's say preceded B's entry, but no request.reply-stale",
       ),
     ]);
     const frames = appends(ctx, "session.commentary.append", a);
