@@ -1,5 +1,23 @@
 # @agtvox/plugin
 
+## 0.6.0
+
+### Minor Changes
+
+- [#111](https://github.com/mike-north/agentvox/pull/111) [`3c408ed`](https://github.com/mike-north/agentvox/commit/3c408ed10124ca3cd2ad601320860da73e5cd7e9) Thanks [@mike-north](https://github.com/mike-north)! - The plugin now connects through a private socket and requires Claude Code 2.1.286 or later. Before updating, run the installed version's `vox stop`, then update the plugin and server together. Windows is unsupported.
+
+  Starting a call refuses an existing `~/.agentvox` that is writable by other users. Fix its permissions with `chmod 700 ~/.agentvox` before starting again.
+
+  For the CLI path with Claude Code's sandbox enabled, add `"excludedCommands": ["vox say *", "vox doctor"]` under `sandbox` and `"allow": ["Bash(vox say:*)"]` under `permissions` in user settings.
+
+- [#114](https://github.com/mike-north/agentvox/pull/114) [`1100f69`](https://github.com/mike-north/agentvox/commit/1100f691f8b63ae4eecb9250a48bca11afd35fce) Thanks [@mike-north](https://github.com/mike-north)! - During a call, settled conversation reaches the bound session as context. Requests use the full
+  quotation when that context cannot be delivered or verified. Desktop sessions keep the full-request
+  path.
+
+- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/vox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
+
+  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/vox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
+
 ## 0.5.0
 
 ### Minor Changes
