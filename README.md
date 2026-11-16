@@ -67,7 +67,7 @@ A few things that make this work as a conversation rather than a command line wi
 Windows is unsupported.
 
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
-`/vox:voice` command, the hooks and the status bar with its Call button).
+`/vox:voice` and `/vox:link` commands, the hooks and the status bar with its Call button).
 
 > The `agentvox` package is public on npm. The plugin's marketplace is the
 > `mike-north/agentvox` GitHub repository, which is not public yet, so the two `claude plugin`
@@ -404,11 +404,23 @@ the `doctor` tool) reports the same, even with no bridge running, so you can see
 
 ## Phone link (optional)
 
-With a private S3 bucket configured, the phone button on the companion page opens a panel where
-**New link** mints a link and QR code for one call; `vox link` mints one from a terminal and prints it. Open it on your phone and the call starts there, with audio flowing between the
-phone and OpenAI directly. Each link works for one call and expires after 15 minutes. The bucket
-only ever holds a sealed WebRTC offer and answer; it never holds a secret or any audio, and you
-run no server. Bucket setup, the access policy and the full security model are in
+With a private S3 bucket configured, type `/vox:link` in the session you are viewing, including
+through Remote Control. It starts Agent Vox if needed, binds this session while idle, and prints
+a link for one phone call without opening a page on the laptop. If another session has a live or
+starting call, it names that session and refuses to move the call. Open the link on your phone;
+audio then flows between the phone and OpenAI directly. Each link works once and normally expires
+in about 15 minutes; the command shows its actual expiry too.
+
+The link stays in conversation history, syncs to remote viewers and is visible to the model.
+Before first use, anyone with a copy can join and take over the call. Only a command you type
+directly may mint through `/vox:link`; a request spoken into the voice call cannot. Claude is
+refused when it runs `vox link` or makes an explicit call to a mint route. A deliberately
+disguised call by code running as your user can still mint: this is a limit of same-user
+processes, not a supported way to get a link.
+
+You can also use **New link** on the companion page for a link and QR code, or run `vox link`
+yourself in a terminal. The bucket carries sealed connection and call-state objects, never audio
+or provider credentials; no public server is needed. Setup and the full security model are in
 [docs/phone-link.md](docs/phone-link.md).
 
 ## Privacy and safety

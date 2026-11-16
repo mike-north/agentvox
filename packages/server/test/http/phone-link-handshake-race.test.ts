@@ -35,7 +35,7 @@ afterEach(async () => {
 interface OfferOptions {
   readonly failure?: "signing" | "voice";
   readonly resolving?: ReturnType<typeof gate>;
-  readonly choice?: "session.bind" | "call.place";
+  readonly choice?: "session.bind" | "call.place" | "remoteLink.mintForSession";
   readonly laptop?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
   readonly voiceGate?: ReturnType<typeof gate>;
@@ -136,7 +136,7 @@ async function heldOffer(options: OfferOptions = {}) {
   return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates };
 }
 
-it.each(["session.bind", "call.place"])("bug: %s cannot retarget an accepted phone offer while call-channel signing waits", async (name) => {
+it.each(["session.bind", "call.place", "remoteLink.mintForSession"])("bug: %s cannot retarget an accepted phone offer while call-channel signing waits", async (name) => {
   const h = await heldOffer();
   const later = await h.send(name, { sessionId: "later-session" });
   h.signing.release();
@@ -147,7 +147,7 @@ it.each(["session.bind", "call.place"])("bug: %s cannot retarget an accepted pho
   const body = h.fake.objects.get(`calls/${channel.id}/status`);
   if (body === undefined) throw new Error("The accepted phone must receive its call state");
   const state = await openMailboxState(channel.callKey, channel.id, body);
-  if (name === "session.bind") {
+  if (name !== "call.place") {
     expect.soft(later.type).toBe("rejected");
     if (later.type === "rejected") expect.soft(later.message).toContain("original-project");
   } else {
@@ -211,7 +211,7 @@ it("a terminal stop names the connecting session and requires hang-up before rel
   expect(h.voiceCreates()).toBe(0);
 });
 
-it.each(["session.bind", "call.place"] as const)("bug: %s rechecks an offer accepted while session resolution waits", async (name) => {
+it.each(["session.bind", "call.place", "remoteLink.mintForSession"] as const)("bug: %s rechecks an offer accepted while session resolution waits", async (name) => {
   const resolving = gate();
   const h = await heldOffer({ resolving, choice: name });
   resolving.release();

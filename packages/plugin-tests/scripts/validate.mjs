@@ -129,6 +129,17 @@ else {
   if (/allowed-tools|```/.test(voice))
     fail("commands/voice.md must run nothing (no allowed-tools, no command block)");
 }
+// The phone-link file can reach the model, even with its invocation intent declared. It is
+// help only: shell expansion or tool grants here would bypass the command hook's origin gate.
+const linkPath = join(pluginRoot, "commands", "link.md");
+if (!existsSync(linkPath)) fail("commands/link.md is missing (it names /vox:link)");
+else {
+  const link = readFileSync(linkPath, "utf8");
+  if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(linkPath)))
+    fail("commands/link.md: frontmatter must set `disable-model-invocation: true`");
+  if (/allowed-tools|```|!\s*`/.test(link))
+    fail("commands/link.md must run nothing (no allowed-tools, command block or shell expansion)");
+}
 const skillPath = join(pluginRoot, "skills", "voice-etiquette", "SKILL.md");
 const skillMeta = frontmatter(skillPath);
 if (!/^description:\s*\S/m.test(skillMeta)) fail("SKILL.md: frontmatter needs a description");

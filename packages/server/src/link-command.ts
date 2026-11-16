@@ -8,8 +8,12 @@
  * fragment is its key) comes back to this caller only.
  *
  * It is a tool for the human at the terminal, like `vox start` and `vox probe`, with no MCP twin:
- * a link that Claude minted would land in the transcript, key and all. The link goes to stdout and
- * nowhere else; refusals and errors go to stderr and never contain it.
+ * the CLI refuses Claude Code's inherited agent-tool marker, and the plugin refuses explicit
+ * Bash mint calls. Deliberately disguised same-user code can evade those checks; they are not
+ * process authentication or a supported programmatic mint path. The CLI writes the link to
+ * stdout; its caller controls where that output goes. The separate user-typed
+ * `/vox:link` deliberately prints an invitation into the session's conversation, with disclosure
+ * of history, remote-viewer and model exposure. Refusals and errors never contain a partial link.
  *
  * Exit status: 0 when a link was printed; 1 when no bridge answered or the bridge did not mint
  * one; 2 for a usage error, as for `vox say`.
@@ -48,8 +52,12 @@ starts there. It does what "New remote link" does on the companion page, and nee
 to have remote links turned on (VOX_MAILBOX_BUCKET and AWS_REGION when it starts; see the
 phone link guide).
 
-The link's #m= fragment is its key: anyone who has the link can take that call until it
-expires, so keep it out of chats, logs and transcripts.
+The link's #m= fragment is its key. Anyone with an unused copy can join and take over the call
+before it expires. If it enters a conversation, it stays in conversation history, syncs to remote viewers,
+and is visible to the model. For a link in this session's conversation, type /vox:link yourself
+with the Agent Vox band loaded. Claude is refused when it runs this command or explicitly calls
+a mint route. A deliberately disguised call by code running as you can still mint: this is a
+limit of same-user processes, not a supported route.
 
 Options:
   --user <name>     name the voice agent calls you on the phone (or set VOX_USER_NAME);
@@ -173,7 +181,9 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
     stdout:
       `${link}\n` +
       `Good for one call; expires at ${expiresAt}.\n` +
-      "Anyone who has this link can take that call until then, so open it only on your own phone.\n",
+      "Anyone with this unused link can join and take over the call until it expires.\n" +
+      "If it enters a conversation, it stays in conversation history, syncs to remote viewers, and is visible to the model.\n" +
+      "For a link in this session's conversation, type /vox:link yourself with the Agent Vox band loaded.\n",
     stderr: "",
   };
 }

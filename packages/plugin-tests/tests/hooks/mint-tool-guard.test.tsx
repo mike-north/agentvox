@@ -1,0 +1,91 @@
+/**
+ * The model's ordinary Bash mint paths are refused before the tool runs, while a
+ * direct user command still obtains its invitation. This is an explicit-call guard,
+ * not authentication against code deliberately disguising a same-user request.
+ * The engine world beneath the plugin serves Bash locally and counts every run.
+ *
+ * @see https://code.claude.com/docs/en/hooks (tool-call interception)
+ */
+import { expect, mock, test } from "claude-code/testing";
+import { idleState, standIn } from "./testing/fake-bridge";
+
+const REFUSAL = "Phone links must be requested by typing /vox:link yourself in the session.";
+const HERE = "guarded-mint-session";
+const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
+
+/** Direct mint expressions a model may otherwise issue through its Bash tool. */
+const MINTS = [
+  "vox link",
+  "vox link --user Ada",
+  "/usr/local/bin/vox link",
+  '"/path with spaces/vox" link',
+  "env VOX_PORT=47981 /usr/local/bin/vox link",
+  "pnpm exec vox link",
+  "npm exec -- vox link",
+  "/usr/bin/env VOX_PORT=47981 vox link",
+  "npx --yes agentvox link",
+  'printf "%s" "$(vox link)"',
+  `printf '%s' '{"command":{"name":"remoteLink.mint"}}' | curl http://127.0.0.1:47981/api/surface/commands --data-binary @-`,
+  "bash -c 'vox link'",
+  `printf 'POST /api/surface/commands HTTP/1.1\r\n\r\n{"command":{"name":"remoteLink.mint"}}' | nc -U /synthetic/bridge.sock`,
+  `printf 'POST /api/surface/commands HTTP/1.1\r\n\r\n{"command":{"name":"remoteLink.mint"}}' | ncat -U /synthetic/bridge.sock`,
+  `printf 'POST /api/surface/commands HTTP/1.1\r\n\r\n{"command":{"name":"remoteLink.mint"}}' | socat - UNIX-CONNECT:/synthetic/bridge.sock`,
+  `printf '{"type":"command","name":"remoteLink.mintForSession"}' | websocat ws://127.0.0.1:47981/api/surface`,
+  `wscat -c ws://127.0.0.1:47981/api/surface -x '{"type":"command","name":"remoteLink.mint"}'`,
+  `printf '{"command":{"name":"remoteLink.mint"}}' | curl http://127.0.0.1:47981/api/surface/commands -d@-`,
+  `curl --unix-socket /synthetic/bridge.sock http://127.0.0.1/api/surface/commands -d '{"command":{"name":"remoteLink.mint"}}'`,
+  `curl http://127.0.0.1:47981/api/surface/commands -d '{"command":{"name":"remoteLink.mintForSession"}}'`,
+  `node -e 'fetch("http://127.0.0.1:47981/api/surface/commands", {body:JSON.stringify({command:{name:"remoteLink.mint"}})})'`,
+  `python3 -c 'import requests; requests.post("http://127.0.0.1:47981/api/surface/commands", json={"command":{"name":"remoteLink.mint"}})'`,
+  `node -e 'socket.send(JSON.stringify({name:"remoteLink.mintForSession"}))'`,
+];
+
+for (const command of MINTS) {
+  test(`the model's explicit mint is denied before Bash: ${command}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    standIn(on, HERE, idleState(HERE));
+    let runs = 0;
+    on("tool.call", { tool: "Bash" }, () => {
+      runs++;
+      return { result: { stdout: "synthetic Bash", stderr: "", interrupted: false } };
+    });
+    await $.session.start(start);
+    await clock.settle();
+    const result = await $.tool.call({ tool: "Bash", command });
+    expect(result.deny).toBe(REFUSAL);
+    expect(runs).toBe(0);
+  });
+}
+
+for (const command of [
+  "vox doctor",
+  "vox say 'Type /vox:link to get a phone link.'",
+  "pnpm test",
+  "rg 'remoteLink.mint' packages",
+  "printf '%s\\n' 'vox link'",
+  `curl http://127.0.0.1:47981/api/surface/commands -d '{"command":{"name":"call.hangUp"}}'`,
+]) {
+  test(`ordinary non-mint Bash still runs: ${command}`, async ($, on) => {
+    let runs = 0;
+    on("tool.call", { tool: "Bash" }, () => {
+      runs++;
+      return { result: { stdout: "synthetic Bash", stderr: "", interrupted: false } };
+    });
+    const result = await $.tool.call({ tool: "Bash", command });
+    expect(result.deny).toBe(undefined);
+    expect(runs).toBe(1);
+  });
+}
+
+test("refusing model minting leaves the composer's /vox:link available", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(HERE));
+  engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
+    result: { id: "synthetic-link", link: "https://example.invalid/#guarded-link", expiresAt: "2026-11-15T00:15:00Z" } });
+  await $.session.start(start);
+  await clock.settle();
+  const result = await $.command.run({ command: "vox:link", args: "", origin: { kind: "composer" },
+    presentation: { isFullscreen: true, columns: 120 } } as never);
+  expect(result.text).toContain("https://example.invalid/#guarded-link");
+  expect(engine.bridge.commands().map(posted => posted.command.name)).toEqual(["remoteLink.mintForSession"]);
+});

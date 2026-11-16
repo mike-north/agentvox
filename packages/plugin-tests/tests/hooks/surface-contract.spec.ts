@@ -54,6 +54,8 @@ import {
   type Shape,
 } from "./surface";
 
+import { PHONE_LINK_RESULT_SHAPE, parsePhoneLinkResult, phoneLinkCommand } from "./phone-link-command";
+
 /** A zod schema's definition, as zod 4 exposes it on `.def`. */
 interface Def {
   readonly type: string;
@@ -210,11 +212,21 @@ describe("the band's surface mirror", () => {
       hangUpCommand("c-2"),
       focusPageCommand("c-3"),
       cancelLinkCommand("c-5", "mailbox-a"),
+      phoneLinkCommand("c-6", "s-1"),
     ];
     expect(built.map((command) => command.name)).toEqual([...BAND_COMMAND_NAMES]);
     for (const command of [...built, placeCallCommand("c-4", "s-1", "call-3")]) {
       expect(commandEnvelopeSchema.safeParse(command).success).toBe(true);
       expect(commandArgsSchemas[command.name].safeParse(command.args).success).toBe(true);
+    }
+  });
+
+  it("pins the invitation result to its canonical strict schema", () => {
+    const canonical = commandResultSchemas["remoteLink.mintForSession"];
+    expect(PHONE_LINK_RESULT_SHAPE).toEqual(shapeOf(canonical));
+    const invitation = { id: "synthetic", link: "https://example.invalid/#synthetic", expiresAt: "2026-11-14T11:15:00.000Z" };
+    for (const value of [invitation, { ...invitation, extra: true }, { id: "missing" }, null]) {
+      expect(parsePhoneLinkResult(value) !== null).toBe(canonical.safeParse(value).success);
     }
   });
 

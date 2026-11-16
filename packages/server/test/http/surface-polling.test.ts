@@ -329,6 +329,7 @@ describe("the answer queue's bound", () => {
     );
     const none = () => Promise.resolve(undefined);
     const handlers: CommandHandlers = {
+      "remoteLink.mintForSession": () => Promise.resolve({ id: "m", link: "https://example.invalid/#synthetic", expiresAt: "2026-11-14T11:15:00.000Z" }),
       "call.start": () => Promise.resolve({ sdpAnswer: "x" }),
       "call.setMuted": none,
       "call.reportMicrophone": none,

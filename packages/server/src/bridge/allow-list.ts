@@ -23,20 +23,22 @@ import type { CommandName, SurfaceRole } from "@agtvox/contracts";
 
 /**
  * The commands each role may send:
- *  - `media` (holds the mic on this machine) may send every command but `call.place` and `remoteLink.cancel`: a page
+ *  - `media` (holds the mic on this machine) may send every command but `call.place`, `remoteLink.cancel` and `remoteLink.mintForSession`: a page
  *    starts the call a session placed, it does not place one;
  *  - `remote-media` (holds the mic through the mailbox) may mute, report its microphone lost,
  *    hang up and end the conversation, but not mint links, focus the laptop's page or choose the
  *    session;
  *  - `control` (shows state, no mic) may mute, hang up, bring the page forward, cancel an unconsumed link by ID, and place a call
- *    from its session (`call.place`, the band's Call); it keeps `session.bind` only for bands
+ *    from its session (`call.place`, the band's Call), and bind an idle bridge and mint for its session
+ *    (`remoteLink.mintForSession`, the user command); it keeps `session.bind` only for bands
  *    older than `call.place`;
  *  - `launcher` (a one-shot command-line caller) may hang up, bring the page forward, bind the
  *    bridge to a session and mint a remote link: `vox link` is the person at the terminal asking for one, and its answer comes
  *    back on the same request, so the link reaches only that caller.
  *
- * The band (`control`) and the phone (`remote-media`) may not mint: a link's fragment is its key,
- * and neither is where a person asks for a new link. Only the two roles that hold a microphone
+ * The band cannot use the launcher's unscoped mint. Its session-scoped capability is sent only
+ * for an engine-attested direct user command; automatic band activity never sends it. The phone
+ * (`remote-media`) may not mint. Only the two roles that hold a microphone
  * (`media`, `remote-media`) may report it lost; the bridge further takes the report only from the
  * one holding the call.
  */
@@ -53,16 +55,16 @@ export const SURFACE_ALLOW_LIST: Readonly<Record<SurfaceRole, readonly CommandNa
     "session.bind",
   ],
   "remote-media": ["call.setMuted", "call.reportMicrophone", "call.hangUp", "conversation.end"],
-  control: ["remoteLink.cancel", "call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
+  control: ["remoteLink.mintForSession", "remoteLink.cancel", "call.setMuted", "call.hangUp", "page.focus", "session.bind", "call.place"],
   launcher: ["call.hangUp", "page.focus", "remoteLink.mint", "session.bind"],
 };
 
 /**
- * Commands whose result carries a secret: `call.start`'s SDP answer and `remoteLink.mint`'s link,
+ * Commands whose result carries a secret: `call.start`'s SDP answer and both invitation mints' link,
  * whose fragment is the key. Their ack may only go back on the connection the command came in
  * on, never into a store that keeps acks for a later pickup.
  */
-export const SECRET_RESULT_COMMANDS: readonly CommandName[] = ["call.start", "remoteLink.mint"];
+export const SECRET_RESULT_COMMANDS: readonly CommandName[] = ["call.start", "remoteLink.mint", "remoteLink.mintForSession"];
 
 /**
  * Commands whose accepted runs the dispatcher leaves out of the event log (no `surface.command`

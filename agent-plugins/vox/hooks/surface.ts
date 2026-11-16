@@ -12,7 +12,8 @@
  *    the bridge defines in `packages/server/src/http/surface-polling.ts`;
  *  - the commands the band sends (`call.place`, `call.setMuted`, `call.hangUp`, `page.focus`), as
  *    builders of the `command` envelope (posted with `answer: "poll"`, or for `call.place` answered
- *    on the request itself), and strict readers of a direct answer and of `call.place`'s result. The band never
+ *    on the request itself), plus `remoteLink.mintForSession` for a direct user command, whose
+ *    invitation must return on its requesting connection; and strict readers of a direct answer and of `call.place`'s result. The band never
  *    sends `session.bind`: placing a call is how a session comes to be bound.
  *
  * It holds no behavior of the band itself: when to poll, what is pending, what to draw.
@@ -195,11 +196,17 @@ export interface PollCursor {
 }
 
 /** The commands the band sends; each is in the bridge's allow list for `control`. */
-export const BAND_COMMAND_NAMES = ["call.place", "call.setMuted", "call.hangUp", "page.focus", "remoteLink.cancel"] as const;
+export const BAND_COMMAND_NAMES = ["call.place", "call.setMuted", "call.hangUp", "page.focus", "remoteLink.cancel", "remoteLink.mintForSession"] as const;
 export type BandCommandName = (typeof BAND_COMMAND_NAMES)[number];
 
 /** A `command` envelope from the band. `id` is unique per surface; a repeated id is the same command. */
 export type BandCommand =
+  | {
+      readonly type: "command";
+      readonly id: string;
+      readonly name: "remoteLink.mintForSession";
+      readonly args: { readonly sessionId: string };
+    }
   | {
       readonly type: "command";
       readonly id: string;
@@ -297,6 +304,7 @@ export function postedCommand(surface: SurfaceIdentity, command: BandCommand): P
  * on the same request: no `answer` field, so the bridge answers with the `ack` or `rejected`
  * envelope itself. The band uses it for `call.place`, whose answer decides what the press does
  * next (raise the page, or ask the person a question) and so cannot wait for a later poll.
+ * The invitation command also uses it because its secret must never enter a polling queue.
  */
 export interface AnsweredCommand {
   readonly surface: SurfaceIdentity;

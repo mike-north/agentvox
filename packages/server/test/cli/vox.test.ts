@@ -175,6 +175,7 @@ const FAKE_MINTED: CommandResult<"remoteLink.mint"> = {
 function fakeCommandHandlers(): CommandHandlers {
   const none = () => Promise.resolve(undefined);
   return {
+    "remoteLink.mintForSession": () => Promise.reject(new CommandRefusal("unavailable", "no session command in this fake")),
     "call.start": () => Promise.reject(new CommandRefusal("unavailable", "no voice in this fake")),
     "call.setMuted": none,
     "call.reportMicrophone": none,
@@ -1016,8 +1017,8 @@ describe("vox usage", () => {
  * and dispatcher on its own port, with a fake `remoteLink.mint` handler; the script runs from the
  * installed-looking package, so `bin/vox` hands `link` to the Node CLI as a user's shell would.
  *
- * Expected text follows the brief's output rules: the link on a line of its own, then its expiry;
- * each refusal on stderr with exit status 1; usage errors exit 2, as `vox say`'s do.
+ * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
+ * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
@@ -1025,6 +1026,20 @@ describe("vox link", () => {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, ...env },
     });
+
+  it("refuses the installed engine's agent-tool environment before any mint", async () => {
+    const res = await link([], { CLAUDECODE: "1" });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: phone links must be requested by typing /vox:link yourself in the session.\n");
+    expect(mints).toEqual([]);
+  });
+
+  it("an ordinary terminal with no agent marker still mints", async () => {
+    const res = await link([], { CLAUDECODE: "" });
+    expect(res.code).toBe(0);
+    expect(mints).toHaveLength(1);
+  });
 
   it("prints the minted link on a line of its own, then when it expires, and exits 0", async () => {
     const res = await link([]);
@@ -1034,7 +1049,11 @@ describe("vox link", () => {
     const lines = res.stdout.split("\n");
     expect(lines[0]).toBe(FAKE_LINK);
     expect(lines[1]).toBe("Good for one call; expires at 2026-11-02T19:16:13.412Z.");
-    expect(res.stdout).toMatch(/Anyone who has this link can take that call/);
+    expect(res.stdout).toContain("Anyone with this unused link can join and take over the call");
+    expect(res.stdout).toContain("conversation history");
+    expect(res.stdout).toContain("syncs to remote viewers");
+    expect(res.stdout).toContain("visible to the model");
+    expect(res.stdout).toContain("type /vox:link yourself");
   });
 
   it("sends remoteLink.mint as a cli launcher surface, with a fresh surface id on every run", async () => {
@@ -1202,6 +1221,11 @@ describe("vox link", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("vox link [options]");
+    expect(res.stdout).toContain("/vox:link");
+    expect(res.stdout).toContain("conversation history");
+    expect(res.stdout).toContain("syncs to remote viewers");
+    expect(res.stdout).toContain("visible to the model");
+    expect(res.stdout).not.toContain("keep it out of chats");
     expect(res.stdout).toContain("--user <name>");
     expect(res.stdout).toContain("VOX_PORT");
     expect(res.stdout).toMatch(/Exit status: 0 when the link was printed; 1 when/);

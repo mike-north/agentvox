@@ -1,9 +1,8 @@
 /**
- * Agent Vox status band above the prompt: the one Call action and call state, with explanatory
- * help and actionable errors below the status row.
+ * Agent Vox's session front door: the status band, its Call action, and direct user commands
+ * for laptop and phone calls, with explanatory help and actionable errors.
  *
- * Call (and `/vox:voice`, which runs the same path, {@link placeCall}) is the only way a session
- * comes to be voiced. With no bridge running it starts one bound to this session (the plugin's
+ * Call (and `/vox:voice`, which runs the same path, {@link placeCall}) places a laptop call. With no bridge running it starts one bound to this session (the plugin's
  * `scripts/start-bridge.sh`); then it asks the bridge to place the call from this session
  * (`call.place`), and the bridge decides atomically: it binds this session and waits for a page
  * to start the call (`placing`), says the call is already here (`here`), or, when a call is up or
@@ -50,6 +49,14 @@
  * in a header), and each is written as one dim `$.ui.log` line. That display adds no request, model
  * message or persisted notice; a notice the poll misses is lost, not replayed. See ./say-notices.ts.
  *
+ * `/vox:link` is a separate direct user command: only the engine's `composer` or `bridge`
+ * origin may start the bridge and request an invitation for this session, binding it while idle. Its result is returned as
+ * command text and therefore persists in the conversation, syncs to remote viewers and enters
+ * model context. The command file can reach the model, so it never mints or asks the model to.
+ * No tick, poll, relayed voice delivery or other program-origin message requests an invitation.
+ * The model's ordinary Bash calls to the CLI or mint capabilities are refused by a tool guard;
+ * this is a visible-call boundary, not authentication against disguised same-user code.
+ *
  * It also redraws the user-message rows the bridge posts (spoken requests and resume
  * envelopes) as one short line each, instead of the envelope's tag and instructions to Claude.
  *
@@ -69,6 +76,7 @@ import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
 import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
+import { isMintBashCommand, MINT_TOOL_REFUSAL } from "./mint-tool-guard";
 import { REPLY_TOKEN_URL, callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
 import {
   createBridgeHttp,
@@ -105,6 +113,14 @@ import {
   type SurfaceIdentity,
 } from "./surface";
 import { parseContextClaim, rememberContextRow, storedContext, type ContextFallbackReason, type ContextRow } from "./context-delivery";
+
+import {
+  PHONE_LINK_ORIGIN_REFUSAL,
+  isDirectUserCommand,
+  parsePhoneLinkResult,
+  phoneLinkCommand,
+  phoneLinkText,
+} from "./phone-link-command";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
 const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}/api/session-report`;
@@ -191,6 +207,11 @@ const CALL = "📞";
  * cannot take this name: `voice` is a built-in's and a registered name has no `vox:` prefix.
  */
 const VOICE_COMMAND = "vox:voice";
+/**
+ * A command file provides the namespaced name. Its body can reach the model, so it is harmless
+ * help only; this hook owns minting and checks the engine's origin before any bridge request.
+ */
+const LINK_COMMAND = "vox:link";
 
 /**
  * Who this band is to the bridge, for as long as the module is loaded: the same across `/clear`
@@ -582,6 +603,34 @@ function invalidateContext(link: BandLink): void {
 }
 
 /**
+ * A direct user command returns its invitation on this request only. It is never queued in
+ * the band's state, polled, logged or retried. The caller sees a specific refusal or failure
+ * instead of falling through to a model turn that could attempt the mint itself.
+ */
+async function makePhoneLink($: EngineInterface, link: BandLink, origin: unknown): Promise<string> {
+  if (!isDirectUserCommand(origin)) return PHONE_LINK_ORIGIN_REFUSAL;
+  try {
+    const sessionId = await $.session.id();
+    const notStarted = await prepareAgentVox($, link, sessionId);
+    if (notStarted !== null) return `Can't make a phone link: ${notStarted}`;
+    if (link.reachable !== true) return "Can't make a phone link: no Agent Vox bridge answered. Start Agent Vox, then try again.";
+    const command = phoneLinkCommand(crypto.randomUUID(), sessionId);
+    const response = await fetchBridge($, link, SURFACE_COMMANDS_URL, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(answeredCommand(BAND_SURFACE, command)),
+    });
+    if (!response.ok) return `Can't make a phone link: Agent Vox refused the request (HTTP ${String(response.status)}).`;
+    const answer = parseAnswer(response.text);
+    if (answer?.type === "rejected") return `Can't make a phone link: ${answer.message}`;
+    const minted = answer?.type === "ack" ? parsePhoneLinkResult(answer.result) : null;
+    if (minted === null) return "Can't make a phone link: Agent Vox returned an invalid answer.";
+    return phoneLinkText(minted);
+  } catch {
+    return "Can't make a phone link: no Agent Vox bridge answered. Start Agent Vox, then try again.";
+  }
+}
+
+/**
  * Reads the snapshot and folds it into the link: the state, then the answers, then which
  * pending commands have taken effect.
  */
@@ -852,7 +901,7 @@ async function showPage(
 }
 
 /**
- * Starts Agent Vox bound to this session when none answers. Null once it answers, else why it did
+ * Starts Agent Vox bound to this session with no browser page when none answers. Null once it answers, else why it did
  * not start, in the start script's words (which say what to do).
  */
 async function startAgentVox($: EngineInterface, sessionId: string): Promise<string | null> {
@@ -867,6 +916,28 @@ async function startAgentVox($: EngineInterface, sessionId: string): Promise<str
   } catch {
     return `Agent Vox did not start in time; see ${SERVER_LOG}.`;
   }
+}
+
+/**
+ * The shared bridge preparation for direct user actions: contact it, or start it with the
+ * existing no-open script, and reports this session's current inbox before the action runs.
+ * The caller decides which capability to request; preparation never places a call or opens a page. Call may show its startup progress.
+ */
+async function prepareAgentVox(
+  $: EngineInterface,
+  link: BandLink,
+  sessionId: string,
+  onStarting?: () => Promise<void>,
+): Promise<string | null> {
+  if (link.reachable !== true) await poll($, link);
+  if (link.reachable !== true) {
+    if (onStarting !== undefined) await onStarting();
+    const notStarted = await startAgentVox($, sessionId);
+    if (notStarted !== null) return notStarted;
+    await poll($, link);
+  }
+  if ((await reportSession($, link)) === "failed") return "Can't verify this session's inbox. Check that the session is still running.";
+  return null;
 }
 
 /** The line a refused press shows: the bridge's reason, worded as why the band can't call. */
@@ -892,16 +963,12 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
   };
   try {
     const sessionId = await $.session.id();
-    if (link.reachable !== true) await poll($, link);
-    if (link.reachable !== true) {
+    const notStarted = await prepareAgentVox($, link, sessionId, async () => {
       press.calling = "starting";
       await publish($, link);
-      const notStarted = await startAgentVox($, sessionId);
-      if (notStarted !== null) return fail(notStarted);
-      press.calling = "asking";
-      await poll($, link);
-    }
-    if ((await reportSession($, link)) === "failed") return fail("Can't verify this session's inbox. Check that the session is still running.");
+    });
+    if (notStarted !== null) return fail(notStarted);
+    press.calling = "asking";
     if (link.held?.state.tcp !== "listening") return fail("Agent Vox's page port is in use or its listener is not available.");
     const answer = await ask($, link, placeCallCommand(crypto.randomUUID(), sessionId, replacing));
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
@@ -1642,6 +1709,14 @@ export const register: Register = (on) => {
   }).catch(() => ({
     text: "Can't call: the band hit an error. Try Call on the band above the prompt.",
   }));
+
+  // A model tool cannot use the human invitation paths; direct commands use process primitives.
+  on("tool.call", { tool: "Bash" }, (_$, e, next) =>
+    isMintBashCommand(e.command) ? { deny: MINT_TOOL_REFUSAL } : next(e));
+
+  on("command.run", { command: LINK_COMMAND }, async ($, e) => ({
+    text: await makePhoneLink($, link, e.origin),
+  })).catch(() => ({ text: "Can't make a phone link: the band hit an error. Reload the plugin and try again." }));
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);

@@ -22,6 +22,11 @@
  *    this one, but only while that same call is the one up: if a different call is up meanwhile,
  *    the answer is `busy` again, for that call; if no call is up any more, the call is placed.
  *
+ * `remoteLink.mintForSession` is a direct user command in the named session asking for its
+ * phone invitation. It binds an idle bridge there through the same session-choice path as Call;
+ * another session's live or starting call is refused, never moved. Its link is a secret result, answered on the requesting connection. The sending plugin owns
+ * the user-origin check; another local process can claim that surface's role and session id.
+ *
  * `call.reportMicrophone` is the device holding the call's microphone stating a fact about it:
  * `lost` once the microphone in use went away and no other could be opened, so the user can no
  * longer be heard, and not `lost` once a microphone is back. Only the call's own microphone holder
@@ -91,6 +96,7 @@ export const commandArgsSchemas = {
   /** Retires only the displayed pending mailbox; no link secret is accepted. */
   "remoteLink.cancel": z.strictObject({ id: z.string().min(1).max(128) }),
   "remoteLink.mint": z.strictObject({ user: userNameSchema.exactOptional() }),
+  "remoteLink.mintForSession": z.strictObject({ sessionId: sessionIdSchema }),
   "page.focus": z.strictObject({}),
   "call.reportPeer": z.strictObject({
     connection: z.enum(PEER_CONNECTION_STATES),
@@ -109,6 +115,7 @@ export const commandResultSchemas = {
   "conversation.end": z.undefined(),
   "remoteLink.cancel": z.undefined(),
   "remoteLink.mint": z.strictObject({ id: z.string(), link: z.string(), expiresAt: z.string() }),
+  "remoteLink.mintForSession": z.strictObject({ id: z.string(), link: z.string(), expiresAt: z.string() }),
   "page.focus": z.strictObject({ focused: z.boolean() }),
   "call.reportPeer": z.strictObject({ outcome: z.enum(["logged", "repeat", "limit"]) }),
   "session.bind": z.undefined(),

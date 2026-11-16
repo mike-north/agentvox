@@ -1530,7 +1530,7 @@ export class AgentVoxServer {
    */
   async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
     try {
-      return await (listingBased ? this.#resolveListedForCall(sessionId) : this.#resolveBoundSession(sessionId));
+      return await (listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId));
     } catch {
       return null;
     }
@@ -1554,8 +1554,8 @@ export class AgentVoxServer {
       cwd: report.cwd, label: basename(report.cwd), interrupt };
   }
 
-  /** A Call on an unsupported host retains the listing lookup without widening page binding. */
-  async #resolveListedForCall(sessionId: string): Promise<BoundSession> {
+  /** A direct user action retains Call's listing lookup on an unsupported host; page binding stays report-only. */
+  async #resolveListedForAction(sessionId: string): Promise<BoundSession> {
     try {
       if (this.#opts.resolveListedSession !== undefined) return await this.#opts.resolveListedSession(sessionId);
       const { resolveSession } = await import("./claude/sessions.js");
@@ -1582,6 +1582,17 @@ export class AgentVoxServer {
       if (err instanceof SessionResolutionError) throw new CommandRefusal("not-allowed-now", err.message);
       throw err;
     }
+  }
+
+  /**
+   * Selects the session for a direct user Call or phone invitation. Only unsupported ownership
+   * validation permits the existing listing fallback; a failed supported-host report is never
+   * replaced by listing data. The freshness predicate must still hold when binding commits.
+   */
+  async #selectSessionForAction(sessionId: string): Promise<{ readonly session: BoundSession; readonly current: () => boolean; readonly listingBased: boolean }> {
+    const listingBased = !(await this.#socketValidationSupported());
+    if (listingBased) return { session: await this.#resolveListedForAction(sessionId), current: () => true, listingBased };
+    return { ...await this.#resolveForSurface(sessionId), listingBased };
   }
 
   /**
@@ -1613,15 +1624,12 @@ export class AgentVoxServer {
       };
     }
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
-    const listingBased = !(await this.#socketValidationSupported());
-    const selection = boundHere ? null : listingBased
-      ? { session: await this.#resolveListedForCall(sessionId), current: () => true }
-      : await this.#resolveForSurface(sessionId);
+    const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (callId !== null) await this.#hangUp(surface);
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
-    if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased, moduleReported: !listingBased });
+    if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
     return { outcome: "placing", call: this.#startPlacement(surface.id) };
   }
 
@@ -1705,6 +1713,23 @@ export class AgentVoxServer {
     return this.#currentOwner()?.startsWith(MAILBOX_OWNER_PREFIX) === true ? "phone" : "laptop";
   }
 
+  /**
+   * Issues the existing single-use invitation without changing the bound session. Both mint
+   * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
+   * The link returns only to the capability's connection, never through bridge state or events.
+   */
+  async #mintRemoteLink(user: string | null): Promise<{ id: string; link: string; expiresAt: string }> {
+    const mailbox = this.#mailbox;
+    if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+    try {
+      const { id, link, expiresAt } = await mailbox.mint(user);
+      return { id, link, expiresAt };
+    } catch (err) {
+      if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
+      throw err;
+    }
+  }
+
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
@@ -1773,17 +1798,30 @@ export class AgentVoxServer {
         }
         return undefined;
       },
-      "remoteLink.mint": async (_surface, { user }) => {
-        const mailbox = this.#mailbox;
-        if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
-        try {
-          const { id, link, expiresAt } = await mailbox.mint(user ?? null);
-          return { id, link, expiresAt };
-        } catch (err) {
-          if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
-          throw err;
-        }
-      },
+      "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null),
+      "remoteLink.mintForSession": (surface, { sessionId }) =>
+        this.#choosingSession(async () => {
+          if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+          this.#authorizeSessionBind(surface, sessionId);
+          if (this.#callUpOrPlaced() && this.boundSession === null) {
+            throw new CommandRefusal("not-allowed-now", "A call is already active without a bound session; hang it up before choosing this session.");
+          }
+          if (this.#mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+          if (this.boundSession?.sessionId !== sessionId) {
+            const selection = await this.#selectSessionForAction(sessionId).catch((err: unknown) => {
+              // Shared selection can refuse before it returns; this action's retry must name
+              // the typed invitation command, while Call retains its own retry instruction.
+              if (err instanceof CommandRefusal && err.reason === "not-allowed-now" && err.message === "This session changed. Press Call in the session you want.") {
+                throw new CommandRefusal("not-allowed-now", "This session changed. Type /vox:link in the session you want.");
+              }
+              throw err;
+            });
+            if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /vox:link in the session you want.");
+            this.#bindResolvedForSurface(surface, sessionId, selection.session,
+              { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
+          }
+          return this.#mintRemoteLink(null);
+        }),
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {
         // The call this surface holds, if any: another page's call is not this report's.
@@ -1830,8 +1868,10 @@ export class AgentVoxServer {
   }
 
   /**
-   * Commits a resolved session only after checking the shared call guard again. An accepted
-   * phone offer can claim its session while lookup yields, without being a session command.
+   * Commits a resolved user choice through the shared binding guard for Call, session.bind and
+   * the phone-link command. An accepted phone offer can claim its session while lookup yields,
+   * so authority is checked again immediately before the binding changes. Call resolves before
+   * ending any call the person agreed to replace, then uses this same commit.
    */
   #bindResolvedForSurface(surface: SurfaceIdentity, sessionId: string, session: BoundSession, context?: { readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
     this.#authorizeSessionBind(surface, sessionId);
