@@ -174,7 +174,7 @@ describe("when the fallback applies", () => {
     // The text Claude Code 2.1.285 rejects a hooks module's fetch with when the switch is on.
     const refused = new Error("$.http.fetch: refused: nonessential network traffic is disabled for this session");
     expect(isNonessentialRefusal(refused)).toBe(true);
-    expect(isNonessentialRefusal(new Error("vox: $.http.fetch: nonessential network traffic is disabled for this session"))).toBe(true);
+    expect(isNonessentialRefusal(new Error("agentvox: $.http.fetch: nonessential network traffic is disabled for this session"))).toBe(true);
     expect(isNonessentialRefusal(new Error("$.http.fetch: refused: blocked by policy"))).toBe(false);
     expect(isNonessentialRefusal(new Error("proxy: nonessential network traffic is disabled"))).toBe(false);
     expect(isNonessentialRefusal(new Error(`${refused.message}; another policy also refused it`))).toBe(false);

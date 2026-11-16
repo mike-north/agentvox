@@ -188,7 +188,7 @@ describe("the guard's rules", () => {
     expect(guardToolCall(config(), "Bash", bash("cd ~ && cd .claude && echo x > projects/p/memory/m.md")).allow).toBe(false);
     expect(guardToolCall(config(), "Bash", bash("cd ~/.cl''aude")).allow).toBe(false);
     expect(guardToolCall(config(), "Bash", bash("git status")).allow).toBe(true);
-    expect(guardToolCall(config(), "Bash", bash("ls agent-plugins/vox/.claude-plugin")).allow).toBe(true);
+    expect(guardToolCall(config(), "Bash", bash("ls agent-plugins/agentvox/.claude-plugin")).allow).toBe(true);
   });
 
   // Bug: `hc run … curl http://127.0.0.1:<probe>/` reached the stand-in from

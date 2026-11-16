@@ -34,7 +34,7 @@ describe("the user plugin holds no contributor tooling", () => {
   function copyOfRepo(): { plugin: string; root: string } {
     const root = mkdtempSync(join(tmpdir(), "vox-boundary-"));
     dirs.push(root);
-    const plugin = join(root, "agent-plugins", "vox");
+    const plugin = join(root, "agent-plugins", "agentvox");
     cpSync(installedPlugin, plugin, { recursive: true, filter: (src) => !src.includes("node_modules") });
     cpSync(join(repoRoot, ".claude-plugin"), join(root, ".claude-plugin"), { recursive: true });
     cpSync(join(repoRoot, ".claude", "skills"), join(root, ".claude", "skills"), { recursive: true });

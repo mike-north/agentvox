@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the Agent Vox bridge in the background when none answers on its private socket, bound to the
 # Claude Code session that asked: usage `start-bridge.sh <session id> [<session cwd>]`. The vox
-# hooks module runs it when Call is pressed (or `/vox:voice` run) with no bridge up.
+# hooks module runs it when Call is pressed (or `/agentvox:vox` run) with no bridge up.
 #
 # It only starts the bridge. It sends no command and opens no page: the band then places the
 # call (`call.place`) and raises the page itself, so starting and calling share one path. The
@@ -14,7 +14,7 @@
 #
 # Server resolution: $VOX_BIN (a path to the `vox` command), then `vox` on PATH, both run as
 # `vox start …`; then the server package's build output in the same checkout
-# (agent-plugins/vox → packages/server), run with node (works when the plugin is loaded straight
+# (agent-plugins/agentvox → packages/server), run with node (works when the plugin is loaded straight
 # from this repo rather than from Claude Code's plugin cache).
 set -euo pipefail
 

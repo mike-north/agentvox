@@ -1,4 +1,4 @@
-// Validates what users install: the vox plugin's static files (JSON syntax and the structural rules
+// Validates what users install: the agentvox plugin's static files (JSON syntax and the structural rules
 // Claude Code relies on), and that no test, fixture or development config is in the installed
 // directory. Exits non-zero with a list of problems. Run via `pnpm check` in this package.
 //
@@ -13,7 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pluginRoot = resolve(process.argv[2] ?? join(here, "..", "..", "..", "agent-plugins", "vox"));
+const pluginRoot = resolve(process.argv[2] ?? join(here, "..", "..", "..", "agent-plugins", "agentvox"));
 const repoRoot = resolve(pluginRoot, "..", "..");
 const problems = [];
 
@@ -116,23 +116,23 @@ if (!existsSync(join(pluginRoot, "scripts", "bridge-hook.sh")))
   fail("scripts/bridge-hook.sh is missing (the command every hook runs)");
 
 // --- command and skill ---------------------------------------------------------------------
-// `/vox:voice` is named by this file and answered by the hooks module's `command.run` hook, so it
-// spends no model turn. A registered command cannot take the name (`voice` is a built-in's, and a
-// registered name has no `vox:` prefix). The file is only a fallback for a session where the
-// module did not load, so it must run nothing.
-const voicePath = join(pluginRoot, "commands", "voice.md");
-if (!existsSync(voicePath)) fail("commands/voice.md is missing (it names /vox:voice)");
+// `/agentvox:vox` is named by this file and answered by the hooks module's `command.run` hook, so it
+// spends no model turn. The global `/vox` shortcut is registered only if the host grants its
+// name; the qualified file command remains available when that shortcut belongs to another plugin.
+// The file is only a fallback for a session where the module did not load, so it must run nothing.
+const voicePath = join(pluginRoot, "commands", "vox.md");
+if (!existsSync(voicePath)) fail("commands/vox.md is missing (it names /agentvox:vox)");
 else {
   const voice = readFileSync(voicePath, "utf8");
   if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(voicePath)))
-    fail("commands/voice.md: frontmatter must set `disable-model-invocation: true`");
+    fail("commands/vox.md: frontmatter must set `disable-model-invocation: true`");
   if (/allowed-tools|```/.test(voice))
-    fail("commands/voice.md must run nothing (no allowed-tools, no command block)");
+    fail("commands/vox.md must run nothing (no allowed-tools, no command block)");
 }
 // The phone-link file can reach the model, even with its invocation intent declared. It is
 // help only: shell expansion or tool grants here would bypass the command hook's origin gate.
 const linkPath = join(pluginRoot, "commands", "link.md");
-if (!existsSync(linkPath)) fail("commands/link.md is missing (it names /vox:link)");
+if (!existsSync(linkPath)) fail("commands/link.md is missing (it names /agentvox:link)");
 else {
   const link = readFileSync(linkPath, "utf8");
   if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(linkPath)))
@@ -157,7 +157,7 @@ if (/^disable-model-invocation:\s*true\s*$/m.test(skillMeta))
   );
 const startBridgePath = join(pluginRoot, "scripts", "start-bridge.sh");
 if (!existsSync(startBridgePath)) {
-  fail("scripts/start-bridge.sh is missing (run by Call and /vox:voice when no bridge answers)");
+  fail("scripts/start-bridge.sh is missing (run by Call and /agentvox:vox when no bridge answers)");
 } else {
   // The start script only starts a bridge; the band sends every command. Neither a command route
   // nor a retired control route belongs in it.

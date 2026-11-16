@@ -9,7 +9,7 @@
 import { expect, mock, test } from "claude-code/testing";
 import { idleState, standIn } from "./testing/fake-bridge";
 
-const REFUSAL = "Phone links must be requested by typing /vox:link yourself in the session.";
+const REFUSAL = "Phone links must be requested by typing /agentvox:link yourself in the session.";
 const HERE = "guarded-mint-session";
 const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
 
@@ -59,7 +59,7 @@ for (const command of MINTS) {
 
 for (const command of [
   "vox doctor",
-  "vox say 'Type /vox:link to get a phone link.'",
+  "vox say 'Type /agentvox:link to get a phone link.'",
   "pnpm test",
   "rg 'remoteLink.mint' packages",
   "printf '%s\\n' 'vox link'",
@@ -77,14 +77,14 @@ for (const command of [
   });
 }
 
-test("refusing model minting leaves the composer's /vox:link available", async ($, on) => {
+test("refusing model minting leaves the composer's /agentvox:link available", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const engine = standIn(on, HERE, idleState(HERE));
   engine.bridge.respond = posted => ({ type: "ack", commandId: posted.command.id, rev: 1,
     result: { id: "synthetic-link", link: "https://example.invalid/#guarded-link", expiresAt: "2026-11-15T00:15:00Z" } });
   await $.session.start(start);
   await clock.settle();
-  const result = await $.command.run({ command: "vox:link", args: "", origin: { kind: "composer" },
+  const result = await $.command.run({ command: "agentvox:link", args: "", origin: { kind: "composer" },
     presentation: { isFullscreen: true, columns: 120 } } as never);
   expect(result.text).toContain("https://example.invalid/#guarded-link");
   expect(engine.bridge.commands().map(posted => posted.command.name)).toEqual(["remoteLink.mintForSession"]);

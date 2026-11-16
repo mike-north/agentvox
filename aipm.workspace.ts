@@ -2,8 +2,7 @@ import { defineWorkspace } from "@ai-plugin-marketplace/core";
 
 /**
  * Metadata for this repo's embedded marketplace, `agentvox`. Its presence makes `aipm build`
- * generate the repo-root registry of every host a plugin declares (today only Claude Code's
- * `.claude-plugin/marketplace.json`) from this metadata plus the plugins it discovers, so those
+ * generate the repo-root registry of every host a plugin declares (including Claude Code and Open Plugins) from this metadata plus the plugins it discovers, so those
  * registries are generated artifacts rather than hand-edited files.
  */
 export default defineWorkspace({

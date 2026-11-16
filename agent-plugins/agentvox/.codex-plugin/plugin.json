@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "0.1.0",
+  "name": "agentvox",
+  "version": "0.6.0",
+  "description": "Agent Vox plugin; voice sessions currently require Claude Code.",
+  "author": { "name": "Mike North" }
+}

@@ -1,5 +1,5 @@
 /**
- * UAT for the plugin's `start-bridge.sh`, which the band's Call (and `/vox:voice`) runs when no
+ * UAT for the plugin's `start-bridge.sh`, which the band's Call (and `/agentvox:vox`) runs when no
  * bridge answers: the real script runs as a subprocess, as the hooks module's `$.process.run`
  * runs it, with fake `curl` and `vox` first on `PATH`. No real bridge is contacted (the fake
  * `curl` answers, on a port that is not the live bridge's 7331), so no test touches a call.
@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { guardedPath } from "../support/no-real-claude.js";
 
-const SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
+const SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
 
 /** Not the live bridge's 7331. */
 const PORT = "47332";

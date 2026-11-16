@@ -7,7 +7,7 @@
  * names the plugin's sources relatively (`./surface`, `../types`). The installed directory must not
  * carry tests, so the combined tree exists only here, under the gitignored `.stage/`.
  *
- * Responsible for: producing `.stage/vox` and failing when a test file would overwrite a plugin
+ * Responsible for: producing `.stage/agentvox` and failing when a test file would overwrite a plugin
  * file. Not responsible for running anything.
  */
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -17,10 +17,10 @@ import { fileURLToPath } from "node:url";
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The plugin as users install it: the only directory the marketplace entry points at. */
-export const PLUGIN_SOURCE = resolve(packageRoot, "..", "..", "agent-plugins", "vox");
+export const PLUGIN_SOURCE = resolve(packageRoot, "..", "..", "agent-plugins", "agentvox");
 
 /** Where the combined tree is written; `claude plugin test` and vitest run with this as their root. */
-export const STAGED_PLUGIN = join(packageRoot, ".stage", "vox");
+export const STAGED_PLUGIN = join(packageRoot, ".stage", "agentvox");
 
 const TESTS = join(packageRoot, "tests");
 

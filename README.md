@@ -67,7 +67,7 @@ A few things that make this work as a conversation rather than a command line wi
 Windows is unsupported.
 
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
-`/vox:voice` and `/vox:link` commands, the hooks and the status bar with its Call button).
+`/vox`, `/agentvox:vox` and `/agentvox:link` commands, the hooks and the status bar with its Call button).
 
 > The `agentvox` package is public on npm. The plugin's marketplace is the
 > `mike-north/agentvox` GitHub repository, which is not public yet, so the two `claude plugin`
@@ -82,10 +82,38 @@ claude plugin marketplace add mike-north/agentvox
 ```
 
 ```bash
-claude plugin install vox@agentvox -s user
+claude plugin install agentvox@agentvox -s user
 ```
 
-Alternatively, `npx plugins add mike-north/agentvox` installs the plugin in one step.
+Alternatively, `npx plugins add mike-north/agentvox --target claude-code` installs the plugin in one step.
+
+If you installed the former `vox@agentvox` plugin, replace it in the same scope:
+
+```bash
+claude plugin uninstall vox@agentvox -s user
+claude plugin marketplace update agentvox
+claude plugin install agentvox@agentvox -s user
+```
+
+Use `-s project` or `-s local` instead of `-s user` in both plugin commands if that was your
+installation scope. Restart your Claude Code sessions after replacing the plugin. Updating the
+marketplace does not remove the old installation: it remains enabled but cannot load once its
+marketplace entry is gone, with the error `Plugin vox not found in marketplace agentvox`.
+Uninstalling it removes that stale registration; installing the new identity restores the commands.
+
+The plugin registers `/vox` as a global command; `/agentvox:vox` remains available if another
+command owns that shortcut. The former `/vox:voice` becomes `/vox` or `/agentvox:vox`, and the
+former phone-link command `/vox:link` becomes `/agentvox:link`, with no global link shortcut.
+
+The marketplace can also be registered and installed in Codex:
+
+```bash
+codex plugin marketplace add mike-north/agentvox
+codex plugin add agentvox@agentvox
+```
+
+The Codex installation exposes the plugin package, but voice calls still require a Claude Code
+session: Agent Vox does not yet have a Codex session adapter.
 
 Give Agent Vox your OpenAI credentials. Put them in `~/.agentvox/.env`, or export them in the
 shell you start Claude Code from. This is the same whether Claude speaks through the MCP tool or
@@ -200,7 +228,7 @@ These need no OpenAI key and no microphone:
 
 ```bash
 vox --version          # the installed version
-claude plugin list     # vox@agentvox, Status: enabled
+claude plugin list     # agentvox@agentvox, Status: enabled
 claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 ```
 
@@ -222,10 +250,10 @@ permission rule; without the rule, Claude asks for approval before every spoken 
 the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run:
 
 ```text
-/vox:voice
+/vox
 ```
 
-Both do the same thing, and `/vox:voice` spends no model turn. If Agent Vox is not running it
+Both do the same thing, and `/vox` spends no model turn. If another command owns `/vox`, use `/agentvox:vox`. If Agent Vox is not running it
 starts in the background (its log is `~/.agentvox/server.log`); then the call is placed from this
 session and the companion page at <http://127.0.0.1:7331> opens, or comes to the front if it is
 already open, and starts the call. Allow microphone access, wait for the greeting, and talk.
@@ -260,7 +288,7 @@ Claude's work in the first session carries on.
   control channel open to that session.
 - **The voice model owns the conversation.** When a request needs the project, it delegates. The
   bridge delivers the request into your Claude Code session as a message tagged
-  `[agentvox · request <id>]`. When the vox plugin is installed, the plugin picks the request up
+  `[agentvox · request <id>]`. When the agentvox plugin is installed, the plugin picks the request up
   and submits it as your turn, which starts work even in an idle session in the desktop app.
   Without the plugin, the bridge posts it to the session's own messaging socket.
 - **A request is never lost silently.** If the session does not take a request up within about
@@ -281,7 +309,7 @@ Claude's work in the first session carries on.
   the pending permission's codeword is refused. A reply that arrives while a permission waits for
   your answer is held, up to four of them, and plays once the question is settled (at most about
   a minute); it is dropped if the call ends or the bridge is re-bound first.
-- **Reply outcomes stay visible.** With the bridge and vox plugin updated, a reply received from
+- **Reply outcomes stay visible.** With the bridge and agentvox plugin updated, a reply received from
   the bound session can leave a dim chat line: `📨` for text handed to the voice transport, or
   `🔇 Not spoken (no-live-call):` when no call could take it, or
   `🔇 Not spoken yet: the call dropped; it may be offered on your next call:` when a dropped call left it for the next one.
@@ -338,7 +366,7 @@ bridge by hand, and `--no-open` to skip opening the browser.
 
 `vox start` binds the bridge to a running interactive Claude Code session: the one in the current
 directory (or a parent directory), or the one `--session` names. With no session running it
-stops and says so; start Claude Code and press Call (or run `/vox:voice`) there instead.
+stops and says so; start Claude Code and press Call (or run `/agentvox:vox`) there instead.
 
 ### Another port
 
@@ -361,8 +389,8 @@ Code applies to every session and the commands it runs:
 ```
 
 Merge it into an existing file as with the permission rule. A value in `env` replaces one
-exported in the shell. The bridge-down hint, "start it with /vox:voice", applies to port `7331`
-only: Call and `/vox:voice` always start and call the bridge on `7331`, so a bridge on another
+exported in the shell. The bridge-down hint, "start it with /agentvox:vox", applies to port `7331`
+only: Call and `/agentvox:vox` always start and call the bridge on `7331`, so a bridge on another
 port is started by hand with `vox start --port`.
 
 Keep the port out of the command itself. `Bash(vox say:*)` matches `vox say "…"` but not
@@ -386,7 +414,7 @@ and spoken permission answers only work with a bridge on `7331`.
 The voice model calls you by the name in the companion page's address: open
 `http://127.0.0.1:7331/?user=Ada` and it speaks with Ada, and Claude sees requests "from Ada".
 Without a name it says "the user". `vox start --user Ada` (or `VOX_USER_NAME=Ada`) adds `?user=Ada`
-to the page it opens, and so do Call and `/vox:voice` when `VOX_USER_NAME` is set in Claude
+to the page it opens, and so do Call and `/agentvox:vox` when `VOX_USER_NAME` is set in Claude
 Code's environment. A phone link minted
 from a named page addresses the same person.
 
@@ -404,7 +432,7 @@ the `doctor` tool) reports the same, even with no bridge running, so you can see
 
 ## Phone link (optional)
 
-With a private S3 bucket configured, type `/vox:link` in the session you are viewing, including
+With a private S3 bucket configured, type `/agentvox:link` in the session you are viewing, including
 through Remote Control. It starts Agent Vox if needed, binds this session while idle, and prints
 a link for one phone call without opening a page on the laptop. If another session has a live or
 starting call, it names that session and refuses to move the call. Open the link on your phone;
@@ -413,7 +441,7 @@ in about 15 minutes; the command shows its actual expiry too.
 
 The link stays in conversation history, syncs to remote viewers and is visible to the model.
 Before first use, anyone with a copy can join and take over the call. Only a command you type
-directly may mint through `/vox:link`; a request spoken into the voice call cannot. Claude is
+directly may mint through `/agentvox:link`; a request spoken into the voice call cannot. Claude is
 refused when it runs `vox link` or makes an explicit call to a mint route. A deliberately
 disguised call by code running as your user can still mint: this is a limit of same-user
 processes, not a supported way to get a link.

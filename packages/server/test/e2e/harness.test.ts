@@ -56,12 +56,12 @@ const TEST_PORT = 47_123;
 /** A minimal plugin tree holding the two places the real plugin names its bridge port. */
 function fakePluginCheckout(hook: string, surface: string): string {
   const root = scratchDir("agentvox-e2e-plugin-");
-  mkdirSync(join(root, "agent-plugins/vox/scripts"), { recursive: true });
-  mkdirSync(join(root, "agent-plugins/vox/hooks"), { recursive: true });
-  writeFileSync(join(root, "agent-plugins/vox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/7331.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
-  writeFileSync(join(root, "agent-plugins/vox/hooks/surface.ts"), surface);
-  writeFileSync(join(root, "agent-plugins/vox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
-  writeFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+  mkdirSync(join(root, "agent-plugins/agentvox/scripts"), { recursive: true });
+  mkdirSync(join(root, "agent-plugins/agentvox/hooks"), { recursive: true });
+  writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/7331.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
+  writeFileSync(join(root, "agent-plugins/agentvox/hooks/surface.ts"), surface);
+  writeFileSync(join(root, "agent-plugins/agentvox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
+  writeFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
   return root;
 }
 
@@ -110,7 +110,7 @@ describe("the scratch plugin copy", () => {
   // live port would have been copied unpatched and passed the isolation proof.
   it("refuses a runtime file outside the two patched ones that names 7331", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
-    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/scripts\/new-helper\.sh:1: curl/);
@@ -118,19 +118,19 @@ describe("the scratch plugin copy", () => {
 
   it("refuses a runtime file that could address the user's socket directory", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
-    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl --unix-socket "${HOME}/.agentvox/run/other.sock" http://127.0.0.1/\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl --unix-socket "${HOME}/.agentvox/run/other.sock" http://127.0.0.1/\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
 
   it("refuses a literal socket directory outside the run's home", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
-    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'curl --unix-socket "/Users/example/.agentvox/run/other.sock" http://127.0.0.1/\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl --unix-socket "/Users/example/.agentvox/run/other.sock" http://127.0.0.1/\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
 
   it("refuses an outside socket even when the same line also names the run's socket", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
-    writeFileSync(join(root, "agent-plugins/vox/scripts/new-helper.sh"), 'echo "/tmp/run-home/.agentvox/run" "/Users/example/.agentvox/run"\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'echo "/tmp/run-home/.agentvox/run" "/Users/example/.agentvox/run"\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
 
@@ -149,11 +149,11 @@ describe("the scratch plugin copy", () => {
   it("names each new mention by file, line and text, and says how to fix it", () => {
     const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
     writeFileSync(
-      join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
+      join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
       `#!/bin/bash\n# comment 7331\nPORT=$(bridge_port "\${VOX_PORT-7331}") || exit 2\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
     );
-    appendFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
-    writeFileSync(join(root, "agent-plugins/vox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
+    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
     let message = "";
     try {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
@@ -170,13 +170,13 @@ describe("the scratch plugin copy", () => {
 
   it("allows 7331 in comments, release notes, tests and the known VOX_PORT default", () => {
     const root = fakePluginCheckout(`# reaches 7331 by default\n${HOOK_LINE}\n`, `// the band polls 7331\n${SURFACE_LINE}`);
-    writeFileSync(join(root, "agent-plugins/vox/CHANGELOG.md"), "- moved to 7331\n");
-    writeFileSync(join(root, "agent-plugins/vox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
+    writeFileSync(join(root, "agent-plugins/agentvox/CHANGELOG.md"), "- moved to 7331\n");
+    writeFileSync(join(root, "agent-plugins/agentvox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
     writeFileSync(
-      join(root, "agent-plugins/vox/scripts/start-bridge.sh"),
+      join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
       '    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2\nPORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n',
     );
-    appendFileSync(join(root, "agent-plugins/vox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).not.toThrow();
@@ -199,11 +199,11 @@ describe("the scratch plugin copy", () => {
   // Bug: #51 rewrote start-bridge.sh's port handling, and the list still held the two old lines, so
   // every run against main stopped at the plugin copy. The list must match main's plugin exactly.
   it("lists exactly the lines of this checkout's real plugin that name 7331 harmlessly, and no stale ones", () => {
-    const real = readFileSync(join(CHECKOUT, "agent-plugins/vox/scripts/start-bridge.sh"), "utf8");
+    const real = readFileSync(join(CHECKOUT, "agent-plugins/agentvox/scripts/start-bridge.sh"), "utf8");
     const naming = real.split("\n").map((l) => l.trim()).filter((l) => l.includes("7331") && !l.startsWith("#"));
     expect(naming).toHaveLength(4);
     expect(livePortMentions("scripts/start-bridge.sh", real, 7331)).toEqual([]);
-    for (const d of KNOWN_DEFAULTS) expect({ line: d.line, inPlugin: readFileSync(join(CHECKOUT, "agent-plugins/vox", d.file), "utf8").split("\n").some((l) => l.trim() === d.line) }).toEqual({ line: d.line, inPlugin: true });
+    for (const d of KNOWN_DEFAULTS) expect({ line: d.line, inPlugin: readFileSync(join(CHECKOUT, "agent-plugins/agentvox", d.file), "utf8").split("\n").some((l) => l.trim() === d.line) }).toEqual({ line: d.line, inPlugin: true });
   });
 });
 
@@ -211,7 +211,7 @@ describe("the scratch session's own settings", () => {
   const settings = scratchSettings({ guardCommand: "'/node' '/guard.ts' '/run/guard.json'", allow: ["Bash(git status:*)", "mcp__vox__say"] });
 
   it("turn the installed vox plugin off and allow only what the scenario names", () => {
-    expect(settings["enabledPlugins"]).toEqual({ "vox@agentvox": false });
+    expect(settings["enabledPlugins"]).toEqual({ "agentvox@agentvox": false, "vox@agentvox": false });
     expect(settings["permissions"]).toEqual({ allow: ["Bash(git status:*)", "mcp__vox__say"] });
   });
 
@@ -365,28 +365,33 @@ describe("the kernel rule around the scratch session", () => {
 
 describe("the debug-log isolation check", () => {
   const ours = "/tmp/run/plugin-vox";
-  const enabledOurs = `[DEBUG] Read hooks.json for plugin vox (enabled=true): ${ours}/hooks/hooks.json`;
+  const enabledOurs = `[DEBUG] Read hooks.json for plugin agentvox (enabled=true): ${ours}/hooks/hooks.json`;
   const disabledInstalled =
-    "[DEBUG] Read hooks.json for plugin vox (enabled=false; will NOT register, plugin is disabled): /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json";
+    "[DEBUG] Read hooks.json for plugin agentvox (enabled=false; will NOT register, plugin is disabled): /Users/x/agentvox/agent-plugins/agentvox/hooks/hooks.json";
 
   it("accepts only the scratch copy enabled, and reports the installed copy as disabled", () => {
     expect(vetPluginCopies(`${enabledOurs}\n${disabledInstalled}\n`, ours)).toEqual([
-      `debug log: vox enabled only at ${ours}/hooks/hooks.json`,
-      "debug log: vox disabled at /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json",
+      `debug log: agentvox enabled only at ${ours}/hooks/hooks.json`,
+      "debug log: agentvox disabled at /Users/x/agentvox/agent-plugins/agentvox/hooks/hooks.json",
     ]);
   });
 
   it("refuses a run where the installed plugin is enabled too", () => {
-    const installedOn = "[DEBUG] Read hooks.json for plugin vox (enabled=true): /Users/x/.claude/plugins/cache/agentvox/vox/0.4.0/hooks/hooks.json";
+    const installedOn = "[DEBUG] Read hooks.json for plugin agentvox (enabled=true): /Users/x/.claude/plugins/cache/agentvox/vox/0.4.0/hooks/hooks.json";
     expect(() => vetPluginCopies(`${enabledOurs}\n${installedOn}\n`, ours)).toThrow(/expected only the scratch copy/);
   });
 
+  it("refuses an enabled copy of the former plugin alongside the scratch plugin", () => {
+    const legacy = "[DEBUG] Read hooks.json for plugin vox (enabled=true): /tmp/legacy/hooks/hooks.json";
+    expect(() => vetPluginCopies(`${enabledOurs}\n${legacy}`, ours)).toThrow(/expected only the scratch copy/);
+  });
+
   it("refuses a run where only the installed plugin is enabled", () => {
-    const installedOn = "[DEBUG] Read hooks.json for plugin vox (enabled=true): /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json";
+    const installedOn = "[DEBUG] Read hooks.json for plugin agentvox (enabled=true): /Users/x/agentvox/agent-plugins/agentvox/hooks/hooks.json";
     expect(() => vetPluginCopies(installedOn, ours)).toThrow(/expected only the scratch copy/);
   });
 
-  it("refuses a log that never read a vox plugin", () => {
+  it("refuses a log that never read an agentvox plugin", () => {
     expect(() => vetPluginCopies("[DEBUG] nothing here\n", ours)).toThrow(/expected only the scratch copy/);
   });
 
@@ -394,18 +399,18 @@ describe("the debug-log isolation check", () => {
   // logged twice, was taken for two enabled copies.
   it("counts a copy read twice, as after the trust dialog, once", () => {
     expect(vetPluginCopies(`${enabledOurs}\n${disabledInstalled}\n${enabledOurs}\n${disabledInstalled}\n`, ours)).toEqual([
-      `debug log: vox enabled only at ${ours}/hooks/hooks.json`,
-      "debug log: vox disabled at /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json",
+      `debug log: agentvox enabled only at ${ours}/hooks/hooks.json`,
+      "debug log: agentvox disabled at /Users/x/agentvox/agent-plugins/agentvox/hooks/hooks.json",
     ]);
   });
 
   it("refuses an installed copy enabled on a later read", () => {
-    const installedOn = "[DEBUG] Read hooks.json for plugin vox (enabled=true): /Users/x/agentvox/agent-plugins/vox/hooks/hooks.json";
+    const installedOn = "[DEBUG] Read hooks.json for plugin agentvox (enabled=true): /Users/x/agentvox/agent-plugins/agentvox/hooks/hooks.json";
     expect(() => vetPluginCopies(`${enabledOurs}\n${disabledInstalled}\n${installedOn}\n`, ours)).toThrow(/expected only the scratch copy/);
   });
 
   it("does not take a sibling directory sharing the copy's prefix for the copy", () => {
-    const sibling = `[DEBUG] Read hooks.json for plugin vox (enabled=true): ${ours}-other/hooks/hooks.json`;
+    const sibling = `[DEBUG] Read hooks.json for plugin agentvox (enabled=true): ${ours}-other/hooks/hooks.json`;
     expect(() => vetPluginCopies(sibling, ours)).toThrow(/expected only the scratch copy/);
   });
 });

@@ -109,7 +109,7 @@ for (const action of ["remoteLink.mintForSession", "call.place"] as const) {
       release();
       expect((await pending).body).toMatchObject({ type: "rejected", reason: "not-allowed-now",
         message: action === "remoteLink.mintForSession"
-          ? "This session changed. Type /vox:link in the session you want."
+          ? "This session changed. Type /agentvox:link in the session you want."
           : "This session changed. Press Call in the session you want." });
       expect(h.server.boundSession).toBeNull();
       expect(h.listed).toEqual([]);

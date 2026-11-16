@@ -211,7 +211,7 @@ describe("doctor on both agent surfaces", () => {
 
       const { stderr } = failed as { stderr: string };
       expect(stderr.split("\n")[0]).toBe(
-        `vox: Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
+        `vox: Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
       );
       expect(stderr).not.toMatch(/sandbox/i);
     });

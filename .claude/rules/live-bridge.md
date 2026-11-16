@@ -3,7 +3,7 @@
 ## When to apply
 
 Before stopping, killing or restarting the bridge, freeing port 7331, starting a second bridge,
-pressing Call or running `/vox:voice`, or anything else that would rebind or replace the running
+pressing Call or running `/agentvox:vox`, or anything else that would rebind or replace the running
 bridge.
 
 ## Why
@@ -27,7 +27,7 @@ and cannot be undone.
    hand: `vox stop` refuses while a call is up, and `--hang-up` is the user's call to make, not
    yours. Never kill by port: listing a port's processes also lists every client connected to
    the bridge, Claude Code sessions included.
-3. **Do not call or re-bind from another session** (Call, `/vox:voice`, a `call.place` or
+3. **Do not call or re-bind from another session** (Call, `/agentvox:vox`, a `call.place` or
    `session.bind` surface command) unless the user asked for it.
 4. **Use another port for experiments.** `vox start --port <n> --no-open` (and `VOX_PORT=<n>` for
    `vox say`) runs a second bridge without disturbing the first. The plugin's hooks still report

@@ -37,7 +37,9 @@ import { patchScratchPlugin } from "./settled-delivery.js";
 import { readGuardLog, type GuardConfig, type GuardRecord } from "./port-guard.js";
 
 /** The installed plugin's id in a user's settings, switched off for the scratch session. */
-const INSTALLED_PLUGIN_ID = "vox@agentvox";
+const INSTALLED_PLUGIN_ID = "agentvox@agentvox";
+/** The old identity may still be enabled during migration, and must not join a scratch call. */
+const LEGACY_PLUGIN_ID = "vox@agentvox";
 
 /** The guard hook program: this directory's `port-guard.ts`, run by Node directly. */
 const GUARD_PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "port-guard.ts");
@@ -154,7 +156,7 @@ function filesUnder(dir: string, base = dir): string[] {
  * then refuses runtime references to the live port or a socket outside that home.
  */
 export function copyPluginForPort(checkout: string, dest: string, port: number, bridgeHome: string): void {
-  cpSync(join(checkout, "agent-plugins/vox"), dest, {
+  cpSync(join(checkout, "agent-plugins/agentvox"), dest, {
     recursive: true,
     filter: (src) => !src.includes("/node_modules"),
   });
@@ -199,14 +201,14 @@ export function writeVoxWrapper(runDir: string, checkout: string, bridgeHome: st
 /**
  * Checks a scratch session's debug log: Claude Code logs one "Read hooks.json for plugin <name>
  * (enabled=…)" line per copy of a plugin it finds, and only enabled copies register hooks. Exactly
- * one enabled `vox` copy may exist, the one under `pluginDir`, however often it was read. Returns the evidence lines; throws
+ * one enabled `agentvox` copy may exist, the one under `pluginDir`, however often it was read. Returns the evidence lines; throws
  * when the installed plugin (or any other copy) is enabled, or when no copy was read at all.
  */
 export function vetPluginCopies(debugLog: string, pluginDir: string): string[] {
   // Claude Code reads the plugins again when it reloads them (after the trust dialog, say), so one
   // copy can appear more than once; a copy counts as enabled if any read enabled it.
   const byPath = new Map<string, boolean>();
-  for (const m of debugLog.matchAll(/Read hooks\.json for plugin vox \((enabled=(?:true|false))[^)]*\): (\S+)/g)) {
+  for (const m of debugLog.matchAll(/Read hooks\.json for plugin (?:agentvox|vox) \((enabled=(?:true|false))[^)]*\): (\S+)/g)) {
     const path = m[2] ?? "";
     byPath.set(path, byPath.get(path) === true || m[1] === "enabled=true");
   }
@@ -214,9 +216,9 @@ export function vetPluginCopies(debugLog: string, pluginDir: string): string[] {
   const enabled = copies.filter((c) => c.enabled);
   const only = enabled[0];
   if (enabled.length !== 1 || only?.path.startsWith(`${pluginDir}/`) !== true) {
-    throw new Error(`isolation: expected only the scratch copy of vox enabled, found ${JSON.stringify(copies)}`);
+    throw new Error(`isolation: expected only the scratch copy of agentvox enabled, found ${JSON.stringify(copies)}`);
   }
-  return [`debug log: vox enabled only at ${only.path}`, ...copies.filter((c) => !c.enabled).map((c) => `debug log: vox disabled at ${c.path}`)];
+  return [`debug log: agentvox enabled only at ${only.path}`, ...copies.filter((c) => !c.enabled).map((c) => `debug log: agentvox disabled at ${c.path}`)];
 }
 
 /**
@@ -379,7 +381,7 @@ export function scratchSettings(opts: { readonly guardCommand: string; readonly 
   const sayGate =
     opts.sayGateCommand === undefined ? [] : [{ matcher: SAY_TOOL_MATCHER, hooks: [{ type: "command", command: opts.sayGateCommand, timeout: SAY_GATE_TIMEOUT_S }] }];
   return {
-    enabledPlugins: { [INSTALLED_PLUGIN_ID]: false },
+    enabledPlugins: { [INSTALLED_PLUGIN_ID]: false, [LEGACY_PLUGIN_ID]: false },
     // Auto memory would have the model write memory files into the user's own Claude Code config
     // (~/.claude/projects/<the session's folder>/memory/); the scratch session keeps none.
     autoMemoryEnabled: false,

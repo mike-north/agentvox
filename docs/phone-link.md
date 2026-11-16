@@ -157,7 +157,7 @@ Treat a phone link like a password for your agent session:
   pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
   place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
   exposed.
-- **A conversation copy is a copy of the credential.** `/vox:link` deliberately puts the full
+- **A conversation copy is a copy of the credential.** `/agentvox:link` deliberately puts the full
   link into persistent conversation history, remote synchronization and model context. Those
   copies can outlive the joining window. Use the local page or your own terminal when you do
   not want a link in the conversation.
@@ -211,7 +211,7 @@ whether remote links are enabled.
 
 ## Using it
 
-Type `/vox:link` directly in the session you want to call, including when viewing it through
+Type `/agentvox:link` directly in the session you want to call, including when viewing it through
 Remote Control. The command starts the bridge if needed, binds this session while it is idle,
 and prints the link without opening a laptop page. If another session has a live or starting
 call, the command names it and refuses to move it. Mailbox configuration is still needed; there
@@ -229,7 +229,7 @@ therefore does not create one.
 page. `vox link --user Ada` names you on the phone, as a named page does. Claude is refused
 when it runs `vox link` or makes an explicit call to a mint route: the plugin blocks those Bash
 calls, and the terminal command also refuses Claude Code's agent-tool environment. The refusal
-points you to typing `/vox:link` yourself.
+points you to typing `/agentvox:link` yourself.
 
 These checks recognize ordinary calls; they do not authenticate one process against another
 running as the same user. Deliberately disguised code, for example code that clears the agent
@@ -271,7 +271,7 @@ bind or tool routes.
 
 - **Provider credentials stay on the laptop.** The OpenAI key, project id and AWS credentials
   never go to the page or bucket. The mailbox key is in the link's `#` fragment, which is not
-  part of an S3 page request. Printing the full link with `/vox:link` deliberately sends that
+  part of an S3 page request. Printing the full link with `/agentvox:link` deliberately sends that
   fragment through conversation history, remote synchronization and model context too.
 - **No server-side code.** The bucket holds static objects; nothing of yours executes in the
   cloud, so there is nothing to patch or to compromise there.

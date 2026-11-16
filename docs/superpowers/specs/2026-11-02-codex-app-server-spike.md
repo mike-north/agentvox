@@ -252,7 +252,7 @@ design stays a Claude Code concern; the adapter's events come from the socket.
 ## Recommendation for `CodexAdapter`
 
 1. **Codex runs on a shared app-server; the `/voice` launcher for Codex starts the TUI that way.**
-   Plain `codex` cannot be attached to afterwards, so the Codex equivalent of `/vox:voice` is a
+   Plain `codex` cannot be attached to afterwards, so the Codex equivalent of `/agentvox:vox` is a
    launcher: ensure an app-server is listening (prefer `codex app-server daemon start` when the
    standalone install exists, otherwise `codex app-server --listen ws://127.0.0.1:<port>` owned
    by the bridge), then `codex --remote <url>` in the user's terminal. Binding a session means

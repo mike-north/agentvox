@@ -6,3 +6,6 @@ coverage
 scratch
 .superpowers/
 .claude/worktrees/*
+
+# Toolkit-owned sidecar; aipm writes its own formatting.
+.aipm/generated-root.json

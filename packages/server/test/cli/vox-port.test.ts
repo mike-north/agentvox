@@ -20,7 +20,7 @@ import { CLI_BUNDLE } from "../support/server-build.js";
 import { INVALID_PORT_CASES, PORT_REFUSALS, VALID_PORT_CASES } from "../vox-port-cases.js";
 
 const VOX = fileURLToPath(new URL("../../bin/vox", import.meta.url));
-const START_SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
+const START_SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
 
 /** Records the URL it is given and answers as a bridge that is not running (curl exit 7). */
 const STUB_CURL = `#!/usr/bin/env bash
@@ -92,7 +92,7 @@ describe("vox say with VOX_PORT", () => {
     stub("curl", STUB_CURL);
     const out = await exec(VOX, ["say", "hello"], env(value));
     expect(out.code).toBe(0);
-    expect(out.stdout).toBe(`Agent Vox is not running on port ${String(port)}; start it with /vox:voice\n`);
+    expect(out.stdout).toBe(`Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox\n`);
     expect(requested()).toBe(`http://127.0.0.1:${String(port)}/api/tools/say\n`);
   });
 

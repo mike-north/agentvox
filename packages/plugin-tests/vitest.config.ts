@@ -1,5 +1,5 @@
 /**
- * Node-based contract and transport tests for the vox plugin, run against the staged tree (the
+ * Node-based contract and transport tests for the agentvox plugin, run against the staged tree (the
  * plugin plus these tests; see scripts/stage.ts). Workspace package imports and real HTTP listeners
  * and child processes belong here rather than in the hooks engine's sandbox. The engine runs the
  * separate `*.test.ts(x)` suites against the plugin's actual hooks.

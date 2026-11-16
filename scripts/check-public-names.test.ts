@@ -65,11 +65,22 @@ describe("findPublicNameProblems", () => {
   it("allows the byline in a manifest name field and a license", () => {
     expect(
       problemsIn({
-        "agent-plugins/vox/.claude-plugin/plugin.json": `{\n  "author": {\n    "name": "${FULL_NAME}"\n  }\n}\n`,
+        "agent-plugins/agentvox/.claude-plugin/plugin.json": `{\n  "author": {\n    "name": "${FULL_NAME}"\n  }\n}\n`,
         LICENSE: `MIT License\n\nCopyright (c) 2026 ${FULL_NAME}\n`,
       }),
     ).toEqual([]);
   });
+
+  for (const [path, byline] of [
+    ["agent-plugins/agentvox/.plugin/plugin.json", `    "name": "${FULL_NAME}"`],
+    ["marketplace.json", `    "name": "${FULL_NAME}"`],
+    ["agent-plugins/agentvox/.codex-plugin/plugin.json", `  "author": { "name": "${FULL_NAME}" }`],
+  ] as const) {
+    it(`allows only the author or owner byline in ${path}`, () => {
+      expect(problemsIn({ [path]: `${byline}\n` })).toEqual([]);
+      expect(problemsIn({ [path]: `${byline}\n  "description": "${FORBIDDEN_NAME} wanted this"\n` })).toHaveLength(1);
+    });
+  }
 
   it("refuses a mention in an allowlisted file outside its allowed field", () => {
     const problems = problemsIn({

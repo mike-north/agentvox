@@ -739,7 +739,7 @@ describe("POST /api/surface/commands: session.bind (a surface binds the bridge t
     expect(resolved).toBe(false);
   });
 
-  it("still lets a launcher bind while no call is up, as an older /vox:voice does", async () => {
+  it("still lets a launcher bind while no call is up, as an older /agentvox:vox does", async () => {
     resolveBound = (id) => Promise.resolve(boundSessionFor(id));
     const res = await send(LINK_CLI, "session.bind", { sessionId: "s-new" });
     expect(res.body).toMatchObject({ type: "ack" });
@@ -769,7 +769,7 @@ function placeResult(res: { body: unknown }): unknown {
   return (res.body as { result?: unknown }).result;
 }
 
-// Regression: `/vox:voice` sent session.bind with no check on the call,
+// Regression: `/agentvox:vox` sent session.bind with no check on the call,
 // and the handler accepted it, so running it in another session moved a live call there without
 // asking. No surface may do that now.
 describe("session.bind no longer silently moves a live call to another session (silent-move bug)", () => {

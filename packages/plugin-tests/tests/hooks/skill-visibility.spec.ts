@@ -40,7 +40,7 @@ describe("scripts/validate.mjs on a drifted skill", () => {
 
   /** Copies the installed plugin and the user marketplace into `root`. */
   function copyInstalledPlugin(root: string) {
-    cpSync(installedPlugin, join(root, "agent-plugins", "vox"), {
+    cpSync(installedPlugin, join(root, "agent-plugins", "agentvox"), {
       recursive: true,
       filter: (src) => !src.includes("node_modules"),
     });
@@ -56,7 +56,7 @@ describe("scripts/validate.mjs on a drifted skill", () => {
     const root = mkdtempSync(join(tmpdir(), "vox-validate-"));
     dirs.push(root);
     copyInstalledPlugin(root);
-    const copy = join(root, "agent-plugins", "vox");
+    const copy = join(root, "agent-plugins", "agentvox");
     const skillPath = join(copy, SKILL);
     const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(readFileSync(skillPath, "utf8"));
     if (!match) throw new Error("SKILL.md has no frontmatter");

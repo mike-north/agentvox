@@ -1,5 +1,5 @@
 /**
- * The one Call action: the band's Call (and Call here, and the question's Yes) and `/vox:voice`
+ * The one Call action: the band's Call (and Call here, and the question's Yes) and `/agentvox:vox`
  * run the same path. Expected behavior, from the one-call-action brief:
  *
  * | Situation               | Result                                         |
@@ -10,8 +10,8 @@
  * | Call on another session | Ask whether to hang up there and call here     |
  *
  * The bridge decides atomically through `call.place` (answered on the request); the band only
- * carries out the answer. Binding happens only on a press or `/vox:voice`: no tick, poll, state
- * change or session change sends `call.place`, and nothing sends `session.bind`. `/vox:voice` is
+ * carries out the answer. Binding happens only on a press or `/agentvox:vox`: no tick, poll, state
+ * change or session change sends `call.place`, and nothing sends `session.bind`. `/agentvox:vox` is
  * answered by the hooks module itself, so it spends no model turn.
  *
  * @see ../../../packages/contracts/src/surface-commands.ts (`call.place`)
@@ -28,7 +28,7 @@ const ELSEWHERE = "sess-elsewhere";
 const PAGE = "http://127.0.0.1:7331/";
 
 const BAND = {
-  plugin: "vox",
+  plugin: "agentvox",
   component: "AbovePrompt",
   requestId: "above-prompt",
   props: {
@@ -59,10 +59,10 @@ function answers(engine: Engine, result: unknown, focused = false): void {
   });
 }
 
-/** Runs `/vox:voice` as the person types it; resolves the line it printed. */
+/** Runs `/agentvox:vox` as the person types it; resolves the line it printed. */
 async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string | undefined> {
   const { text } = await $.command.run({
-    command: "vox:voice",
+    command: "agentvox:vox",
     args: "",
     origin: "user",
     presentation: "full",
@@ -82,10 +82,35 @@ test("never opens a page when the socket's bridge reports its TCP port is occupi
   expect(engine.bridge.commands().some((posted) => posted.command.name === "page.focus")).toBe(false);
 });
 
+test("registers the global /vox command and places a call without a model turn", async ($, on) => {
+  mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  const registered: string[] = [];
+  on("command.register", (_, event) => {
+    registered.push(event.name);
+    return { value: { command: event.name } };
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  expect(registered).toContain("vox");
+  await $.command.run({ command: "vox", args: "", origin: "user", presentation: "full" } as never);
+  expect(places(engine)).toHaveLength(1);
+});
+
+test("a refused /vox registration leaves the other command alone and the qualified command usable", async ($, on) => {
+  mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  on("command.register", () => ({ deny: "name already in use" }));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await $.command.run({ command: "vox", args: "", origin: "user", presentation: "full" } as never);
+  expect(places(engine)).toHaveLength(0);
+  await voxVoice($);
+  expect(places(engine)).toHaveLength(1);
+});
+
 for (const surface of SURFACES) {
   const start = { cwd: "/repo", surface, isInteractive: true } as const;
 
-  test(`only a press or /vox:voice sends call.place, and nothing sends session.bind (${surface})`, async ($, on) => {
+  test(`only a press or /agentvox:vox sends call.place, and nothing sends session.bind (${surface})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     const engine = standIn(on, "sess-first", idleState(null));
     await $.session.start(start);
@@ -465,7 +490,7 @@ for (const surface of SURFACES) {
   });
 }
 
-test("the session reports its inbox privately before /vox:voice places a call", async ($, on) => {
+test("the session reports its inbox privately before /agentvox:vox places a call", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const engine = standIn(on, HERE, idleState(null));
   engine.env["CLAUDE_CODE_MESSAGING_SOCKET"] = "/tmp/cc-socks/123.sock";

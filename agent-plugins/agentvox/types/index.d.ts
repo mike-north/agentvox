@@ -54,7 +54,7 @@ export interface VoiceStatus {
    */
   requestElsewhere: string | null;
   /**
-   * A Call press (or `/vox:voice`) under way: `starting` Agent Vox because none answered, or
+   * A Call press (or `/agentvox:vox`) under way: `starting` Agent Vox because none answered, or
    * `asking` the bridge to place the call; null when none.
    */
   calling: "starting" | "asking" | null;
@@ -72,7 +72,7 @@ export interface VoiceStatus {
 
 declare module "claude-code" {
   interface PluginState {
-    vox: {
+    agentvox: {
       status: VoiceStatus | null;
       /** How many frames the band's spinner has advanced; it moves only while something is under way. */
       spinnerStep: number;

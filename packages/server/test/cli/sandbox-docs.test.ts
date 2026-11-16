@@ -32,7 +32,7 @@ describe("sandbox advice in the docs", () => {
   });
 
   it("the voice-etiquette skill names the exclusion pattern and the bare-command limit", () => {
-    const text = read("../../../../agent-plugins/vox/skills/voice-etiquette/SKILL.md");
+    const text = read("../../../../agent-plugins/agentvox/skills/voice-etiquette/SKILL.md");
 
     expect(text).toContain("`vox say *`");
     expect(text).toMatch(/matches only a single command that\s+begins with `vox`/);

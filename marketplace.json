@@ -1,0 +1,13 @@
+{
+  "name": "agentvox",
+  "owner": {
+    "name": "Mike North"
+  },
+  "plugins": [
+    {
+      "name": "agentvox",
+      "source": "./agent-plugins/agentvox",
+      "description": "Voice front door for a coding session, with /vox and user-typed /agentvox:link phone invitations"
+    }
+  ]
+}

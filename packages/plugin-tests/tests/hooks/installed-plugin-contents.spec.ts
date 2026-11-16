@@ -28,7 +28,7 @@ describe("the installed plugin directory holds only user-facing material", () =>
   function copyOfRepo(): { plugin: string; root: string } {
     const root = mkdtempSync(join(tmpdir(), "vox-installed-"));
     dirs.push(root);
-    const plugin = join(root, "agent-plugins", "vox");
+    const plugin = join(root, "agent-plugins", "agentvox");
     cpSync(installedPlugin, plugin, { recursive: true, filter: (src) => !src.includes("node_modules") });
     cpSync(join(repoRoot, ".claude-plugin"), join(root, ".claude-plugin"), { recursive: true });
     return { plugin, root };

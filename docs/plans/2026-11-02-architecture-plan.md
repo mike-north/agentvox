@@ -335,13 +335,13 @@ step 2 ─┬─ T19 ── T20 ──┬─ T21 ──┐
 | 7     | 3a, 3b, 4, 4b, 4c, 5, 5a, 5b        | Codex retains its other prerequisites but no longer waits for step 6's package split.                                                     |
 | 8     | 6, 7                                | It publishes from step 6's boundaries, and step 7 is the second adapter. It also waits for approval of its design.                        |
 
-| Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                    |
-| ---- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| G    | T19, T24, step 5                                                     | T19 and T24 each add exports to `packages/contracts/src/index.ts`; T19 and step 5 also edit `packages/server/src/server.ts`.                                                        |
-| H    | T20 (after T19), T25 and T26 (after T24), step 5                     | T20, T25 and step 5 edit `packages/server/src/server.ts`; T25 and T26 otherwise do not overlap.                                                                                     |
-| I    | T21 and T22 (after T20), T27 (after T25 and T26), step 5             | T21 owns the hooks module. T22 owns the launcher/CLI/MCP files. T27 and step 5 edit `packages/server/src/server.ts`; T22's contracts exports rebase over T24's earlier additions.   |
-| J    | T23 (after T21 and T22), T28 and T29 (after T27), step 5             | T23 and step 5 edit `packages/server/src/server.ts`; T29 and step 5 edit `packages/server/src/web/main.ts` and `call-view.ts`. T28 adds only conformance fixtures and tests.        |
-| K    | 3b (after T23), 4b (after T21 and T27), 5a and approved 5b (after 5) | 3b and 4b both edit `agent-plugins/vox/hooks/register.tsx`, so they are sequential. 5a and 5b share `packages/server/src/mailbox/mailbox.ts`, so whichever lands second rebases it. |
+| Wave | Tasks that can run at once in separate worktrees                     | Files they share                                                                                                                                                                         |
+| ---- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G    | T19, T24, step 5                                                     | T19 and T24 each add exports to `packages/contracts/src/index.ts`; T19 and step 5 also edit `packages/server/src/server.ts`.                                                             |
+| H    | T20 (after T19), T25 and T26 (after T24), step 5                     | T20, T25 and step 5 edit `packages/server/src/server.ts`; T25 and T26 otherwise do not overlap.                                                                                          |
+| I    | T21 and T22 (after T20), T27 (after T25 and T26), step 5             | T21 owns the hooks module. T22 owns the launcher/CLI/MCP files. T27 and step 5 edit `packages/server/src/server.ts`; T22's contracts exports rebase over T24's earlier additions.        |
+| J    | T23 (after T21 and T22), T28 and T29 (after T27), step 5             | T23 and step 5 edit `packages/server/src/server.ts`; T29 and step 5 edit `packages/server/src/web/main.ts` and `call-view.ts`. T28 adds only conformance fixtures and tests.             |
+| K    | 3b (after T23), 4b (after T21 and T27), 5a and approved 5b (after 5) | 3b and 4b both edit `agent-plugins/agentvox/hooks/register.tsx`, so they are sequential. 5a and 5b share `packages/server/src/mailbox/mailbox.ts`, so whichever lands second rebases it. |
 
 Across the parallel pieces, `server.ts` is the deliberate composition-root conflict: Tasks 19,
 20, 23, 25 and 27 and step 5 each add or remove wiring, but none consumes another worktree's
@@ -1768,7 +1768,7 @@ actual allow list on `main`, including `launcher`'s already-landed `remoteLink.m
   path or token, and no event ever logs the messaging token.
 - The allow list cannot enforce a human click. Task 21 is the enforcement point for `control`:
   only its `bind-here` button sends this command. `launcher` may send it programmatically because
-  the human invoked `/vox:voice`.
+  the human invoked `/agentvox:vox`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1910,12 +1910,12 @@ states.
 
 **Files:**
 
-- Create: `agent-plugins/vox/hooks/surface.ts`,
-  `agent-plugins/vox/hooks/surface-contract.test.ts`
-- Modify: `agent-plugins/vox/hooks/register.tsx`,
-  `agent-plugins/vox/types/index.d.ts`, `agent-plugins/vox/hooks/band.test.tsx`,
-  `agent-plugins/vox/hooks/register.test.tsx`,
-  `agent-plugins/vox/hooks/requests.test.tsx`, `agent-plugins/vox/package.json`, `pnpm-lock.yaml`
+- Create: `agent-plugins/agentvox/hooks/surface.ts`,
+  `agent-plugins/agentvox/hooks/surface-contract.test.ts`
+- Modify: `agent-plugins/agentvox/hooks/register.tsx`,
+  `agent-plugins/agentvox/types/index.d.ts`, `agent-plugins/agentvox/hooks/band.test.tsx`,
+  `agent-plugins/agentvox/hooks/register.test.tsx`,
+  `agent-plugins/agentvox/hooks/requests.test.tsx`, `agent-plugins/agentvox/package.json`, `pnpm-lock.yaml`
 
 **Interfaces:**
 
@@ -1995,7 +1995,7 @@ session only when you press Bind here." Commit "Move the Claude Code band onto s
 
 ### Task 22: The launcher and parity-safe `doctor` use the surface routes
 
-**Goal:** Make `/vox:voice`'s shell launcher a `launcher` surface when it talks to an existing
+**Goal:** Make `/agentvox:vox`'s shell launcher a `launcher` surface when it talks to an existing
 bridge, and make the polling snapshot the supported diagnostic read on both agent surfaces.
 
 **Files:**
@@ -2007,8 +2007,8 @@ bridge, and make the polling snapshot the supported diagnostic read on both agen
   `packages/server/src/mcp/voice-tools.ts`, `README.md`
 - Test: `packages/server/test/cli/vox.test.ts`,
   `packages/server/test/mcp/voice-tools.test.ts`
-- Modify: `agent-plugins/vox/scripts/voice-start.sh`,
-  `agent-plugins/vox/scripts/validate.mjs`
+- Modify: `agent-plugins/agentvox/scripts/voice-start.sh`,
+  `agent-plugins/agentvox/scripts/validate.mjs`
 - Test: `packages/server/test/cli/voice-start.test.ts`
 
 **Interfaces:**
@@ -2078,7 +2078,7 @@ Expected: PASS.
 
 `agentvox: minor`: "Added matching `vox doctor` and MCP `doctor` diagnostics, which report the
 running bridge from the shared surface snapshot without printing secrets." Empty plugin
-changeset (the `/vox:voice` experience is unchanged). Commit "Move the launcher onto surface
+changeset (the `/agentvox:vox` experience is unchanged). Commit "Move the launcher onto surface
 commands and add doctor".
 
 ### Task 23: Retire the shared legacy state and control routes

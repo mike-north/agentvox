@@ -32,7 +32,7 @@ export const LIVE: VoiceStatus = {
 
 /** Ample rows keep individual help/error rows inspectable; narrow-row tests override geometry. */
 export const BAND = {
-  plugin: "vox",
+  plugin: "agentvox",
   component: "AbovePrompt",
   props: {
     hasSurvey: false,

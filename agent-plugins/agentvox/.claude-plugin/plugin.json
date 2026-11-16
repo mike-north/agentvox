@@ -1,0 +1,8 @@
+{
+  "name": "agentvox",
+  "version": "0.6.0",
+  "description": "Voice front door for a coding session, with /vox and user-typed /agentvox:link phone invitations",
+  "author": {
+    "name": "Mike North"
+  }
+}

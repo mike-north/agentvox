@@ -44,7 +44,7 @@ import { join, resolve } from "node:path";
 export const CONTRIBUTOR_PLUGIN = "vox-dev";
 
 /** Where, relative to the repository root, the user plugin (what a marketplace install copies) lives. */
-export const USER_PLUGIN_DIR = "agent-plugins/vox";
+export const USER_PLUGIN_DIR = "agent-plugins/agentvox";
 
 /** Directory and frontmatter names of every skill directly under `skillsDir`; empty if it is missing. */
 export function skillNames(skillsDir: string): Set<string> {

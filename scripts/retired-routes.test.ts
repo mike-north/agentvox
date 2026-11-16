@@ -57,7 +57,7 @@ describe("retired state and control routes", () => {
   it("scans a meaningful set of files", () => {
     const files = scannedFiles();
     expect(files).toContain("packages/server/src/server.ts");
-    expect(files).toContain("agent-plugins/vox/scripts/start-bridge.sh");
+    expect(files).toContain("agent-plugins/agentvox/scripts/start-bridge.sh");
     expect(files).toContain(".claude/rules/live-bridge.md");
     expect(files).toContain("CONTRIBUTING.md");
     expect(files.some((file) => file.endsWith("CHANGELOG.md"))).toBe(false);

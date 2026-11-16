@@ -57,7 +57,7 @@ test("a claimed request is submitted as the user's turn and reported delivered",
 
   // Submitted bare, as the person's own words: the plugin origin with asUser set.
   expect(submitted).toEqual([
-    { text: ENVELOPE, origin: { kind: "plugin", name: "vox", asUser: true } },
+    { text: ENVELOPE, origin: { kind: "plugin", name: "agentvox", asUser: true } },
   ]);
   expect(posted(bridge)).toContainEqual({
     url: `${BRIDGE}/api/requests/delivered`,

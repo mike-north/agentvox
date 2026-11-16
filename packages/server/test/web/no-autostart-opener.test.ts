@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const SHIPPED = [
-  join(ROOT, "agent-plugins", "vox"),
+  join(ROOT, "agent-plugins", "agentvox"),
   join(ROOT, "packages", "server", "src"),
   join(ROOT, "packages", "server", "public"),
   join(ROOT, "packages", "server", "bin"),

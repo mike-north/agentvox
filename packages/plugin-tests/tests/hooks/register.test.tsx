@@ -50,7 +50,7 @@ const RELAYED = [
 ].join("\n");
 
 const ROW = {
-  plugin: "vox",
+  plugin: "agentvox",
   component: "UserMessage",
   requestId: "user-message",
 } as const;

@@ -29,7 +29,7 @@ to 1.0; the zero-major CI check blocks it, and the fix is to change that changes
 Open it on GitHub and check:
 
 - The version in the server package's `package.json` is the expected next 0.x version.
-- If the plugin changed, `agent-plugins/vox/package.json`, `.claude-plugin/plugin.json` and
+- If the plugin changed, `agent-plugins/agentvox/package.json`, `.claude-plugin/plugin.json` and
   `aipm.config.ts` all carry its new version (the workflow syncs them).
 - `CHANGELOG.md` reads well for users; fix wording in the pull request if needed.
 - CI is green. The default `GITHUB_TOKEN` cannot trigger CI on a pull request it opened; unless

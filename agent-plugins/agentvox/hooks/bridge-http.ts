@@ -71,7 +71,7 @@ export function isNonessentialRefusal(err: unknown): boolean {
   // The engine qualifies a denial with the plugin name; older refusal envelopes use "refused".
   // Whole-message equality keeps unrelated errors that quote the reason outside this exception.
   return err instanceof Error && (
-    err.message === `vox: $.http.fetch: ${NONESSENTIAL_REFUSAL}` ||
+    err.message === `agentvox: $.http.fetch: ${NONESSENTIAL_REFUSAL}` ||
     err.message === `$.http.fetch: refused: ${NONESSENTIAL_REFUSAL}`
   );
 }

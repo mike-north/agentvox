@@ -86,11 +86,13 @@ interface PluginFixture {
   readonly omit?: readonly string[];
 }
 
-/** Builds `<root>/agent-plugins/vox` with the three version-bearing files. */
+/** Builds `<root>/agent-plugins/agentvox` with the version-bearing files. */
 async function makeRepo(plugin: PluginFixture = {}): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "plugin-versions-"));
-  const dir = join(root, "agent-plugins", "vox");
+  const dir = join(root, "agent-plugins", "agentvox");
   await mkdir(join(dir, ".claude-plugin"), { recursive: true });
+  await mkdir(join(dir, ".plugin"), { recursive: true });
+  await mkdir(join(dir, ".codex-plugin"), { recursive: true });
   const files: Record<string, string> = {
     "package.json": JSON.stringify({
       name: "@agtvox/plugin",
@@ -98,6 +100,8 @@ async function makeRepo(plugin: PluginFixture = {}): Promise<string> {
       version: plugin.packageVersion ?? "0.1.0",
     }),
     [PLUGIN_JSON]: pluginJson(plugin.pluginJsonVersion ?? "0.1.0"),
+    [".plugin/plugin.json"]: pluginJson("0.1.0"),
+    [".codex-plugin/plugin.json"]: pluginJson("0.1.0"),
     [AIPM_CONFIG]: aipmConfig(plugin.aipmVersion ?? "0.1.0"),
   };
   for (const [path, contents] of Object.entries(files)) {
@@ -110,11 +114,11 @@ async function makeRepo(plugin: PluginFixture = {}): Promise<string> {
 }
 
 function read(root: string, path: string): Promise<string> {
-  return readFile(join(root, "agent-plugins", "vox", path), "utf8");
+  return readFile(join(root, "agent-plugins", "agentvox", path), "utf8");
 }
 
 describe("syncPluginVersions", () => {
-  it("reports nothing when all three files agree", async () => {
+  it("reports nothing when all version declarations agree", async () => {
     const root = await makeRepo();
     expect(await syncPluginVersions(root, { check: true })).toEqual({
       outOfSync: [],
@@ -122,25 +126,29 @@ describe("syncPluginVersions", () => {
     });
   });
 
-  it("copies a bumped package.json version into plugin.json and aipm.config.ts", async () => {
+  it("copies a bumped package.json version into the plugin manifests and aipm.config.ts", async () => {
     const root = await makeRepo({ packageVersion: "0.2.0" });
     const report = await syncPluginVersions(root, { check: false });
     expect(report).toEqual({
       outOfSync: [
-        { file: `agent-plugins/vox/${PLUGIN_JSON}`, from: "0.1.0", to: "0.2.0" },
-        { file: `agent-plugins/vox/${AIPM_CONFIG}`, from: "0.1.0", to: "0.2.0" },
+        { file: `agent-plugins/agentvox/${PLUGIN_JSON}`, from: "0.1.0", to: "0.2.0" },
+        { file: `agent-plugins/agentvox/${AIPM_CONFIG}`, from: "0.1.0", to: "0.2.0" },
+        { file: "agent-plugins/agentvox/.plugin/plugin.json", from: "0.1.0", to: "0.2.0" },
+        { file: "agent-plugins/agentvox/.codex-plugin/plugin.json", from: "0.1.0", to: "0.2.0" },
       ],
       problems: [],
     });
     expect(await read(root, PLUGIN_JSON)).toBe(pluginJson("0.2.0"));
     expect(await read(root, AIPM_CONFIG)).toBe(aipmConfig("0.2.0"));
+    expect(await read(root, ".plugin/plugin.json")).toBe(pluginJson("0.2.0"));
+    expect(await read(root, ".codex-plugin/plugin.json")).toBe(pluginJson("0.2.0"));
   });
 
   it("in check mode reports a hand-edited mismatch without writing", async () => {
     const root = await makeRepo({ aipmVersion: "0.3.0" });
     const report = await syncPluginVersions(root, { check: true });
     expect(report.outOfSync).toEqual([
-      { file: `agent-plugins/vox/${AIPM_CONFIG}`, from: "0.3.0", to: "0.1.0" },
+      { file: `agent-plugins/agentvox/${AIPM_CONFIG}`, from: "0.3.0", to: "0.1.0" },
     ]);
     expect(await read(root, AIPM_CONFIG)).toBe(aipmConfig("0.3.0"));
   });
@@ -148,14 +156,14 @@ describe("syncPluginVersions", () => {
   it("reports a missing manifest as a problem", async () => {
     const root = await makeRepo({ omit: [PLUGIN_JSON] });
     expect((await syncPluginVersions(root, { check: true })).problems).toEqual([
-      { file: `agent-plugins/vox/${PLUGIN_JSON}`, message: "is missing" },
+      { file: `agent-plugins/agentvox/${PLUGIN_JSON}`, message: "is missing" },
     ]);
   });
 
   it("reports a package.json without a version as a problem", async () => {
     const root = await makeRepo({ packageVersion: "" });
     expect((await syncPluginVersions(root, { check: true })).problems).toEqual([
-      { file: "agent-plugins/vox/package.json", message: "has no string version" },
+      { file: "agent-plugins/agentvox/package.json", message: "has no string version" },
     ]);
   });
 
@@ -179,7 +187,7 @@ describe("node scripts/sync-plugin-versions.ts", () => {
     const result = run(["--check", root]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
-      `agent-plugins/vox/${PLUGIN_JSON}: version 0.0.9 does not match package.json 0.1.0`,
+      `agent-plugins/agentvox/${PLUGIN_JSON}: version 0.0.9 does not match package.json 0.1.0`,
     );
     expect(result.stderr).toContain("node scripts/sync-plugin-versions.ts");
   });
