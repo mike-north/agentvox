@@ -11,5 +11,5 @@ import { defineConfig } from "@ai-plugin-marketplace/core";
 export default defineConfig({
   version: "0.6.0",
   targets: ["claude", "codex", "open-plugins"],
-  description: "Voice front door for a running Claude Code session",
+  description: "Voice front door for a coding session, with /vox and user-typed /agentvox:link phone invitations",
 });
