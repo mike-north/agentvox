@@ -3,17 +3,21 @@
  * capability, on the requesting connection. Idle bridges bind that session, while
  * another session's live or starting call cannot be moved. It cannot
  * inherit the terminal launcher's authority, or leave the secret in polling state.
- * The real router and mailbox use a fake store and an explicitly synthetic session.
+ * The real router and mailbox use a fake store and explicitly synthetic sessions.
+ * Both host paths are selected explicitly; external commands never reach the machine.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands")
  */
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import type { SurfaceIdentity } from "@agtvox/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import type { AgentVoxServer } from "../../src/server.js";
-import { startBridge } from "../conformance/bridge-fixture.js";
+import { startBridge, type BridgeExtras } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { FAST_MAILBOX_TIMINGS } from "../mailbox/fake-phone.js";
 
@@ -40,7 +44,7 @@ function bind(sessionId: string): void {
 
 /** One request with explicit transport choice; responses stay in test memory. */
 async function send(surface: SurfaceIdentity, args: unknown, poll = false): Promise<unknown> {
-  const response = await fetch("http://127.0.0.1:47981/api/surface/commands", {
+  const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
     method: "POST", headers: { "content-type": "application/json", connection: "close" },
     body: JSON.stringify({ surface,
       command: { type: "command", id: "mint-for-session", name: "remoteLink.mintForSession", args },
@@ -53,14 +57,46 @@ async function send(surface: SurfaceIdentity, args: unknown, poll = false): Prom
 async function fixture(
   mailbox = true,
   resolve: (sessionId: string) => Promise<BoundSession> = sessionId => Promise.resolve(sessionFor(sessionId)),
+  extras: BridgeExtras = {},
 ): Promise<ReturnType<typeof fakeStore>> {
   const fake = fakeStore();
-  const started = await startBridge(47981, {
+  const started = await startBridge(47993, {
+    socketValidationSupported: () => Promise.resolve(true),
+    commands: { run: () => Promise.reject(new Error("Supported-host selection must not run external commands")),
+      close: () => Promise.resolve() },
     resolveBoundSession: resolve,
     ...(mailbox ? { mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS } } : {}),
+    ...extras,
   });
   server = started.server;
   return fake;
+}
+
+/**
+ * Exercises the real listing parser and inbox existence check without a real process or inbox.
+ * Placeholder files satisfy discovery's stat check; no code sends a message through them.
+ */
+async function listingFixture() {
+  const socketDir = mkdtempSync(join(tmpdir(), "vox-command-listing-"));
+  writeFileSync(join(socketDir, "123.sock"), "");
+  const resolve = vi.fn((_sessionId: string): Promise<BoundSession> => Promise.reject(new Error("Reports must not resolve an unsupported-host action")));
+  const validate = vi.fn((_path: string): Promise<number> => Promise.reject(new Error("Unsupported hosts must not validate socket ownership")));
+  const run = vi.fn((file: string, args: readonly string[]): Promise<string> => {
+    if (file === "claude" && args.join(" ") === "agents --json") {
+      return Promise.resolve(JSON.stringify([{ kind: "interactive", pid: 123, sessionId: HERE,
+        cwd: "/synthetic-command", name: "current-project" }]));
+    }
+    // Interrupt discovery sees no terminal capability and cannot inspect the real process table.
+    if (file === "tmux" || file === "ps") return Promise.resolve("");
+    return Promise.reject(new Error("Unexpected synthetic command"));
+  });
+  const fake = await fixture(true, resolve, {
+    socketValidationSupported: () => Promise.resolve(false),
+    commands: { run, close: () => Promise.resolve() },
+    validateSessionSocket: validate,
+    listingSocketDir: socketDir,
+  });
+  return { fake, run, resolve, validate, socketDir };
 }
 
 describe("the session-command invitation capability through the real router", () => {
@@ -127,7 +163,7 @@ describe("the session-command invitation capability through the real router", ()
     it(`refuses another session's ${phase} call by name without changing it`, async () => {
       const fake = await fixture();
       bind("other-session");
-      const response = await fetch("http://127.0.0.1:47981/api/surface/commands", {
+      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
@@ -157,7 +193,7 @@ describe("the session-command invitation capability through the real router", ()
     const pending = send(BAND, { sessionId: HERE });
     try {
       expect(await Promise.race([entered.then(() => true), pending.then(() => false)])).toBe(true);
-      const response = await fetch("http://127.0.0.1:47981/api/surface/commands", {
+      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "other-page" },
           command: { type: "command", id: "racing-call", name: "call.start", args: { sdpOffer: "v=0 synthetic offer" } } }),
@@ -192,4 +228,51 @@ describe("the session-command invitation capability through the real router", ()
     expect(fake.objects.size).toBe(0);
     expect(server?.stateStore.state.remoteLink).toBeNull();
   });
+});
+
+describe("the session-command invitation when socket ownership validation is unsupported", () => {
+  for (const binding of [null, "other-session"] as const) {
+    it(`binds and mints using only a synthetic listing (${String(binding)})`, async () => {
+      const { fake, run, resolve, validate, socketDir } = await listingFixture();
+      if (binding !== null) bind(binding);
+      const answer = bridgeEnvelopeSchema.parse(await send(BAND, { sessionId: HERE }));
+      expect(answer.type).toBe("ack");
+      if (answer.type !== "ack") throw new Error("The listed session's command must be accepted");
+      const minted = commandResultSchemas["remoteLink.mintForSession"].parse(answer.result);
+      expect(new URL(minted.link).hash.startsWith("#m=")).toBe(true);
+      expect(server?.boundSession).toMatchObject({ sessionId: HERE, label: "current-project",
+        socketPath: join(socketDir, "123.sock") });
+      expect(run).toHaveBeenCalledWith("claude", ["agents", "--json"]);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(validate).not.toHaveBeenCalled();
+      expect(fake.objects.size).toBeGreaterThan(0);
+      expect(server?.stateStore.state.call.phase).toBe("idle");
+      expect(server?.stateStore.state.call.placement).toBeNull();
+      expect(server?.stateStore.state.remoteLink).toEqual({ id: minted.id, expiresAt: minted.expiresAt });
+      expect(JSON.stringify(server?.stateStore.state).includes(minted.link)).toBe(false);
+    });
+  }
+
+  for (const phase of ["live", "starting"] as const) {
+    it(`preserves another session's ${phase} call on an unsupported host`, async () => {
+      const { fake, run, resolve, validate } = await listingFixture();
+      bind("other-session");
+      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
+        method: "POST", headers: { "content-type": "application/json", connection: "close" },
+        body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
+          command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
+            args: phase === "live" ? { sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
+      });
+      expect(await response.json()).toMatchObject({ type: "ack" });
+      const before = structuredClone(server?.stateStore.state);
+      expect(await send(BAND, { sessionId: HERE })).toMatchObject({ type: "rejected", reason: "not-allowed-now",
+        message: `A call is ${phase === "live" ? "up" : "starting"} in other-project; hang it up before binding another session.` });
+      expect(server?.boundSession?.sessionId).toBe("other-session");
+      expect(server?.stateStore.state).toEqual(before);
+      expect(fake.objects.size).toBe(0);
+      expect(run).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(validate).not.toHaveBeenCalled();
+    });
+  }
 });

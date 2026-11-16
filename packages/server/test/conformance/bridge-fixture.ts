@@ -13,6 +13,7 @@ import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/op
 import type { MailboxTimings } from "../../src/mailbox/mailbox.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import type { EventSink } from "../../src/observability/events.js";
+import type { CommandRunner } from "../../src/claude/run-command.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
@@ -27,6 +28,12 @@ export interface BridgeExtras {
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
   /** Selects whether Call can validate a reported socket on this synthetic host. */
   readonly socketValidationSupported?: () => Promise<boolean>;
+  /** Replaces ownership checks without running lsof or inspecting a real inbox. */
+  readonly validateSessionSocket?: (path: string) => Promise<number>;
+  /** Replaces every external command so listing and interrupt detection stay synthetic. */
+  readonly commands?: CommandRunner;
+  /** Keeps listing-based inbox existence checks inside a test-owned directory. */
+  readonly listingSocketDir?: string;
   /** Resolves the listing fallback without reading real sessions. */
   readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
   /** Replaces session creation to exercise voice preparation failures without a network. */
@@ -128,6 +135,9 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(exit === undefined ? {} : { exit }),
     ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
+    ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
+    ...(extras.commands === undefined ? {} : { commands: extras.commands }),
+    ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });
   return {
