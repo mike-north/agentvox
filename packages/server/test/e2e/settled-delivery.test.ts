@@ -28,7 +28,7 @@ describe("settled exchange delivery", () => {
     expect(row).toMatch(/do not act/i);
   });
   it("patches the disposable plugin while preserving the production source", () => {
-    const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../../../../agent-plugins/agentvox/hooks/register.tsx", import.meta.url), "utf8");
     const patched = patchScratchPlugin(source, "/tmp/synthetic");
     expect(patched).toContain('import { startSettledProbe } from "./settled-probe";');
     expect(patched).toContain('startSettledProbe($, "/tmp/synthetic")');
@@ -36,7 +36,7 @@ describe("settled exchange delivery", () => {
     expect(patched).not.toContain('$.process.run(["cat"');
   });
   it.each(["manual first", "production first"])("keeps the manual probe as the sole context producer, %s", (order) => {
-    const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../../../../agent-plugins/agentvox/hooks/register.tsx", import.meta.url), "utf8");
     const rows: string[] = [];
     const manual = contextRow(1, ["synthetic manual context"]);
     const production = renderContextRow(1, [{ speaker: "user", text: "synthetic production context" }], null);
@@ -117,7 +117,7 @@ describe("settled exchange delivery", () => {
     expect(calls).toBe(2);
   });
   it("refuses a plugin whose production context clock cannot be isolated", () => {
-    const source = readFileSync(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url), "utf8");
+    const source = readFileSync(new URL("../../../../agent-plugins/agentvox/hooks/register.tsx", import.meta.url), "utf8");
     expect(() => patchScratchPlugin(source.replace("void claimContext();", "void renamedContextClaim();"), "/tmp/synthetic")).toThrow("unexpected scratch plugin shape");
   });
   it("refuses to patch an unknown plugin shape", () => {

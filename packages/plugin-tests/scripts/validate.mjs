@@ -132,7 +132,7 @@ else {
 // The phone-link file can reach the model, even with its invocation intent declared. It is
 // help only: shell expansion or tool grants here would bypass the command hook's origin gate.
 const linkPath = join(pluginRoot, "commands", "link.md");
-if (!existsSync(linkPath)) fail("commands/link.md is missing (it names /vox:link)");
+if (!existsSync(linkPath)) fail("commands/link.md is missing (it names /agentvox:link)");
 else {
   const link = readFileSync(linkPath, "utf8");
   if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(linkPath)))

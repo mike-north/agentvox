@@ -1,5 +1,5 @@
 /**
- * The user boundary and text of /vox:link, independent of engine and transport calls.
+ * The user boundary and text of /agentvox:link, independent of engine and transport calls.
  * Only an engine-attested direct user origin may ask to mint. Unknown and unstamped
  * sources fail closed, including voice deliveries relayed into the coding session.
  * The command file can reach the model, so it contains help only and never mints.
@@ -8,7 +8,7 @@ import { matches } from "./surface";
 import type { BandCommand, Shape } from "./surface";
 
 /** A refusal carries no invitation and needs no bridge request. */
-export const PHONE_LINK_ORIGIN_REFUSAL = "This command needs you to type /vox:link directly in this session.";
+export const PHONE_LINK_ORIGIN_REFUSAL = "This command needs you to type /agentvox:link directly in this session.";
 
 /**
  * Classifies metadata already stamped by the engine. The caller must supply the command

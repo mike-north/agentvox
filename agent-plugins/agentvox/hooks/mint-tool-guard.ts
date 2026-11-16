@@ -8,7 +8,7 @@
 import { SURFACE_COMMANDS_URL } from "./surface";
 
 /** The user action that can supply a phone invitation without a model tool call. */
-export const MINT_TOOL_REFUSAL = "Phone links must be requested by typing /vox:link yourself in the session.";
+export const MINT_TOOL_REFUSAL = "Phone links must be requested by typing /agentvox:link yourself in the session.";
 
 /** Both mint capabilities return a credential, regardless of their transport. */
 const MINT_NAME = /\bremoteLink\.mint(?:ForSession)?\b/;

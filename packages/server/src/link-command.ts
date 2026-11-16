@@ -12,7 +12,7 @@
  * Bash mint calls. Deliberately disguised same-user code can evade those checks; they are not
  * process authentication or a supported programmatic mint path. The CLI writes the link to
  * stdout; its caller controls where that output goes. The separate user-typed
- * `/vox:link` deliberately prints an invitation into the session's conversation, with disclosure
+ * `/agentvox:link` deliberately prints an invitation into the session's conversation, with disclosure
  * of history, remote-viewer and model exposure. Refusals and errors never contain a partial link.
  *
  * Exit status: 0 when a link was printed; 1 when no bridge answered or the bridge did not mint
@@ -54,7 +54,7 @@ phone link guide).
 
 The link's #m= fragment is its key. Anyone with an unused copy can join and take over the call
 before it expires. If it enters a conversation, it stays in conversation history, syncs to remote viewers,
-and is visible to the model. For a link in this session's conversation, type /vox:link yourself
+and is visible to the model. For a link in this session's conversation, type /agentvox:link yourself
 with the Agent Vox band loaded. Claude is refused when it runs this command or explicitly calls
 a mint route. A deliberately disguised call by code running as you can still mint: this is a
 limit of same-user processes, not a supported route.
@@ -183,7 +183,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
       `Good for one call; expires at ${expiresAt}.\n` +
       "Anyone with this unused link can join and take over the call until it expires.\n" +
       "If it enters a conversation, it stays in conversation history, syncs to remote viewers, and is visible to the model.\n" +
-      "For a link in this session's conversation, type /vox:link yourself with the Agent Vox band loaded.\n",
+      "For a link in this session's conversation, type /agentvox:link yourself with the Agent Vox band loaded.\n",
     stderr: "",
   };
 }

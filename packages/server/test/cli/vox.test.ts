@@ -1031,7 +1031,7 @@ describe("vox link", () => {
     const res = await link([], { CLAUDECODE: "1" });
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
-    expect(res.stderr).toBe("vox: phone links must be requested by typing /vox:link yourself in the session.\n");
+    expect(res.stderr).toBe("vox: phone links must be requested by typing /agentvox:link yourself in the session.\n");
     expect(mints).toEqual([]);
   });
 
@@ -1053,7 +1053,7 @@ describe("vox link", () => {
     expect(res.stdout).toContain("conversation history");
     expect(res.stdout).toContain("syncs to remote viewers");
     expect(res.stdout).toContain("visible to the model");
-    expect(res.stdout).toContain("type /vox:link yourself");
+    expect(res.stdout).toContain("type /agentvox:link yourself");
   });
 
   it("sends remoteLink.mint as a cli launcher surface, with a fresh surface id on every run", async () => {
@@ -1221,7 +1221,7 @@ describe("vox link", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("vox link [options]");
-    expect(res.stdout).toContain("/vox:link");
+    expect(res.stdout).toContain("/agentvox:link");
     expect(res.stdout).toContain("conversation history");
     expect(res.stdout).toContain("syncs to remote viewers");
     expect(res.stdout).toContain("visible to the model");

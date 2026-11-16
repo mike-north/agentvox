@@ -71,6 +71,17 @@ describe("findPublicNameProblems", () => {
     ).toEqual([]);
   });
 
+  for (const [path, byline] of [
+    ["agent-plugins/agentvox/.plugin/plugin.json", `    "name": "${FULL_NAME}"`],
+    ["marketplace.json", `    "name": "${FULL_NAME}"`],
+    ["agent-plugins/agentvox/.codex-plugin/plugin.json", `  "author": { "name": "${FULL_NAME}" }`],
+  ] as const) {
+    it(`allows only the author or owner byline in ${path}`, () => {
+      expect(problemsIn({ [path]: `${byline}\n` })).toEqual([]);
+      expect(problemsIn({ [path]: `${byline}\n  "description": "${FORBIDDEN_NAME} wanted this"\n` })).toHaveLength(1);
+    });
+  }
+
   it("refuses a mention in an allowlisted file outside its allowed field", () => {
     const problems = problemsIn({
       "packages/server/package.json": `{\n  "author": "${FULL_NAME} <michael.l.north@gmail.com>",\n  "description": "${FORBIDDEN_NAME} wanted this"\n}\n`,

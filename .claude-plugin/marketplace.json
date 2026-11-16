@@ -10,7 +10,7 @@
     {
       "name": "agentvox",
       "source": "./agent-plugins/agentvox",
-      "description": "Voice front door for a coding session, with /agentvox:vox and user-typed /vox:link phone invitations"
+      "description": "Voice front door for a running Claude Code session"
     }
   ]
 }

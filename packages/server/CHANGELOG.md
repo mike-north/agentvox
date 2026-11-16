@@ -16,9 +16,9 @@
   quotation when that context cannot be delivered or verified. Desktop sessions keep the full-request
   path.
 
-- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/vox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
+- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/agentvox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
 
-  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/vox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
+  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/agentvox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
 
 ### Patch Changes
 
@@ -112,7 +112,7 @@
   **Breaking:** a call's user name (`?user=`, `--user`, `VOX_USER_NAME`) may no longer contain the
   bidirectional controls, the zero-width space, the byte-order mark, brackets, double quotes,
   backticks, backslashes or a vertical bar; the zero-width joiner and non-joiner and the soft hyphen
-  stay allowed. Such a name never stops anything: Call, `/vox:voice`, `vox start` and a page address
+  stay allowed. Such a name never stops anything: Call, `/agentvox:vox`, `vox start` and a page address
   all go ahead without it, and the call says "the user". `vox start` and `vox link` warn
   "VOX_USER_NAME not used:" (or "--user not used:", or "VOX_USER_NAME in ~/.agentvox/.env not
   used:" for a name from the settings file) with what they found, and `vox doctor` and the
@@ -152,7 +152,7 @@
 
 - [#59](https://github.com/mike-north/agentvox/pull/59) [`868981f`](https://github.com/mike-north/agentvox/commit/868981fb817ebd96f4022994a159b50f78a1867b) Thanks [@mike-north](https://github.com/mike-north)! - By voice, several questions or decisions now come one at a time: the voice agent and Claude say how many there are and name them in one sentence, put the first in that same reply, then one per reply, waiting for your answer each time. The full list stays in the terminal. If you ask for them all at once, you get them all (still no code or long output aloud).
 
-- [#41](https://github.com/mike-north/agentvox/pull/41) [`7fbef56`](https://github.com/mike-north/agentvox/commit/7fbef56fa4288fe8a50435ebaed8104baa6b4730) Thanks [@mike-north](https://github.com/mike-north)! - The companion page no longer starts a call just because it was opened with `?autostart=1`. A local page starts a call only for a placement the bridge is waiting on (pressing Call or running `/vox:voice`), so a stale bookmark or a link from another site cannot open the microphone. Phone links are unchanged.
+- [#41](https://github.com/mike-north/agentvox/pull/41) [`7fbef56`](https://github.com/mike-north/agentvox/commit/7fbef56fa4288fe8a50435ebaed8104baa6b4730) Thanks [@mike-north](https://github.com/mike-north)! - The companion page no longer starts a call just because it was opened with `?autostart=1`. A local page starts a call only for a placement the bridge is waiting on (pressing Call or running `/agentvox:vox`), so a stale bookmark or a link from another site cannot open the microphone. Phone links are unchanged.
 
 - [#70](https://github.com/mike-north/agentvox/pull/70) [`e68d6b8`](https://github.com/mike-north/agentvox/commit/e68d6b82bbfda2437e0aa6009fd56ca1699e9449) Thanks [@mike-north](https://github.com/mike-north)! - A permission request that arrives while the voice agent is speaking one of Claude's replies now waits for the reply. The voice agent finishes the reply, then asks the permission question; the wait is at most about 20 seconds, and the terminal dialog still shows at once, so you can answer there first. If the question has to cut in anyway (at the 20 second limit, or because the voice agent paused for 1.5 seconds or more mid-reply), the reply is offered again, whole, once, when the permission is settled and before Claude's next reply, so you hear its start twice. That happens only if the voice agent was still telling the reply, having spoken words of it within the last 7.5 seconds. A reply you talked over yourself is not offered again. By a rough estimate from logged calls the voice agent pauses that long in about 1 reply in 3, so a question that arrives mid-reply can often take this path, though not every such pause is a cut. Only the permission question counts as cutting a reply: a reply the voice agent tells in fewer words than Claude wrote is heard, as before. When the question comes within 7.5 seconds of the voice agent's last words of such a shortened reply, before you speak or a newer reply begins, the bridge cannot tell it from a pause and may offer it again; a reply it stopped telling longer ago than that is heard, including when it has spoken only words of its own since. In the logged calls a permission request came during about 1 reply in 70; of those 5, one would be offered again, and it looks like a real cut.
 

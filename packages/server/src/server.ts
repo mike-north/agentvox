@@ -1812,11 +1812,11 @@ export class AgentVoxServer {
               // Shared selection can refuse before it returns; this action's retry must name
               // the typed invitation command, while Call retains its own retry instruction.
               if (err instanceof CommandRefusal && err.reason === "not-allowed-now" && err.message === "This session changed. Press Call in the session you want.") {
-                throw new CommandRefusal("not-allowed-now", "This session changed. Type /vox:link in the session you want.");
+                throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
               }
               throw err;
             });
-            if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /vox:link in the session you want.");
+            if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
             this.#bindResolvedForSurface(surface, sessionId, selection.session,
               { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
           }

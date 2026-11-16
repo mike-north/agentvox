@@ -59,6 +59,13 @@ export const ALLOWED_MENTIONS: readonly AllowedMention[] = [
   { path: ".claude-plugin/marketplace.json", line: MANIFEST_NAME },
   { path: ".claude/skills/vox-dev/.claude-plugin/plugin.json", line: MANIFEST_NAME },
   { path: "agent-plugins/agentvox/.claude-plugin/plugin.json", line: MANIFEST_NAME },
+  // Generated host manifests retain the release byline, never a prose attribution.
+  { path: "agent-plugins/agentvox/.plugin/plugin.json", line: MANIFEST_NAME },
+  { path: "marketplace.json", line: MANIFEST_NAME },
+  {
+    path: "agent-plugins/agentvox/.codex-plugin/plugin.json",
+    line: new RegExp(`^ {2}"author": \\{ "name": "${literal(FULL_NAME)}" \\},?$`),
+  },
   {
     path: "aipm.workspace.ts",
     line: new RegExp(`^ {4}owner: \\{ name: "${literal(FULL_NAME)}" \\},$`),

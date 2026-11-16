@@ -10,14 +10,14 @@ import { idleState, standIn } from "./testing/fake-bridge";
 
 const HERE = "link-command-session";
 const SYNTHETIC_LINK = "https://example.invalid/#synthetic-phone-link";
-const REFUSAL = "This command needs you to type /vox:link directly in this session.";
+const REFUSAL = "This command needs you to type /agentvox:link directly in this session.";
 const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as const;
 type TestApi = Parameters<Parameters<typeof test>[1]>[0];
 
 /** A host-origin event, rather than a plugin asking the host to run another command. */
 async function run($: TestApi, origin: unknown): Promise<string | undefined> {
   const result = await $.command.run({
-    command: "vox:link", args: "", origin,
+    command: "agentvox:link", args: "", origin,
     presentation: { isFullscreen: true, columns: 120 },
   } as never);
   return result.text;
@@ -84,7 +84,7 @@ for (const origin of REFUSED) {
 for (const [reason, message] of [
   ["unavailable", "Remote links are not configured."],
   ["not-allowed-now", "A phone already holds the call."],
-  ["not-allowed-now", "Agent Vox is not connected to this session. Run /vox:voice here first."],
+  ["not-allowed-now", "Agent Vox is not connected to this session. Run /agentvox:vox here first."],
 ] as const) {
   test(`a mint refusal has a specific plain message (${reason}, ${message})`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -183,3 +183,17 @@ test("a failed fresh inbox report refuses the phone link before minting", async 
   expect(await run($, { kind: "composer" })).toBe("Can't make a phone link: Can't verify this session's inbox. Check that the session is still running.");
   expect(engine.bridge.commands()).toEqual([]);
 });
+
+// A retired namespaced command must never retain mint authority after an identity change.
+for (const kind of ["composer", "bridge"] as const) {
+  test(`the retired link matcher cannot mint even from ${kind}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, idleState(HERE));
+    await $.session.start(start);
+    await clock.settle();
+    await $.command.run({ command: "vox:link", args: "", origin: { kind },
+      presentation: { isFullscreen: true, columns: 120 } } as never);
+    expect(engine.bridge.commands()).toEqual([]);
+    expect(engine.processes).toEqual([]);
+  });
+}

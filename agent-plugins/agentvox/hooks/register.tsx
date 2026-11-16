@@ -49,7 +49,7 @@
  * in a header), and each is written as one dim `$.ui.log` line. That display adds no request, model
  * message or persisted notice; a notice the poll misses is lost, not replayed. See ./say-notices.ts.
  *
- * `/vox:link` is a separate direct user command: only the engine's `composer` or `bridge`
+ * `/agentvox:link` is a separate direct user command: only the engine's `composer` or `bridge`
  * origin may start the bridge and request an invitation for this session, binding it while idle. Its result is returned as
  * command text and therefore persists in the conversation, syncs to remote viewers and enters
  * model context. The command file can reach the model, so it never mints or asks the model to.
@@ -210,7 +210,7 @@ const VOICE_COMMAND = "agentvox:vox";
  * A command file provides the namespaced name. Its body can reach the model, so it is harmless
  * help only; this hook owns minting and checks the engine's origin before any bridge request.
  */
-const LINK_COMMAND = "vox:link";
+const LINK_COMMAND = "agentvox:link";
 /** The unqualified shortcut registered only when the host grants its name. */
 const GLOBAL_VOICE_COMMAND = "vox";
 

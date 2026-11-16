@@ -458,7 +458,7 @@ async function runLink(argv: readonly string[]): Promise<void> {
   // Claude Code marks its tool children. The terminal stays available, but minting from
   // that inherited agent environment must be requested through the direct user command.
   if (process.env["CLAUDECODE"] !== undefined && process.env["CLAUDECODE"] !== "") {
-    process.stderr.write("vox: phone links must be requested by typing /vox:link yourself in the session.\n");
+    process.stderr.write("vox: phone links must be requested by typing /agentvox:link yourself in the session.\n");
     process.exitCode = 1;
     return;
   }

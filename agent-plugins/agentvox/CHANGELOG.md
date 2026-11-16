@@ -14,9 +14,9 @@
   quotation when that context cannot be delivered or verified. Desktop sessions keep the full-request
   path.
 
-- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/vox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
+- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/agentvox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
 
-  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/vox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
+  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/agentvox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
 
 ## 0.5.0
 
@@ -56,7 +56,7 @@
 
 - [#102](https://github.com/mike-north/agentvox/pull/102) [`492e4a9`](https://github.com/mike-north/agentvox/commit/492e4a9094df33a5a89581776316e442ad421f13) Thanks [@mike-north](https://github.com/mike-north)! - The status line now shows "Not spoken yet: the call dropped; it may be offered on your next call" followed by the reply, when the bridge keeps a reply of Claude's for your next call after a dropped call. "May" stays because the reply can still be let go first, by a newer reply, a switch to another session or ending the conversation; the line is not corrected afterwards. The voice-etiquette skill describes the new line.
 
-- [#73](https://github.com/mike-north/agentvox/pull/73) [`7f54e71`](https://github.com/mike-north/agentvox/commit/7f54e71d67ad851547a99de7262433c736007694) Thanks [@mike-north](https://github.com/mike-north)! - Installing the vox plugin no longer copies its test files, test fixtures and development configuration onto your machine. The installed plugin is now the /vox:voice command, the hooks, the status bar and the voice-etiquette skill, and nothing else.
+- [#73](https://github.com/mike-north/agentvox/pull/73) [`7f54e71`](https://github.com/mike-north/agentvox/commit/7f54e71d67ad851547a99de7262433c736007694) Thanks [@mike-north](https://github.com/mike-north)! - Installing the vox plugin no longer copies its test files, test fixtures and development configuration onto your machine. The installed plugin is now the /agentvox:vox command, the hooks, the status bar and the voice-etiquette skill, and nothing else.
 
 - [#60](https://github.com/mike-north/agentvox/pull/60) [`2bb2f73`](https://github.com/mike-north/agentvox/commit/2bb2f73f9420d5a2c34a5d612ad71d7d4807fb65) Thanks [@mike-north](https://github.com/mike-north)! - A reply handed to the call now shows as `📨` instead of `🔊` in the session: it was sent to the
   voice model, which may still hold it while you talk, not proof that it was spoken.

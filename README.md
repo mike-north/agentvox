@@ -67,7 +67,7 @@ A few things that make this work as a conversation rather than a command line wi
 Windows is unsupported.
 
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
-`/vox`, `/agentvox:vox` and `/vox:link` commands, the hooks and the status bar with its Call button).
+`/vox`, `/agentvox:vox` and `/agentvox:link` commands, the hooks and the status bar with its Call button).
 
 > The `agentvox` package is public on npm. The plugin's marketplace is the
 > `mike-north/agentvox` GitHub repository, which is not public yet, so the two `claude plugin`
@@ -87,8 +87,23 @@ claude plugin install agentvox@agentvox -s user
 
 Alternatively, `npx plugins add mike-north/agentvox --target claude-code` installs the plugin in one step.
 
-If you installed the former `vox@agentvox` plugin, uninstall it and install
-`agentvox@agentvox` so that its hooks do not run twice. The plugin registers `/vox` as a global command; `/agentvox:vox` is also available.
+If you installed the former `vox@agentvox` plugin, replace it in the same scope:
+
+```bash
+claude plugin uninstall vox@agentvox -s user
+claude plugin marketplace update agentvox
+claude plugin install agentvox@agentvox -s user
+```
+
+Use `-s project` or `-s local` instead of `-s user` in both plugin commands if that was your
+installation scope. Restart your Claude Code sessions after replacing the plugin. Updating the
+marketplace does not remove the old installation: it remains enabled but cannot load once its
+marketplace entry is gone, with the error `Plugin vox not found in marketplace agentvox`.
+Uninstalling it removes that stale registration; installing the new identity restores the commands.
+
+The plugin registers `/vox` as a global command; `/agentvox:vox` remains available if another
+command owns that shortcut. The former `/vox:voice` becomes `/vox` or `/agentvox:vox`, and the
+former phone-link command `/vox:link` becomes `/agentvox:link`, with no global link shortcut.
 
 The marketplace can also be registered and installed in Codex:
 
@@ -417,7 +432,7 @@ the `doctor` tool) reports the same, even with no bridge running, so you can see
 
 ## Phone link (optional)
 
-With a private S3 bucket configured, type `/vox:link` in the session you are viewing, including
+With a private S3 bucket configured, type `/agentvox:link` in the session you are viewing, including
 through Remote Control. It starts Agent Vox if needed, binds this session while idle, and prints
 a link for one phone call without opening a page on the laptop. If another session has a live or
 starting call, it names that session and refuses to move the call. Open the link on your phone;
@@ -426,7 +441,7 @@ in about 15 minutes; the command shows its actual expiry too.
 
 The link stays in conversation history, syncs to remote viewers and is visible to the model.
 Before first use, anyone with a copy can join and take over the call. Only a command you type
-directly may mint through `/vox:link`; a request spoken into the voice call cannot. Claude is
+directly may mint through `/agentvox:link`; a request spoken into the voice call cannot. Claude is
 refused when it runs `vox link` or makes an explicit call to a mint route. A deliberately
 disguised call by code running as your user can still mint: this is a limit of same-user
 processes, not a supported way to get a link.
