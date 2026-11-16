@@ -1,5 +1,37 @@
 # agentvox
 
+## 0.6.0
+
+### Minor Changes
+
+- [#111](https://github.com/mike-north/agentvox/pull/111) [`3c408ed`](https://github.com/mike-north/agentvox/commit/3c408ed10124ca3cd2ad601320860da73e5cd7e9) Thanks [@mike-north](https://github.com/mike-north)! - Terminal commands now connect through a private socket. Before updating, run the installed version's `vox stop`, then update the server and plugin together. Agent Vox requires Claude Code 2.1.286 or later; Windows is unsupported.
+
+  Startup refuses an existing `~/.agentvox` that is writable by other users. Fix its permissions with `chmod 700 ~/.agentvox` before starting again.
+
+  For the CLI path with Claude Code's sandbox enabled, add `"excludedCommands": ["vox say *", "vox doctor"]` under `sandbox` and `"allow": ["Bash(vox say:*)"]` under `permissions` in user settings.
+
+- [#124](https://github.com/mike-north/agentvox/pull/124) [`1e37512`](https://github.com/mike-north/agentvox/commit/1e37512a9dfd3581a7e084f115ce27a72207e887) Thanks [@mike-north](https://github.com/mike-north)! - Calls can connect to their own session without listing sessions, including when session listing is unavailable. The `--token` option has been removed; for a direct `--socket` binding, supply the inbox token in `CLAUDE_CODE_MESSAGING_TOKEN`.
+
+- [#114](https://github.com/mike-north/agentvox/pull/114) [`1100f69`](https://github.com/mike-north/agentvox/commit/1100f691f8b63ae4eecb9250a48bca11afd35fce) Thanks [@mike-north](https://github.com/mike-north)! - During a call, settled conversation reaches the bound session as context. Requests use the full
+  quotation when that context cannot be delivered or verified. Desktop sessions keep the full-request
+  path.
+
+- [#126](https://github.com/mike-north/agentvox/pull/126) [`ff7564b`](https://github.com/mike-north/agentvox/commit/ff7564b1b2cba0356a18e84dffdfb6a730b9fa88) Thanks [@mike-north](https://github.com/mike-north)! - Type `/vox:link` in a session, including through Remote Control, to start the bridge if needed and get a single-use phone link without opening a laptop page. The command accepts only direct user input, leaves another session's active call alone, and explains that its link stays in conversation history, syncs to remote viewers and is visible to the model.
+
+  Claude is refused when it runs `vox link` or makes an explicit Bash mint request; type `/vox:link` yourself instead. Deliberately disguised same-user code can evade these checks, which do not authenticate local processes.
+
+### Patch Changes
+
+- [#123](https://github.com/mike-north/agentvox/pull/123) [`961531f`](https://github.com/mike-north/agentvox/commit/961531f03d97e0075f68d97b73ffecd43984adc0) Thanks [@mike-north](https://github.com/mike-north)! - A phone from an earlier call can no longer read or control a later call when a delayed status or connection update finishes. Its own ending remains available for 20 seconds, and a late connection failure cannot end the newer call.
+
+- [#121](https://github.com/mike-north/agentvox/pull/121) [`15ada65`](https://github.com/mike-north/agentvox/commit/15ada65b4663573d3cef33ecaa4062c326570f39) Thanks [@mike-north](https://github.com/mike-north)! - The phone-link setup guide narrows the version-read permission to the call page; update your bucket policy as described.
+
+- [#125](https://github.com/mike-north/agentvox/pull/125) [`3fde950`](https://github.com/mike-north/agentvox/commit/3fde95066c8572cc036d49f369c2b8128d962d71) Thanks [@mike-north](https://github.com/mike-north)! - Keep an accepted phone call attached to its session while its storage channel is prepared. Other sessions see the starting call instead of moving it; failed or cancelled preparation releases the session for a later call.
+
+- [#120](https://github.com/mike-north/agentvox/pull/120) [`f335b74`](https://github.com/mike-north/agentvox/commit/f335b743c0859a4f86f07558247fe80593bafa79) Thanks [@mike-north](https://github.com/mike-north)! - Show a clear message when Claude Code session listing returns unusable output.
+
+- [#119](https://github.com/mike-north/agentvox/pull/119) [`d64605c`](https://github.com/mike-north/agentvox/commit/d64605cac58614af3bc9ae2a0732184419ff86af) Thanks [@mike-north](https://github.com/mike-north)! - Reject invalid process IDs when checking a session's inbox socket.
+
 ## 0.5.0
 
 ### Minor Changes
