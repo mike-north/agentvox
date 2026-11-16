@@ -1,6 +1,6 @@
 ---
 name: run-agentvox-locally
-description: Build Agent Vox from this checkout and run it end to end against a Claude Code session - put `vox` on PATH, start the bridge and the call with Call (or /vox:voice) or `vox start`, open the companion page, read the bridge log, and pick up changes (reload the page vs restart the bridge vs reinstall the plugin). Use when asked to run, try, smoke-test or debug Agent Vox locally, or when a change needs checking in the real app.
+description: Build Agent Vox from this checkout and run it end to end against a Claude Code session - put `vox` on PATH, start the bridge and the call with Call (or /agentvox:vox) or `vox start`, open the companion page, read the bridge log, and pick up changes (reload the page vs restart the bridge vs reinstall the plugin). Use when asked to run, try, smoke-test or debug Agent Vox locally, or when a change needs checking in the real app.
 metadata:
   internal: true
 ---
@@ -36,7 +36,7 @@ hooks and page still run, but no call can start.
 ## 3. Start or rebind
 
 - **From the session to be voiced:** the user presses Call on the bar above the prompt, or runs
-  `/vox:voice` (the same action, answered by the plugin's hooks module). It starts the bridge in
+  `/agentvox:vox` (the same action, answered by the plugin's hooks module). It starts the bridge in
   the background if none is running, places the call from that session, and raises or opens the
   page, which starts the call. With a call up in another session it asks the user first. Agents
   cannot run it for the user (it is not model-invocable).
@@ -56,7 +56,7 @@ curl --unix-socket "$HOME/.agentvox/run/7331.sock" -s 'http://127.0.0.1/api/surf
 
 ## 4. Logs
 
-A bridge started by Call or `/vox:voice` appends to `~/.agentvox/server.log`. Its first lines say which
+A bridge started by Call or `/agentvox:vox` appends to `~/.agentvox/server.log`. Its first lines say which
 `.env` was read, whether remote links are on, and which keys are missing.
 
 ```bash

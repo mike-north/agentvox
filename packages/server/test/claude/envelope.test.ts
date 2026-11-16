@@ -1,8 +1,8 @@
 /**
  * The spoken-request envelope is a cross-package contract: the plugin's status band
- * (agent-plugins/vox/hooks/register.tsx) and the voice-etiquette skill both recognise a spoken
+ * (agent-plugins/agentvox/hooks/register.tsx) and the voice-etiquette skill both recognise a spoken
  * request by its `[agentvox · request <id>]` tag, so its exact wording is pinned here by hand.
- * The same text is the plugin's `ENVELOPE` fixture in agent-plugins/vox/hooks/register.test.tsx.
+ * The same text is the plugin's `ENVELOPE` fixture in agent-plugins/agentvox/hooks/register.test.tsx.
  * The request is attributed to the call's user by name, or to "the user" when the call carries
  * no name (see `core/user-name.ts`). A request that carries the voice model's lines lists the
  * exchange a labelled line per speaker; one that does not reads exactly as it always has.

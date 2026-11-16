@@ -116,7 +116,7 @@ describe("when the snapshot cannot be reached", () => {
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.message.split("\n").slice(0, 2)).toEqual([
-      `Agent Vox is not running on port ${String(PORT)}; start it with /vox:voice`,
+      `Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox`,
       `Note: an Agent Vox bridge answers health on its private socket ${SOCKET}, but its snapshot could not be reached`,
     ]);
   });
@@ -125,6 +125,6 @@ describe("when the snapshot cannot be reached", () => {
     const { outcome } = await inspect({ kind: "absent" }, noTcp);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
-    expect(outcome.message).toBe(`Agent Vox is not running on port ${String(PORT)}; start it with /vox:voice`);
+    expect(outcome.message).toBe(`Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox`);
   });
 });

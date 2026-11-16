@@ -299,7 +299,7 @@ describe("resolveSession without a selector", () => {
 
 /**
  * With no interactive session at all, a user who ran `vox start` by hand needs the way forward
- * (start Claude Code, then `/vox:voice` in it), not a flag they cannot satisfy or an empty list.
+ * (start Claude Code, then `/agentvox:vox` in it), not a flag they cannot satisfy or an empty list.
  */
 describe("resolveSession when no interactive session is running", () => {
   const none = (selector: string | undefined) =>
@@ -314,10 +314,10 @@ describe("resolveSession when no interactive session is running", () => {
     );
 
   // Bug: the only hint was "pass --session <name|id|pid>", which cannot work with no session.
-  it("tells the user to start Claude Code and run /vox:voice there", async () => {
+  it("tells the user to start Claude Code and run /agentvox:vox there", async () => {
     const message = await none(undefined);
     expect(message).toContain("No interactive Claude Code sessions are running.");
-    expect(message).toContain("/vox:voice");
+    expect(message).toContain("/agentvox:vox");
   });
 
   // Bug: a selector that matched nothing printed "Available sessions:" followed by nothing.
@@ -326,7 +326,7 @@ describe("resolveSession when no interactive session is running", () => {
     expect(message).toContain('No interactive Claude Code session matches "nosuch"');
     expect(message).not.toContain("Available sessions:");
     expect(message).toContain("No interactive Claude Code sessions are running.");
-    expect(message).toContain("/vox:voice");
+    expect(message).toContain("/agentvox:vox");
   });
 });
 

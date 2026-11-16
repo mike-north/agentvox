@@ -30,7 +30,7 @@ const LIVE: VoiceStatus = {
 };
 /** A structural mount supplies host geometry, without testing native paint. */
 const BAND = {
-  plugin: "vox",
+  plugin: "agentvox",
   component: "AbovePrompt",
   props: {
     hasSurvey: false,

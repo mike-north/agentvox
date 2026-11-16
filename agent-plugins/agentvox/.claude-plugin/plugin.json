@@ -1,0 +1,8 @@
+{
+  "name": "agentvox",
+  "version": "0.6.0",
+  "description": "Voice front door for this Claude Code session: /agentvox:vox command, a status bar above the prompt, hooks that report progress to the voice bridge, and the voice-etiquette skill.",
+  "author": {
+    "name": "Mike North"
+  }
+}

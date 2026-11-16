@@ -1,7 +1,7 @@
 # Requires a changeset on pull requests that change what a released package ships.
 #
 # "Ships" is defined once, by `changedFilePatterns` in .changeset/config.json: the published
-# `agentvox` package's runtime files and the vox plugin's files, excluding tests. Changes elsewhere
+# `agentvox` package's runtime files and the agentvox plugin's files, excluding tests. Changes elsewhere
 # (tests, docs, CI, workspace tooling) never need one.
 #
 # A change that touches shipped files but should not appear in a release has two escape hatches:

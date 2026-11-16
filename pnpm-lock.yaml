@@ -9,11 +9,11 @@ importers:
   .:
     devDependencies:
       '@ai-plugin-marketplace/cli':
-        specifier: 0.7.0
-        version: 0.7.0
+        specifier: 0.8.0
+        version: 0.8.0
       '@ai-plugin-marketplace/core':
-        specifier: 0.10.0
-        version: 0.10.0
+        specifier: 0.11.0
+        version: 0.11.0
       '@changesets/changelog-github':
         specifier: ^1.0.1
         version: 1.0.1
@@ -69,7 +69,7 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@24.19.2)(jiti@2.7.0)(supports-color@8.1.1)(tsx@4.23.15)(yaml@2.9.1)
 
-  agent-plugins/vox: {}
+  agent-plugins/agentvox: {}
 
   packages/contracts:
     dependencies:
@@ -132,13 +132,13 @@ importers:
 
 packages:
 
-  '@ai-plugin-marketplace/cli@0.7.0':
-    resolution: {integrity: sha512-u37ilcYtKdh4XReSMCbqaOONOyKD+1eOZqxk7eJOhtUpRZdrIxjmSLw/hUVk/Dk+csSX257tFiksOjNSDSZKfg==}
+  '@ai-plugin-marketplace/cli@0.8.0':
+    resolution: {integrity: sha512-l9mUg6bKvIFL+kodk1F4Hauzv+hsjAZkPHDEkH7istWevv32g3ULejTpRrhWBa8twKE8gR4cAJKd2uy8JTCxEw==}
     engines: {node: '>=20.0.0'}
     hasBin: true
 
-  '@ai-plugin-marketplace/core@0.10.0':
-    resolution: {integrity: sha512-C0N0aKy2W0Hujkh53X0NiaaN//NgBo8r9xUAmrCy9WkSqa35FYLQIrA3OP14teW3mmOyHMwmUyt7dkxU4ruq9A==}
+  '@ai-plugin-marketplace/core@0.11.0':
+    resolution: {integrity: sha512-Lsf773kUFEfrE2scQBb6881a6cwrEmd3tYtQhRgQxMEpF4UahSZ6EObHWWtbaCqnNTY73p92FPsnKA/VPlC3dA==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/checksums@3.1002.1':
@@ -2184,11 +2184,11 @@ packages:
 
 snapshots:
 
-  '@ai-plugin-marketplace/cli@0.7.0':
+  '@ai-plugin-marketplace/cli@0.8.0':
     dependencies:
-      '@ai-plugin-marketplace/core': 0.10.0
+      '@ai-plugin-marketplace/core': 0.11.0
 
-  '@ai-plugin-marketplace/core@0.10.0':
+  '@ai-plugin-marketplace/core@0.11.0':
     dependencies:
       jiti: 2.7.0
       jsonc-parser: 3.3.1

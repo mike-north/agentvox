@@ -5,19 +5,19 @@ bumps versions, edits changelogs or runs `npm publish` by hand.
 
 ## What gets released
 
-| Package          | Where it lives      | How users get it                                    |
-| ---------------- | ------------------- | --------------------------------------------------- |
-| `agentvox`       | `packages/server`   | Published to npm (`npm i -g agentvox`, bin `vox`).  |
-| `@agtvox/plugin` | `agent-plugins/vox` | Not on npm. Installed from this repo's marketplace. |
+| Package          | Where it lives           | How users get it                                    |
+| ---------------- | ------------------------ | --------------------------------------------------- |
+| `agentvox`       | `packages/server`        | Published to npm (`npm i -g agentvox`, bin `vox`).  |
+| `@agtvox/plugin` | `agent-plugins/agentvox` | Not on npm. Installed from this repo's marketplace. |
 
 Both are versioned by Changesets, each on its own version line with its own `CHANGELOG.md`.
 The plugin is private (`"private": true`), so it is never published to npm, but its version is
 what Claude Code compares to offer plugin updates, so it moves only through changesets too
 (`.changeset/config.json` sets `privatePackages.version: true`).
 
-The plugin states its version in three files that must agree: `agent-plugins/vox/package.json`
-(the one Changesets bumps), `.claude-plugin/plugin.json` and `aipm.config.ts`.
-`scripts/sync-plugin-versions.ts` copies the package.json version into the other two; the
+The plugin states its version in five files that must agree: `agent-plugins/agentvox/package.json`
+(the one Changesets bumps), `.claude-plugin/plugin.json`, `.plugin/plugin.json`, `.codex-plugin/plugin.json` and `aipm.config.ts`.
+`scripts/sync-plugin-versions.ts` copies the package.json version into the other four; the
 release workflow runs it right after `changeset version` (root script `pnpm version-packages`),
 and `pnpm check` fails if they ever drift.
 

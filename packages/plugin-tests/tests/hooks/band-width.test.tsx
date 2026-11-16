@@ -44,7 +44,7 @@ for (const surface of ["terminal", "desktop"] as const) {
           value: { value: e.key === "status" ? status : null, version: 1 },
         }));
         const ui = await $.ui.mount({
-          plugin: "vox",
+          plugin: "agentvox",
           component: "AbovePrompt",
           surface,
           props: {

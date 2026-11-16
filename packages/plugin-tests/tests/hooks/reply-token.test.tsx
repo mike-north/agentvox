@@ -372,7 +372,7 @@ for (const surface of SURFACES) {
     engineDrawsUserRows(on);
     for (const isExpanded of [true, false]) {
       const ui = await $.ui.mount({
-        plugin: "vox",
+        plugin: "agentvox",
         component: "UserMessage",
         requestId: "row",
         surface,
@@ -393,7 +393,7 @@ for (const surface of SURFACES) {
       `Reply token for this call: ${TOKEN}. Pass it with every say.`,
     ].join("\n");
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "UserMessage",
       requestId: "row",
       surface,
@@ -413,7 +413,7 @@ for (const surface of SURFACES) {
     ];
     for (const call of calls) {
       const ui = await $.ui.mount({
-        plugin: "vox",
+        plugin: "agentvox",
         component: "ToolUse",
         requestId: "tool-1",
         surface,
@@ -435,7 +435,7 @@ for (const surface of SURFACES) {
     engineDrawsToolResults(on);
     const input = { text: "Tests pass.", replyToken: TOKEN };
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolUse",
       requestId: "tool-3",
       surface,
@@ -462,7 +462,7 @@ for (const surface of SURFACES) {
     ];
     for (const result of results) {
       const ui = await $.ui.mount({
-        plugin: "vox",
+        plugin: "agentvox",
         component: "ToolResult",
         requestId: "tool-4",
         surface,
@@ -479,7 +479,7 @@ for (const surface of SURFACES) {
     engineDrawsToolResults(on);
     const output = { stdout: "12 passed", stderr: "" };
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolResult",
       requestId: "tool-5",
       surface,
@@ -493,7 +493,7 @@ for (const surface of SURFACES) {
     engineDrawsReplies(on);
     const text = `I'll pass reply token ${TOKEN} with the say.`;
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "AssistantMessage",
       requestId: "reply-1",
       surface,
@@ -506,7 +506,7 @@ for (const surface of SURFACES) {
   test(`leaves Claude's reply text without a token as the engine has it (${surface})`, async ($, on) => {
     engineDrawsReplies(on);
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "AssistantMessage",
       requestId: "reply-2",
       surface,
@@ -526,7 +526,7 @@ for (const surface of SURFACES) {
       { tool: "Bash", input: { command }, output: `Command failed: ${command}`, isRunning: false, isErrored: true, isInterrupted: false },
     ];
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolGroup",
       requestId: "group-1",
       surface,
@@ -542,7 +542,7 @@ for (const surface of SURFACES) {
     engineDrawsToolGroups(on);
     const calls = [{ tool: "Read", input: { file_path: "/repo/README.md" }, isRunning: true, isErrored: false, isInterrupted: false }];
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolGroup",
       requestId: "group-2",
       surface,
@@ -558,7 +558,7 @@ for (const surface of SURFACES) {
     const input = { command: "vox say --reply-token \"$T\" hi" };
     const output = `Command failed: vox say --reply-token ${TOKEN} hi`;
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolUse",
       requestId: "tool-6",
       surface,
@@ -574,7 +574,7 @@ for (const surface of SURFACES) {
     engineDrawsToolRows(on);
     const input = { command: "pnpm test" };
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "ToolUse",
       requestId: "tool-2",
       surface,

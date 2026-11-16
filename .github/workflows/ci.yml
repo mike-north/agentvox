@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The Claude Code CLI that runs the vox plugin's validation and tests. Pinned so a CLI release
+  # The Claude Code CLI that runs the agentvox plugin's validation and tests. Pinned so a CLI release
   # cannot change CI results on its own; bump it deliberately.
   CLAUDE_CODE_VERSION: 2.1.316
   DISABLE_AUTOUPDATER: "1"
@@ -64,8 +64,8 @@ jobs:
       - name: Check
         run: pnpm check
 
-      - name: Validate the vox plugin
-        run: claude plugin validate agent-plugins/vox
+      - name: Validate the agentvox plugin
+        run: claude plugin validate agent-plugins/agentvox
 
       - name: Test
         run: pnpm test

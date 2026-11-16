@@ -2,8 +2,8 @@
  * The envelope a spoken request travels in when it is posted into the Claude Code session, and
  * the inverse that recognises it in a prompt the session reports.
  *
- * Its exact wording is a cross-package contract with the vox plugin: the status band
- * (agent-plugins/vox/hooks/register.tsx) and the voice-etiquette skill recognise a spoken request
+ * Its exact wording is a cross-package contract with the agentvox plugin: the status band
+ * (agent-plugins/agentvox/hooks/register.tsx) and the voice-etiquette skill recognise a spoken request
  * by its `[agentvox · request <id>]` tag and its `Spoken request from <name>:` line, and the band
  * reads the user's words from the quoted line or from the lines labelled with the user's name.
  *
@@ -44,7 +44,7 @@ function replyTokenLine(token: string): string {
 }
 
 /**
- * The hidden row the vox plugin appends to the bound session's main conversation when a call
+ * The hidden row the agentvox plugin appends to the bound session's main conversation when a call
  * starts: the call's reply token, with nothing for Claude to answer. Rendered by the bridge, next
  * to the envelope, so its wording changes with the bridge; one line, opening with
  * {@link CALL_START_TAG}.

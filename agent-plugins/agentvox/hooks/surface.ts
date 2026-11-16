@@ -260,7 +260,7 @@ export function focusPageCommand(id: string): BandCommand {
 }
 
 /**
- * Place a call from the session `sessionId`: the press of Call, or `/vox:voice`. `replacing` is the
+ * Place a call from the session `sessionId`: the press of Call, or `/agentvox:vox`. `replacing` is the
  * person's yes to hanging up the call a `busy` answer named.
  */
 export function placeCallCommand(id: string, sessionId: string, replacing?: string): BandCommand {

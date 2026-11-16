@@ -1,6 +1,6 @@
 ---
 name: add-changeset
-description: Add a Changesets entry for a user-visible change to the published `agentvox` package or the vox agent plugin (`@agtvox/plugin`), choosing the bump under the project's 0.x rule (breaking changes are minor, never major). Use when a change alters what users of `vox`, the bridge, the companion page, the MCP tool or the vox plugin see or rely on, before opening a pull request, or when asked to "add a changeset".
+description: Add a Changesets entry for a user-visible change to the published `agentvox` package or the agentvox agent plugin (`@agtvox/plugin`), choosing the bump under the project's 0.x rule (breaking changes are minor, never major). Use when a change alters what users of `vox`, the bridge, the companion page, the MCP tool or the agentvox plugin see or rely on, before opening a pull request, or when asked to "add a changeset".
 metadata:
   internal: true
 ---
@@ -14,7 +14,7 @@ Yes, when someone using a released package would notice:
 - `agentvox` (published to npm): `vox` commands, flags, output or exit codes; bridge behavior or
   configuration (environment variables, `.env` keys, ports); the companion page; the `say` tool;
   the files the package ships.
-- `@agtvox/plugin` (the vox plugin, installed from this repo's marketplace): its commands, hooks,
+- `@agtvox/plugin` (the agentvox plugin, installed from this repo's marketplace): its commands, hooks,
   skills and status bar. It is never published to npm, but Changesets versions it so Claude Code
   can offer users the update.
 

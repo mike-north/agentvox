@@ -2,7 +2,7 @@
  * Agent Vox's session front door: the status band, its Call action, and direct user commands
  * for laptop and phone calls, with explanatory help and actionable errors.
  *
- * Call (and `/vox:voice`, which runs the same path, {@link placeCall}) places a laptop call. With no bridge running it starts one bound to this session (the plugin's
+ * Call (and `/agentvox:vox`, which runs the same path, {@link placeCall}) places a laptop call. With no bridge running it starts one bound to this session (the plugin's
  * `scripts/start-bridge.sh`); then it asks the bridge to place the call from this session
  * (`call.place`), and the bridge decides atomically: it binds this session and waits for a page
  * to start the call (`placing`), says the call is already here (`here`), or, when a call is up or
@@ -40,7 +40,7 @@
  * and every pending command before its state is drawn.
  *
  * Binding is the person's act, never the band's: `call.place` is sent from a press of Call, Call
- * here or the question's Yes, and from `/vox:voice`, and from nowhere else (no tick, poll, state
+ * here or the question's Yes, and from `/agentvox:vox`, and from nowhere else (no tick, poll, state
  * change, session change or session start). The band never sends `session.bind`. The bridge
  * cannot tell a press from any local process that claims the `control` role, so this is the
  * band's own guarantee.
@@ -202,16 +202,17 @@ const GO_TO_VOICE = "🗣️";
 /** The Call button's face: a telephone receiver, for "place a call". */
 const CALL = "📞";
 /**
- * The plugin's slash command the band answers itself, so it spends no model turn. It is a plugin
- * command file (`commands/voice.md`) rather than a registered one, because `$.command.register`
- * cannot take this name: `voice` is a built-in's and a registered name has no `vox:` prefix.
+ * The qualified command remains available even when another plugin owns the global shortcut.
+ * Both names take the Call path without spending a model turn.
  */
-const VOICE_COMMAND = "vox:voice";
+const VOICE_COMMAND = "agentvox:vox";
 /**
  * A command file provides the namespaced name. Its body can reach the model, so it is harmless
  * help only; this hook owns minting and checks the engine's origin before any bridge request.
  */
 const LINK_COMMAND = "vox:link";
+/** The unqualified shortcut registered only when the host grants its name. */
+const GLOBAL_VOICE_COMMAND = "vox";
 
 /**
  * Who this band is to the bridge, for as long as the module is loaded: the same across `/clear`
@@ -223,10 +224,10 @@ const BAND_SURFACE: SurfaceIdentity = {
   id: `band-${crypto.randomUUID()}`,
 };
 
-const status = atom({ plugin: "vox", key: "status" } as const, null);
+const status = atom({ plugin: "agentvox", key: "status" } as const, null);
 
 /** How many frames the spinner has advanced: it moves only while the band shows something under way. */
-const spinnerStep = atom({ plugin: "vox", key: "spinnerStep" } as const, 0);
+const spinnerStep = atom({ plugin: "agentvox", key: "spinnerStep" } as const, 0);
 
 /** A spoken request the bridge handed this session: its delegation id and the envelope to submit. */
 interface SpokenRequest {
@@ -273,7 +274,7 @@ interface PendingCommand {
   ack: { readonly rev: number } | null;
 }
 
-/** What a press of Call (or `/vox:voice`) is doing or left behind, in the band alone. */
+/** What a press of Call (or `/agentvox:vox`) is doing or left behind, in the band alone. */
 interface Press {
   calling: VoiceStatus["calling"];
   question: VoiceStatus["question"];
@@ -947,8 +948,8 @@ function cantCall(reason: string): string {
 
 /**
  * The one Call path: a press of Call, Call here or the question's ✅ (with `replacing`, the
- * call the person agreed to hang up), and `/vox:voice`. Resolves one line saying what happened,
- * which `/vox:voice` prints; the band shows the same through its state.
+ * call the person agreed to hang up), and `/agentvox:vox`. Resolves one line saying what happened,
+ * which `/agentvox:vox` prints; the band shows the same through its state.
  */
 async function placeCall($: EngineInterface, link: BandLink, replacing?: string): Promise<string> {
   const { press } = link;
@@ -974,7 +975,7 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
     if (answer === null) return fail("Agent Vox didn't answer. Try Call again.");
     if (answer.type === "rejected") return fail(answer.message);
     const result = parsePlaceCallResult(answer.result);
-    if (result === null) return fail("Agent Vox gave an answer this band doesn't understand; update the vox plugin.");
+    if (result === null) return fail("Agent Vox gave an answer this band doesn't understand; update the agentvox plugin.");
     switch (result.outcome) {
       case "placing": {
         const page = await showPage($, link);
@@ -1417,6 +1418,8 @@ function speakerLabel(who: string | undefined): string {
 const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
 
 export const register: Register = (on) => {
+  // A refused registration must not let this plugin intercept another owner's /vox command.
+  let ownsGlobalCommand = false;
   const link: BandLink = {
     contextRows: new Map(),
     contextGeneration: 0,
@@ -1562,6 +1565,14 @@ export const register: Register = (on) => {
 
   on("session.start", async ($, e, next) => {
     link.reportPrune = pruneReportCounters($);
+    try {
+      await $.command.register({ name: GLOBAL_VOICE_COMMAND, description: "Start an Agent Vox call from this session" });
+      ownsGlobalCommand = true;
+    } catch {
+      // A name collision or unsupported registration leaves the qualified command and band usable.
+      ownsGlobalCommand = false;
+    }
+
     // Submits a claimed request as the user's turn and tells the bridge whether it entered. A
     // request claimed mid-turn waits here for that turn to end, so the claim loop does not wait
     // on it: polling must go on, or the bridge stops handing requests to this session.
@@ -1698,7 +1709,7 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  // `/vox:voice` is the Call press typed: the same path, answered here so no model turn is spent.
+  // `/agentvox:vox` is the Call press typed: the same path, answered here so no model turn is spent.
   on("command.run", { command: VOICE_COMMAND }, async ($) => {
     try {
       return { text: await placeCall($, link) };
@@ -1717,6 +1728,15 @@ export const register: Register = (on) => {
   on("command.run", { command: LINK_COMMAND }, async ($, e) => ({
     text: await makePhoneLink($, link, e.origin),
   })).catch(() => ({ text: "Can't make a phone link: the band hit an error. Reload the plugin and try again." }));
+  // The global name is ours only after registration succeeds; otherwise let its owner answer.
+  on("command.run", { command: GLOBAL_VOICE_COMMAND }, async ($, e, next) => {
+    if (!ownsGlobalCommand) return next(e);
+    try {
+      return { text: await placeCall($, link) };
+    } catch (err) {
+      return { text: cantCall(err instanceof Error ? err.message : String(err)) };
+    }
+  });
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     const s = await read($, status);

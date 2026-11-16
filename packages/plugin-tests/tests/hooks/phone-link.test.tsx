@@ -19,7 +19,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "AbovePrompt",
       surface,
       props: {
@@ -43,7 +43,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     const fixture = seedBand(on, { ...LIVE, remoteLink: "pending" });
     const mount = () =>
       $.ui.mount({
-        plugin: "vox",
+        plugin: "agentvox",
         component: "AbovePrompt",
         surface,
         props: {

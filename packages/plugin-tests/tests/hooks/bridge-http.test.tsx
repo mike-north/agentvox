@@ -42,9 +42,9 @@ function via(engine: Engine): string[] {
   return engine.bridge.hits.map((hit) => hit.via);
 }
 
-/** Runs `/vox:voice` as the person types it; resolves the line it printed. */
+/** Runs `/agentvox:vox` as the person types it; resolves the line it printed. */
 async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string | undefined> {
-  const { text } = await $.command.run({ command: "vox:voice", args: "", origin: "user", presentation: "full" } as never);
+  const { text } = await $.command.run({ command: "agentvox:vox", args: "", origin: "user", presentation: "full" } as never);
   return text;
 }
 
@@ -71,7 +71,7 @@ test("after the first refusal, later requests go straight to curl", async ($, on
   expect(engine.refusedFetches).toBe(1);
 });
 
-test("with nonessential traffic refused, /vox:voice places the call through curl", async ($, on) => {
+test("with nonessential traffic refused, /agentvox:vox places the call through curl", async ($, on) => {
   mock.clock(on, { now: 1_700_000_000_000 });
   const engine = standIn(on, HERE, idleState(null));
   engine.fetchRefusal = NONESSENTIAL;

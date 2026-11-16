@@ -58,7 +58,7 @@ const COPYRIGHT = new RegExp(`^Copyright \\(c\\) 2026 ${literal(FULL_NAME)}$`);
 export const ALLOWED_MENTIONS: readonly AllowedMention[] = [
   { path: ".claude-plugin/marketplace.json", line: MANIFEST_NAME },
   { path: ".claude/skills/vox-dev/.claude-plugin/plugin.json", line: MANIFEST_NAME },
-  { path: "agent-plugins/vox/.claude-plugin/plugin.json", line: MANIFEST_NAME },
+  { path: "agent-plugins/agentvox/.claude-plugin/plugin.json", line: MANIFEST_NAME },
   {
     path: "aipm.workspace.ts",
     line: new RegExp(`^ {4}owner: \\{ name: "${literal(FULL_NAME)}" \\},$`),

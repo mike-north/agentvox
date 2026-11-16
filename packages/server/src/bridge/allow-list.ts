@@ -10,7 +10,7 @@
  * What the allow list can and cannot guarantee: it keys on the role a surface declares, and the
  * bridge cannot tell a human's press from any local process that claims the role. `session.bind`
  * is therefore only as trustworthy as the surface that sends it, and so is `call.place`. A band
- * (`control`) sends `call.place` solely from its Call control and the `/vox:voice` command, and a
+ * (`control`) sends `call.place` solely from its Call control and the `/agentvox:vox` command, and a
  * launcher's `session.bind` comes from the person at the terminal running a command; the allow
  * list does not enforce either. Whatever sends them, the bridge never lets a bind move a call
  * that is up on another session. A bridge-side check of

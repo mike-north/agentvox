@@ -2,7 +2,7 @@
  * The port-kill guard.
  *
  * `lsof -ti tcp:<port>` lists every process holding a connection to the port, not only the one
- * listening on it. Each Claude Code session with the vox plugin enabled keeps a connection to the
+ * listening on it. Each Claude Code session with the agentvox plugin enabled keeps a connection to the
  * bridge on 7331, so `kill $(lsof -ti tcp:7331)` ends the bridge and every one of those sessions.
  * The listener-only form adds `-sTCP:LISTEN`.
  *

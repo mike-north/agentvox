@@ -9,7 +9,7 @@
  *   otherwise every five seconds; claims every second only when bound here.
  * - Cursors: `since` and `seen` name what the band holds; a new bridge run voids both, and every
  *   pending command, before its state is drawn.
- * - Binding: the band never sends `session.bind`; only a Call press or `/vox:voice` sends
+ * - Binding: the band never sends `session.bind`; only a Call press or `/agentvox:vox` sends
  *   `call.place` (see call.test.tsx).
  * - Mute: the bridge's value with a pending cue from the press until the ack and a state at its
  *   revision arrive; never flipped before.
@@ -28,7 +28,7 @@ const ELSEWHERE = "sess-elsewhere";
 const PAGE = "http://127.0.0.1:7331/";
 
 const BAND = {
-  plugin: "vox",
+  plugin: "agentvox",
   component: "AbovePrompt",
   requestId: "above-prompt",
   props: {

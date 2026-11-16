@@ -20,6 +20,8 @@
     "README.md",
     "LICENSE",
     ".claude-plugin/**",
+    ".codex-plugin/**",
+    ".plugin/**",
     "aipm.config.ts",
     "commands/**",
     "hooks/**",

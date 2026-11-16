@@ -1,0 +1,20 @@
+{
+  "name": "agentvox",
+  "interface": {
+    "displayName": "agentvox"
+  },
+  "plugins": [
+    {
+      "name": "agentvox",
+      "source": {
+        "source": "local",
+        "path": "./agent-plugins/agentvox"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

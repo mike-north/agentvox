@@ -1,17 +1,19 @@
 /**
- * Keeps each agent plugin's version identical across the three files that declare it.
+ * Keeps each agent plugin's version identical across the files that declare it.
  *
  * An agent plugin under `agent-plugins/<name>/` (the plugins root set in `aipm.repo.ts`) states
- * its version three times:
+ * its version in:
  *   - `package.json` `version`: the workspace package Changesets versions. This is the source of
  *     truth; `changeset version` bumps it from pending changesets.
  *   - `.claude-plugin/plugin.json` `version`: what Claude Code reads to tell installed copies
  *     apart and offer updates.
+ *   - `.plugin/plugin.json` `version`: what Open Plugins hosts read to identify the release.
+ *   - `.codex-plugin/plugin.json` `version`: the Codex plugin release identity.
  *   - `aipm.config.ts` `version`: what the aipm toolkit builds and validates the plugin with.
  *
  * Changesets only knows about package.json, so the release workflow runs this script right after
  * `changeset version` (root script `version-packages`) to carry the new version into the other
- * two. With `--check` it changes nothing and fails if any file disagrees, which `pnpm check`
+ * files. With `--check` it changes nothing and fails if any file disagrees, which `pnpm check`
  * uses to catch a hand edit that touched only one of them.
  *
  * Plugin folders without a package.json are not versioned by Changesets and are left alone.
@@ -40,6 +42,8 @@ interface VersionTarget {
 export const VERSION_TARGETS: readonly VersionTarget[] = [
   { path: ".claude-plugin/plugin.json", pattern: /("version"\s*:\s*")([^"]*)(")/g },
   { path: "aipm.config.ts", pattern: /(\bversion\s*:\s*")([^"]*)(")/g },
+  { path: ".plugin/plugin.json", pattern: /("version"\s*:\s*")([^"]*)(")/g },
+  { path: ".codex-plugin/plugin.json", pattern: /("version"\s*:\s*")([^"]*)(")/g },
 ];
 
 /** Outcome of reconciling one target file's text against the plugin's package.json version. */
@@ -174,7 +178,7 @@ if (import.meta.main) {
     }
     console.error(
       "Plugin versions are out of sync. Run `node scripts/sync-plugin-versions.ts` to copy each " +
-        "plugin's package.json version into plugin.json and aipm.config.ts.",
+        "plugin's package.json version into the plugin manifests and aipm.config.ts.",
     );
   } else {
     for (const o of outOfSync) console.log(`${o.file}: ${o.from} -> ${o.to}`);

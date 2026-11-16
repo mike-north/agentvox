@@ -637,10 +637,10 @@ describe("vox say", () => {
     await privateSocket.close();
     const res = await run(["say", "Hi."]);
 
-    // Bug: the message named `/voice` (the plugin's command is `/vox:voice`) and not the port tried.
+    // Bug: the message named `/voice` (the plugin's command is `/agentvox:vox`) and not the port tried.
     expect(res).toEqual({
       code: 0,
-      stdout: `Agent Vox is not running on port ${String(port)}; start it with /vox:voice\n`,
+      stdout: `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox\n`,
       stderr: "",
     });
   });
@@ -649,7 +649,7 @@ describe("vox say", () => {
   // refused connection to the bridge is not evidence that no bridge is running: the sandbox refuses
   // loopback connections from the Bash tool while a bridge is up, with the same curl exit status (7)
   // and error text as a closed port. `vox say` told Claude "Agent Vox is not running ... start it with
-  // /vox:voice", so Claude told the user to start a bridge that was already running. In the sandbox
+  // /agentvox:vox", so Claude told the user to start a bridge that was already running. In the sandbox
   // the message must name the sandbox as a possible cause. Checked against the sandbox's behavior in
   // the recorded runs of Claude Code 2.1.322 on macOS.
   it("names the Claude Code sandbox as a possible cause when it cannot connect inside it", async () => {
@@ -684,7 +684,7 @@ describe("vox say", () => {
     const res = await run(["say", "Hi."], { env: { SANDBOX_RUNTIME: value } });
 
     expect(res.code).toBe(0);
-    expect(res.stdout.trim()).toBe(`Agent Vox is not running on port ${String(port)}; start it with /vox:voice`);
+    expect(res.stdout.trim()).toBe(`Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`);
   });
 
   // Bug: `vox say --help` posted the literal text "--help" to the bridge, to be spoken in the call.
@@ -1171,7 +1171,7 @@ describe("vox link", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toBe(
-      `vox: Agent Vox is not running on port ${String(nobody)}; start it with /vox:voice\n`,
+      `vox: Agent Vox is not running on port ${String(nobody)}; start it with /agentvox:vox\n`,
     );
   });
 
@@ -1614,7 +1614,7 @@ describe("vox doctor", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toMatch(
-      /^vox: Agent Vox is not running on port \d+; start it with \/vox:voice\n$/,
+      /^vox: Agent Vox is not running on port \d+; start it with \/agentvox:vox\n$/,
     );
   });
 
@@ -1678,14 +1678,14 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
   });
 
   // Bug: help never said the bridge needs a running Claude Code session, or how to start one.
-  it("vox start --help says the bridge binds to a running Claude Code session and names /vox:voice", async () => {
+  it("vox start --help says the bridge binds to a running Claude Code session and names /agentvox:vox", async () => {
     const res = await run(["start", "--help"], {
       command: installFixture({ built: true }),
       env: NODE_SUBCOMMAND_ENV,
     });
 
     expect(res.stdout).toMatch(/running interactive Claude Code session/);
-    expect(res.stdout).toContain("/vox:voice");
+    expect(res.stdout).toContain("/agentvox:vox");
     expect(res.stdout).not.toContain("(used by /voice)");
   });
 
@@ -1945,7 +1945,7 @@ describe("vox start, naming the user in the page address", () => {
 
   it("starts without a configured VOX_USER_NAME holding quotes, and warns what was found", async () => {
     // Regression: a VOX_USER_NAME the display-text rule refuses stopped the bridge, so Call and
-    // /vox:voice, which start it with the session's environment, could not start a call at all.
+    // /agentvox:vox, which start it with the session's environment, could not start a call at all.
     const { address, stderr } = await startUntilPage([], { VOX_USER_NAME: 'Robert "Bob" Smith' });
 
     expect(new URL(address).searchParams.has("user")).toBe(false);
@@ -1964,7 +1964,7 @@ describe("vox start, naming the user in the page address", () => {
   });
 
   it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
-    // Regression: Call and /vox:voice run start-bridge.sh, which runs `vox start --no-open` with
+    // Regression: Call and /agentvox:vox run start-bridge.sh, which runs `vox start --no-open` with
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
     const bridgePort = await freePort();
@@ -2000,7 +2000,7 @@ describe("vox start, naming the user in the page address", () => {
     const fakeBin = join(work, "bin");
     mkdirSync(fakeBin);
     writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
-    const script = fileURLToPath(new URL("../../../../agent-plugins/vox/scripts/start-bridge.sh", import.meta.url));
+    const script = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
     try {
       const res = await run([script, "session-1", work], {
         command: "bash",

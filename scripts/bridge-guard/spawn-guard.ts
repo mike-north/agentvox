@@ -171,7 +171,7 @@ export function refusalFor(
   if (client.kind === "claude") {
     return hasIsolatedClaudeConfig(env)
       ? undefined
-      : `${what} It was spawned without its own CLAUDE_CONFIG_DIR, so the user's installed vox plugin could run its hooks. Give it a throwaway CLAUDE_CONFIG_DIR.`;
+      : `${what} It was spawned without its own CLAUDE_CONFIG_DIR, so the user's installed agentvox plugin could run its hooks. Give it a throwaway CLAUDE_CONFIG_DIR.`;
   }
   const declared = env[DEFAULT_PORT_BLOCKED_ENV] === "1";
   if (client.kind === "bridge-hook") {

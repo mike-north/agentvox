@@ -445,7 +445,7 @@ describe("a shell bridge client whose default port is a guarded port", () => {
     ],
   ])("a hook script copy addressing %s is refused", (_label, origin) => {
     const text = readFileSync(
-      join(ROOT, "agent-plugins/vox/scripts/bridge-hook.sh"),
+      join(ROOT, "agent-plugins/agentvox/scripts/bridge-hook.sh"),
       "utf8",
     ).replace('ORIGIN="http://127.0.0.1:7331"', `ORIGIN="${origin(scratchPort)}"`)
       .replace('SOCKET="${SOCKET_DIR}/7331.sock"', `SOCKET="\${SOCKET_DIR}/${String(scratchPort)}.sock"`);
@@ -551,9 +551,9 @@ describe("spawning a recognised bridge client without proof", () => {
 
 describe("recognising a bridge client", () => {
   it("does not mistake a path that merely ends in /vox for the command", () => {
-    expect(classify("ls", ["agent-plugins/vox"])).toBeUndefined();
-    expect(classify("cp", ["-r", "agent-plugins/vox", "/tmp/x"])).toBeUndefined();
-    expect(refusalFor("ls", ["agent-plugins/vox"], { PATH: SAFE_PATH })).toBeUndefined();
+    expect(classify("ls", ["agent-plugins/agentvox"])).toBeUndefined();
+    expect(classify("cp", ["-r", "agent-plugins/agentvox", "/tmp/x"])).toBeUndefined();
+    expect(refusalFor("ls", ["agent-plugins/agentvox"], { PATH: SAFE_PATH })).toBeUndefined();
   });
 
   it("recognises vox by command name, bin path or the program itself", () => {

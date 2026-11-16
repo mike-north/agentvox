@@ -38,8 +38,8 @@
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
-    "@ai-plugin-marketplace/cli": "0.7.0",
-    "@ai-plugin-marketplace/core": "0.10.0",
+    "@ai-plugin-marketplace/cli": "0.8.0",
+    "@ai-plugin-marketplace/core": "0.11.0",
     "@changesets/changelog-github": "^1.0.1",
     "@changesets/cli": "^3.0.3",
     "@changesets/config": "^4.0.1",

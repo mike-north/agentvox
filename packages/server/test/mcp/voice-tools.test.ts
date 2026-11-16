@@ -295,10 +295,10 @@ describe("vox MCP server", () => {
     const result = await client.callTool({ name: "say", arguments: { text: "Anyone there?" } });
 
     expect(result.isError).toBe(false);
-    // Bug: the message named `/voice`, but the plugin's command is `/vox:voice`; it also did not
+    // Bug: the message named `/voice`, but the plugin's command is `/agentvox:vox`; it also did not
     // say which port it tried, which matters when VOX_PORT points somewhere else.
     expect(textOf(result)).toBe(
-      `Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
+      `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
     );
   });
 
@@ -475,7 +475,7 @@ describe("vox MCP server: doctor", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `Agent Vox is not running on port ${String(port)}; start it with /vox:voice`,
+      `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
     );
   });
 

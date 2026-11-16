@@ -142,7 +142,7 @@ function listCandidates(agents: readonly InteractiveAgent[]): string {
  * message names how a session gets a bridge in the first place.
  */
 const NO_SESSIONS_RUNNING =
-  "No interactive Claude Code sessions are running. Start Claude Code and run /vox:voice in it, " +
+  "No interactive Claude Code sessions are running. Start Claude Code and run /agentvox:vox in it, " +
   "or run vox start from that session's directory.";
 
 /** True when `parent` equals `child` or is an ancestor directory of it. */
@@ -197,7 +197,7 @@ function matchByCwd(cwd: string, interactive: readonly InteractiveAgent[]): Inte
     throw new SessionResolutionError(`No Claude Code session found for ${cwd}.\n${NO_SESSIONS_RUNNING}`);
   }
   throw new SessionResolutionError(
-    `No Claude Code session found for ${cwd}; pass --session <name|id|pid>, or run /vox:voice in the session you want.\nSessions running:\n${listCandidates(interactive)}`,
+    `No Claude Code session found for ${cwd}; pass --session <name|id|pid>, or run /agentvox:vox in the session you want.\nSessions running:\n${listCandidates(interactive)}`,
   );
 }
 

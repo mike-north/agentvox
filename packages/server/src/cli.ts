@@ -8,7 +8,7 @@
  *    the companion page; `--user` (or `VOX_USER_NAME`) only names the user in that page's
  *    address, since the user's name belongs to each call, not to the bridge (a name the page could
  *    not use is left out, with a warning, and never stops the bridge). Call on the band (and
- *    `/vox:voice`) sets `VOX_SESSION_HANDOFF=1` with a session id and folder; the start reads
+ *    `/agentvox:vox`) sets `VOX_SESSION_HANDOFF=1` with a session id and folder; the start reads
  *    the inbox socket and token from its inherited environment when ownership can be checked; `--socket` binds to an inbox directly using any token in the environment.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
@@ -100,7 +100,7 @@ Usage:
   vox stop [--hang-up]                stop the running bridge (vox stop --help)
 
 The bridge binds to a running interactive Claude Code session. Usually Call on the band
-above that session's prompt (or /vox:voice) starts it for you; vox start is for starting it
+above that session's prompt (or /agentvox:vox) starts it for you; vox start is for starting it
 by hand.
 
 ${SESSION_SELECTION_HELP}
@@ -289,7 +289,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
 /**
  * The user name for the page address: `--user`, else `VOX_USER_NAME` (shell, else settings file), else none.
  * An empty value names nobody. A name the page could not use never stops the bridge (Call and
- * `/vox:voice` start it through here with the session's environment): it is left out of the
+ * `/agentvox:vox` start it through here with the session's environment): it is left out of the
  * address with a warning that says why, and the call says "the user".
  */
 function pageUserName(

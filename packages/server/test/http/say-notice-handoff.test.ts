@@ -51,7 +51,7 @@ describe("SayNoticeHandoff", () => {
   // that poll or a reply made just after the failure is lost. The plugin's constants are read from
   // its source so the relation cannot drift apart unnoticed.
   it("covers the plugin's backoff after a failed poll plus one bound poll period", async () => {
-    const source = await readFile(fileURLToPath(new URL("../../../../agent-plugins/vox/hooks/register.tsx", import.meta.url)), "utf8");
+    const source = await readFile(fileURLToPath(new URL("../../../../agent-plugins/agentvox/hooks/register.tsx", import.meta.url)), "utf8");
     const idle = Number(/const IDLE_POLL_MS = (\d+);/.exec(source)?.[1]);
     const bound = Number(/const BOUND_POLL_MS = (\d+);/.exec(source)?.[1]);
     expect(idle).toBeGreaterThan(0);

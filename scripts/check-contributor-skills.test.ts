@@ -26,7 +26,7 @@ const SCRIPT = resolve(import.meta.dirname, "check-contributor-skills.ts");
 function copyOfRepo(): string {
   const root = mkdtempSync(join(tmpdir(), "vox-contributor-skills-"));
   cpSync(join(REPO, ".claude", "skills"), join(root, ".claude", "skills"), { recursive: true });
-  cpSync(join(REPO, "agent-plugins", "vox", "skills"), join(root, "agent-plugins", "vox", "skills"), {
+  cpSync(join(REPO, "agent-plugins", "agentvox", "skills"), join(root, "agent-plugins", "agentvox", "skills"), {
     recursive: true,
   });
   return root;
@@ -112,11 +112,11 @@ describe("findContributorSkillProblems", () => {
 
   it("names a user skill copied into the contributor plugin", () => {
     const root = copyOfRepo();
-    cpSync(join(root, "agent-plugins/vox/skills/voice-etiquette"), join(root, ".claude/skills/vox-dev/skills/voice-etiquette"), {
+    cpSync(join(root, "agent-plugins/agentvox/skills/voice-etiquette"), join(root, ".claude/skills/vox-dev/skills/voice-etiquette"), {
       recursive: true,
     });
     expect(findContributorSkillProblems(root)).toEqual([
-      '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/vox); user skills never live in the contributor plugin',
+      '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/agentvox); user skills never live in the contributor plugin',
       expect.stringContaining(
         ".claude/skills/vox-dev/skills/voice-etiquette/SKILL.md: not marked metadata.internal: true",
       ),
@@ -127,7 +127,7 @@ describe("findContributorSkillProblems", () => {
     const root = copyOfRepo();
     plant(root, ".claude/skills/vox-dev/skills/etiquette/SKILL.md", skill("voice-etiquette"));
     expect(findContributorSkillProblems(root)).toEqual([
-      '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/vox); user skills never live in the contributor plugin',
+      '.claude/skills/vox-dev/skills: "voice-etiquette" is a skill of the user plugin (agent-plugins/agentvox); user skills never live in the contributor plugin',
     ]);
   });
 });
@@ -154,7 +154,7 @@ describe("the skills CLI's view of the repository (metadata.internal)", () => {
 
   it("names the user plugin's skill when it is marked internal, which would hide it from users", () => {
     const root = copyOfRepo();
-    const path = join(root, "agent-plugins/vox/skills/voice-etiquette/SKILL.md");
+    const path = join(root, "agent-plugins/agentvox/skills/voice-etiquette/SKILL.md");
     writeFileSync(
       path,
       readFileSync(path, "utf8").replace(
@@ -164,7 +164,7 @@ describe("the skills CLI's view of the repository (metadata.internal)", () => {
     );
     expect(findContributorSkillProblems(root)).toEqual([
       expect.stringMatching(
-        /^agent-plugins\/vox\/skills\/voice-etiquette\/SKILL\.md: the user plugin's skill is marked metadata\.internal: true/,
+        /^agent-plugins\/agentvox\/skills\/voice-etiquette\/SKILL\.md: the user plugin's skill is marked metadata\.internal: true/,
       ),
     ]);
   });

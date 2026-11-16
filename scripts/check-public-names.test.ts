@@ -65,7 +65,7 @@ describe("findPublicNameProblems", () => {
   it("allows the byline in a manifest name field and a license", () => {
     expect(
       problemsIn({
-        "agent-plugins/vox/.claude-plugin/plugin.json": `{\n  "author": {\n    "name": "${FULL_NAME}"\n  }\n}\n`,
+        "agent-plugins/agentvox/.claude-plugin/plugin.json": `{\n  "author": {\n    "name": "${FULL_NAME}"\n  }\n}\n`,
         LICENSE: `MIT License\n\nCopyright (c) 2026 ${FULL_NAME}\n`,
       }),
     ).toEqual([]);

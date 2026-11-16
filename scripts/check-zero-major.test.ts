@@ -184,7 +184,7 @@ async function makeWorkspace(options: FixtureOptions = {}): Promise<string> {
   );
   const manifests = {
     "packages/server": { name: "agentvox", version: options.serverVersion ?? "0.1.0" },
-    "agent-plugins/vox": {
+    "agent-plugins/agentvox": {
       name: "@agtvox/plugin",
       private: true,
       version: options.pluginVersion ?? "0.1.0",
@@ -270,7 +270,7 @@ describe("checkZeroMajor (workspace on disk)", () => {
         kind: "version-at-or-above-1",
         pkg: "@agtvox/plugin",
         version: "1.0.0",
-        dir: "agent-plugins/vox",
+        dir: "agent-plugins/agentvox",
       },
       { kind: "major-changeset", pkg: "@agtvox/plugin", file: ".changeset/plugin.md" },
     ]);

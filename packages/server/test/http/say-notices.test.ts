@@ -28,7 +28,7 @@ import { MCP_BUNDLE } from "../support/server-build.js";
 const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const BIN = join(ROOT, "bin/vox");
-const PLUGIN = fileURLToPath(new URL("../../../../agent-plugins/vox", import.meta.url));
+const PLUGIN = fileURLToPath(new URL("../../../../agent-plugins/agentvox", import.meta.url));
 /** The plugin's engine-test fakes live in its tests package, not in the installed plugin. */
 const PLUGIN_TESTING = fileURLToPath(new URL("../../../plugin-tests/tests/hooks/testing", import.meta.url));
 const CALLER = "say-caller";

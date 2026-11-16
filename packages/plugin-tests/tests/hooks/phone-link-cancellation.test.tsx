@@ -20,7 +20,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
     const ui = await $.ui.mount({
-      plugin: "vox",
+      plugin: "agentvox",
       component: "AbovePrompt",
       surface,
       props: {
@@ -46,7 +46,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     engine.bridge.change({ remoteLink: null });
     engine.bridge.answer({ type: "ack", commandId: posted.command.id, rev: engine.bridge.rev });
     await clock.advance(1000);
-    const settled = await $.ui.mount({ plugin: "vox", component: "AbovePrompt", surface, props: {
+    const settled = await $.ui.mount({ plugin: "agentvox", component: "AbovePrompt", surface, props: {
       hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 100,
       scroll: { offset: 0, bodyRows: 10 }, view: {},
     } });
@@ -64,7 +64,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     const engine = standIn(on, "here", liveState("here", { remoteLink: { id: "link-a", expiresAt: "2099-01-01T00:00:00.000Z" } }));
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
-    const mount = () => $.ui.mount({ plugin: "vox", component: "AbovePrompt", surface, props: {
+    const mount = () => $.ui.mount({ plugin: "agentvox", component: "AbovePrompt", surface, props: {
       hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 100,
       scroll: { offset: 0, bodyRows: 10 }, view: {},
     } });
@@ -95,7 +95,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     const engine = standIn(on, "here", liveState("here", { remoteLink: { id: "link-a", expiresAt: "2099-01-01T00:00:00.000Z" } }));
     await $.session.start({ cwd: "/repo", surface, isInteractive: true });
     await clock.settle();
-    const mount = () => $.ui.mount({ plugin: "vox", component: "AbovePrompt", surface, props: {
+    const mount = () => $.ui.mount({ plugin: "agentvox", component: "AbovePrompt", surface, props: {
       hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 100,
       scroll: { offset: 0, bodyRows: 10 }, view: {},
     } });
@@ -131,7 +131,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     await clock.settle();
     engine.bridge.change({ remoteLink: null, call: { phase: "live", media: "phone", placement: null } });
     await clock.advance(1000);
-    const ui = await $.ui.mount({ plugin: "vox", component: "AbovePrompt", surface, props: {
+    const ui = await $.ui.mount({ plugin: "agentvox", component: "AbovePrompt", surface, props: {
       hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns: 100,
       scroll: { offset: 0, bodyRows: 10 }, view: {},
     } });
