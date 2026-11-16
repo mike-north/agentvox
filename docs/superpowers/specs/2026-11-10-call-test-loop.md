@@ -129,7 +129,7 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   the run's own. A checkout's allow rules (this repo's pre-approve `vox say` and `curl` to 7331)
   never reach the loop.
 - **The run's own settings** (`--settings <run dir>/settings.json`): the installed plugin switched
-  off by name (`vox@agentvox: false`), exactly the allow rules the scenario names, and the port
+  off by name (`agentvox@agentvox: false` and `vox@agentvox: false` (the former install)), exactly the allow rules the scenario names, and the port
   guard.
 - **The port guard** (`harness/port-guard.ts`), a command hook on `SessionStart` and on every
   `PreToolUse`, the first of two layers. It refuses, with exit code 2 (a block whatever the

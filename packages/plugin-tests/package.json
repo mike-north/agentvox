@@ -2,7 +2,7 @@
   "name": "@agtvox/plugin-tests",
   "private": true,
   "version": "0.0.0",
-  "description": "Tests, fixtures and checks for the vox Claude Code plugin, kept out of the directory users install",
+  "description": "Tests, fixtures and checks for the agentvox Claude Code plugin, kept out of the directory users install",
   "type": "module",
   "scripts": {
     "stage": "node scripts/stage.ts",

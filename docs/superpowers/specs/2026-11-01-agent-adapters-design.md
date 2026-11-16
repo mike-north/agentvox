@@ -29,7 +29,7 @@ Three edges are tied to Claude Code:
    `claude/interrupt.ts` stops a turn by sending Escape to the terminal.
 2. **Activity out.** `claude/hooks-receiver.ts` takes the plugin's hooks, which run `scripts/bridge-hook.sh` to post (Stop,
    PostToolUse, PermissionRequest, Notification) and turns them into `ClaudeEvent`s.
-3. **Packaging.** The plugin's `/vox:voice` command, its `hooks.json`, and the band drawn above
+3. **Packaging.** The plugin's `/agentvox:vox` command, its `hooks.json`, and the band drawn above
    the prompt by the hooks module (a Claude Code mod).
 
 Some names carry the assumption too: `BoundSession.socketPath`, `ClaudeEvent`, `postToClaude`,
@@ -97,7 +97,7 @@ process start per hook. Whether to build it now depends on the open question abo
 
 ### Launching Codex
 
-Because a plain Codex TUI cannot be attached to, the Codex equivalent of `/vox:voice` is a
+Because a plain Codex TUI cannot be attached to, the Codex equivalent of `/agentvox:vox` is a
 launcher, not an attach:
 
 1. Ensure an app-server is listening. Prefer `codex app-server daemon start` (the TUI's bare

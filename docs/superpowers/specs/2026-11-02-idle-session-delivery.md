@@ -117,7 +117,7 @@ Claude Code sends no Stop for a turn the user interrupts, so other signals also 
 
 - A voice stop whose Escape succeeded.
 - A Notification of type `idle_prompt` (Claude Code is waiting for input).
-- A re-bind (`/vox:voice`). It also withdraws a waiting request, ends the delegation with a
+- A re-bind (`/agentvox:vox`). It also withdraws a waiting request, ends the delegation with a
   spoken explanation, and releases a held permission to the terminal.
 - The bound session becoming unreachable. A waiting request is then reported lost at once, and a
   running delegation ends.
@@ -141,7 +141,7 @@ A `dropped` report ends the delegation at once with the engine's reason.
 
 ### The plugin's claim loop
 
-`agent-plugins/vox/hooks/register.tsx` claims once a second while its state poll says the bridge
+`agent-plugins/agentvox/hooks/register.tsx` claims once a second while its state poll says the bridge
 is reachable and bound to this session. It submits each claimed request with
 `$.prompt.submit({ text, asUser: true })`, then posts `delivered`, or `dropped` with the reason.
 The submit is not awaited by the loop. A request waiting for a running turn must not stop the

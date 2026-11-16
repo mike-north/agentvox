@@ -117,9 +117,9 @@ if (!existsSync(join(pluginRoot, "scripts", "bridge-hook.sh")))
 
 // --- command and skill ---------------------------------------------------------------------
 // `/agentvox:vox` is named by this file and answered by the hooks module's `command.run` hook, so it
-// spends no model turn. A registered command cannot take the name (`voice` is a built-in's, and a
-// registered name has no `vox:` prefix). The file is only a fallback for a session where the
-// module did not load, so it must run nothing.
+// spends no model turn. The global `/vox` shortcut is registered only if the host grants its
+// name; the qualified file command remains available when that shortcut belongs to another plugin.
+// The file is only a fallback for a session where the module did not load, so it must run nothing.
 const voicePath = join(pluginRoot, "commands", "vox.md");
 if (!existsSync(voicePath)) fail("commands/vox.md is missing (it names /agentvox:vox)");
 else {
