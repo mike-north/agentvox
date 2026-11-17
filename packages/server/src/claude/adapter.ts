@@ -780,7 +780,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return;
     }
     if (this.#session.sessionId === null || this.#deps.relocate === undefined) {
-      if (this.#confirmed) this.#setReachable(false);
+      // Without a follow path, socket loss ends reachability even while a conversation is unconfirmed.
+      this.#setReachable(false);
       return;
     }
     const generation = this.#sessionGeneration;

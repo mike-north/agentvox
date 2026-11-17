@@ -13,7 +13,7 @@ import type { EmitInput, EventKind } from "../../src/observability/events.js";
 const session = { sessionId: "fixture-old", socketPath: "/fixture/123.sock", token: null, cwd: "/fixture", label: "fixture", interrupt: { kind: "none" as const } };
 
 /** An isolated live call with real delivery state and an injected presence source. */
-async function harness() {
+async function harness(options: { withoutDiscovery?: boolean } = {}) {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
   const voice: VoiceCommand[] = [];
@@ -21,7 +21,7 @@ async function harness() {
   let presence: (reachable: boolean) => void = () => undefined;
   const adapter = new ClaudeCodeAdapter({ session, moduleReported: true, userName: () => null,
     watchPresence: (_path, changed) => { presence = changed; return () => undefined; },
-    relocate: () => Promise.resolve(null),
+    ...(options.withoutDiscovery === true ? {} : { relocate: () => Promise.resolve(null) }),
     emit: (event) => { events.push(event); },
   });
   const router = new DelegationRouter({ agent: () => adapter,
@@ -69,6 +69,21 @@ describe("claimed delivery lifecycle", () => {
       expect(h.adapter.sessionChanged({ sessionId: session.sessionId, requestId: "fixture-request", reason: "session-changed" })).toBe(false);
       expect(h.adapter.claim("fixture-new")).toBeNull();
       expect(h.events.filter((e) => e.kind === "request.reoffered")).toEqual([]);
+    } finally { h.router.close(); h.adapter.close(); }
+  });
+
+  it("tells session loss immediately when a retired session has no discovery path", async () => {
+    const h = await harness({ withoutDiscovery: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      h.adapter.retireSession();
+      h.presence(false);
+      expect(h.adapter.describe().session.reachable).toBe(false);
+      expect(h.router.requestsInFlight()).toEqual([]);
+      expect(h.events.find((e) => e.kind === "request.undelivered")).toMatchObject({ data: { reason: "session-gone", sinceHandoverMs: 1_000 } });
+      expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(1);
     } finally { h.router.close(); h.adapter.close(); }
   });
 

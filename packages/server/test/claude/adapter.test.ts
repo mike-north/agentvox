@@ -790,6 +790,17 @@ describe("ClaudeCodeAdapter", () => {
       ]);
     });
 
+    it.each([null, BOUND])("reports a retired socket lost without a follow path (session id: %s)", (sessionId) => {
+      const h = harness({ ...SESSION, sessionId }, { moduleReported: true });
+      h.adapter.retireSession();
+      h.presence(false);
+      expect(h.adapter.describe().session.reachable).toBe(false);
+      expect(h.events).toEqual([{ kind: "agent.changed", description: h.adapter.describe() }]);
+      expect(h.logged.filter((e) => e.kind === "session.reachability").map((e) => e.data)).toEqual([
+        { label: "agentvox", reachable: false },
+      ]);
+    });
+
     describe("following a session that moved to a new process", () => {
       /** The same session, resumed in a new Claude Code process with its own inbox socket. */
       const RESUMED: BoundSession = { ...SESSION, socketPath: "/tmp/cc-socks/5151.sock", interrupt: { kind: "none" } };
