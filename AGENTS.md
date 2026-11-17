@@ -63,6 +63,11 @@ Run from the repository root (Node 24, pnpm via `packageManager`).
 Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
 `pnpm install --frozen-lockfile`.
 
+`pnpm check:plugins` makes stale generated plugin artifacts and marketplace registries fail both
+locally and in CI. The installed aipm CLI has no strict-validation flag, so the script scopes
+`CI=true` to `aipm validate` to make its freshness findings fatal. After changing a plugin config,
+run `pnpm build:plugins` to regenerate the artifacts, then run `pnpm check` again.
+
 A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A). For a question
 about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real model: it costs
 money, needs named scenarios and stops at 3 call-minutes a run unless `--budget-minutes` says

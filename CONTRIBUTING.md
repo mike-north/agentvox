@@ -46,6 +46,10 @@ claude mcp add -s user vox -- vox mcp
 Inside the server package, `pnpm test:watch` runs vitest in watch mode and `pnpm build:web`
 rebuilds only the page bundle.
 
+`pnpm check` fails on stale generated plugin artifacts and marketplace registries, locally as
+well as in CI. After changing a plugin config, run `pnpm build:plugins` to regenerate them, then
+rerun `pnpm check`.
+
 ### Running from a checkout
 
 In the Claude Code session you want to drive, press Call on the bar above the prompt (or run

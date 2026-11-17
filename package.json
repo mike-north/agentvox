@@ -13,7 +13,7 @@
     "build:plugins": "aipm build",
     "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills,public-names --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\" \"pnpm check:public-names\"",
     "check:packages": "pnpm -r --parallel --aggregate-output check",
-    "check:plugins": "tsc -p tsconfig.json && aipm validate",
+    "check:plugins": "tsc -p tsconfig.json && CI=true aipm validate",
     "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" .",
     "check:scripts": "tsc -p scripts/tsconfig.json",
     "check:zero-major": "node scripts/check-zero-major.ts",
