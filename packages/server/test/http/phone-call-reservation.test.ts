@@ -116,6 +116,7 @@ it("bug: an old answer-upload failure cannot cancel a completed reservation or a
   expect(await later.exchange("v=0 later phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
   h.release();
   await h.failed;
+  await first.elapseAnswerWait();
   await oldExchange.catch(() => undefined);
   expect(observed.reservations).toHaveLength(2);
   for (const reservation of observed.reservations) expect.soft(reservation.isCancelled()).toBe(false);

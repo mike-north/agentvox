@@ -94,6 +94,8 @@ async function listenInbox(path: string, lines: string[]): Promise<Server> {
 let server: AgentVoxServer;
 let baseUrl: string;
 let sideband: ScriptedSideband;
+/** Lower bound for this call's epoch, captured before its asynchronous setup begins. */
+let callStartedAt: number;
 let inbox: Server;
 /** Lines the bridge wrote to the bound session's inbox socket. */
 let inboxLines: string[];
@@ -150,6 +152,7 @@ beforeEach(async () => {
     cwd: null,
     interrupt: { kind: "none" },
   });
+  callStartedAt = Date.now();
   const call = await startCall(baseUrl, { clientId: "tab-1" });
   expect(call.body).toMatchObject({ type: "ack" });
 });
@@ -165,17 +168,20 @@ afterEach(async () => {
 
 /** The user says `words`, then the voice model hands them to Claude as delegation `id`. */
 function speakAndDelegate(id: string, words: string): void {
+  // Speech belongs after the current binding even when setup or I/O ran slowly. A call offset
+  // is measured from voice start, never from when this helper happened to be invoked.
+  const start = Date.now() - callStartedAt + 100;
   sideband.emit({
     type: "session.input_transcript.delta",
     event_id: `in_${id}`,
     delta: words,
-    start_ms: 100,
-    end_ms: 600,
+    start_ms: start,
+    end_ms: start + 500,
   });
   sideband.emit({
     type: "session.delegation.created",
     event_id: `ev_${id}`,
-    offset_ms: 700,
+    offset_ms: start + 600,
     delegation: { id, target: "client", type: "delegation" },
   });
 }
@@ -346,8 +352,9 @@ describe("spoken-request delivery through the assembled bridge", () => {
 // The Q2 answer (queue): a second spoken request queues behind the first instead of replacing
 // it, and each is followed to its own end (architecture plan, Task 27).
 describe("queued spoken requests through the assembled bridge", () => {
-  /** The user speaks `words` at `start` ms into the call, then the voice model delegates them as `id`. */
-  function speakAt(id: string, words: string, start: number): void {
+  /** The user speaks `words` at `aheadMs` after now in this call, then delegates them as `id`. */
+  function speakAt(id: string, words: string, aheadMs: number): void {
+    const start = Date.now() - callStartedAt + aheadMs;
     sideband.emit({ type: "session.input_transcript.delta", event_id: `in_${id}`, delta: words, start_ms: start, end_ms: start + 500 });
     sideband.emit({
       type: "session.delegation.created",
@@ -526,12 +533,21 @@ describe("re-binding replaces the bound session's adapter", () => {
   });
 
   it("delivers a later request by exactly one path of the new session", async () => {
-    rebind();
-    speakAndDelegate("d_new", "check the build");
-    const line = await eventually(() => newInboxLines[0]);
-    expect(line).toContain("[agentvox · request d_new]");
-    expect(inboxLines).toEqual([]);
-    expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: NEW_SESSION })).toEqual({ status: 200, body: { request: null } });
+    const wallNow = Date.now.bind(Date);
+    // A binding one second into the call must still accept speech scripted after that binding.
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => wallNow() + 1_000);
+    try {
+      rebind();
+      const received = new Promise<void>((resolve) => { onInboxLine = () => { resolve(); }; });
+      speakAndDelegate("d_new", "check the build");
+      await received;
+      expect(newInboxLines).toHaveLength(1);
+      expect(newInboxLines[0]).toContain("[agentvox · request d_new]");
+      expect(inboxLines).toEqual([]);
+      expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: NEW_SESSION })).toEqual({ status: 200, body: { request: null } });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("publishes the new session's adopted id and first activity in the bridge state", async () => {
@@ -749,8 +765,7 @@ describe("a module-reported session clears while a call is live", () => {
     expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: 2 })).status).toBe(200);
     reportSequence = 2;
     await report(SESSION_ID, path);
-    sideband.emit({ type: "session.input_transcript.delta", event_id: "in_resume", delta: "fixture request after resume", start_ms: 5_000, end_ms: 5_500 });
-    sideband.emit({ type: "session.delegation.created", event_id: "ev_resume", offset_ms: 5_600, delegation: { id: "d_resume", target: "client", type: "delegation" } });
+    speakAndDelegate("d_resume", "fixture request after resume");
     await eventually(() => state().agent.requests.some((request) => request.id === "d_resume") ? true : undefined);
     expect((await claimAs(SESSION_ID))?.id).toBe("d_resume");
   });

@@ -35,7 +35,7 @@ afterEach(async () => {
 
 /**
  * Sends an existing capability without logging its secret result. Closing each HTTP
- * connection keeps the fixed-port fixtures from reusing a retired server's socket.
+ * connection keeps each command independent of a retired server's pooled socket.
  */
 async function command(
   base: string,
@@ -71,7 +71,7 @@ describe("an ended phone's retained mailbox status", () => {
     const held = new Promise<void>((resolve) => {
       releaseWrite = resolve;
     });
-    const started = await startBridge(47981, {
+    const started = await startBridge(0, {
       mailbox: {
         store: {
           ...fake.store,
@@ -120,7 +120,7 @@ describe("an ended phone's retained mailbox status", () => {
 
   it("refuses the former phone's retained controls while a later phone holds the call", async () => {
     const fake = fakeStore();
-    const started = await startBridge(47981, {
+    const started = await startBridge(0, {
       mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
     });
     server = started.server;
@@ -193,7 +193,7 @@ describe("an ended phone's retained mailbox status", () => {
     vi.setSystemTime(now);
     const fake = fakeStore();
     let shortCredential = true;
-    const started = await startBridge(47981, {
+    const started = await startBridge(0, {
       mailbox: {
         store: {
           ...fake.store,
@@ -220,16 +220,17 @@ describe("an ended phone's retained mailbox status", () => {
     const body = fake.objects.get(`calls/${laterCall.id}/status`);
     if (body === undefined) throw new Error("The later phone's state must be published");
     await expect(openMailboxState(expired.link.key, laterCall.id, body)).rejects.toThrow();
-    await expect(expired.exchange("v=0 expired-phone", "expired-phone")).rejects.toBeInstanceOf(
-      NoAnswerError,
-    );
+    const exchange = expired.exchange("v=0 expired-phone", "expired-phone");
+    const noAnswer = expect(exchange).rejects.toBeInstanceOf(NoAnswerError);
+    await expired.elapseAnswerWait();
+    await noAnswer;
     expect(server.stateStore.state.call.phase).toBe("live");
     expect(server.stateStore.state.muted).toBe(false);
   });
 
   it("still shows the joined phone its own ending and hang-up acknowledgement", async () => {
     const fake = fakeStore();
-    const started = await startBridge(47981, {
+    const started = await startBridge(0, {
       mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
     });
     server = started.server;
@@ -274,7 +275,7 @@ describe("an ended phone's retained mailbox status", () => {
       const held = new Promise<void>((resolve) => {
         releaseWrite = resolve;
       });
-      const started = await startBridge(47981, {
+      const started = await startBridge(0, {
         mailbox: {
           store: {
             ...fake.store,
@@ -306,7 +307,9 @@ describe("an ended phone's retained mailbox status", () => {
         expect(server.stateStore.state.call.phase).toBe("live");
         releaseWrite();
         if (attempt === "fail reply") {
-          await expect(firstExchange).rejects.toBeInstanceOf(NoAnswerError);
+          const noAnswer = expect(firstExchange).rejects.toBeInstanceOf(NoAnswerError);
+          await first.elapseAnswerWait();
+          await noAnswer;
           expect(server.stateStore.state.call.phase).toBe("live");
           expect(server.stateStore.state.muted).toBe(false);
           return;
@@ -339,6 +342,7 @@ describe("an ended phone's retained mailbox status", () => {
         }
       } finally {
         releaseWrite();
+        await first.elapseAnswerWait();
         await firstExchange.catch(() => undefined);
       }
     });

@@ -368,7 +368,10 @@ it("fails the real cancellation command honestly when storage rejects its notice
   expect(server.stateStore.state.remoteLink).toBeNull();
   const phone = await openOnPhone(fake, link);
   // A late upload still works at the storage layer but cannot create a call on the laptop.
-  await expect(phone.exchange(PHONE_SDP, "late-phone")).rejects.toThrow(/did not answer/i);
+  const exchange = phone.exchange(PHONE_SDP, "late-phone");
+  const expired = expect(exchange).rejects.toThrow(/did not answer/i);
+  await phone.elapseAnswerWait();
+  await expired;
   expect(server.stateStore.state.call.phase).toBe("idle");
   expect(put.mock.calls.filter(([key]) => key.endsWith("/answer"))).toHaveLength(1);
   put.mockRestore();
@@ -435,8 +438,11 @@ it("regression: ending a phone call whose answer could not be stored is the brid
   const put = vi.spyOn(fake.store, "putObject").mockImplementation((key, body, contentType) =>
     key.endsWith("/answer") ? Promise.reject(new Error("bucket unavailable")) : realPut(key, body, contentType),
   );
-  await phone.exchange(PHONE_SDP, "phone-client-1").catch(() => undefined);
-  expect(await ended()).toEqual({ kind: "call.ended", by: "phone-link-failed" });
+  const exchange = phone.exchange(PHONE_SDP, "phone-client-1").catch(() => undefined);
+  const ending = await ended();
+  await phone.elapseAnswerWait();
+  await exchange;
+  expect(ending).toEqual({ kind: "call.ended", by: "phone-link-failed" });
   expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
   put.mockRestore();
 });

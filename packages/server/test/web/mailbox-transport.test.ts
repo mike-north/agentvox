@@ -37,6 +37,7 @@ import {
   mailboxExchange,
   mailboxTransport,
   spentLinkTransport,
+  type PollTimers,
 } from "../../src/web/mailbox-transport.js";
 
 const LINK: MailboxLink = {
@@ -158,6 +159,25 @@ async function requested(calls: readonly Call[], count: number): Promise<void> {
  */
 async function polling(calls: readonly Call[]): Promise<void> {
   await requested(calls, 2);
+}
+
+/**
+ * Observes the first poll sleep after an answer has been opened and rejected as stale.
+ * A GET starting does not establish that boundary: sealing and opening its response use real
+ * crypto, which must finish before advancing the fake clock can trigger the following GET.
+ */
+function pollClock(): { readonly timers: PollTimers; readonly sleeping: Promise<void> } {
+  let report: () => void = () => undefined;
+  const sleeping = new Promise<void>((resolve) => { report = resolve; });
+  const timers: PollTimers = {
+    setTimeout: ((fn: () => void, ms = 0) => {
+      const handle = setTimeout(fn, ms);
+      if (ms === ANSWER_POLL_MS) report();
+      return handle;
+    }) as typeof setTimeout,
+    clearTimeout,
+  };
+  return { timers, sleeping };
 }
 
 beforeEach(() => {
@@ -305,17 +325,10 @@ describe("mailboxExchange", () => {
 
   it("keeps waiting past an answer to another of its attempts, which cannot fit this connection", async () => {
     const { fetchFn, calls } = scriptedFetch(200, [accepted("stale", { attempt: 2 }), accepted("answer")]);
-    const result = mailboxExchange(LINK, null, fetchFn)("offer-sdp", "phone-1", live());
-    await polling(calls);
-    // Reading the stale answer runs WebCrypto outside the fake clock, so the next poll's sleep is
-    // armed at some unknown real moment: nudge the clock until the second GET has gone out.
-    const giveUp = performance.now() + REQUEST_WAIT_MS;
-    while (calls.length < 3 && performance.now() < giveUp) {
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
-      await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS / 10);
-    }
+    const clock = pollClock();
+    const result = mailboxExchange(LINK, null, fetchFn, clock.timers)("offer-sdp", "phone-1", live());
+    await clock.sleeping;
+    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
     await expect(result).resolves.toEqual({ sdp: "answer", call: CALL });
     expect(calls.filter((c) => c.init?.method !== "PUT")).toHaveLength(2);
   });
@@ -696,9 +709,11 @@ describe("cancelled mailbox", () => {
       () => sealedAnswer({ attempt: 2, to: "phone", outcome: { refused: "busy" } }),
       () => sealedAnswer({ cancelled: true }),
     ]);
-    const result = mailboxExchange(LINK, null, f.fetchFn)("offer", "phone", live()).catch((e: unknown) => e);
-    await vi.waitFor(() => { expect(f.calls).toHaveLength(2); });
-    await vi.advanceTimersByTimeAsync(1000);
+    const clock = pollClock();
+    const result = mailboxExchange(LINK, null, f.fetchFn, clock.timers)("offer", "phone", live()).catch((e: unknown) => e);
+    await clock.sleeping;
+    expect(f.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(ANSWER_POLL_MS);
     expect(await result).toHaveProperty("message", expect.stringMatching(/cancelled.*fresh link/i));
     expect(f.calls.filter(c => c.init?.method !== "PUT").every(c => c.init?.cache === "no-store")).toBe(true);
   });

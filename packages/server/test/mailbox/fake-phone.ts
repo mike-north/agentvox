@@ -2,7 +2,9 @@
  * A phone for tests that run a real bridge over the in-memory mailbox store: the page's own
  * mailbox code (the SDP exchange of `mailbox-transport.ts` and the call connection of
  * `mailbox-connection.ts`), with `fetch` answered from the {@link FakeStore} and its poll timers
- * run {@link TIME_SCALE} times faster, so a call is set up and followed in milliseconds.
+ * run {@link TIME_SCALE} times faster. Its answer budget advances only when a test asks it to:
+ * real storage and crypto must finish before a successful integration exchange can be asserted.
+ * The transport unit tests own elapsed-time assertions about the production deadline.
  *
  * It starts with no secret beyond what any holder of the link holds: it reads the link's fragment
  * and the sealed routes in the page copy the bridge uploaded, exactly as a phone does. Only an
@@ -25,7 +27,7 @@ import {
   type MailboxLink,
 } from "../../src/mailbox/link.js";
 import { MailboxConnection } from "../../src/web/mailbox-connection.js";
-import { mailboxExchange, type PollTimers } from "../../src/web/mailbox-transport.js";
+import { ANSWER_WAIT_MS, mailboxExchange, type PollTimers } from "../../src/web/mailbox-transport.js";
 import type { BridgeFollower } from "../../src/web/transport-types.js";
 import type { FakeStore } from "./fake-store.js";
 
@@ -45,11 +47,34 @@ function fastNow(): number {
   return Date.now() * TIME_SCALE;
 }
 
-/** The fake phone's timers: every delay the page asks for, divided by {@link TIME_SCALE}. */
-const FAST_TIMERS: PollTimers = {
-  setTimeout: ((fn: () => void, ms?: number) => setTimeout(fn, (ms ?? 0) / TIME_SCALE)) as typeof setTimeout,
-  clearTimeout,
-};
+/**
+ * An exchange's poll cadence and answer budget are independent clocks. Polls yield to real I/O;
+ * only an explicit elapse spends the budget. Otherwise load can consume a compressed minute
+ * before the real bridge finishes its first answer, testing CPU scheduling rather than routing.
+ */
+function exchangeClock(): { readonly timers: PollTimers; readonly elapseAnswerWait: () => Promise<void> } {
+  let expire: (() => void) | null = null;
+  let armed: () => void = () => undefined;
+  const ready = new Promise<void>((resolve) => { armed = resolve; });
+  // Timer handles are opaque to the transport. This token belongs only to this injected clock;
+  // it is never passed to the platform's clearTimeout or used as a platform timer.
+  const deadline = Symbol("answer deadline") as unknown as ReturnType<typeof setTimeout>;
+  const timers: PollTimers = {
+    setTimeout: ((fn: () => void, ms = 0) => {
+      if (ms === ANSWER_WAIT_MS) {
+        expire = fn;
+        armed();
+        return deadline;
+      }
+      return setTimeout(fn, ms / TIME_SCALE);
+    }) as typeof setTimeout,
+    clearTimeout: (handle) => {
+      if (handle === deadline) expire = null;
+      else clearTimeout(handle);
+    },
+  };
+  return { timers, elapseAnswerWait: async () => { await ready; expire?.(); } };
+}
 
 /** Object key a fake presigned URL (`https://fake.s3/<key>?m=…`) names. */
 function keyOf(url: string): string {
@@ -93,6 +118,8 @@ export interface FakePhone {
   readonly link: MailboxLink;
   /** Trades `sdp` for the bridge's answer through the mailbox, as `clientId`; rejects as the page would. */
   readonly exchange: (sdp: string, clientId: string) => Promise<string>;
+  /** Spends the pending exchange's answer budget after its upload; no real-time wait. */
+  readonly elapseAnswerWait: () => Promise<void>;
   /** The call channel the accepted answer gave this phone; null until an exchange is accepted. */
   readonly call: () => CallRoutes | null;
   /**
@@ -132,10 +159,12 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
     return fetchStore(input, init);
   };
   // Links minted by a launcher name no user; the phone's offer then names none either.
-  const sdpExchange = mailboxExchange(link, null, fetchFn, FAST_TIMERS);
+  const clock = exchangeClock();
+  const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers);
   let call: CallRoutes | null = null;
   return {
     link,
+    elapseAnswerWait: clock.elapseAnswerWait,
     exchange: async (sdp, clientId) => {
       const accepted = await sdpExchange(sdp, clientId, new AbortController().signal);
       call = accepted.call;
