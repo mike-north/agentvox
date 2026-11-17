@@ -114,6 +114,7 @@ describe("agentEventSchema", () => {
     ["agent.notice (other)", { kind: "agent.notice", category: "other", message: "heads up" }],
     ["agent.changed", { kind: "agent.changed", description: DESCRIPTION }],
     ["request.taken-up", { kind: "request.taken-up", requestId: "r-1" }],
+    ["request.reoffered", { kind: "request.reoffered", requestId: "r-1" }],
     ["request.dropped", { kind: "request.dropped", requestId: "r-1", reason: "the prompt was not empty" }],
   ];
 
@@ -121,7 +122,7 @@ describe("agentEventSchema", () => {
     expect(agentEventSchema.parse(event)).toEqual(event);
   });
 
-  it("covers the ten kinds of agent event", () => {
+  it("covers the kinds of agent event", () => {
     const kinds = new Set(valid.map(([, e]) => (e as { kind: string }).kind));
     expect([...kinds].sort()).toEqual(
       [
@@ -131,6 +132,7 @@ describe("agentEventSchema", () => {
         "permission.requested",
         "permission.withdrawn",
         "request.dropped",
+        "request.reoffered",
         "request.taken-up",
         "tool.used",
         "turn.finished",
@@ -189,6 +191,7 @@ describe("agentEventSchema", () => {
       | "agent.changed"
       | "request.taken-up"
       | "request.dropped"
+      | "request.reoffered"
     >();
     // Readonly modifiers differ between the hand-written type and the inferred one, which
     // assignability ignores; each must accept the other.

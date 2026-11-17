@@ -49,6 +49,11 @@ export interface AgentAdapter {
    * withdrew it; false when it was never held, was already taken, or was already withdrawn.
    */
   withdraw(requestId: string): boolean;
+  /**
+   * Ends delivery bookkeeping after a terminal outcome. Prevents a later returned claim from
+   * being offered again; cannot cancel a prompt the host already owns. Late starts still emit.
+   */
+  stopFollowing?(requestId: string): void;
   /** Stops the agent's running turn. True when an interrupt was sent. */
   interrupt(): Promise<boolean>;
   /** What the agent reports happening in its session. */

@@ -271,23 +271,25 @@ export interface EventCatalogue {
   "request.refused": { readonly reason: string; readonly sinceHandoverMs: number };
   /** The plugin refused a request after the bridge had stopped waiting for it. */
   "request.refused-late": { readonly reason: string };
-  /** Unconfirmed when its window ran out, but the session is mid-turn: the window is renewed. */
+  /** A proven unsubmitted claim was offered anew, with a fresh delivery deadline. */
+  "request.reoffered": NoData;
+  /** Unconfirmed but still queued or mid-turn: another bounded confirmation window is allowed. */
   "request.confirm-extended": { readonly sinceHandoverMs: number; readonly windowMs: number };
   /** A turn ended before the request entered; the request may enter next. */
   "request.queued-behind-turn": NoData;
   /**
-   * The request ended undelivered (`reason`); a request not yet taken up was withdrawn first, and
+   * The request ended undelivered (`reason`); unclaimed offers were withdrawn first, and
    * the voice model was told when one could hear it. `durMs` is the time since the handover.
    */
   "request.undelivered": { readonly reason: UndeliveredReason; readonly sinceHandoverMs: number };
   /**
-   * The bridge stopped following a request the session has, because it was re-bound (`reason`):
-   * Claude has the request and carries on with it in that session, so this is not
+   * The bridge stopped following a host-owned request after a re-bind or an unstarted claim's
+   * delivery bound (`reason`). The host can still run it, so this is not
    * `request.undelivered`. `turn` took it up; null when it was handed over (claimed by the plugin,
    * or posted to the inbox) and waits behind Claude's current work. `durMs` is the time since the
    * handover.
    */
-  "request.stopped-following": { readonly reason: "re-bound"; readonly turn: number | null; readonly sinceHandoverMs: number };
+  "request.stopped-following": { readonly reason: "re-bound" | "start-timeout"; readonly turn: number | null; readonly sinceHandoverMs: number };
   /** The session went away while the request's turn was running. */
   "request.session-gone": NoData;
   /** The call ended while the request was in flight; it stays tracked, but nothing more about it is spoken. */

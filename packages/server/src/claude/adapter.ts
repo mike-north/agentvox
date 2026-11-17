@@ -407,6 +407,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return true;
   }
 
+  /** Forget recovery rights once the router has ended delivery; host-owned prompts may still run. */
+  stopFollowing(requestId: string): void {
+    this.#handoff.withdraw(requestId);
+    this.#offers.delete(requestId);
+    this.#offeredAt.delete(requestId);
+  }
+
   interrupt(): Promise<boolean> {
     if (this.#closed) return Promise.resolve(false);
     return (this.#deps.sendInterrupt ?? sendEscape)(this.#session.interrupt);
@@ -477,11 +484,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   #reoffer(id: string, offer: { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }): void {
     if (offer.reoffered && offer.mismatch) return;
-    if (offer.mismatch) offer.reoffered = true;
+    const freshAttempt = offer.mismatch;
+    if (freshAttempt) offer.reoffered = true;
     offer.mismatch = false;
     offer.claimedBy = null;
     offer.claimGeneration = null;
+    if (freshAttempt) this.#offeredAt.set(id, this.#now());
     this.#handoff.offer({ id, text: renderDelegationEnvelope(id, offer.request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null) });
+    if (freshAttempt) {
+      this.#emit({ level: "info", src: "bridge", kind: "request.reoffered", msg: "the previous claim was not submitted; offered anew", ids: { request: id }, data: {} });
+      this.#publish({ kind: "request.reoffered", requestId: id });
+    }
   }
 
   /** A mismatch proves the old claim was never submitted and can be offered once to the new id. */
@@ -767,14 +780,16 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       return;
     }
     if (this.#session.sessionId === null || this.#deps.relocate === undefined) {
-      this.#setReachable(false);
+      if (this.#confirmed) this.#setReachable(false);
       return;
     }
     const generation = this.#sessionGeneration;
     this.#relocating = this.#relocate(generation)
       .then((moved) => {
-        // A stale lookup or unconfirmed conversation cannot end a request held across a resume.
-        if (generation === this.#sessionGeneration && this.#confirmed && !moved && !this.#socketReachable) this.#setReachable(false);
+        // Retirement alone leaves a successor uncertain. Settled discovery plus a missing
+        // socket establishes loss even while the old conversation awaits a successor report.
+        const lost = moved === false || moved === "absent";
+        if (generation === this.#sessionGeneration && lost && (this.#confirmed || moved === "absent") && !this.#socketReachable) this.#setReachable(false);
       })
       .finally(() => {
         this.#relocating = null;
@@ -785,8 +800,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
   }
 
-  /** Whether the session was found running behind a different inbox socket, and adopted there. */
-  async #relocate(generation: number): Promise<boolean> {
+  /**
+   * True after adoption or reconfirmation; `absent` only after a successful lookup found no
+   * conversation. False also covers failed discovery, which cannot prove a retired queue lost.
+   */
+  async #relocate(generation: number): Promise<boolean | "absent"> {
     const { sessionId, socketPath } = this.#session;
     const lookUp = this.#deps.relocate;
     if (sessionId === null || lookUp === undefined) return false;
@@ -796,7 +814,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     } catch {
       return false;
     }
-    if (this.#closed || this.#sessionGeneration !== generation || this.#session.sessionId !== sessionId || found?.sessionId !== sessionId) return false;
+    if (this.#closed || this.#sessionGeneration !== generation || this.#session.sessionId !== sessionId) return false;
+    if (found === null) return "absent";
+    if (found.sessionId !== sessionId) return false;
     const reconfirmed = this.#confirmationRequested === generation && !this.#confirmed;
     if (this.#confirmationRequested === generation) {
       this.#confirmationRequested = null;
@@ -831,6 +851,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #setReachable(reachable: boolean): void {
     if (this.#closed || this.#reachable === reachable) return;
     this.#reachable = reachable;
+    if (!reachable) {
+      // Once loss is published, a returned old claim must not silently resurrect a told outcome.
+      for (const [id, offer] of this.#offers) if (offer.claimedBy !== null && !offer.mismatch) this.stopFollowing(id);
+    }
     const { label } = this.#session;
     this.#emit({
       level: reachable ? "info" : "warn",

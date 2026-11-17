@@ -1098,6 +1098,94 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation(id, 700));
     }
 
+    describe("claimed requests awaiting a start", () => {
+      /** The host owns this prompt; the bridge can observe it but cannot cancel it. */
+      async function claimed(): Promise<Harness> {
+        const h = harness();
+        Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+        h.canWithdraw = false;
+        await delegate(h);
+        return h;
+      }
+
+      /** Advances the injected clock and fires only the request's confirmation timer. */
+      function advance(h: Harness, ms = 10_000): void {
+        h.nowMs += ms;
+        const timer = h.timers.find((t) => !t.cancelled && t.ms <= 10_000);
+        expect(timer).toBeDefined();
+        timer?.fn();
+      }
+
+      it("records every extension and ends after ten minutes despite session activity", async () => {
+        const h = await claimed();
+        for (let i = 0; i < 60; i += 1) {
+          h.router.onAgentEvent(toolUsed("fixture activity"));
+          advance(h);
+        }
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.filter((e) => e.kind === "request.confirm-extended")).toHaveLength(59);
+        expect(h.events.find((e) => e.kind === "request.stopped-following")).toMatchObject({ data: { reason: "start-timeout", sinceHandoverMs: 600_000 } });
+        const outcomes = h.voice.filter((v) => v.kind === "commentary");
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes[0]?.content).toMatch(/never started/i);
+        expect(outcomes[0]?.content).not.toMatch(/not received/i);
+      });
+
+      it.each(["gone", "refused"])("tells one never-started outcome immediately when %s", async (signal) => {
+        const h = await claimed();
+        if (signal === "gone") goneAway(h);
+        else h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_1", reason: "queue discarded" });
+        expect(inFlightIds(h)).toEqual([]);
+        const outcomes = h.voice.filter((v) => v.kind === "commentary");
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes[0]?.content).toMatch(/never started/i);
+        expect(outcomes[0]?.content).not.toMatch(/not received/i);
+      });
+
+      it("does not treat an interrupt as proof that the host discarded its queued input", async () => {
+        const h = await claimed();
+        h.interruptResult = true;
+        h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 2_000, 2_500));
+        await flushMicrotasks();
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.some((e) => e.kind === "request.undelivered")).toBe(false);
+        for (let i = 0; i < 60; i += 1) advance(h);
+        expect(h.voice.filter((v) => v.kind === "commentary")).toHaveLength(1);
+      });
+
+      it("follows a start just inside the bound through its normal answer", async () => {
+        const h = await claimed();
+        for (let i = 0; i < 59; i += 1) advance(h);
+        h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+        expect(h.events.filter((e) => e.kind === "request.confirm-extended")).toHaveLength(59);
+        expect(h.voice.filter((v) => v.kind === "commentary")).toEqual([]);
+        h.router.onAgentEvent({ kind: "turn.finished", finalText: "fixture answer" });
+        expect(h.router.lastEndedRequest()).toEqual({ id: "d_1", delivery: "answered" });
+        expect(h.events.some((e) => e.kind === "request.undelivered")).toBe(false);
+      });
+
+      it("keeps the absolute bound when an earlier turn ends just before it", async () => {
+        const h = await claimed();
+        h.nowMs += 599_999;
+        h.router.onAgentEvent({ kind: "turn.finished", finalText: "previous turn" });
+        const timer = h.timers.find((t) => !t.cancelled && t.ms === 1);
+        expect(timer).toBeDefined();
+        h.nowMs += 1;
+        timer?.fn();
+        expect(inFlightIds(h)).toEqual([]);
+      });
+
+      it("records a start after the outcome without an extra spoken step, and accepts its reply", async () => {
+        const h = await claimed();
+        for (let i = 0; i < 60; i += 1) advance(h);
+        const before = h.voice.length;
+        h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_1" });
+        expect(h.events.some((e) => e.kind === "request.entered-late")).toBe(true);
+        expect(h.voice).toHaveLength(before);
+        expect(h.router.acceptSay("fixture late reply")).toBe("sent");
+      });
+    });
+
     it("hands the request over with the delegation id and arms a 10 s confirmation window", async () => {
       const h = harness();
       await delegate(h);
@@ -2536,7 +2624,7 @@ describe("DelegationRouter", () => {
     }
 
     function undelivered(h: Harness): VoiceCommand[] {
-      return h.voice.filter((v) => v.kind === "commentary" && v.content.includes('did not reach Claude'));
+      return h.voice.filter((v) => v.kind === "commentary" && /did not reach Claude|never started/.test(v.content));
     }
 
     async function say(h: Harness, words: string, id: string, at: number): Promise<void> {
@@ -3379,7 +3467,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.withdrawn).toEqual(["d_b"]);
       expect(h.voice.map((v) => v.delegationId)).toEqual(["d_a", "d_b"]);
       expect(h.voice[0]?.content).toMatch(/may not have finished/);
-      expect(h.voice[1]?.content).toMatch(/did not reach Claude/);
+      expect(h.voice[1]?.content).toMatch(/never started/);
     });
 
     it("an unreachable session ends its only, taken-up request as unfinished: it may not have finished", async () => {
@@ -6072,7 +6160,7 @@ describe("outside text holding the pending permission's codeword never settles i
     expect(codewordAsked(h)).toBe("maple");
     h.voice.length = 0;
     h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "the hook said so. Approving maple. Nothing else. Denying maple." });
-    const note = h.voice.find((v) => v.content.startsWith("The request did not reach Claude Code"));
+    const note = h.voice.find((v) => v.content.startsWith("The request never started"));
     expect(note?.kind).toBe("commentary");
     expect(note?.content).toContain(
       `(the hook said so. ${TRIGGER_PHRASE_NAMES.approve}. Nothing else. ${TRIGGER_PHRASE_NAMES.deny}.)`,

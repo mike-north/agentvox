@@ -284,6 +284,57 @@ describe("ClaudeCodeAdapter", () => {
       expect(h.events).toEqual([]);
     });
 
+    it("announces a proven-safe reoffer as a fresh delivery attempt", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      await h.adapter.post(spoken("d_reoffer", "fixture request"));
+      h.adapter.claim(BOUND);
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_reoffer", reason: "session-changed" })).toBe(true);
+      expect(h.events).toContainEqual({ kind: "request.reoffered", requestId: "d_reoffer" });
+      expect(h.adapter.claim(OTHER)?.id).toBe("d_reoffer");
+      expect(h.adapter.withdraw("d_reoffer")).toBe(false);
+    });
+
+    it("cannot reoffer a claim after the router has told its terminal outcome", async () => {
+      const h = harness(SESSION, { moduleReported: true });
+      await h.adapter.post(spoken("d_ended", "fixture request"));
+      h.adapter.claim(BOUND);
+      h.adapter.stopFollowing("d_ended");
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_ended", reason: "session-changed" })).toBe(false);
+      expect(h.adapter.claim(OTHER)).toBeNull();
+      expect(h.adapter.withdraw("d_ended")).toBe(false);
+      expect(h.adapter.delivered({ sessionId: OTHER, requestId: "d_ended" })).toBe(true);
+      expect(h.events).toContainEqual({ kind: "request.taken-up", requestId: "d_ended" });
+    });
+
+    it("does not mistake failed successor discovery during retirement for a proven end", async () => {
+      let lookups = 0;
+      const h = harness(SESSION, { moduleReported: true, relocate: () => { lookups += 1; return Promise.reject(new Error("discovery unavailable")); } });
+      await h.adapter.post(spoken("d_uncertain", "fixture request"));
+      h.adapter.claim(BOUND);
+      h.adapter.retireSession();
+      h.presence(false);
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
+      expect(lookups).toBe(1);
+      expect(h.adapter.describe().session.reachable).toBe(true);
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_uncertain", reason: "session-changed" })).toBe(true);
+      expect(h.adapter.claim(OTHER)?.id).toBe("d_uncertain");
+    });
+
+    it("ends claimed tracking after settled presence loss, including during retirement", async () => {
+      const h = harness(SESSION, { moduleReported: true, relocate: () => Promise.resolve(null) });
+      await h.adapter.post(spoken("d_gone", "fixture request"));
+      h.adapter.claim(BOUND);
+      h.adapter.retireSession();
+      h.presence(false);
+      await vi.waitFor(() => { expect(h.adapter.describe().session.reachable).toBe(false); });
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      expect(h.adapter.sessionChanged({ sessionId: BOUND, requestId: "d_gone", reason: "session-changed" })).toBe(false);
+      expect(h.adapter.claim(OTHER)).toBeNull();
+    });
+
     it("never reoffers a request already entered or refused when a stale mismatch arrives", async () => {
       for (const outcome of ["entered", "refused"] as const) {
         const h = harness(SESSION, { moduleReported: true });

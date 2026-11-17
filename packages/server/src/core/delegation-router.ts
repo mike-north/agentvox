@@ -40,8 +40,9 @@
  *    arrived, when none had; see {@link SpeechSettleTimings}) and tracked by id in the delivery ledger
  *    (`bridge/request-ledger.ts`) until it ends `answered` or `undelivered`, or, when the bridge
  *    is re-bound after the session took it up or after its adapter handed it over beyond recall,
- *    `stopped-following`: the session has it, and the bridge no longer follows it. Nothing is
- *    superseded or forgotten, not even when the call ends.
+ *    or a claimed prompt exhausts its start bound, `stopped-following`: the session has it, and
+ *    the bridge no longer follows it. Nothing is superseded or forgotten, not even when the
+ *    call ends.
  *  - Every word the user said reaches exactly one request: a fragment that arrives after its
  *    request was cut goes to the next one, never nowhere. A delegation that brings no words of its
  *    own, close to a turn whose words a request still in flight claimed, is that request delegated
@@ -62,8 +63,9 @@
  *    the desktop app may drop it unseen), so the router waits for the session to report the
  *    request taken up (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
  *    which may belong to an earlier turn): within its own short window of idle time, renewed for
- *    as long as a turn it may be queued behind is still running. When nothing confirms it, the
- *    voice model is told so and the request ends undelivered.
+ *    as long as a turn it may be queued behind is still running. A claimed host-owned prompt is
+ *    followed only for a bounded delivery attempt. When nothing confirms it, the voice model is
+ *    told what is known, without claiming a host-owned prompt cannot still start late.
  *  - Only the end of a turn answers a request. A request belongs to the turn that took it up
  *    (Claude Code may fold a prompt queued mid-turn into the running turn, so one turn can take up
  *    several); that turn's Stop answers them all. A `say` never does: Claude may speak mid-turn,
@@ -513,6 +515,14 @@ export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
 export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 
 /**
+ * Maximum follow-up for a claimed prompt that has not started, measured from its delivery
+ * attempt, regardless of other session activity. Matches the allowance for one long tool call;
+ * waiting longer would leave a discarded queue silent indefinitely. A proven unsubmitted claim
+ * offered anew gets a fresh attempt. Expiry cannot cancel a host-owned prompt or rule out a late start.
+ */
+export const CLAIMED_REQUEST_START_BOUND_MS = DEFAULT_BUSY_SILENCE_MS;
+
+/**
 /**
  * What the voice model is told about a request the bridge gives up on because it was re-bound to
  * a session before the session took the request up: whether it was in flight there or still
@@ -731,6 +741,8 @@ export class DelegationRouter {
   readonly #splitter = new SentenceSplitter();
   /** Every spoken request handed over, by id, and how each ended. */
   readonly #ledger: RequestLedger;
+  /** Start of a fresh delivery attempt after a proven-safe reoffer; initial attempts use the ledger. */
+  readonly #deliveryAttemptAt = new Map<string, number>();
   /** Passive lexical diagnostics, with windows supplied by actual request and say attribution. */
   readonly #earlyOutcomeWords: EarlyOutcomeWords;
   /** The number of the newest turn opened; turns are numbered from 1 per router. */
@@ -1700,7 +1712,7 @@ export class DelegationRouter {
           reason: "session-gone",
           why: "its session is no longer running",
           withdraw: true,
-          tell: `The request did not reach Claude Code: its session is no longer running. Tell ${this.#user().name} it was not received.`,
+          tell: `The request never started: its session is no longer running. Tell ${this.#user().name} and offer to try again.`,
         });
       }
     }
@@ -1789,6 +1801,12 @@ export class DelegationRouter {
         this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
         this.#onRequestReceived(event.requestId, "plugin");
         return;
+      case "request.reoffered":
+        if (this.#inFlight(event.requestId)?.turn === null) {
+          this.#deliveryAttemptAt.set(event.requestId, this.#now());
+          this.#armWindow(event.requestId);
+        }
+        return;
       case "request.dropped":
         this.#onRequestDropped(event.requestId, event.reason);
         return;
@@ -1807,6 +1825,7 @@ export class DelegationRouter {
   /** Records a ledger transition as its event, timed from the handover, and republishes status. */
   #onTransition(record: RequestRecord, transition: RequestTransition): void {
     if (isEnded(transition.state)) {
+      this.#deliveryAttemptAt.delete(record.id);
       if (this.#recapRequests.delete(record.id) && this.#gap !== null) {
         if (transition.state === "answered") this.#gap.requestsEnded += 1;
         else if (record.turn === null) this.#gap.notTakenUp += 1;
@@ -1979,6 +1998,7 @@ export class DelegationRouter {
     const record = this.#inFlight(id);
     if (record === null) return;
     if (how.withdraw) this.#deps.agent()?.withdraw(id);
+    this.#deps.agent()?.stopFollowing?.(id);
     const sinceHandoverMs = this.#msSinceHandover(record);
     this.#ledger.undeliver(id);
     this.#emit({
@@ -2000,11 +2020,24 @@ export class DelegationRouter {
    * taken up. Other requests' windows are untouched.
    */
   #armWindow(requestId: string): void {
-    const windowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
+    const normalWindowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
+    const record = this.#inFlight(requestId);
+    const remaining = record === null ? normalWindowMs : CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record);
+    const windowMs = this.#deps.agent()?.deliveryRequiresTimelyClaim === true ? Math.max(0, Math.min(normalWindowMs, remaining)) : normalWindowMs;
     const cancel = this.#setTimer(() => {
       this.#onWindowLapsed(requestId, windowMs);
     }, windowMs);
     this.#ledger.setWindow(requestId, { cancel });
+  }
+
+  /** Elapsed time in this delivery attempt; reoffers do not rewrite the request's history. */
+  #attemptElapsed(record: RequestRecord): number {
+    return this.#now() - (this.#deliveryAttemptAt.get(record.id) ?? record.handedOverAt);
+  }
+
+  /** An unstarted host-owned prompt is not evidence of non-receipt or successful cancellation. */
+  #neverStartedNote(): string {
+    return `The request never started while the bridge was following it. Tell ${this.#user().name} and offer to try again. The host may still start it later; this deadline does not cancel it.`;
   }
 
   /** How long ago `record` was handed over, worded for the log. */
@@ -2074,7 +2107,7 @@ export class DelegationRouter {
       reason: "refused",
       why: "the session's plugin refused it",
       withdraw: false,
-      tell: `The request did not reach Claude Code: its session refused it (${reportedText(reason, MAX_REFUSAL_REASON_CHARS)}). Tell ${this.#user().name} and offer to try again.`,
+      tell: `The request never started: the session refused it (${reportedText(reason, MAX_REFUSAL_REASON_CHARS)}). Tell ${this.#user().name} and offer to try again.`,
     });
   }
 
@@ -2083,10 +2116,23 @@ export class DelegationRouter {
     if (record === null || record.state === "taken-up") return;
     const agent = this.#deps.agent();
     if (agent?.deliveryRequiresTimelyClaim === true) {
-      // A claim may already be queued inside the host, where withdrawal cannot cancel it.
-      // Keep following that request rather than telling the user it cannot run.
+      // A claim belongs to the host and cannot be cancelled by withdrawing an offer.
       if (!agent.withdraw(requestId)) {
-        this.#armWindow(requestId);
+        if (this.#attemptElapsed(record) >= CLAIMED_REQUEST_START_BOUND_MS) {
+          // The host still owns the prompt. Ending observation cannot honestly create the
+          // surface's non-receipt warning, so use the existing stopped-following ending.
+          if (this.#ledger.stopFollowing(requestId)) {
+            agent.stopFollowing?.(requestId);
+            const sinceHandoverMs = this.#msSinceHandover(record);
+            this.#emit({ level: "warn", kind: "request.stopped-following", msg: "claimed prompt has not started within the delivery bound; no longer following it", ids: { request: requestId }, data: { reason: "start-timeout", turn: null, sinceHandoverMs }, durMs: sinceHandoverMs });
+            this.#voiceAbout(requestId, "commentary", this.#neverStartedNote());
+            this.#outlivedCall.delete(requestId);
+          }
+        } else {
+          const nextWindowMs = Math.min(windowMs, CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record));
+          this.#emit({ level: "info", kind: "request.confirm-extended", msg: "claimed prompt still awaits take-up; extending within its delivery bound", ids: { request: requestId }, data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs: nextWindowMs } });
+          this.#armWindow(requestId);
+        }
         return;
       }
       this.#undeliver(requestId, {
@@ -3035,9 +3081,12 @@ export class DelegationRouter {
       // Claude Code sends no Stop for an interrupted turn, so the turn ends here.
       this.#sessionBusy = false;
       this.#closeTurn(null);
-      // The user asked Claude to stop: a request not yet taken up must not start afterwards.
+      // Take back offers still ours. Sending Escape does not prove the host discarded a
+      // claimed prompt, so follow those until an explicit refusal, session loss or their bound.
+      const agent = this.#deps.agent();
       for (const record of this.#waiting()) {
-        this.#undeliver(record.id, { reason: "stopped", why: "Claude was stopped before it took the request up", withdraw: true, tell: null });
+        if (agent?.deliveryRequiresTimelyClaim === true && !agent.withdraw(record.id)) continue;
+        this.#undeliver(record.id, { reason: "stopped", why: "Claude was stopped before it took the request up", withdraw: agent?.deliveryRequiresTimelyClaim !== true, tell: null });
       }
       return;
     }

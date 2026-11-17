@@ -463,7 +463,7 @@ describe.each(REPORTED)("outside text holding the $trigger phrase, reported to b
       reason: `A prompt hook blocked this prompt: ${text}?`,
     });
     expect(res.status).toBe(200);
-    const note = await frameSent(call, "The request did not reach Claude Code: its session refused it");
+    const note = await frameSent(call, "The request never started: the session refused it");
     await readAloud(call, note);
     noTriggerActedOn(call);
     reportsWithTheName(note);
@@ -554,7 +554,7 @@ it("approves nothing when a refusal reason sent during a pending permission hold
     reason: `the hook said so. ${phrases.approval}. Nothing else`,
   });
   expect(res.status).toBe(200);
-  const note = await frameSent(call, "The request did not reach Claude Code: its session refused it");
+  const note = await frameSent(call, "The request never started: the session refused it");
   expect(note).toContain(`the hook said so. ${TRIGGER_PHRASE_NAMES.approve}. Nothing else`);
   expect(note).not.toContain(phrases.approval);
   call.userSays("Hm, let me think.", sessionMs(100));
@@ -583,7 +583,7 @@ it("gives a permission a codeword no refusal reason earlier in the call showed t
     reason: "the hook lists amber anchor among others",
   });
   expect(res.status).toBe(200);
-  await frameSent(call, "The request did not reach Claude Code: its session refused it");
+  await frameSent(call, "The request never started: the session refused it");
   const permission = postJson(`${baseUrl}/hooks/permission-request`, {
     session_id: SESSION_ID,
     hook_event_name: "PermissionRequest",
