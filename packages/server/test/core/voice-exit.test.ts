@@ -78,7 +78,7 @@ describe("the router's exit to the voice model, behind a frame that did not name
   ])("names the $trigger phrase a refusal reason quoted, and records that it had to", async ({ trigger, phrase }) => {
     const { router, voice, events } = await routerWithRequest();
     router.onAgentEvent(dropped(`A prompt hook blocked this prompt: Is it this? ${phrase}. Or longer?`));
-    const note = voice.find((v) => v.content.startsWith("The request did not reach Claude Code"));
+    const note = voice.find((v) => v.content.startsWith("The request never started"));
     expect(note?.kind).toBe("commentary");
     expect(note?.content).toContain(`Is it this? ${TRIGGER_PHRASE_NAMES[trigger]}. Or longer?`);
     expect(containsTriggerPhrase(note?.content ?? phrase, null)).toBe(false);
@@ -100,7 +100,7 @@ describe("the router's exit to the voice model, behind a frame that did not name
     const { router, voice, events } = await routerWithRequest();
     router.onAgentEvent(dropped("the session is busy"));
     expect(voice.map((v) => v.content)).toEqual([
-      'The request did not reach Claude Code: its session refused it (the session is busy). Tell the user and offer to try again.',
+      'The request never started: the session refused it (the session is busy). Tell the user and offer to try again.',
     ]);
     expect(events.filter((e) => e.kind === "voice.command.named")).toEqual([]);
   });

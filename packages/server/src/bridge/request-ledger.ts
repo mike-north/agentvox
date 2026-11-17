@@ -15,8 +15,9 @@
  *    went away before the turn ended, so it may not have finished. It is never `undelivered`.
  *  - `stopped-following` is terminal from `delivered` or `taken-up`: the agent has the request
  *    (it took it up, or its adapter could not take back a request already handed over), but the
- *    bridge no longer follows it (it was re-bound to a session), so it will see no answer. It is
- *    never `undelivered`, which means the request did not reach the session. It is the bridge's own
+ *    bridge no longer follows it (a re-bind, or an unstarted claim exhausted its bound), so
+ *    it will see no answer. It is never `undelivered`, which means the request did not reach the
+ *    session. It is the bridge's own
  *    bookkeeping: no surface is shown it, so it is not one of the contract's delivery states.
  *  - Only a started turn answers: `answer` needs `taken-up`, so a `say` or a delivery report can
  *    never end a request that the agent has not started on.

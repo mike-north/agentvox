@@ -164,3 +164,33 @@ so the `say` tool and `vox say` are unchanged.
   the desktop host drops idle posts. The confirmation window reports the loss.
 - **A request spoken within a few seconds of binding** may arrive before the plugin's first state
   poll. It then goes to the inbox, and in the desktop app the timeout reports it.
+
+### Claimed prompts awaiting a start
+
+An interactive session that reports its identity owns a prompt once it claims it. Withdrawal can
+remove an unclaimed offer, but cannot cancel input already queued in the host. The bridge follows
+that input for ten minutes from the delivery attempt, even if other tools, turns or notifications
+keep arriving. This uses the same allowance as a single long tool call. A turn ending can shorten
+the next confirmation interval to the remaining allowance; it cannot extend the total wait.
+
+A refusal report ends the wait immediately. Process/socket loss, settled against discovery, also
+ends it; retirement during clear or resume alone does not prove loss, nor does failed discovery
+prove that a retired conversation has no successor. A Stop, an idle notification or sending Escape
+can end the preceding turn without proving queued input was discarded. Those cases continue to
+be followed until a per-request report or the bound resolves them.
+
+A returned claim explicitly marked unsubmitted can still be offered to the successor conversation.
+That begins another delivery attempt and another ten-minute allowance. Once an outcome has been
+told, the adapter discards the request's recovery eligibility, preventing a later mismatch report
+from both reoffering it and leaving the caller told it failed.
+
+If the allowance expires, the voice transport receives the existing commentary outcome saying the
+request never started during observation and offering a retry. It also states that the host may
+start it later. The ledger ends observation as `stopped-following`, so the page and band do not
+mistake uncertainty for proven non-receipt. A subsequent start records `request.entered-late`;
+replies still use the ordinary reply path, without an additional spoken announcement. The caller
+may already have asked again.
+
+The event catalogue in `src/observability/events.ts` describes `request.reoffered`, each
+`request.confirm-extended`, and `request.stopped-following` with reason `start-timeout`. These
+entries contain identifiers, timing and fixed reasons, never the request or reply text.

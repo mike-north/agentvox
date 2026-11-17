@@ -145,6 +145,8 @@ export const agentDescriptionSchema = z.strictObject({
  *    session).
  *  - `request.taken-up`: the session started on a delivered request.
  *  - `request.dropped`: the session refused a request it had claimed, and why.
+ *  - `request.reoffered`: the previous claim was proven unsubmitted and offered anew; its
+ *    delivery deadline starts again, without reporting a failure to the caller.
  *
  * A spoken reply is not an event. It reaches the call only through the bridge's `say` route, which
  * checks the live call's reply token, so no adapter can make the call speak by emitting.
@@ -159,6 +161,7 @@ export type AgentEvent =
   | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
   | { readonly kind: "agent.changed"; readonly description: AgentDescription }
   | { readonly kind: "request.taken-up"; readonly requestId: string }
+  | { readonly kind: "request.reoffered"; readonly requestId: string }
   | { readonly kind: "request.dropped"; readonly requestId: string; readonly reason: string };
 
 /** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. */
@@ -172,5 +175,6 @@ export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
   z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),
   z.strictObject({ kind: z.literal("request.taken-up"), requestId: z.string() }),
+  z.strictObject({ kind: z.literal("request.reoffered"), requestId: z.string() }),
   z.strictObject({ kind: z.literal("request.dropped"), requestId: z.string(), reason: z.string() }),
 ]);
