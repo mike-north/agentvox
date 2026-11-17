@@ -681,7 +681,7 @@ export class AgentVoxServer {
       moduleReported: context?.moduleReported === true || (session.sessionId !== null && this.#sessionReports.get(session.sessionId) !== null),
       watchPresence: (socketPath, onChange) => watchSessionPresence(socketPath, onChange, this.#opts.presence ?? {}),
       relocate: (sessionId) => this.#lookUpSession(sessionId, context?.listingBased === true),
-      postToInbox: async (bound, text) => {
+      postToInbox: async (bound, text, signal) => {
         if (await this.#socketValidationSupported()) await this.#checkInbox(bound.socketPath);
         const canWrite = (): boolean => {
           const id = bound.sessionId;
@@ -690,7 +690,7 @@ export class AgentVoxServer {
             (current === null || (current.socketPath === bound.socketPath && current.token === bound.token)));
         };
         if (!canWrite()) throw new Error("This session is no longer using that inbox.");
-        return postToSession(bound, text, { canWrite });
+        return postToSession(bound, text, { canWrite, signal });
       },
       sendInterrupt: (capability) => sendEscape(capability, { runCommand: this.#commands.run }),
       emit: this.#emit,
@@ -1285,7 +1285,6 @@ export class AgentVoxServer {
     this.#clearCallNotices();
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
-    this.#adapter?.close();
     // No command the bridge started may outlive it: a `claude agents` lookup left running would
     // still write the user's Claude state after the bridge has gone.
     const stoppingCommands = this.#commands.close();
@@ -1295,9 +1294,10 @@ export class AgentVoxServer {
       this.#closeRequests.set(this.#live, "bridge-stopping");
       await this.#live.close();
     }
-    // Normally the call end has reached the router; after a close timeout it may arrive later
-    // and the closed router ignores it. Stop its timers before the listener reports the stop.
+    // Let the call settle its unheard replies, then end delivery before cancelling its transport:
+    // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
+    this.#adapter?.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.

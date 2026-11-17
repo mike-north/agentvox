@@ -24,6 +24,8 @@ export interface PostOptions {
   readonly replyWindowMs?: number;
   /** A caller can withdraw authority before any bytes are written to a connected inbox. */
   readonly canWrite?: () => boolean;
+  /** Ends an in-flight connection and its deadlines when the owning adapter closes. */
+  readonly signal?: AbortSignal;
 }
 
 /** Outcome of a post: whatever the session wrote back (usually nothing), and how long it took. */
@@ -67,6 +69,7 @@ export function encodeInboxUserMessage(text: string): string {
  * Connects to the session's inbox socket, sends the (optional) auth line and `text` as a user
  * message, then collects any response for a short window before closing.
  * Rejects with an error naming the socket path if the connection fails or times out.
+ * Owner cancellation rejects and releases the connection and timers; it cannot recall sent bytes.
  */
 export function postToSession(
   session: Pick<BoundSession, "socketPath" | "token">,
@@ -78,6 +81,7 @@ export function postToSession(
   const { socketPath, token } = session;
 
   return new Promise<PostResult>((resolve, reject) => {
+    opts.signal?.throwIfAborted();
     const startedAt = performance.now();
     let connectMs = 0;
     const socket = connect(socketPath);
@@ -89,6 +93,7 @@ export function postToSession(
     let replyTimer: NodeJS.Timeout | undefined;
 
     function cleanup(): void {
+      opts.signal?.removeEventListener("abort", abort);
       clearTimeout(connectTimer);
       clearTimeout(replyTimer);
       connectTimer = undefined;
@@ -114,6 +119,14 @@ export function postToSession(
       resolve({ reply: replyBuffer.toString("utf8"), replyBytes: replyBuffer.length, connectMs, totalMs });
     }
 
+    /** Cancellation ends transport observation; bytes already accepted cannot be recalled. */
+    function abort(): void {
+      const reason: unknown = opts.signal?.reason;
+      fail(reason instanceof Error ? reason : new Error("The inbox post was cancelled."));
+    }
+
+    opts.signal?.addEventListener("abort", abort, { once: true });
+
     socket.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
@@ -123,6 +136,7 @@ export function postToSession(
       fail(new Error(`Could not post to Claude Code inbox socket ${socketPath}: ${error.message}`, { cause: error }));
     });
     socket.on("connect", () => {
+      if (settled) return;
       if (opts.canWrite?.() === false) {
         fail(new Error("This session is no longer using that inbox."));
         return;
@@ -132,7 +146,7 @@ export function postToSession(
       connectTimer = undefined;
       const payload = (token === null ? "" : encodeInboxAuth(token)) + encodeInboxUserMessage(text);
       socket.write(payload, (error) => {
-        if (error) return; // surfaced through the "error" event
+        if (error || settled) return; // errors surface through the "error" event; cancellation must not rearm a timer
         replyTimer = setTimeout(finish, replyWindowMs);
       });
     });
