@@ -67,7 +67,8 @@ A few things that make this work as a conversation rather than a command line wi
 Windows is unsupported.
 
 Agent Vox has two parts: the `vox` command (the bridge server) and a Claude Code plugin (the
-`/vox`, `/agentvox:vox` and `/agentvox:link` commands, the hooks and the status bar with its Call button).
+`/vox`, `/agentvox:vox`, `/agentvox:link` and `/agentvox:vox-feedback` commands, the hooks and the
+status bar with its Call button).
 
 > The `agentvox` package is public on npm. The plugin's marketplace is the
 > `mike-north/agentvox` GitHub repository, which is not public yet, so the two `claude plugin`
@@ -262,6 +263,18 @@ Use **End** on the page, or **Hang up** on the bar, to hang up. A call is never 
 asking: pressing Call in another session while a call is up asks, in one line on that session's
 bar, whether to hang up the call where it is and call from there. Hanging up ends only the call;
 Claude's work in the first session carries on.
+
+## Share feedback
+
+Type `/agentvox:vox-feedback` in Claude Code to prepare a bug report, enhancement request or
+general feedback about Agent Vox. It asks only for missing details and drafts a report about
+product behavior, excluding conversation content and identifying details. Review the exact
+title, label and body in the terminal; nothing is filed until you explicitly approve that draft.
+During a call, the spoken reply points you to the terminal for review.
+
+Filing uses GitHub CLI (`gh`) and requires access to this repository, which is private for now.
+If the CLI is unavailable, you are not signed in or you lack access, you get the finished draft
+to file yourself and an explanation. This command starts only when you type it yourself.
 
 ## How it works
 

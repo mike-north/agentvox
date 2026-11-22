@@ -2,6 +2,6 @@
   "name": "@agtvox/plugin",
   "private": true,
   "version": "0.6.0",
-  "description": "Claude Code plugin for Agent Vox: the /voice command, hooks, and the voice-etiquette skill",
+  "description": "Claude Code plugin for Agent Vox: /vox, /agentvox:link, /agentvox:vox-feedback, hooks, and voice etiquette",
   "type": "module"
 }
