@@ -8,15 +8,12 @@ instead, you cannot call it. Many parts of Agent Vox also assume Claude: what th
 itself, the notes it reads you, the status on the companion page (the browser page that holds your
 microphone and speaker) and the setup checks.
 
-**What changes for you.** You will be able to call a Codex session you can see on screen, ask it
-something (the first test is "what branch am I on?") and hear its answer. Codex can answer aloud
-the same two ways Claude can: through a tool it is given, or through a command it runs in the
-terminal. Asking it to stop affects only the Codex task running in your session. Approval prompts
-that voice cannot handle stay in the terminal, and you are told so; nothing is approved silently.
-If a request's handover is interrupted, Agent Vox tells you it does not know whether Codex got it,
-rather than calling it failed or offering a retry as safe. We don't yet know whether Codex can show
-a status strip or offer a phone-link command inside the session, so neither is promised at first.
-Claude Code keeps working as it does today.
+**What changes for you.** You will be able to call a Codex session you can see on screen and hear
+its answer, given aloud through a tool or a terminal command, the same two ways as Claude. Approval
+prompts that voice cannot handle stay in the terminal, and you are told so. If a handover is
+interrupted, you are told Agent Vox does not know whether Codex got the request, not that it failed.
+We don't yet know whether Codex can show a status strip or offer a phone-link command inside the
+session, so neither is promised at first. Claude Code keeps working as it does today.
 
 **How it ships.**
 
@@ -31,44 +28,35 @@ Claude Code keeps working as it does today.
 
 **Decisions needed.**
 
-1. **Which agent and session?** Picking the agent and session yourself shows exactly where your
-   words go but adds a step; automatic detection or a saved default is quicker but can pick the
-   wrong one. When several match you must choose; decide the default and how a call switches
-   targets.
-2. **Starting or joining Codex.** A dedicated way to start Codex creates a session Agent Vox can
-   join, but changes how you start Codex; joining a Codex you already started is less disruptive
-   but is not always possible. Decide what you are offered when joining fails, including whether
-   you are asked to restart Codex, and who owns the background program that Codex sessions share.
-3. **Tool or command setup.** Both ways of answering aloud are offered: giving Codex a tool, or
-   letting it run the terminal command. They differ in setup and in what Codex's safety limits
-   allow. Decide the setup steps, whether one is suggested, and how to explain when Codex's limits
-   stop it reaching Agent Vox, without forcing either way.
-4. **How a spoken request looks.** A visible mark and reply instructions show the request was
-   spoken and let Codex answer aloud, but add text to the conversation; an unmarked request looks
-   cleaner but can look typed, and still needs a safe way to carry the instructions and the call's
-   private reply code. Decide the look and how that code reaches the session.
-5. **While Codex is busy.** Waiting until the current task ends keeps things in order but delays
-   your request; adding it to the running task acts sooner but can derail that work. Decide which,
-   and what you hear when a request is waiting, started, uncertain or failed.
-6. **Permissions.** Approving by voice where it works is convenient; approving only in the terminal
-   is stricter but avoids guessing what a prompt means. Decide how you are told about prompts voice
-   cannot handle, timeouts and prompts answered in the terminal first, and the default when voice
-   approval is unavailable.
-7. **Controls and feedback.** The companion page or a terminal command can start and end calls;
-   something inside Codex (a command, status line or status strip) would save switching windows
-   but needs Codex to support it. Decide which controls, status, notices and setup messages are
-   required, including how you learn that a spoken reply was dropped, and whether starting without
-   Claude's status strip and in-session phone-link command is acceptable and how to explain it.
-8. **Connection and recovery.** A private shared Codex background program lets several windows use
-   one session but adds setup and trust choices; one that Agent Vox runs itself is easier to keep
-   separate but changes how Codex starts and stops. Decide what you see when the connection drops,
-   when delivery is unclear or when versions don't match, and whether reconnecting is automatic.
-   When the outcome is unknown, decide how to explain that the request may still run and what
-   retry to offer, knowing a retry can do the work twice.
-9. **Who the voice says it is.** The voice can name the agent or stay neutral, and the page can
-   name the agent or show neutral status. Decide how the voice explains its link to the terminal
-   and how its notes name the agent. Names make the target obvious; neutral wording is uniform but
-   makes the target less visible.
+1. **Which agent and session?** How should a call know which session to talk to? Picking it
+   yourself shows exactly where your words go but adds a step; automatic detection or a saved
+   default is quicker but can pick the wrong one.
+2. **Starting or joining Codex.** How should Agent Vox reach a Codex session? A dedicated way to
+   start Codex creates a session it can join but changes how you start Codex; joining a Codex you
+   already started is less disruptive but is not always possible.
+3. **Tool or command setup.** How should setup present the two ways Codex answers aloud? Giving
+   Codex a tool and letting it run the terminal command differ in setup steps and in what Codex's
+   safety limits allow, and neither is forced on you.
+4. **How a spoken request looks.** How should a spoken request appear in the Codex session? A
+   visible mark with reply instructions shows it was spoken and lets Codex answer aloud but adds
+   text to the conversation; an unmarked request looks cleaner but can look typed, and still needs
+   a safe way to carry the instructions and the call's private reply code.
+5. **While Codex is busy.** What happens to a request made while Codex is working? Waiting until
+   the current task ends keeps things in order but delays your request; adding it to the running
+   task acts sooner but can derail that work.
+6. **Permissions.** How should Codex's approval prompts be answered? Approving by voice where it
+   works is convenient; approving only in the terminal is stricter but avoids guessing what a
+   prompt means.
+7. **Controls and feedback.** Where do you start, end and follow a call? The companion page or a
+   terminal command works without help from Codex; something inside Codex, such as a command or
+   status line, saves switching windows but needs Codex to support it, and without it Codex calls
+   lack Claude's status strip and in-session phone-link command.
+8. **Connection and recovery.** How is the link to Codex set up, and what happens when it breaks?
+   A private shared Codex background program lets several windows use one session but adds setup
+   and trust choices; one that Agent Vox runs itself is easier to keep separate but changes how
+   Codex starts and stops.
+9. **Who the voice says it is.** Should the voice and the page name the agent? Naming it makes the
+   target obvious; neutral wording is uniform but makes the target less visible.
 
 ## Scope and evidence
 
