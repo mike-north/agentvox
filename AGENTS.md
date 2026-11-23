@@ -64,19 +64,26 @@ Run from the repository root (Node 24, pnpm via `packageManager`).
 ### Fast typecheck and lint while iterating
 
 While editing the server package or the contracts package, run `pnpm check:ts` instead of
-`pnpm check` or a package's own `check`. It runs five separate Nx tasks (`check:typecheck`,
-`check:typecheck-web` for the browser page's DOM tsconfig and `check:lint-ts` on the server;
-`check:typecheck` and `check:lint-ts` on contracts) and replays any whose inputs have not changed
-since it last passed in this checkout, so an unchanged rerun takes seconds instead of a minute.
-Uncommitted and new files count as changes. One task on its own is
+`pnpm check` or a package's own `check`. It runs five checks as separate Nx tasks
+(`check:typecheck`, `check:typecheck-web` for the browser page's DOM tsconfig and `check:lint-ts`
+on the server; `check:typecheck` and `check:lint-ts` on contracts), after a sixth, contracts'
+`build`, because the server typechecks against contracts' built declarations. A task whose inputs
+match any earlier passing run in this checkout replays that result, so an unchanged rerun takes
+seconds instead of a minute. Uncommitted, new and gitignored TypeScript files count as changes, and
+so does an install that differs from the last one. A change to contracts' source re-runs the
+server's tasks too; a change to its tests re-runs only contracts'. One task on its own is
 `pnpm exec nx run agentvox:check:lint-ts` (any project and target above); `--skip-nx-cache`
-forces a real run. A contracts change re-runs the server's tasks as well, because the server
-typechecks against contracts' built declarations.
+forces a real run.
+
+Every `pnpm check:ts` rewrites `packages/contracts/dist`, as `pnpm build` does, even when the build
+replays from cache. Do not run it at the same time as another command in the same checkout that
+reads that directory (`pnpm check`, `pnpm test`, the dev server): the reader can briefly find the
+declarations missing and fail.
 
 `pnpm check:ts` covers only those two packages' TypeScript and lint. A change to anything else, or
 to a shared config (`tsconfig.base.json`, `eslint.config.js`, the lockfile), still needs the full
-`pnpm build && pnpm check && pnpm test` before it is done. The cache lives in `.nx/` in this
-checkout only; nothing is shared with other checkouts or machines.
+`pnpm build && pnpm check && pnpm test` before it is done. The cache lives in `.nx/cache` in this
+checkout; nothing is shared with other checkouts or machines unless `NX_CACHE_DIRECTORY` is set.
 
 Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
 `pnpm install --frozen-lockfile`.

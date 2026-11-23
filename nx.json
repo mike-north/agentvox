@@ -13,7 +13,7 @@
   "analytics": false,
   "neverConnectToCloud": true,
   // Per checkout. Without it Nx 24 shares one cache per user (~/.nx) across every worktree and clone
-  // of this repository; that is a separate step, to measure before turning on.
+  // of this repository. `NX_CACHE_DIRECTORY` in the environment still overrides it.
   "cacheDirectory": ".nx/cache",
   "parallel": 3,
   "useDaemonProcess": false,
@@ -24,7 +24,11 @@
       "{workspaceRoot}/pnpm-lock.yaml",
       "{workspaceRoot}/pnpm-workspace.yaml",
       "{workspaceRoot}/.nvmrc",
-      { "runtime": "node --version" }
+      "{workspaceRoot}/scripts/nx-hidden-inputs.ts",
+      { "runtime": "node --version" },
+      // Gitignored TypeScript in the two packages and the installed dependency tree, which git, and
+      // so Nx, never hashes but tsc and ESLint read.
+      { "runtime": "node scripts/nx-hidden-inputs.ts packages/server packages/contracts" }
     ],
     "default": ["{projectRoot}/**/*", "sharedGlobals"],
     // What tsc and ESLint read from a project: everything but prose, which neither parses.
@@ -33,7 +37,6 @@
       "default",
       "!{projectRoot}/test/**/*",
       "!{projectRoot}/e2e/**/*",
-      "!{projectRoot}/**/*.test.ts",
       "!{projectRoot}/vitest.config.ts",
       "!{projectRoot}/**/*.md",
       "!{projectRoot}/LICENSE"
