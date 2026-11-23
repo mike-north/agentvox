@@ -62,6 +62,20 @@ import type { StateChange } from "../../src/bridge/state-store.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { STATUS_POLL_MS, STATUS_STALE_MS } from "../../src/web/mailbox-connection.js";
 
+/** Upstream diagnostics may contain storage identifiers that must never reach events. */
+const STORAGE_DETAIL = "fake-bucket arn:aws:s3:::fake-bucket https://fake.example request-id-123";
+function storageFailure(): Error {
+  return Object.assign(new Error(STORAGE_DETAIL), { name: "AccessDenied" });
+}
+function expectSafeFailure(events: EmitInput<EventKind>[], kind: EventKind): void {
+  const event = events.find((entry) => entry.kind === kind);
+  expect(event).toBeDefined();
+  expect(event?.data).toMatchObject({ cause: "access-denied" });
+  for (const detail of ["fake-bucket", "arn:aws", "fake.example", "request-id-123"]) {
+    expect(JSON.stringify(event)).not.toContain(detail);
+  }
+}
+
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 const PAGE_HTML = "<!doctype html><html><head><title>call</title></head><body></body></html>";
 const PAGE = new TextEncoder().encode(PAGE_HTML);
@@ -381,13 +395,13 @@ describe("MailboxService.mint", () => {
     const fake = fakeStore();
     let failPut = false;
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
-      failPut ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+      failPut ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, contentType),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
     await h.service.mint();
     h.onChanged.mockClear();
     failPut = true;
-    await expect(h.service.mint()).rejects.toThrow("S3 down");
+    await expect(h.service.mint()).rejects.toThrow(STORAGE_DETAIL);
     expect(h.onChanged).toHaveBeenCalled();
     expect(h.service.status().pending).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
@@ -501,7 +515,7 @@ describe("MailboxService polling", () => {
   it("ends the call it just opened when uploading the answer fails (regression: orphaned live call)", async () => {
     const fake = fakeStore();
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
-      key.endsWith("/answer") ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+      key.endsWith("/answer") ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, contentType),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const link = linkOf((await h.service.mint()).link);
@@ -510,37 +524,40 @@ describe("MailboxService polling", () => {
     await vi.waitFor(() => {
       expect(h.abortCall).toHaveBeenCalledOnce();
     });
+    expectSafeFailure(h.events, "mailbox.answer-upload-failed");
     expect(h.answerOffer).toHaveBeenCalledOnce();
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
-    expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-upload-failed" && l.msg.includes("S3 down"))).toBe(true);
+    expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-upload-failed" && "cause" in l.data && l.data.cause === "access-denied")).toBe(true);
   });
 
   it("logs rather than throws when aborting the orphaned call also fails", async () => {
     const fake = fakeStore();
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, contentType) =>
-      key.endsWith("/answer") ? Promise.reject(new Error("S3 down")) : fake.store.putObject(key, body, contentType),
+      key.endsWith("/answer") ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, contentType),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
-    h.abortCall.mockImplementation(() => Promise.reject(new Error("close failed")));
+    h.abortCall.mockImplementation(() => Promise.reject(storageFailure()));
     const link = linkOf((await h.service.mint()).link);
     await putOffer(fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.abort-failed" && l.msg.includes("close failed"))).toBe(true);
+      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.abort-failed" && "cause" in l.data && l.data.cause === "access-denied")).toBe(true);
     });
+    expectSafeFailure(h.events, "mailbox.abort-failed");
     expect(h.abortCall).toHaveBeenCalledOnce();
     expect(h.service.status().remoteLive).toBe(false);
   });
 
   it("does not abort anything when opening the session itself fails", async () => {
     const h = harness();
-    h.answerOffer.mockImplementation(() => Promise.reject(new Error("OpenAI 500")));
+    h.answerOffer.mockImplementation(() => Promise.reject(storageFailure()));
     const link = linkOf((await h.service.mint()).link);
     await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-failed" && l.msg.includes("OpenAI 500"))).toBe(true);
+      expect(h.events.some((l) => l.level === "error" && l.kind === "mailbox.answer-failed" && "cause" in l.data && l.data.cause === "access-denied")).toBe(true);
     });
+    expectSafeFailure(h.events, "mailbox.answer-failed");
     expect(h.abortCall).not.toHaveBeenCalled();
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
   });
@@ -664,11 +681,11 @@ describe("MailboxService polling", () => {
     expect(h.service.status()).toEqual({ pending: null, remoteLive: false });
   });
 
-  it("logs a read error once and keeps polling", async () => {
+  it("regression: storage service messages never reach mailbox events while polling", async () => {
     const fake = fakeStore();
     let failing = true;
     const getObject = vi.fn<MailboxStore["getObject"]>((key) =>
-      failing ? Promise.reject(new Error("AccessDenied")) : fake.store.getObject(key, MAX_OFFER_BYTES),
+      failing ? Promise.reject(storageFailure()) : fake.store.getObject(key, MAX_OFFER_BYTES),
     );
     const h = harness({ fake, store: { ...fake.store, getObject } });
     const link = linkOf((await h.service.mint()).link);
@@ -676,7 +693,8 @@ describe("MailboxService polling", () => {
     await tick();
     await tick();
     expect(getObject).toHaveBeenCalledTimes(3);
-    expect(h.events.filter((l) => l.level === "warn" && l.kind === "mailbox.offer-read-failed" && l.msg.includes("AccessDenied"))).toHaveLength(1);
+    expect(h.events.filter((l) => l.level === "warn" && l.kind === "mailbox.offer-read-failed" && "cause" in l.data && l.data.cause === "access-denied")).toHaveLength(1);
+    expectSafeFailure(h.events, "mailbox.offer-read-failed");
     failing = false;
     await putOffer(fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
@@ -926,7 +944,7 @@ describe("MailboxService state for the phone", () => {
     const fake = fakeStore();
     let failing = false;
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
-      failing && key.endsWith("/status") ? Promise.reject(new Error("AccessDenied")) : fake.store.putObject(key, body, type),
+      failing && key.endsWith("/status") ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, type),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
     failing = true;
@@ -940,6 +958,7 @@ describe("MailboxService state for the phone", () => {
       expect(writes()).toBe(2);
     });
     expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed").length).toBe(1);
+    expectSafeFailure(h.events, "mailbox.status-write-failed");
     failing = false;
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
     await vi.waitFor(async () => {
@@ -1288,6 +1307,7 @@ describe("MailboxService against another holder of the link, once a phone joined
       expect(h.events.filter((l) => l.kind === "mailbox.controls-ignored")).toHaveLength(1);
     });
     expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.events.find((l) => l.kind === "mailbox.controls-ignored")?.data).toMatchObject({ cause: "invalid-object" });
     const logged = JSON.stringify(h.events.filter((l) => l.kind === "mailbox.controls-ignored"));
     for (const content of ["muted", "ended", "seq", toBase64Url(link.key)]) expect(logged).not.toContain(content);
     // The phone that joined is still heard, from its own next statement.
@@ -1367,7 +1387,7 @@ describe("MailboxService erasing an ended call's status", () => {
     const fake = fakeStore();
     let failErase = false;
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
-      if (failErase && key.endsWith("/status") && body.byteLength === 0) return Promise.reject(new Error("AccessDenied"));
+      if (failErase && key.endsWith("/status") && body.byteLength === 0) return Promise.reject(storageFailure());
       return fake.store.putObject(key, body, type);
     });
     const h = harness({ fake, store: { ...fake.store, putObject } });
@@ -1382,7 +1402,8 @@ describe("MailboxService erasing an ended call's status", () => {
       expect(h.events.filter((l) => l.kind === "mailbox.erase-failed")).toHaveLength(1);
     });
     const failed = h.events.filter((l) => l.kind === "mailbox.erase-failed");
-    expect(failed[0]?.data).toEqual({ slot: "status", error: "AccessDenied" });
+    expectSafeFailure(h.events, "mailbox.erase-failed");
+    expect(failed[0]?.data).toMatchObject({ slot: "status", cause: "access-denied" });
     expect(JSON.stringify(failed)).not.toContain("/repo");
   });
 
@@ -1512,14 +1533,15 @@ describe("MailboxService erasing a consumed offer", () => {
   it("logs a failed offer erasure by slot, and still answers the phone", async () => {
     const fake = fakeStore();
     const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) =>
-      key.endsWith("/offer") && body.byteLength === 0 ? Promise.reject(new Error("AccessDenied")) : fake.store.putObject(key, body, type),
+      key.endsWith("/offer") && body.byteLength === 0 ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, type),
     );
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const { link } = await answeredCall(h);
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
     await vi.waitFor(() => {
+      expectSafeFailure(h.events, "mailbox.erase-failed");
       expect(h.events.filter((l) => l.kind === "mailbox.erase-failed").map((l) => l.data)).toEqual([
-        { slot: "offer", error: "AccessDenied" },
+        expect.objectContaining({ slot: "offer", cause: "access-denied" }),
       ]);
     });
   });
@@ -1531,7 +1553,7 @@ describe("MailboxService signing the call's channel", () => {
   it("signs before handing a laptop call over, so a signing failure leaves the laptop's call up", async () => {
     const fake = fakeStore();
     const presign = vi.fn<MailboxStore["presign"]>((method, key, ttlMs, contentType) =>
-      key.endsWith("/status") ? Promise.reject(new Error("credential refresh failed")) : fake.store.presign(method, key, ttlMs, contentType),
+      key.endsWith("/status") ? Promise.reject(storageFailure()) : fake.store.presign(method, key, ttlMs, contentType),
     );
     const h = harness({ fake, store: { ...fake.store, presign } });
     h.call.live = "laptop";
@@ -1541,6 +1563,7 @@ describe("MailboxService signing the call's channel", () => {
     await vi.waitFor(() => {
       expect(h.events.some((l) => l.kind === "mailbox.answer-failed")).toBe(true);
     });
+    expectSafeFailure(h.events, "mailbox.answer-failed");
     expect(h.handOver).not.toHaveBeenCalled();
     expect(h.call.live).toBe("laptop");
     expect(h.answerOffer).not.toHaveBeenCalled();
@@ -1665,10 +1688,12 @@ describe("MailboxService.cancel", () => {
   it("fails honestly on PUT failure but never restores local authority or retries notification", async () => {
     const fake = fakeStore();
     const put = vi.fn<MailboxStore["putObject"]>((key, body, type) => key.endsWith("/answer")
-      ? Promise.reject(new Error("storage unavailable")) : fake.store.putObject(key, body, type));
+      ? Promise.reject(storageFailure()) : fake.store.putObject(key, body, type));
     const h = harness({ fake, store: { ...fake.store, putObject: put } });
     const minted = await h.service.mint();
-    await expect(h.service.cancel(minted.id)).rejects.toThrow(/disabled locally.*phone could not be told/i);
+    const reason = await h.service.cancel(minted.id).catch((error: unknown) => error instanceof Error ? error.message : "unexpected failure");
+    expect(reason).toMatch(/disabled locally.*phone could not be told.*access-denied/i);
+    for (const detail of ["fake-bucket", "arn:aws", "fake.example", "request-id-123"]) expect(reason).not.toContain(detail);
     expect(h.service.status().pending).toBeNull();
     await putOffer(fake, linkOf(minted.link), offerJson({ sdp: "offer", clientId: "phone" }));
     await tick();

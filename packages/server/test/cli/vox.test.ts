@@ -1519,7 +1519,7 @@ describe("vox doctor", () => {
       expect(Date.now() - started).toBeLessThan(8_000);
       expect(bucketLines(res)).toHaveLength(2);
       for (const line of bucketLines(res)) {
-        expect(line).toMatch(/\(could not reach S3 \(ECONNREFUSED\)\)|\(S3 did not answer in time\)/);
+        expect(line).toMatch(/\(could not reach S3\)/);
         expect(line).not.toContain("policy");
       }
     });
@@ -1534,8 +1534,8 @@ describe("vox doctor", () => {
       expect(s3.peakHanging).toBe(2);
       expect(s3.requests).toHaveLength(2);
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (S3 did not answer in time)",
-        "Phone link bucket lifecycle rules: could not be read (S3 did not answer in time)",
+        "Phone link bucket versioning: could not be read (could not reach S3)",
+        "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
       ]);
     });
 

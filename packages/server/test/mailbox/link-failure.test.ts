@@ -1,5 +1,5 @@
 /** Phone-link failures identify their cause without exposing upstream error text. */
-import { describeLinkFailure } from "../../src/mailbox/link-failure.js";
+import { classifyMailboxFailure, describeLinkFailure, describeMailboxFailure } from "../../src/mailbox/link-failure.js";
 import { describe, expect, it } from "vitest";
 
 describe("phone link failure classification", () => {
@@ -32,4 +32,21 @@ it("retries an injected credential provider after it fails, without replacing th
   await expect(store.credentialExpiry()).resolves.toBeNull();
   await expect(store.presign("GET", "fake-key", 60_000)).resolves.toContain("X-Amz-Signature=");
   client.destroy();
+});
+
+
+describe("mailbox failure classification", () => {
+  it.each([
+    ["CredentialsProviderError", "credentials"], ["AccessDenied", "access-denied"],
+    ["ECONNREFUSED", "unreachable"], ["NoSuchBucket", "not-found"], ["Other", "unknown"],
+  ] as const)("classifies %s without exposing storage identifiers", (code, cause) => {
+    const detail = "fake-bucket arn:aws:s3:::fake-bucket https://fake.example request-id-123";
+    const error = { code, message: detail };
+    expect(classifyMailboxFailure(error)).toBe(cause);
+    const result = describeMailboxFailure(error);
+    expect(result.cause).toBe(cause);
+    for (const value of ["fake-bucket", "arn:aws", "fake.example", "request-id-123"]) {
+      expect(JSON.stringify(result)).not.toContain(value);
+    }
+  });
 });
