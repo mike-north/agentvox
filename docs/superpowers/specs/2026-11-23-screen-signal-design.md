@@ -32,19 +32,17 @@ hanging up.
    describe aloud (more speech at a desk), ask whether you can see the screen (one more step), or
    assume you can (the answer may be out of reach)?
 2. **Walking away during work.** If you say you cannot see the terminal while Claude is still
-   working, should Claude learn that during the current task, or only with your next spoken
-   request? Right away can make the current answer reachable but adds something that can fail;
-   waiting is simpler, but the current answer may still point to the terminal.
-3. **An update that may not have arrived.** If you changed the setting but we cannot be sure
-   Claude got it, should the call ask whether you want a fresh spoken summary, ask Claude for one
-   itself (more work, and it may wait behind the current task), or just warn that the answer may
-   still assume a screen (you then ask yourself)? The call never makes up the answer. A second
-   question: count the change as delivered only once Claude's session confirms it (slower), or as
-   soon as it is sent (a failed delivery can go unnoticed)?
-4. **Moving to the phone.** You said you can see the terminal, then move the call to your phone.
-   Should the phone call start describing aloud again, as phone calls normally do (safer if you
-   walked away, but wordier), or keep your earlier choice for this move (less speech if the phone
-   is a headset at your desk, but an answer may be out of reach)?
+   working, should Claude learn that during the current task (the current answer can become
+   reachable, but it adds something that can fail) or only with your next spoken request (simpler,
+   but the current answer may still point to the terminal)?
+3. **An update that may not have arrived.** If we cannot be sure Claude got your change, should the
+   call ask whether you want a fresh spoken summary, ask Claude for one itself (more work, and it
+   may wait behind the current task), or just warn that the answer may still assume a screen? We
+   also need to choose whether a change counts as delivered once Claude confirms it (slower) or as
+   soon as it is sent (a failure can go unnoticed).
+4. **Moving to the phone.** If you said you can see the terminal and then move the call to your
+   phone, should the phone call go back to describing aloud (safer if you walked away, but wordier)
+   or keep your choice (less speech with a headset at your desk, but an answer may be out of reach)?
 5. **More detail.** After a short spoken result without a screen, should Claude offer more detail
    (one more sentence), give it straight away (takes longer), or wait for you to ask (the next
    step goes unsaid)?
