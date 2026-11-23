@@ -46,6 +46,11 @@ claude mcp add -s user vox -- vox mcp
 Inside the server package, `pnpm test:watch` runs vitest in watch mode and `pnpm build:web`
 rebuilds only the page bundle.
 
+While iterating on the server or contracts, `pnpm check:ts` typechecks and lints just those two
+packages through Nx's local cache, skipping whatever has not changed since its last pass (see
+[AGENTS.md](AGENTS.md#fast-typecheck-and-lint-while-iterating)). It is a shortcut, not the gate:
+`pnpm check` still has to pass.
+
 `pnpm check` fails on stale generated plugin artifacts and marketplace registries, locally as
 well as in CI. After changing a plugin config, run `pnpm build:plugins` to regenerate them, then
 rerun `pnpm check`.

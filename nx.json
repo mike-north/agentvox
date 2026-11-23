@@ -1,0 +1,66 @@
+// Nx runs the server's and contracts' typecheck and typed lint as separate, locally cached tasks,
+// so a rerun with unchanged inputs replays its result instead of starting tsc or ESLint again. It
+// wraps the packages' own scripts: `pnpm check`, `pnpm test`, the package scripts and CI keep
+// running those scripts directly, unfiltered and uncached.
+//
+// Inputs are deliberately broad. ESLint lints type-aware through the TypeScript project service, so
+// a diagnostic can change when a tsconfig, an upstream package's types or a dependency version
+// changes even though the linted file did not. Narrow an input only after a trial shows the
+// narrower set still misses when it should. The cache is local only (`.nx/cache` in this
+// checkout); nothing is shared with other checkouts or machines.
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "analytics": false,
+  "neverConnectToCloud": true,
+  // Per checkout. Without it Nx 24 shares one cache per user (~/.nx) across every worktree and clone
+  // of this repository. `NX_CACHE_DIRECTORY` in the environment still overrides it.
+  "cacheDirectory": ".nx/cache",
+  "parallel": 3,
+  "useDaemonProcess": false,
+  "namedInputs": {
+    "sharedGlobals": [
+      "{workspaceRoot}/tsconfig.base.json",
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/pnpm-lock.yaml",
+      "{workspaceRoot}/pnpm-workspace.yaml",
+      "{workspaceRoot}/.nvmrc",
+      "{workspaceRoot}/scripts/nx-hidden-inputs.ts",
+      { "runtime": "node --version" },
+      // Gitignored TypeScript in the two packages and the installed dependency tree, which git, and
+      // so Nx, never hashes but tsc and ESLint read.
+      { "runtime": "node scripts/nx-hidden-inputs.ts packages/server packages/contracts" }
+    ],
+    "default": ["{projectRoot}/**/*", "sharedGlobals"],
+    // What tsc and ESLint read from a project: everything but prose, which neither parses.
+    "typeChecked": ["default", "!{projectRoot}/**/*.md", "!{projectRoot}/LICENSE"],
+    "production": [
+      "default",
+      "!{projectRoot}/test/**/*",
+      "!{projectRoot}/e2e/**/*",
+      "!{projectRoot}/vitest.config.ts",
+      "!{projectRoot}/**/*.md",
+      "!{projectRoot}/LICENSE"
+    ],
+    "lintConfig": ["{workspaceRoot}/eslint.config.js", "{workspaceRoot}/tsconfig.json"]
+  },
+  "targetDefaults": {
+    "check:typecheck": {
+      "cache": true,
+      "dependsOn": ["^build"],
+      "inputs": ["typeChecked", "^production"],
+      "outputs": []
+    },
+    "check:typecheck-web": {
+      "cache": true,
+      "dependsOn": ["^build"],
+      "inputs": ["typeChecked", "^production"],
+      "outputs": []
+    },
+    "check:lint-ts": {
+      "cache": true,
+      "dependsOn": ["^build"],
+      "inputs": ["typeChecked", "^production", "lintConfig"],
+      "outputs": []
+    }
+  }
+}
