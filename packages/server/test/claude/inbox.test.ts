@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeInboxAuth, encodeInboxUserMessage, postToSession } from "../../src/claude/inbox.js";
 
 interface FakeInbox {
@@ -77,6 +77,31 @@ describe("wire encoding", () => {
 });
 
 describe("postToSession", () => {
+  it.each(["before connecting", "while awaiting a reply"])("cancels the post and its timers %s", async (phase) => {
+    const inbox = await startFakeInbox();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const cancellation = new AbortController();
+      const posting = postToSession({ socketPath: inbox.socketPath, token: null }, "fixture request", { signal: cancellation.signal, replyWindowMs: 60_000 });
+      const outcome = posting.catch((error: unknown) => error);
+      if (phase === "while awaiting a reply") await inbox.received();
+      cancellation.abort(new Error("fixture cancellation"));
+      expect.soft(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await outcome).toEqual(expect.objectContaining({ message: "fixture cancellation" }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await inbox.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not start a post whose owner has already cancelled it", async () => {
+    const cancellation = new AbortController();
+    cancellation.abort(new Error("fixture cancellation"));
+    await expect(postToSession({ socketPath: join(dir, "missing.sock"), token: null }, "fixture request", { signal: cancellation.signal })).rejects.toThrow("fixture cancellation");
+  });
+
   it("writes exactly one message line when there is no token", async () => {
     const inbox = await startFakeInbox();
     const result = await postToSession({ socketPath: inbox.socketPath, token: null }, "hello there", {

@@ -81,8 +81,8 @@ export interface ClaudeCodeAdapterDeps {
   readonly session: BoundSession;
   /** Reported sessions accept requests only through their own plugin. */
   readonly moduleReported?: boolean;
-  /** Writes one user message to the session's inbox socket. */
-  readonly postToInbox?: (session: BoundSession, text: string) => Promise<PostResult>;
+  /** Writes one user message, ending transport observation when the adapter's signal aborts. */
+  readonly postToInbox?: (session: BoundSession, text: string, signal: AbortSignal) => Promise<PostResult>;
   /** Holds requests for the session's plugin to claim; a fresh one when omitted. */
   readonly handoff?: RequestHandoff;
   /** Sends Escape through the session's interrupt capability; true when it was sent. */
@@ -246,6 +246,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** Whether a hook from the bound session has arrived since binding. */
   #activitySeen = false;
   #closed = false;
+  /** Every in-flight inbox connection belongs to this binding and ends when it closes. */
+  readonly #inboxPosts = new AbortController();
   /** When each request still held for the plugin was offered, so the log can say how long a claim took. */
   readonly #offeredAt = new Map<string, number>();
   /**
@@ -431,6 +433,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#inboxPosts.abort(new Error("The session closed before the inbox post finished."));
     this.#stopPresence();
     this.#listeners.clear();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
@@ -874,7 +877,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    */
   async #postToInbox(text: string, ids: { readonly request: string } | null): Promise<void> {
     const session = this.#session;
-    const { connectMs, totalMs, replyBytes } = await (this.#deps.postToInbox ?? postToSession)(session, text);
+    const signal = this.#inboxPosts.signal;
+    const { connectMs, totalMs, replyBytes } = await (this.#deps.postToInbox?.(session, text, signal) ?? postToSession(session, text, { signal }));
     const bytes = Buffer.byteLength(text);
     this.#emit({
       level: "info",
