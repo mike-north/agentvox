@@ -5,6 +5,7 @@ pnpm-lock.yaml
 coverage
 scratch
 .superpowers/
+.nx/
 .claude/worktrees/*
 
 # Toolkit-owned sidecar; aipm writes its own formatting.

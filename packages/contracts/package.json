@@ -32,5 +32,18 @@
   },
   "devDependencies": {
     "js-tiktoken": "1.0.21"
+  },
+  "nx": {
+    "targets": {
+      "build": {
+        "cache": true,
+        "inputs": [
+          "production"
+        ],
+        "outputs": [
+          "{projectRoot}/dist"
+        ]
+      }
+    }
   }
 }

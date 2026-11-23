@@ -6,3 +6,5 @@ packages:
   - agent-plugins/*
 allowBuilds:
   esbuild: true
+  # Its postinstall only updates an Nx Cloud client, and nx.json never connects to Nx Cloud.
+  nx: false
