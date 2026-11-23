@@ -12,6 +12,8 @@
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycleConfiguration.html
  */
 
+import { classifyMailboxFailure } from "./link-failure.js";
+
 /** Whether a bucket keeps object versions, which is what lets a link pin the page it was minted for. */
 export type BucketVersioning = "Enabled" | "Suspended" | "Unversioned";
 
@@ -33,24 +35,15 @@ export interface LifecycleRule {
 /** What reading one bucket setting came to: its value, or why it could not be read, in words (see {@link describeReadFailure}). */
 export type SettingRead<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
 
-/** Network error codes that mean S3 could not be reached, as opposed to S3 saying no. */
-const NETWORK_ERROR_CODE = /^(E[A-Z]+|UND_ERR_[A-Z_]+)$/;
-
-/**
- * Why a bucket read failed, in words: the class of the failure, from the error's name and code.
- * Never the error's message, which can carry a request id or an endpoint. The policy is blamed
- * only when S3 refused the read, and then `permission` is the one it needs.
- */
+/** Describes a read using only recognized error classifications and the required permission. */
 export function describeReadFailure(err: unknown, permission: string): string {
-  const e = typeof err === "object" && err !== null ? (err as { name?: unknown; code?: unknown }) : {};
-  const name = typeof e.name === "string" && e.name !== "" ? e.name : "an error";
-  const code = typeof e.code === "string" ? e.code : "";
-  if (name === "AccessDenied") return `AccessDenied; the bridge's policy needs ${permission} on the bucket`;
-  if (name === "NoSuchBucket") return "NoSuchBucket; the bucket does not exist";
-  if (name === "CredentialsProviderError") return "no AWS credentials in this environment";
-  if (name === "TimeoutError" || name === "RequestTimeout") return "S3 did not answer in time";
-  if (NETWORK_ERROR_CODE.test(code)) return `could not reach S3 (${code})`;
-  return name;
+  switch (classifyMailboxFailure(err)) {
+    case "access-denied": return `AccessDenied; the bridge's policy needs ${permission} on the bucket`;
+    case "not-found": return "NoSuchBucket; the bucket does not exist";
+    case "credentials": return "no AWS credentials in this environment";
+    case "unreachable": return "could not reach S3";
+    case "unknown": return "the bucket setting could not be read";
+  }
 }
 
 /** The bucket settings `doctor` reports; a null rule list means the bucket has no lifecycle configuration at all. */

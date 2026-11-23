@@ -177,3 +177,4 @@ export { sessionReportSchema, sessionRetirementSchema, type SessionReport, type 
 export { contextClaimSchema, contextClaimedSchema, contextFallbackReasonSchema, contextFallbackSchema, contextReceiptSchema, contextRowSchema, type ContextClaim, type ContextFallback, type ContextFallbackReason, type ContextReceipt, type ContextRow } from "./context-delivery.js";
 
 export { phoneLinkFailureCauseSchema, phoneLinkReadinessSchema, type PhoneLinkFailureCause } from "./phone-link-readiness.js";
+export { mailboxFailureCauseSchema, type MailboxFailureCause } from "./mailbox-failure.js";

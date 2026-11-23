@@ -45,6 +45,7 @@
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
  * never sees plaintext.
  */
+import { describeMailboxFailure } from "./link-failure.js";
 import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
 import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
@@ -280,10 +281,6 @@ function controlKey(id: string): string {
   return `calls/${id}/control`;
 }
 
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** One minted mailbox while it waits for an offer; discarded once answered, expired or replaced. */
 interface PendingMailbox {
   readonly id: string;
@@ -488,9 +485,10 @@ export class MailboxService {
     this.#close(pending);
     try {
       await this.#putAnswer(pending, { cancelled: true });
-    } catch {
+    } catch (err) {
       // Storage failure cannot reverse retirement or silently claim remote notification.
-      throw new Error("The link is disabled locally, but the phone could not be told. Ask for a fresh link.");
+      const { cause } = describeMailboxFailure(err);
+      throw new Error(`The link is disabled locally, but the phone could not be told (${cause}). Ask for a fresh link.`);
     }
   }
 
@@ -664,13 +662,13 @@ export class MailboxService {
     try {
       await this.#opts.store.putObject(slot === "status" ? statusKey(id) : offerKey(id), ERASED, "application/octet-stream");
     } catch (err) {
-      const error = describeError(err);
+      const { message: error, cause } = describeMailboxFailure(err);
       this.#emit({
         level: "warn",
         kind: "mailbox.erase-failed",
         msg: `erasing the mailbox's ${slot} failed: ${error}`,
         ids: { mailbox: id },
-        data: { slot, error },
+        data: { slot, error, cause },
       });
     }
   }
@@ -707,13 +705,13 @@ export class MailboxService {
         } catch (err) {
           if (!remote.warnedWrite) {
             remote.warnedWrite = true;
-            const error = describeError(err);
+            const { message: error, cause } = describeMailboxFailure(err);
             this.#emit({
               level: "warn",
               kind: "mailbox.status-write-failed",
               msg: `publishing status to the phone failed: ${error}`,
               ids: { mailbox: remote.id },
-              data: { error },
+              data: { error, cause },
             });
           }
           return;
@@ -754,16 +752,17 @@ export class MailboxService {
       let desired: DesiredState;
       try {
         desired = await openDesiredState(remote.callKey, remote.id, body);
-      } catch (err) {
+      } catch {
         if (!remote.warnedControl) {
           remote.warnedControl = true;
-          const error = describeError(err);
+          const error = "the desired state could not be opened or validated";
+          const cause = "invalid-object" as const;
           this.#emit({
             level: "warn",
             kind: "mailbox.controls-ignored",
             msg: `ignoring the phone's desired state: ${error}`,
             ids: { mailbox: remote.id },
-            data: { error },
+            data: { error, cause },
           });
         }
         return;
@@ -869,13 +868,13 @@ export class MailboxService {
         // S3 answers 403 rather than 404 for a missing key without s3:ListBucket; keep polling.
         if (!p.warnedRead) {
           p.warnedRead = true;
-          const error = describeError(err);
+          const { message: error, cause } = describeMailboxFailure(err);
           this.#emit({
             level: "warn",
             kind: "mailbox.offer-read-failed",
             msg: `reading the offer failed: ${error}`,
             ids: { mailbox: p.id },
-            data: { error },
+            data: { error, cause },
           });
         }
         return;
@@ -903,15 +902,15 @@ export class MailboxService {
       const parsed = OFFER_SCHEMA.safeParse(JSON.parse(await open(p.key, offerAad(p.id), body)));
       if (parsed.success) return parsed.data;
       reason = "it does not match the offer schema";
-    } catch (err) {
-      reason = `it could not be opened: ${describeError(err)}`;
+    } catch {
+      reason = "it could not be opened";
     }
-    this.#warnOffer(p, reason);
+    this.#warnOffer(p, reason, "invalid-object");
     return null;
   }
 
   /** Logs, once per mailbox, why the object in the offer slot is not a usable offer. */
-  #warnOffer(p: PendingMailbox, reason: string): void {
+  #warnOffer(p: PendingMailbox, reason: string, cause: "invalid-object" = "invalid-object"): void {
     if (p.warnedOffer) return;
     p.warnedOffer = true;
     this.#emit({
@@ -919,7 +918,7 @@ export class MailboxService {
       kind: "mailbox.offer-ignored",
       msg: `ignoring offer because ${reason}`,
       ids: { mailbox: p.id },
-      data: { reason },
+      data: { reason, cause },
     });
   }
 
@@ -984,13 +983,13 @@ export class MailboxService {
         const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp: answerSdp, call: callChannelOf(routes) });
         await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } });
       } catch (err) {
-        const error = describeError(err);
+        const { message: error, cause } = describeMailboxFailure(err);
         this.#emit({
           level: "error",
           kind: "mailbox.answer-upload-failed",
           msg: `uploading the answer failed${this.#answeredMailboxId === p.id ? "; ending the call" : "; that call already ended"}: ${error}`,
           ids: { mailbox: p.id },
-          data: { error },
+          data: { error, cause },
         });
         // An upload may fail after its call ended and another phone joined. Only
         // the still-current answer owns the orphaned session this failure can end.
@@ -1015,13 +1014,13 @@ export class MailboxService {
         await this.#refuseStopping(p, offer).catch(() => undefined);
         return;
       }
-      const error = describeError(err);
+      const { message: error, cause } = describeMailboxFailure(err);
       this.#emit({
         level: "error",
         kind: "mailbox.answer-failed",
         msg: `answering the offer failed: ${error}`,
         ids: { mailbox: p.id },
-        data: { error },
+        data: { error, cause },
       });
     } finally {
       clearTimeout(expiry);
@@ -1062,13 +1061,13 @@ export class MailboxService {
     try {
       await this.#opts.abortCall();
     } catch (err) {
-      const error = describeError(err);
+      const { message: error, cause } = describeMailboxFailure(err);
       this.#emit({
         level: "error",
         kind: "mailbox.abort-failed",
         msg: `ending the unanswered call failed: ${error}`,
         ids: { mailbox: p.id },
-        data: { error },
+        data: { error, cause },
       });
     }
   }

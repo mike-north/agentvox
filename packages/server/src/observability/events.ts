@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { PhoneLinkFailureCause } from "@agtvox/contracts";
+import type { MailboxFailureCause, PhoneLinkFailureCause } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
@@ -528,9 +528,9 @@ export interface EventCatalogue {
   /** The signing credential expires soon, so the link's lifetime was shortened. */
   "mailbox.link-shortened": { readonly credentialExpiresAt: string; readonly lifetimeS: number };
   /** Reading the phone's offer failed (logged once per link). */
-  "mailbox.offer-read-failed": { readonly error: string };
+  "mailbox.offer-read-failed": { readonly error: string; readonly cause: MailboxFailureCause };
   /** The phone's offer was unusable (logged once per link). */
-  "mailbox.offer-ignored": { readonly reason: string };
+  "mailbox.offer-ignored": { readonly reason: string; readonly cause: MailboxFailureCause };
   /** The laptop's call is moving to the phone that answered the link. */
   "mailbox.handing-over": NoData;
   /** A phone already holds the call, so the offer was answered busy. */
@@ -540,24 +540,24 @@ export interface EventCatalogue {
   /** The phone's offer was answered (`ids.surface` is the phone's client id). */
   "mailbox.answered": NoData;
   /** Uploading the answer failed, so the call it opened is ended. */
-  "mailbox.answer-upload-failed": { readonly error: string };
+  "mailbox.answer-upload-failed": { readonly error: string; readonly cause: MailboxFailureCause };
   /** Answering the phone's offer failed. */
-  "mailbox.answer-failed": { readonly error: string };
+  "mailbox.answer-failed": { readonly error: string; readonly cause: MailboxFailureCause };
   /** Ending the call whose answer could not be uploaded failed too. */
-  "mailbox.abort-failed": { readonly error: string };
+  "mailbox.abort-failed": { readonly error: string; readonly cause: MailboxFailureCause };
   /** Publishing the bridge's status to the phone failed (logged once per call). */
-  "mailbox.status-write-failed": { readonly error: string };
+  "mailbox.status-write-failed": { readonly error: string; readonly cause: MailboxFailureCause };
   /**
    * The phone's control object was unusable (logged once per call): it did not open under the
    * call key, as anything another holder of the link writes does not, or it was not a desired
    * state. `error` is why, never the object's contents.
    */
-  "mailbox.controls-ignored": { readonly error: string };
+  "mailbox.controls-ignored": { readonly error: string; readonly cause: MailboxFailureCause };
   /**
    * Erasing a slot from the bucket failed, so what it held stays there sealed: an ended call's
    * last status (`slot: "status"`) or a consumed offer (`slot: "offer"`).
    */
-  "mailbox.erase-failed": { readonly slot: "status" | "offer"; readonly error: string };
+  "mailbox.erase-failed": { readonly slot: "status" | "offer"; readonly error: string; readonly cause: MailboxFailureCause };
 
   // ------------------------------------------------------------ surface commands
   /**

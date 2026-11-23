@@ -119,17 +119,24 @@ describe("bucketReportLines", () => {
   it("words a failed read by its reason, as given", () => {
     const lines = bucketReportLines({
       versioning: { ok: false, reason: "NoSuchBucket; the bucket does not exist" },
-      lifecycle: { ok: false, reason: "S3 did not answer in time" },
+      lifecycle: { ok: false, reason: "could not reach S3" },
     });
     expect(lines).toEqual([
       "Phone link bucket versioning: could not be read (NoSuchBucket; the bucket does not exist)",
-      "Phone link bucket lifecycle rules: could not be read (S3 did not answer in time)",
+      "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
     ]);
   });
 });
 
 describe("describeReadFailure", () => {
   const err = (name: string, code?: string): Error => Object.assign(new Error("message text not for output"), { name, ...(code === undefined ? {} : { code }) });
+
+  it("never exposes unrecognized upstream names or messages", () => {
+    const detail = "fake-bucket arn:aws:s3:::fake-bucket https://fake.example request-id-123";
+    const result = describeReadFailure({ name: detail, code: detail, message: detail }, "s3:GetBucketVersioning");
+    expect(result).toBe("the bucket setting could not be read");
+    for (const value of ["fake-bucket", "arn:aws", "fake.example", "request-id-123"]) expect(result).not.toContain(value);
+  });
 
   it("names the permission only when S3 refused", () => {
     expect(describeReadFailure(err("AccessDenied"), "s3:GetLifecycleConfiguration")).toBe(
@@ -140,9 +147,9 @@ describe("describeReadFailure", () => {
   it.each([
     [err("NoSuchBucket"), "NoSuchBucket; the bucket does not exist"],
     [err("CredentialsProviderError"), "no AWS credentials in this environment"],
-    [err("TimeoutError"), "S3 did not answer in time"],
-    [err("Error", "ECONNREFUSED"), "could not reach S3 (ECONNREFUSED)"],
-    [err("SomethingNew"), "SomethingNew"],
+    [err("TimeoutError"), "could not reach S3"],
+    [err("Error", "ECONNREFUSED"), "could not reach S3"],
+    [err("SomethingNew"), "the bucket setting could not be read"],
   ])("words %s without the policy or the message", (error, words) => {
     const said = describeReadFailure(error, "s3:GetBucketVersioning");
     expect(said).toBe(words);
