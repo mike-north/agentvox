@@ -51,7 +51,7 @@ export const DEFAULT_KEEP_DAYS = 14;
 const EVENT_FILE = /^bridge-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$/;
 
 /** Derived call summaries use a digest filename and share the event log's retention window. */
-const SUMMARY_FILE = /^[0-9a-f]{64}\.json(?:\.tmp)?$/;
+const SUMMARY_FILE = /^[0-9a-f]{64}\.json(?:\.(?:[0-9a-f]{16}\.)?tmp)?$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

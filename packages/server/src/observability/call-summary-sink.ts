@@ -1,10 +1,12 @@
 /**
  * Persists per-call summaries without retaining event messages or transcript data. Each live or
  * unresolved call owns only the facts needed for its summary; final calls leave memory once their
- * write is scheduled. Event files remain the source of truth for re-derivation.
+ * write is scheduled. Event files remain the source of truth for re-derivation. Temporary files
+ * are created exclusively without following links before an atomic rename.
  */
-import { createHash } from "node:crypto";
-import { rename, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { constants } from "node:fs";
+import { open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { ensurePrivateDir, PRIVATE_FILE_MODE } from "../private-files.js";
 import { summarizeCall } from "./call-summary.js";
@@ -85,15 +87,27 @@ export class CallSummarySink {
   /** Waits for writes already scheduled. */
   async flush(): Promise<void> { await this.#pending; }
 
-  /** Queues an atomic private write without holding the event's caller. */
+  /** Queues an atomic private write using an exclusively created, no-follow temporary file. */
   #write(summary: ReturnType<typeof summarizeCall>): void {
     const name = createHash("sha256").update(`${summary.run}\0${summary.call}`).digest("hex");
     const path = join(this.#dir, `${name}.json`);
     this.#pending = this.#pending.then(async () => {
       ensurePrivateDir(this.#dir, { narrowExisting: true });
-      const temporary = `${path}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(summary)}\n`, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
-      await rename(temporary, path);
+      const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+      const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, PRIVATE_FILE_MODE);
+      try {
+        try {
+          await file.writeFile(`${JSON.stringify(summary)}\n`, "utf8");
+        } finally {
+          await file.close();
+        }
+        await rename(temporary, path);
+      } catch (error) {
+        await unlink(temporary).catch(() => {
+          // Retention prunes a temporary file that cannot be removed here.
+        });
+        throw error;
+      }
     }).catch(() => { this.#writeErrors += 1; });
   }
 }
