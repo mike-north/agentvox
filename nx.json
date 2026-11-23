@@ -7,11 +7,14 @@
 // a diagnostic can change when a tsconfig, an upstream package's types or a dependency version
 // changes even though the linted file did not. Narrow an input only after a trial shows the
 // narrower set still misses when it should. The cache is local only (`.nx/cache` in this
-// checkout); nothing is shared between machines.
+// checkout); nothing is shared with other checkouts or machines.
 {
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "analytics": false,
   "neverConnectToCloud": true,
+  // Per checkout. Without it Nx 24 shares one cache per user (~/.nx) across every worktree and clone
+  // of this repository; that is a separate step, to measure before turning on.
+  "cacheDirectory": ".nx/cache",
   "parallel": 3,
   "useDaemonProcess": false,
   "namedInputs": {
