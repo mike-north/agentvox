@@ -41,13 +41,23 @@ interface TrackedCall {
   boundHookSeen: boolean;
 }
 
+/** Controls how a sink chooses distinct temporary names for summary writes. */
+interface CallSummarySinkOptions {
+  /** Supplies 16 lowercase hex digits for each write; defaults to cryptographically random bytes. */
+  readonly temporarySuffix?: () => string;
+}
+
 /** A non-blocking sink for one bridge run; write failures do not affect the call. */
 export class CallSummarySink {
   readonly #dir: string;
+  readonly #temporarySuffix: () => string;
   readonly #calls = new Map<string, TrackedCall>();
   #pending: Promise<void> = Promise.resolve();
   #writeErrors = 0;
-  constructor(dir: string) { this.#dir = dir; }
+  constructor(dir: string, options: CallSummarySinkOptions = {}) {
+    this.#dir = dir;
+    this.#temporarySuffix = options.temporarySuffix ?? (() => randomBytes(8).toString("hex"));
+  }
   /** How many summary writes failed. */
   get writeErrors(): number { return this.#writeErrors; }
   /** The number of projected events retained by unresolved calls. */
@@ -93,7 +103,9 @@ export class CallSummarySink {
     const path = join(this.#dir, `${name}.json`);
     this.#pending = this.#pending.then(async () => {
       ensurePrivateDir(this.#dir, { narrowExisting: true });
-      const temporary = `${path}.${randomBytes(8).toString("hex")}.tmp`;
+      const suffix = this.#temporarySuffix();
+      if (!/^[0-9a-f]{16}$/.test(suffix)) throw new Error("Invalid summary temporary suffix");
+      const temporary = `${path}.${suffix}.tmp`;
       const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, PRIVATE_FILE_MODE);
       try {
         try {

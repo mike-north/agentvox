@@ -198,21 +198,41 @@ describe("call summaries", () => {
     expect((await readdir(state)).some((name) => /^[a-f0-9]{64}\.json$/.test(name) && name !== `${"a".repeat(64)}.json`)).toBe(true);
   });
 
-  it("does not follow a symlink at the summary temporary path", async () => {
+  it("rejects a symlink at the selected temporary path and writes with a fresh suffix", async () => {
     const root = await mkdtemp(join(tmpdir(), "summary-temp-link-"));
     const dir = join(root, "summaries");
     await mkdir(dir);
     const victim = join(root, "victim");
     await writeFile(victim, "untouched");
     const name = createHash("sha256").update("r_test\0live_test").digest("hex");
-    await symlink(victim, join(dir, `${name}.json.tmp`));
-    const sink = new CallSummarySink(dir);
+    const temporary = join(dir, `${name}.json.0123456789abcdef.tmp`);
+    await symlink(victim, temporary);
+    const suffixes = ["0123456789abcdef", "fedcba9876543210"];
+    const sink = new CallSummarySink(dir, { temporarySuffix: () => suffixes.shift() ?? "missing" });
     for (const item of sequence([])) sink.record(item);
     await sink.flush();
     expect(await readFile(victim, "utf8")).toBe("untouched");
-    expect(sink.writeErrors).toBe(0);
+    expect((await readdir(root)).sort()).toEqual(["summaries", "victim"]);
+    expect(await readdir(dir)).toEqual([`${name}.json.0123456789abcdef.tmp`]);
+    expect(sink.writeErrors).toBe(1);
+    for (const item of sequence([])) sink.record(item);
+    await sink.flush();
+    expect(sink.writeErrors).toBe(1);
+    expect(await readFile(victim, "utf8")).toBe("untouched");
     expect(JSON.parse(await readFile(join(dir, `${name}.json`), "utf8"))).toMatchObject({ run: "r_test", call: "live_test", status: "clean" });
     expect((await stat(join(dir, `${name}.json`))).mode & 0o777).toBe(0o600);
+  });
+  it("rejects an existing regular file at the selected temporary path", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "summary-temp-file-"));
+    const name = createHash("sha256").update("r_test\0live_test").digest("hex");
+    const temporary = join(dir, `${name}.json.0123456789abcdef.tmp`);
+    await writeFile(temporary, "untouched");
+    const sink = new CallSummarySink(dir, { temporarySuffix: () => "0123456789abcdef" });
+    for (const item of sequence([])) sink.record(item);
+    await sink.flush();
+    expect(await readFile(temporary, "utf8")).toBe("untouched");
+    expect(await readdir(dir)).toEqual([`${name}.json.0123456789abcdef.tmp`]);
+    expect(sink.writeErrors).toBe(1);
   });
   it("prunes old summary files with the event retention window", async () => {
     const root = await mkdtemp(join(tmpdir(), "summary-retention-"));
