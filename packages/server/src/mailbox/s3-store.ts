@@ -58,7 +58,7 @@ export interface MailboxStore {
 /** How long the doctor waits for S3 before reporting that it could not reach it. */
 export const DOCTOR_S3_TIMEOUT_MS = 3_000;
 
-/** Raised when a bounded S3 read outlasts its deadline; named so the report can say "timed out". */
+/** Raised when a bounded S3 read outlasts its deadline; its name classifies the service as unreachable. */
 class S3TimeoutError extends Error {
   constructor(ms: number) {
     super(`S3 did not answer within ${String(ms)} ms`);

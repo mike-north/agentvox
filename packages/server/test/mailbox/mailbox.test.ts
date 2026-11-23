@@ -579,6 +579,21 @@ describe("MailboxService polling", () => {
     expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
+  it("does not log malformed plaintext from a correctly sealed offer", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    const marker = "arn:aws:s3:::fake-bucket-offer";
+    await putOffer(h.fake, link, `${marker} invalid json`);
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.events.some((event) => event.kind === "mailbox.offer-ignored")).toBe(true);
+    });
+    const event = h.events.find((entry) => entry.kind === "mailbox.offer-ignored");
+    expect(event?.data).toEqual({ reason: "it could not be opened", cause: "invalid-object" });
+    expect(JSON.stringify(event)).not.toContain("arn:aws:s3");
+    expect(h.answerOffer).not.toHaveBeenCalled();
+  });
+
   it("keeps polling past a sealed offer that fails the offer schema", async () => {
     const h = harness();
     const link = linkOf((await h.service.mint()).link);
@@ -1293,6 +1308,21 @@ describe("MailboxService against another holder of the link, once a phone joined
     if (body === undefined) throw new Error("no state written");
     await expect(openMailboxState(link.key, link.id, body)).rejects.toThrow();
     await expect(open(link.key, statusAad(link.id), body)).rejects.toThrow();
+  });
+
+  it("does not log malformed plaintext from a correctly sealed control object", async () => {
+    const h = harness();
+    const { call } = await answeredCall(h);
+    const marker = "arn:aws:s3:::fake-bucket-control";
+    h.fake.objects.set(`calls/${call.id}/control`, await seal(call.callKey, controlAad(call.id), `${marker} invalid json`));
+    await vi.advanceTimersByTimeAsync(CONTROL_POLL_MS * 2);
+    await vi.waitFor(() => {
+      expect(h.events.some((event) => event.kind === "mailbox.controls-ignored")).toBe(true);
+    });
+    const event = h.events.find((entry) => entry.kind === "mailbox.controls-ignored");
+    expect(event?.data).toEqual({ error: "the desired state could not be opened or validated", cause: "invalid-object" });
+    expect(JSON.stringify(event)).not.toContain("arn:aws:s3");
+    expect(h.dispatch).not.toHaveBeenCalled();
   });
 
   it("ignores a desired state sealed under the link key, and logs why without its contents", async () => {
