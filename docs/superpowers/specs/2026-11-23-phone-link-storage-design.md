@@ -130,8 +130,11 @@ the link or disrupt delivery; this does not authenticate a particular person. Sp
 the exact cryptographic protocol and reject invalid keys and bindings before implementation.
 
 An alternative is a relay with enforced write-only offer access and laptop-only read access;
-it preserves the existing envelopes but depends on provider access controls and retention, and
-may require an account or paid service. A separate out-of-band secret or pairing confirmation
+it preserves the existing envelopes but may require an account or paid service, and it gives a
+weaker guarantee. The offer still carries the reply key under the link key, so isolation holds
+only while the relay keeps the offer from every other link holder: an access-control mistake, a
+retained copy or the relay operator handing it over lets a link holder open the answer and take
+the call channel. A separate out-of-band secret or pairing confirmation
 could establish phone-specific authority but adds a user step and needs its own authenticated
 protocol. Neither random routing identifiers nor shared-link encryption alone provides isolation.
 
@@ -189,8 +192,10 @@ bucket failure without another explicit choice. A link is still a credential.
   latter offers choice but adds configuration and compatibility risks. Fail closed or offer an
   explicit retry/choice when unavailable; never silently change the storage path.
 - **Claimant isolation:** use a public-key exchange in the link, a relay with restricted offer
-  reads, or separate pairing confirmation? The first needs no extra user step; restricted access
-  may require an account or payment, while confirmation adds a step to joining.
+  reads, or separate pairing confirmation? The first needs no extra user step and holds even if
+  every relayed message leaks. Restricted reads may require an account or payment and protect the
+  call only while the relay withholds the offer from other link holders. Confirmation adds a step
+  to joining.
 
 ## Verification, delivery and invariants
 
@@ -209,10 +214,12 @@ requests, addressing, CORS, lifecycle reporting and page-version behavior where 
 Tier A `phone-link` against the existing local S3-compatible endpoint with a disposable bucket and
 no real cloud contact; report unsupported capabilities rather than treating emulation as proof of
 R2 interoperability. Public transport tests need a local relay and static host, actual phone page,
-replay/reordering, claim, cancellation, single-use, overload and unavailable-host cases. A local
-adversarial test gives a second holder the full link and every relayed ciphertext, including the
-accepted offer and answer, and proves it cannot recover the reply key or accepted call channel;
-also test a competing offer, substituted keys and bindings, and retained or replayed messages.
+replay/reordering, claim, cancellation, single-use, overload and unavailable-host cases. With a public-key
+exchange, a local adversarial test gives a second holder the full link and every relayed
+ciphertext, including the accepted offer and answer, and proves it cannot recover the reply key or
+accepted call channel. With restricted reads, that property does not hold; the test instead proves
+that a second holder using the relay's access path cannot read the offer. Either way, also test a
+competing offer, substituted keys and bindings, and retained or replayed messages.
 No public service is needed for automated tests. **[Unverified]** A compatible local endpoint proves the
 protocol subset it implements, not any particular provider's policy or availability.
 
