@@ -124,7 +124,7 @@ describe("doctor configuration lines", () => {
 
     it("adds nothing when there is nothing to point out", async () => {
       const outcome = await inspectBridge(7331, down, { cwd: project, home });
-      expect(outcome).toEqual({ ok: false, message: "Agent Vox is not running on port 7331; start it with /agentvox:vox" });
+      expect(outcome).toEqual({ ok: false, message: "Agent Vox is not running on port 7331; start it with /agentvox:vox\nPhone link signing: could not check the bridge" });
     });
   });
 });

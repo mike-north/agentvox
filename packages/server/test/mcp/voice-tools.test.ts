@@ -475,7 +475,7 @@ describe("vox MCP server: doctor", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(
-      `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
+      `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox\nPhone link signing: could not check the bridge`,
     );
   });
 

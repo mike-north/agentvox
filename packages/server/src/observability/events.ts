@@ -13,6 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
+import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
@@ -568,7 +569,7 @@ export interface EventCatalogue {
   /** A command was applied and the state at `rev` reflects it. Its result is never recorded. */
   "surface.ack": { readonly name: string; readonly rev: number };
   /** A command was not applied, and why. */
-  "surface.rejected": { readonly name: string; readonly reason: RejectReason };
+  "surface.rejected": { readonly name: string; readonly reason: RejectReason; readonly cause?: PhoneLinkFailureCause | undefined };
   /** A surface said `hello` on the WebSocket (ids: `surface`). */
   "surface.connected": { readonly host: string; readonly role: SurfaceRole };
   /** A greeted surface's WebSocket closed, with its close code (ids: `surface`). */

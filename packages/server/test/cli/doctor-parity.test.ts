@@ -23,6 +23,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { readPackageVersion } from "../../src/package-version.js";
 import { DOCTOR_HELP } from "../../src/doctor-command.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { EXPIRE_CALLS, lifecycleAnswer, startFakeS3, versioningAnswer } from "./fake-s3.js";
@@ -214,7 +215,27 @@ describe("doctor on both agent surfaces", () => {
         `vox: Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
       );
       expect(stderr).not.toMatch(/sandbox/i);
+      expect(stderr).toContain("Phone link signing: could not check the bridge");
     });
+  });
+
+  it("does not claim signing is ready when phone links are not configured", async () => {
+    const response = await socketFetch(port, home)("http://127.0.0.1/api/phone-link-readiness");
+    expect(response.status).toBe(404);
+  });
+
+  it("reports the bridge's unavailable signing credentials on both doctor surfaces", async () => {
+    await server.close();
+    const fake = fakeStore();
+    const store = { ...fake.store, credentialExpiry: () => Promise.reject(Object.assign(new Error("sensitive upstream detail"), { name: "CredentialsProviderError" })) };
+    server = new AgentVoxServer({ config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake",
+      mailbox: { bucket: "fake-bucket", region: "us-test-1" } }, mailboxStore: store,
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")), home });
+    port = await server.listen();
+    const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
+    expect(cli.stdout).toBe(`${mcp}\n`);
+    expect(mcp).toContain("Phone link signing: AWS credentials have expired or are missing");
+    expect(mcp).not.toContain("sensitive upstream detail");
   });
 
   // The bucket lines come from the one inspector, so both surfaces give the same ones.
@@ -261,6 +282,7 @@ describe("doctor on both agent surfaces", () => {
         const [cli, mcp] = await Promise.all([cliReport(bucketEnv), mcpReport(bucketEnv)]);
 
         expect(cli.stdout).toBe(`${mcp}\n`);
+        expect(mcp).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
         expect(mcp.split("\n").filter((l) => l.startsWith("Phone link bucket"))).toEqual([
           "Phone link bucket versioning: enabled",
           'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',

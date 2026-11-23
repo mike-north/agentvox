@@ -82,6 +82,7 @@ for (const origin of REFUSED) {
 
 
 for (const [reason, message] of [
+  ["failed", "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link."],
   ["unavailable", "Remote links are not configured."],
   ["not-allowed-now", "A phone already holds the call."],
   ["not-allowed-now", "Agent Vox is not connected to this session. Run /agentvox:vox here first."],

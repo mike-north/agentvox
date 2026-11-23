@@ -1153,6 +1153,13 @@ describe("vox link", () => {
     expect(res.stderr).toBe("vox: minting the link failed: S3 PutObject denied\n");
   });
 
+  it("prints the bridge's credential diagnosis for a failed link", async () => {
+    mintHandler = () => Promise.reject(new CommandRefusal("failed", "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link."));
+    const res = await link([]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link.");
+  });
+
   it("reports a mint refused for now, such as while a phone holds the call", async () => {
     mintHandler = () =>
       Promise.reject(new CommandRefusal("not-allowed-now", "A phone already holds the call."));
@@ -1374,7 +1381,7 @@ describe("vox doctor", () => {
     expect(res.code).toBe(0);
     expect(res.stdout).toBe(
       `${header()}Call: live on the phone\nSession: proj (claude-code), id s-42, reachable, activity seen\n` +
-        "Requests in flight: none\nPermission: none pending\nRemote links: configured\n",
+        "Requests in flight: none\nPermission: none pending\nRemote links: configured\nPhone link signing: could not check the bridge\n",
     );
   });
 
@@ -1614,7 +1621,7 @@ describe("vox doctor", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toMatch(
-      /^vox: Agent Vox is not running on port \d+; start it with \/agentvox:vox\n$/,
+      /^vox: Agent Vox is not running on port \d+; start it with \/agentvox:vox\nPhone link signing: could not check the bridge\n$/,
     );
   });
 
