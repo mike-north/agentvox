@@ -215,7 +215,7 @@ describe("doctor on both agent surfaces", () => {
         `vox: Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
       );
       expect(stderr).not.toMatch(/sandbox/i);
-      expect(stderr).toContain("Phone link signing: could not check the bridge");
+      expect(stderr).not.toContain("Phone link signing:");
     });
   });
 

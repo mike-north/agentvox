@@ -408,7 +408,6 @@ export async function inspectBridge(
   const nameNotUsed = configuredNameNotUsed(env, location.home);
   if (!polled.ok) {
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
-    if (polled.connectionFailed === true) nameNote.push("Phone link signing: could not check the bridge");
     const socketNote =
       polled.connectionFailed === true && socketAnswer !== null && healthRun(socketAnswer) !== null
         ? [`Note: an Agent Vox bridge answers health on its private socket ${shownSocketPath(port)}, but its snapshot could not be reached`]

@@ -125,6 +125,6 @@ describe("when the snapshot cannot be reached", () => {
     const { outcome } = await inspect({ kind: "absent" }, noTcp);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
-    expect(outcome.message).toBe(`Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox\nPhone link signing: could not check the bridge`);
+    expect(outcome.message).toBe(`Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox`);
   });
 });

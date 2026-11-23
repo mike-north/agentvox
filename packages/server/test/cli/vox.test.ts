@@ -1621,8 +1621,9 @@ describe("vox doctor", () => {
     expect(res.code).toBe(1);
     expect(res.stdout).toBe("");
     expect(res.stderr).toMatch(
-      /^vox: Agent Vox is not running on port \d+; start it with \/agentvox:vox\nPhone link signing: could not check the bridge\n$/,
+      /^vox: Agent Vox is not running on port \d+; start it with \/agentvox:vox\n$/,
     );
+    expect(res.stderr).not.toContain("Phone link signing:");
   });
 
   it("exits 1 when the bridge answers something that is not a snapshot", async () => {
