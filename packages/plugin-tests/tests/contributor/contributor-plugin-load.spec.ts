@@ -190,8 +190,7 @@ describe("the contributor plugin as Claude Code loads it", () => {
         return result.stdout.trim();
       };
       git(main, ["init"]);
-      git(main, ["fetch", "--no-tags", repoRoot, "HEAD"]);
-      git(main, ["worktree", "add", "--no-checkout", "--detach", project, "FETCH_HEAD"]);
+      git(main, ["worktree", "add", "--orphan", "-b", "fixture", project]);
       renameSync(main, alias);
       symlinkSync(alias, main);
       cpSync(join(repoRoot, ".claude"), join(project, ".claude"), { recursive: true });
