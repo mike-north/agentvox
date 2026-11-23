@@ -12,8 +12,10 @@
  * or any `.env` value; and it names a pending permission's tool but not its description, which
  * can quote a command.
  *
- * When remote links are configured it also reports the mailbox bucket, read-only and bounded,
- * with the bucket and region the bridge would use (the shell's, else `~/.agentvox/.env`'s):
+ * When remote links are configured it asks the bridge to resolve its signing credentials and
+ * reports the last classified mint failure, without exposing provider details. It also reports
+ * the mailbox bucket, read-only and bounded,
+ * with the caller's bucket and region (the shell's, else `~/.agentvox/.env`'s):
  * whether it keeps object versions (`s3:GetBucketVersioning`; only a versioned bucket lets a phone
  * link pin its page) and whether the lifecycle rules the setup guide documents are applied
  * (`s3:GetLifecycleConfiguration`), naming any that are missing. A setting that cannot be read gets
@@ -52,7 +54,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, statSyn
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
-import { BRIDGE_RUN_DIR, DELIVERY_STATES, bridgeSocketPath, bridgeStateSchema } from "@agtvox/contracts";
+import { BRIDGE_RUN_DIR, DELIVERY_STATES, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
@@ -317,7 +319,7 @@ async function bucketLines(
   const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
   const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
   if (bucket === undefined || bucket === "" || region === undefined || region === "") return [];
-  return bucketReportLines(await read({ bucket, region }));
+  return ["Note: phone link bucket checks use this process's AWS configuration and credentials.", ...bucketReportLines(await read({ bucket, region }))];
 }
 
 /** How `doctor` reaches the private socket, and on which platform; the real ones by default (tests replace them). */
@@ -418,16 +420,31 @@ export async function inspectBridge(
   }
   const { snapshot, raw } = polled;
   const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
+  const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed, socketAnswer),
+      ...signing,
       ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
       ...sandboxSettingsLines(location.home),
     ].join("\n"),
   };
+}
+
+/** Reads the bridge's own credential resolution and its last mint failure, without AWS details. */
+async function phoneLinkSigningLine(fetchImpl: typeof fetch): Promise<string> {
+  try {
+    const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+    if (!response.ok) throw new Error();
+    const result = phoneLinkReadinessSchema.parse(await response.json());
+    const descriptions = { credentials: "AWS credentials have expired or are missing", "access-denied": "AWS access was denied", unreachable: "S3 was unreachable", unknown: "the cause could not be determined" };
+    const current = result.credentials === null ? "credentials resolved" : descriptions[result.credentials];
+    const last = result.lastMintFailure === null ? "" : `; last mint failure: ${descriptions[result.lastMintFailure]}`;
+    return `Phone link signing: ${current}${last}`;
+  } catch { return "Phone link signing: could not check the bridge"; }
 }
 
 type Polled =

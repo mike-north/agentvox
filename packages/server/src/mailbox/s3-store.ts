@@ -51,7 +51,7 @@ export interface MailboxStore {
     contentType?: string,
     versionId?: string,
   ): Promise<string>;
-  /** When the signing credentials expire, or null if they do not or cannot be determined. */
+  /** When the signing credentials expire, or null if they do not; rejects if they cannot be resolved. */
   credentialExpiry(): Promise<Date | null>;
 }
 
@@ -277,13 +277,8 @@ export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Cli
       return getSignedUrl(client, command, { expiresIn: Math.floor(ttlMs / 1000) });
     },
     async credentialExpiry() {
-      try {
-        const creds = await client.config.credentials();
-        return creds.expiration ?? null;
-      } catch {
-        // Unresolvable credentials surface on the first real call instead.
-        return null;
-      }
+      const creds = await client.config.credentials();
+      return creds.expiration ?? null;
     },
   };
 }

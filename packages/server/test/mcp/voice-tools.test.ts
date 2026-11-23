@@ -477,6 +477,7 @@ describe("vox MCP server: doctor", () => {
     expect(textOf(result)).toBe(
       `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
     );
+    expect(textOf(result)).not.toContain("Phone link signing:");
   });
 
   it("returns an error result, not a stack, for an answer that is not a state snapshot", async () => {

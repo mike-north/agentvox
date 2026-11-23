@@ -22,7 +22,8 @@
  *    A refused run of one is still logged as `surface.rejected`;
  *  - arguments and results never reach an event: `call.start` carries an SDP offer, and the
  *    results of `call.start` and both invitation mints carry an SDP answer and a link whose fragment
- *    is the key. Events name the command, the outcome and the ids, nothing more.
+ *    is the key. Events name the command, the outcome and the ids; a mint failure may also
+ *    carry its safe, classified cause, never the upstream error.
  *
  * It does not deliver answers (each transport sends them to the sender only) or know what a
  * command does (the handlers, wired in `server.ts`).
@@ -37,6 +38,7 @@ import {
   type CommandName,
   type CommandResult,
   type RejectReason,
+  type PhoneLinkFailureCause,
   type RejectedEnvelope,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
@@ -59,11 +61,15 @@ export class CommandRefusal extends Error {
   constructor(
     readonly reason: HandlerRefusalReason,
     message: string,
+    readonly causeCode?: PhoneLinkFailureCause,
   ) {
     super(message);
     this.name = "CommandRefusal";
   }
 }
+
+/** Associates safe diagnostic metadata with a rejection without changing its wire envelope. */
+const refusalCauses = new WeakMap<RejectedEnvelope, PhoneLinkFailureCause>();
 
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {
@@ -164,7 +170,7 @@ export class CommandDispatcher {
         kind: "surface.rejected",
         msg: `${command.name} rejected: ${answer.reason}`,
         ids,
-        data: { name: command.name, reason: answer.reason },
+        data: { name: command.name, reason: answer.reason, ...(refusalCauses.has(answer) ? { cause: refusalCauses.get(answer) } : {}) },
         durMs,
       });
     }
@@ -197,7 +203,11 @@ export class CommandDispatcher {
     try {
       result = await handler(surface, parsed.data);
     } catch (error) {
-      if (error instanceof CommandRefusal) return rejected(commandId, error.reason, error.message);
+      if (error instanceof CommandRefusal) {
+        const answer = rejected(commandId, error.reason, error.message);
+        if (error.causeCode !== undefined) refusalCauses.set(answer, error.causeCode);
+        return answer;
+      }
       return rejected(commandId, "failed", error instanceof Error ? error.message : String(error));
     }
     const rev = this.#currentRev();

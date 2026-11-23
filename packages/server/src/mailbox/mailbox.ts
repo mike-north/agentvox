@@ -838,7 +838,7 @@ export class MailboxService {
     if (!expiry) return MAILBOX_URL_TTL_MS;
     const remaining = expiry.getTime() - this.#now();
     if (remaining <= 0) {
-      throw new Error(`The AWS credential has expired (at ${expiry.toISOString()}); refresh it to mint a link`);
+      throw Object.assign(new Error("The AWS credential has expired"), { name: "ExpiredToken" });
     }
     if (remaining < MAILBOX_URL_TTL_MS) {
       const lifetimeS = Math.floor(remaining / 1000);

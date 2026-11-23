@@ -31,6 +31,9 @@
  *  - A person pressing Call in another session is asked before the existing call ends. A clear
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
+import type { PhoneLinkFailureCause } from "@agtvox/contracts";
+import { describeLinkFailure } from "./mailbox/link-failure.js";
+import { sendJson } from "./http/router.js";
 import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
@@ -324,6 +327,16 @@ function wasCancelled(setup: CallSetup): boolean {
 /** The peer-report budget shared by every surface that reports while holding no call. */
 const NO_CALL_KEY = "no call";
 
+/** Bounds a credential lookup so a stalled provider cannot hold the diagnostic request open. */
+async function credentialExpiryWithDeadline(store: MailboxStore): Promise<Date | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([store.credentialExpiry(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { reject(Object.assign(new Error(), { name: "CredentialResolutionTimeout" })); }, 3000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class AgentVoxServer {
   readonly #opts: AgentVoxServerOptions;
   /** The current run's private session reports; never published or persisted. */
@@ -354,6 +367,10 @@ export class AgentVoxServer {
   readonly #hookArrivals = new HookArrivals({ emit: (event) => { this.#emit(event); } });
   /** Present only when a mailbox bucket is configured; mints remote links and answers phones. */
   readonly #mailbox: MailboxService | null;
+  /** The bridge's own signing provider, shared with its mailbox. */
+  readonly #mailboxStore: MailboxStore | null;
+  /** Most recent failure during minting, kept only as a safe class. */
+  #lastMintFailure: PhoneLinkFailureCause | null = null;
   /** Every external command the running bridge starts (session lookups, page focus, interrupts); {@link close} stops them. */
   readonly #commands: CommandRunner;
   /** The TCP listener, which serves the page and, today, every route. */
@@ -470,11 +487,13 @@ export class AgentVoxServer {
     });
 
     const mailboxConfig = opts.config.mailbox;
+    const mailboxStore = mailboxConfig === null ? null : (opts.mailboxStore ?? createS3Store(mailboxConfig));
+    this.#mailboxStore = mailboxStore;
     const mailbox =
-      mailboxConfig === null
+      mailboxStore === null
         ? null
         : new MailboxService({
-            store: opts.mailboxStore ?? createS3Store(mailboxConfig),
+            store: mailboxStore,
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call) => {
@@ -538,6 +557,16 @@ export class AgentVoxServer {
       },
     });
 
+    this.#router.on("GET", "/api/phone-link-readiness", async (_req, res, ctx) => {
+      if (ctx.listener !== "socket") { sendJson(res, 403, { error: "private socket required" }); return; }
+      if (this.#mailboxStore === null) { sendJson(res, 404, { error: "phone links not configured" }); return; }
+      let credentials: PhoneLinkFailureCause | null = null;
+      try {
+        const expiry = await credentialExpiryWithDeadline(this.#mailboxStore);
+        if (expiry !== null && expiry.getTime() <= Date.now()) credentials = "credentials";
+      } catch (error) { credentials = describeLinkFailure(error).cause; }
+      sendJson(res, 200, { credentials, lastMintFailure: this.#lastMintFailure });
+    });
     this.#surfaces.register(this.#router);
     registerHookRoutes(this.#router, {
       isBoundSession: (sessionId, cwd) => this.#adapter?.isBoundSession(sessionId, cwd) ?? false,
@@ -1726,7 +1755,9 @@ export class AgentVoxServer {
       return { id, link, expiresAt };
     } catch (err) {
       if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
-      throw err;
+      const failure = describeLinkFailure(err);
+      this.#lastMintFailure = failure.cause;
+      throw new CommandRefusal("failed", failure.message, failure.cause);
     }
   }
 
