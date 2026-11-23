@@ -88,13 +88,14 @@ async function heldOffer(options: OfferOptions = {}) {
       return fake.store.presign(method, key, ttlMs, contentType, versionId);
     } }, timings: FAST_MAILBOX_TIMINGS },
   });
-  const pending: { exchange?: Promise<string>; choice?: ReturnType<typeof send> } = {};
+  const pending: { exchange?: Promise<string>; expire?: () => Promise<void>; choice?: ReturnType<typeof send> } = {};
   cleanups.push(async () => {
     options.resolving?.release();
     options.voiceGate?.release();
     signing.release();
     await server.close();
     await pending.choice;
+    await pending.expire?.();
     await pending.exchange?.catch(() => undefined);
   });
   server.bindSession({ sessionId: "original-session", socketPath: "/tmp/synthetic-handshake.sock", token: null,
@@ -131,6 +132,7 @@ async function heldOffer(options: OfferOptions = {}) {
   const phone = await openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
   const exchange = phone.exchange("v=0 synthetic phone", "synthetic-phone");
   pending.exchange = exchange;
+  pending.expire = phone.elapseAnswerWait;
   void exchange.catch(() => undefined);
   await signing.entered;
   return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates };
@@ -309,7 +311,9 @@ it("an agreed replacement cancels an offer accepted during lookup and the phone 
   resolving.release();
   expect(await h.laterChoice).toMatchObject({ type: "ack", result: { outcome: "placing" } });
   h.signing.release();
-  await expect(h.exchange).rejects.toBeInstanceOf(NoAnswerError);
+  const noAnswer = expect(h.exchange).rejects.toBeInstanceOf(NoAnswerError);
+  await h.phone.elapseAnswerWait();
+  await noAnswer;
   expect(h.voiceCreates()).toBe(1);
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   expect(h.server.boundSession?.sessionId).toBe("later-session");

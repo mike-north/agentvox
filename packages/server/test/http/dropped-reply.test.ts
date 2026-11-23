@@ -303,19 +303,21 @@ describe("a reply the call ended on before it was spoken", () => {
       await uploadHeld;
       throw new Error("bucket unavailable");
     });
+    const exchange = phone.exchange("v=0 phone-offer", "phone-client-1").catch(() => undefined);
     try {
-      const exchange = phone.exchange("v=0 phone-offer", "phone-client-1").catch(() => undefined);
       await vi.waitFor(() => {
         expect(server.stateStore.state.call.phase).toBe("live");
       });
       sidebands[0]?.start();
       expect(await claudeSays(REPLY)).toBe("sent");
       failUpload();
-      await exchange;
       await vi.waitFor(() => {
         expect(kinds("voice.ended")).toHaveLength(1);
       });
     } finally {
+      failUpload();
+      await phone.elapseAnswerWait();
+      await exchange;
       put.mockRestore();
     }
     expect(kinds("call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);

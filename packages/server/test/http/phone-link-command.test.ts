@@ -25,6 +25,8 @@ import { FAST_MAILBOX_TIMINGS } from "../mailbox/fake-phone.js";
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "user-link-command" };
 const HERE = "synthetic-command-session";
 let server: AgentVoxServer | undefined;
+/** Address of this fixture's kernel-assigned listener. */
+let baseUrl: string;
 
 afterEach(async () => {
   await server?.close();
@@ -44,7 +46,7 @@ function bind(sessionId: string): void {
 
 /** One request with explicit transport choice; responses stay in test memory. */
 async function send(surface: SurfaceIdentity, args: unknown, poll = false): Promise<unknown> {
-  const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
+  const response = await fetch(`${baseUrl}/api/surface/commands`, {
     method: "POST", headers: { "content-type": "application/json", connection: "close" },
     body: JSON.stringify({ surface,
       command: { type: "command", id: "mint-for-session", name: "remoteLink.mintForSession", args },
@@ -53,14 +55,14 @@ async function send(surface: SurfaceIdentity, args: unknown, poll = false): Prom
   return response.json();
 }
 
-/** A private-home fixture on the assigned test port, with no real storage credentials. */
+/** A private-home fixture on its own ephemeral port, with no real storage credentials. */
 async function fixture(
   mailbox = true,
   resolve: (sessionId: string) => Promise<BoundSession> = sessionId => Promise.resolve(sessionFor(sessionId)),
   extras: BridgeExtras = {},
 ): Promise<ReturnType<typeof fakeStore>> {
   const fake = fakeStore();
-  const started = await startBridge(47993, {
+  const started = await startBridge(0, {
     socketValidationSupported: () => Promise.resolve(true),
     commands: { run: () => Promise.reject(new Error("Supported-host selection must not run external commands")),
       close: () => Promise.resolve() },
@@ -69,6 +71,7 @@ async function fixture(
     ...extras,
   });
   server = started.server;
+  baseUrl = `http://127.0.0.1:${String(started.port)}`;
   return fake;
 }
 
@@ -100,6 +103,17 @@ async function listingFixture() {
 }
 
 describe("the session-command invitation capability through the real router", () => {
+  it("each invitation fixture owns an independent listener", async () => {
+    await fixture();
+    const first = server;
+    try {
+      await fixture();
+      expect(server?.socketPath).not.toBe(first?.socketPath);
+    } finally {
+      await first?.close();
+    }
+  });
+
   it("returns the current session's invitation to the control caller, never in shared state", async () => {
     await fixture();
     bind(HERE);
@@ -163,7 +177,7 @@ describe("the session-command invitation capability through the real router", ()
     it(`refuses another session's ${phase} call by name without changing it`, async () => {
       const fake = await fixture();
       bind("other-session");
-      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
+      const response = await fetch(`${baseUrl}/api/surface/commands`, {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
@@ -193,7 +207,7 @@ describe("the session-command invitation capability through the real router", ()
     const pending = send(BAND, { sessionId: HERE });
     try {
       expect(await Promise.race([entered.then(() => true), pending.then(() => false)])).toBe(true);
-      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
+      const response = await fetch(`${baseUrl}/api/surface/commands`, {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "other-page" },
           command: { type: "command", id: "racing-call", name: "call.start", args: { sdpOffer: "v=0 synthetic offer" } } }),
@@ -257,7 +271,7 @@ describe("the session-command invitation when socket ownership validation is uns
     it(`preserves another session's ${phase} call on an unsupported host`, async () => {
       const { fake, run, resolve, validate } = await listingFixture();
       bind("other-session");
-      const response = await fetch("http://127.0.0.1:47993/api/surface/commands", {
+      const response = await fetch(`${baseUrl}/api/surface/commands`, {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
