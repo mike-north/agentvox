@@ -17,9 +17,9 @@
  * @see https://code.claude.com/docs/en/headless (`--output-format stream-json`, the `init` message)
  */
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const installedPlugin = process.env["VOX_PLUGIN_SOURCE"] ?? "";
@@ -58,8 +58,9 @@ function claudeBinary(): string {
 
 /**
  * The paths whose trust lets a session in `project` load repository plugins: the project itself,
- * and, for a linked git worktree, its main checkout, which is where Claude Code looks up a
- * worktree's trust (a contributor accepts the dialog once per repository, not once per worktree).
+ * and, for a linked git worktree, its main checkout under both the git-reported path and the
+ * path recorded in the worktree gitdir. Claude Code may look up the latter without resolving
+ * symlinks; both forms refer to the same repository trust decision.
  */
 function trustedPaths(project: string): string[] {
   const common = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
@@ -67,8 +68,23 @@ function trustedPaths(project: string): string[] {
     encoding: "utf8",
   });
   if (common.status !== 0) return [project];
-  const mainCheckout = realpathSync(dirname(common.stdout.trim()));
-  return mainCheckout === project ? [project] : [project, mainCheckout];
+  const commonDir = common.stdout.trim();
+  const mainCheckout = dirname(commonDir);
+  const paths = new Set([project, mainCheckout, realpathSync(mainCheckout)]);
+  try {
+    const pointer = readFileSync(join(project, ".git"), "utf8").trim();
+    if (pointer.startsWith("gitdir: ")) {
+      const gitdir = resolve(project, pointer.slice("gitdir: ".length));
+      const worktrees = dirname(gitdir);
+      const recordedCommon = dirname(worktrees);
+      if (basename(worktrees) === "worktrees" && realpathSync(recordedCommon) === realpathSync(commonDir)) {
+        paths.add(dirname(recordedCommon));
+      }
+    }
+  } catch {
+    // A non-worktree project has a .git directory rather than a gitdir file.
+  }
+  return [...paths];
 }
 
 describe("the contributor plugin as Claude Code loads it", () => {
@@ -84,14 +100,14 @@ describe("the contributor plugin as Claude Code loads it", () => {
   }
 
   /** Starts a fresh, trusted session in `projectDir` and returns its `init` listing. */
-  async function sessionIn(projectDir: string): Promise<SessionListing> {
+  async function sessionIn(projectDir: string, paths?: string[]): Promise<SessionListing> {
     const project = realpathSync(projectDir);
     const scratch = tempDir("vox-dev-load-");
     const configDir = join(scratch, "config");
     const home = join(scratch, "home");
     mkdirSync(configDir);
     mkdirSync(home);
-    const trusted = Object.fromEntries(trustedPaths(project).map((path) => [path, { hasTrustDialogAccepted: true }]));
+    const trusted = Object.fromEntries((paths ?? trustedPaths(project)).map((path) => [path, { hasTrustDialogAccepted: true }]));
     writeFileSync(join(configDir, ".claude.json"), JSON.stringify({ projects: trusted }));
     const inherited = Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !STRIPPED_ENV.includes(name)),
@@ -159,6 +175,31 @@ describe("the contributor plugin as Claude Code loads it", () => {
     cpSync(join(repoRoot, ".claude"), join(project, ".claude"), { recursive: true });
     return project;
   }
+
+  it(
+    "loads the contributor plugin when the main checkout in the worktree gitdir is symlinked",
+    async () => {
+      const root = tempDir("vox-dev-worktree-");
+      const main = join(root, "main");
+      const alias = join(root, "old-main");
+      const project = join(root, "worktree");
+      mkdirSync(main);
+      const git = (cwd: string, args: string[]): string => {
+        const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+        if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(main, ["init"]);
+      git(main, ["worktree", "add", "--orphan", "-b", "fixture", project]);
+      renameSync(main, alias);
+      symlinkSync(alias, main);
+      cpSync(join(repoRoot, ".claude"), join(project, ".claude"), { recursive: true });
+      expect(loadProblems(await sessionIn(project, [project, alias]))).not.toEqual([]);
+      expect(loadProblems(await sessionIn(project, [project, main]))).toEqual([]);
+      expect(loadProblems(await sessionIn(project))).toEqual([]);
+    },
+    3 * INIT_TIMEOUT_MS + 5_000,
+  );
 
   it(
     "loads vox-dev@skills-dir from the repository root with the four namespaced skills",
