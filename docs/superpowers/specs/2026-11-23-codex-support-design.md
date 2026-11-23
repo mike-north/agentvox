@@ -31,9 +31,12 @@ session, so neither is promised at first. Claude Code keeps working as it does t
 1. **Which agent and session?** How should a call know which session to talk to? Picking it
    yourself shows exactly where your words go but adds a step; automatic detection or a saved
    default is quicker but can pick the wrong one.
-2. **Starting or joining Codex.** How should Agent Vox reach a Codex session? A dedicated way to
-   start Codex creates a session it can join but changes how you start Codex; joining a Codex you
-   already started is less disruptive but is not always possible.
+2. **Starting or joining Codex.** How should Agent Vox reach a Codex session, and who runs the
+   background program that Codex sessions share? Joining a Codex you already started is least
+   disruptive but not always possible; starting Codex a new way makes a session it can join, either
+   through a shared background program that lets several windows use one session but adds setup and
+   trust choices, or through one Agent Vox runs itself, which is easier to keep separate but changes
+   how Codex starts and stops.
 3. **Tool or command setup.** How should setup present the two ways Codex answers aloud? Giving
    Codex a tool and letting it run the terminal command differ in setup steps and in what Codex's
    safety limits allow, and neither is forced on you.
@@ -51,10 +54,10 @@ session, so neither is promised at first. Claude Code keeps working as it does t
    terminal command works without help from Codex; something inside Codex, such as a command or
    status line, saves switching windows but needs Codex to support it, and without it Codex calls
    lack Claude's status strip and in-session phone-link command.
-8. **Connection and recovery.** How is the link to Codex set up, and what happens when it breaks?
-   A private shared Codex background program lets several windows use one session but adds setup
-   and trust choices; one that Agent Vox runs itself is easier to keep separate but changes how
-   Codex starts and stops.
+8. **When Agent Vox can't tell whether Codex got a request.** What should you hear when a
+   handover breaks off and Agent Vox does not know whether Codex received your request, which may
+   still be running? It can explain that and offer no retry, or offer a deliberate retry, which
+   could make Codex do the same work twice.
 9. **Who the voice says it is.** Should the voice and the page name the agent? Naming it makes the
    target obvious; neutral wording is uniform but makes the target less visible.
 
