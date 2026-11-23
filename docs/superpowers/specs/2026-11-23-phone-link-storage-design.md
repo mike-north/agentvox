@@ -1,0 +1,195 @@
+# Phone-link storage choices
+
+This proposal extends the [mailbox](2026-11-01-mailbox-remote-design.md) and its
+[cancellation contract](2026-11-08-phone-link-cancellation-design.md); those remain governing
+except where a change is identified below. It delivers no behavior by itself. The recommended
+path remains a private bucket owned by the user; the public alternative is explicitly opt-in.
+
+## 1. Easier storage you bring
+
+### Recommendation and alternatives
+
+Document a dedicated, scoped, long-lived programmatic credential for a private bucket, while
+continuing to accept temporary credentials through the SDK's default chain. This avoids repeated
+interactive sign-in but a stolen long-lived key remains usable until revoked. Temporary roles
+reduce that exposure but still need renewal; embedding a credential in Agent Vox configuration
+would duplicate secret storage and is rejected. AWS recommends temporary credentials where
+possible and [rotation for long-lived keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/securing_access-keys.html).
+
+For AWS, the setup guide should have the user create a dedicated IAM user and access key, attach
+only the [existing setup policy](../../phone-link.md#bucket-setup), and remove broader grants:
+`GetObject`/`PutObject` under `calls/*`, page-only `GetObjectVersion`, bucket versioning and
+lifecycle reads, and the prefix-conditioned bucket list; no delete. Do not use root keys. Use a
+dedicated bucket and single writer. Effective permissions also depend on all other policies and
+explicit denies; the guide must not imply that attaching this policy alone removes existing grants.
+Store the key via a named SDK shared-credentials profile or another default-chain provider, with
+private local file permissions, and select it in the bridge's environment. Never place credentials
+in `~/.agentvox/.env`, source, page, link or logs. Environment credentials can take precedence over
+the selected profile: explain how to resolve conflicting sources without printing values.
+
+For rotation, create a second key for the same identity, securely update the selected profile,
+restart the bridge when convenient so it resolves the replacement, verify a new link and doctor,
+then deactivate and delete the old key. Revocation invalidates URLs signed by that key, including
+an active phone's call-time URLs; warn that a call can lose its control/status channel. Revoke a
+compromised key promptly, rather than waiting for a convenient rotation. Never promise that a
+resolved credential proves its effective permissions or future availability.
+
+Support an S3-compatible endpoint using the same store boundary, not a provider name pretending
+to be a region. Configuration needs meanings for bucket, signing region, optional S3 endpoint and
+addressing style; preserve existing AWS configuration when the endpoint is absent. Pass the same
+configuration to minting and doctor's bounded reads. Reject malformed/insecure remote endpoints;
+allow an explicit loopback HTTP endpoint for local tests. Endpoint and region are configuration,
+not credentials. Document provider-specific setup and scope rather than claiming all compatible
+stores have AWS IAM semantics.
+
+For example, [R2's S3 API](https://developers.cloudflare.com/r2/api/s3/api/) uses its account
+endpoint and `auto` region; a bucket-scoped object read/write API token is broader than the AWS
+prefix- and page-version-scoped policy **[Unverified: an R2 credential can enforce the exact
+existing object-prefix and operation restrictions]**. Configure a private dedicated bucket,
+its endpoint, region and required addressing mode, and supply the token's S3 access-key pair
+through the default chain. Test path-style and virtual-hosted signing explicitly rather than
+assuming either works with every endpoint. R2 [presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)
+use its S3 API host, not a custom domain; GET and PUT are supported. A page loaded from another
+origin needs CORS for its actual origin, GET/PUT/HEAD and the signed content-type header; R2
+[may omit CORS headers on expired signatures](https://developers.cloudflare.com/r2/buckets/cors/),
+so the browser may see a network error rather than 403. Do not diagnose every such error as expiry.
+Configure expiry for `calls/` after approximately a day using the provider's lifecycle facilities;
+verify its actual lifecycle support and timing **[Unverified: R2's lifecycle API and credential
+scope support every existing doctor check]**.
+
+**Security difference:** R2 documents `GetBucketVersioning` as unsupported, so the current
+version-pinned page cannot simply be assumed. Without equivalent immutable page pinning, a bucket
+writer can swap the executable page under an outstanding link and steal its fragment and call;
+the dedicated single-writer bucket is essential, and this is weaker than versioned AWS S3. Do not
+silently claim equal protection. Investigate an immutable, integrity-verifiable page mechanism;
+until proven, report the downgrade and require the product choice below. Encryption, link secrecy,
+claim isolation, bounded reads, cancellation and call-state semantics remain as specified. The
+provider and network see object names, request timing, sizes and IP addresses, and can deny service.
+A leaked signing credential additionally gives the access granted by its policy.
+
+Doctor remains one inspector shared by CLI and MCP. The bridge's readiness route reports whether
+its own credential resolves and any known expiry or classified failure; a resolved key does not
+prove bucket access. Doctor's separate bounded, read-only bucket checks use the caller's
+configuration and credentials, which may differ from the bridge's: identify that distinction. Say
+when version pinning is absent or unknown, when lifecycle is missing, unsupported or unreadable,
+and when permissions or connectivity could not be checked; do not translate unsupported into
+safe, or include provider messages, secrets, signed URLs or bucket names. Use provider-neutral
+failure meanings and preserve sanitized actionable guidance. Credential rotation and endpoint
+configuration must not make readiness promise a successful future mint.
+
+### Product decisions
+
+- **Credential guidance:** make a long-lived scoped key the primary setup, or retain temporary
+  sign-in as primary and offer it as an alternative? The former avoids repeated login but makes
+  revocation and rotation the user's responsibility.
+- **Configuration surface:** environment/profile settings or a guided setup for endpoint, region
+  and addressing? One is familiar to operators; the other adds a visible setup step.
+- **Unpinned stores:** permit them with an explicit warning, or require proven page pinning? The
+  former enables more providers; the latter blocks links on stores without equivalent protection.
+- **Doctor wording:** how prominently should missing pinning, unsupported checks and credential
+  expiry appear? Stronger warnings make the risk visible but add noise to routine diagnostics.
+
+## 2. Opt-in public relay and static page
+
+### Recommendation and alternatives
+
+Explore a separate public-relay transport with a versioned static page and explicit opt-in; do not
+ship it until a relay's terms, capacity, browser connectivity and retention are validated. The
+private bucket remains recommended and there is no automatic fallback. The relay and page host
+are distinct choices: one can fail or change independently of the other. A public relay avoids a
+storage account but introduces shared infrastructure, metadata exposure and less control over
+retention. A self-hosted relay or private bucket offers more control but requires setup.
+
+The present protocol does more than exchange offer and answer: sealed status and desired-state
+control continue throughout a call, cancellation publishes a sealed terminal answer, and a claimed
+link supports reconnect. A relay adapter must carry all of these, not just SDP. Keep existing
+sealing, AAD, per-attempt reply and call keys, claim isolation, size limits, sequencing, expiry,
+cancellation race and local retirement semantics. Only authenticated, decryptable offers can start
+setup; controls remain authenticated desired state from the claimed phone, never arbitrary commands.
+Use separate random per-link routing identifiers and sealed payloads, bound to mailbox and role;
+no keys, SDP, state or signed capabilities in relay-visible plaintext. Define bounded replay,
+deduplication, stale-message and reconnect rules before implementation; lost or reordered messages
+must not resurrect a cancelled link, roll state backward or mistake an old answer for a new one.
+Failure to publish cancellation still retires locally and is reported honestly. A relay may retain
+or replay ciphertext indefinitely; erasure cannot be promised. Traffic and cadence must fit the
+chosen relay rather than blindly copying bucket polling.
+
+A static HTTPS page cannot contain mint-specific sealed routes as today's per-link uploaded page
+does. Put the minimum relay routing information and key in the link fragment; the page removes it
+from the address bar and keeps it in memory, as today. Version the page/protocol and reject
+incompatible links. The public host can see page requests, IP, timing and user agent, but not the
+fragment in the HTTP request; its executable page can nevertheless read the fragment. Unlike a
+version-pinned private bucket page, a compromised host, deployment account or mutable release can
+serve hostile code and steal the link and call. A versioned URL alone does not cryptographically
+pin what the host serves. No browser integrity scheme here eliminates trust in the initial HTML;
+release access controls and immutable deployment practices reduce, but do not remove, that trust.
+No Agent Vox server runs publicly. Audio remains phone to OpenAI, not through the relay.
+
+Candidate public relays (not approved selections):
+
+- [ntfy.sh](https://docs.ntfy.sh/terms/) permits account-free use under its terms and documented
+  limits; its [public topics](https://docs.ntfy.sh/publish/) expose ciphertext to subscribers,
+  with 4,096-byte messages and 250 messages per day. Its documented cache and possible push
+  infrastructure can retain or forward messages. A five-second heartbeat alone would exceed that
+  limit quickly, and SDP may exceed the size cap; it is not a viable drop-in for today's traffic.
+  Relay/browser suitability, terms for this application and a compliant traffic design are
+  **[Unverified]**.
+- [HiveMQ's public MQTT broker](https://www.hivemq.com/mqtt/public-mqtt-broker/) is account-free
+  and shared, but explicitly intended for temporary tests, not private or production data. Treat
+  it as a prototype only; production use and its limits/retention for this use are **[Unverified]**.
+  Both operators can observe IPs, routing identifiers, message sizes, timing and connection patterns;
+  public subscribers may observe ciphertext and identifiers. Neither should see plaintext or keys.
+
+Candidate static hosts: [Cloudflare Pages](https://developers.cloudflare.com/pages/platform/limits/)
+free tier has 500 builds/month and deployment retention limits, subject to
+[Cloudflare terms](https://www.cloudflare.com/website-terms/); old deployment URLs can disappear.
+[GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+has a 100 GB/month soft bandwidth limit and restrictions on commercial SaaS and sensitive
+transactions; suitability for a page carrying a link credential is **[Unverified]**. Both can
+throttle, suspend, change terms or be unavailable, and observe page-request metadata. The chosen
+host's applicable terms and a sustainable operator must be confirmed before release.
+
+At opt-in, explain the named relay and host, their operators, ciphertext and metadata exposure,
+that the host can alter executable code and thereby gain call access, uncertain retention,
+availability and possible limits or charges. Say the bucket alternative remains available; obtain
+explicit consent before a link is minted, and do not switch to public infrastructure after a
+bucket failure without another explicit choice. A link is still a credential.
+
+### Product decisions
+
+- **Relay and host:** which operators, if any, are acceptable, or should this wait for a suitable
+  service? The options differ in terms, reliability, retention, trust and cost.
+- **Opt-in scope:** consent for each link or a persistent preference with a clear indicator? The
+  former repeats a step; the latter is easier to forget.
+- **Presentation and disclosure:** what warning, terms link, provider identity and cost/retention
+  detail appear before consent? More detail supports informed choice but makes joining slower.
+- **Selection and failure:** offer a named service only or allow a user-specified relay/host? The
+  latter offers choice but adds configuration and compatibility risks. Fail closed or offer an
+  explicit retry/choice when unavailable; never silently change the storage path.
+
+## Verification, delivery and invariants
+
+Deliver in small steps, Part 1 first: (1) credential/setup documentation and rotation guidance;
+(2) endpoint and addressing support with provider-aware diagnostics; (3) only after resolving the
+page-pinning choice, a tested provider guide; (4) separately, after the public choices and relay
+feasibility are resolved, the public transport and static page. Each user-visible implementation
+ships its own docs and appropriate 0.x changeset.
+
+Write specification-derived unit tests first for configuration, presigning, credential expiry,
+redacted failure classification and provider-specific unknown/unsupported checks. Exercise actual
+router readiness and cancellation with injected local storage, including mismatched caller/bridge
+configuration; assert identical doctor reports via CLI and MCP. Integration tests use fake
+credentials and a local S3-compatible endpoint to exercise actual SDK PUT/GET, presigned browser
+requests, addressing, CORS, lifecycle reporting and page-version behavior where supported. Run
+Tier A `phone-link` against the existing local S3-compatible endpoint with a disposable bucket and
+no real cloud contact; report unsupported capabilities rather than treating emulation as proof of
+R2 interoperability. Public transport tests need a local relay and static host, actual phone page,
+replay/reordering, claim, cancellation, reconnect, overload and unavailable-host cases. No public
+service is needed for automated tests. **[Unverified]** A compatible local endpoint proves the
+protocol subset it implements, not any particular provider's policy or availability.
+
+Loopback-only remains: the bridge listens locally and makes outbound connections; no bridge route
+is exposed publicly. Secrets stay on the laptop: provider credentials and OpenAI secrets never
+leave it; the link's independent encryption key travels only in the fragment. MCP/CLI parity for
+`doctor` remains mandatory, with one shared inspector and schema. The public host's ability to
+read the link key is a new trust exposure, not an exception to keeping provider credentials local.
