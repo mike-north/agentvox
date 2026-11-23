@@ -1,5 +1,61 @@
 # Screen availability on a call
 
+## In plain terms
+
+**The problem.** Today every spoken reply assumes you can see the Claude Code session on your
+screen. Detail stays in the terminal, and the voice tells you to look there. If you are away from
+the screen, an answer or a choice can end up somewhere you cannot see. Nothing tells the product
+whether you can see the screen, and whether you are on the laptop or the phone is a poor guess: a
+phone may be a headset at your desk, and a laptop headset can go across the room.
+
+**What changes for you.** Each call keeps one setting: you can see the session, you cannot, or it
+is not known. When you cannot see it, Claude still writes the detail in the terminal, but speaks
+the outcome, the key facts, and any options and what they mean, in words that make sense aloud.
+The call stops telling you to look at the terminal. When you can see it, replies stay short and
+leave detail on screen. A phone call starts as "cannot see" and a laptop call as "can see". You
+can correct the setting by saying so, or with switches on the companion page and in the Claude
+Code status bar. The product never guesses from whether you are typing or which window is in
+front. The setting only shapes replies; it never counts as approving anything, stopping Claude or
+hanging up.
+
+**How it ships.**
+
+1. Groundwork and tests only: nothing you hear or see changes.
+2. Phone calls describe things aloud and laptop calls keep today's screen-oriented replies.
+   The unknown-call and moving-to-the-phone decisions below must be made first.
+3. You can switch by voice and with the page and status-bar switches. If chosen in the walking-away
+   decision below, a change you make while Claude is working also reaches that work.
+
+**Decisions needed.**
+
+1. **Unknown call.** When the product cannot tell where the call is coming from, should it
+   describe aloud (more speech at a desk), ask whether you can see the screen (one more step), or
+   assume you can (the answer may be out of reach)?
+2. **Walking away during work.** If you say you cannot see the terminal while Claude is still
+   working, should Claude learn that during the current task, or only with your next spoken
+   request? Right away can make the current answer reachable but adds something that can fail;
+   waiting is simpler, but the current answer may still point to the terminal.
+3. **An update that may not have arrived.** If you changed the setting but we cannot be sure
+   Claude got it, should the call ask whether you want a fresh spoken summary, ask Claude for one
+   itself (more work, and it may wait behind the current task), or just warn that the answer may
+   still assume a screen (you then ask yourself)? The call never makes up the answer. A second
+   question: count the change as delivered only once Claude's session confirms it (slower), or as
+   soon as it is sent (a failed delivery can go unnoticed)?
+4. **Moving to the phone.** You said you can see the terminal, then move the call to your phone.
+   Should the phone call start describing aloud again, as phone calls normally do (safer if you
+   walked away, but wordier), or keep your earlier choice for this move (less speech if the phone
+   is a headset at your desk, but an answer may be out of reach)?
+5. **More detail.** After a short spoken result without a screen, should Claude offer more detail
+   (one more sentence), give it straight away (takes longer), or wait for you to ask (the next
+   step goes unsaid)?
+6. **An answer left only in the terminal.** When work finishes without a spoken summary, should
+   the call offer to ask Claude for one (one more question and request), or just say the result is
+   in the terminal (you have to ask)?
+7. **Approving feedback.** Filing feedback needs your yes to the exact draft. Without a screen,
+   should feedback wait until you can see the draft (filing is delayed), or should you be able to
+   hear the exact title, label and text before you say yes (takes time and says details aloud)?
+   Any edit still needs the whole revised draft and a new yes.
+
 This proposal changes no behavior. It builds on [Calls without a screen](2026-11-04-no-screen-mode-design.md). Screen availability means whether the person can see the Claude Code session, not whether the audio device has a display.
 
 The earlier design starts phone calls without a screen and laptop calls with one. It provides spoken correction and visible controls together. This proposal keeps that direction, but proposes a behavior-neutral preparation step before the earlier design's phone-first release. It also considers a mid-work update beyond that design's per-request envelope value. Live compliance and the accuracy of path guesses are **[Unverified]**.
