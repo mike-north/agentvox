@@ -2,72 +2,65 @@
 
 ## In plain terms
 
-**The problem.** To join a call from your phone, you need your own private cloud storage (an
-Amazon storage "bucket") that carries sealed messages between your laptop and your phone. Setting
-it up is hard. The usual sign-in expires, so you sign in again and again, and only Amazon's storage
-is supported. Anyone without a storage account cannot use the phone link at all.
+**The problem.** To join a call from your phone, you need your own private Amazon cloud storage
+(a "bucket") to carry sealed messages between laptop and phone. Setting it up is hard: the usual
+sign-in expires, so you sign in again and again, and only Amazon's storage works. Without a storage
+account, you cannot use the phone link at all.
 
-**What changes for you.** Nothing changes yet: this is a plan. If it goes ahead, the setup guide
-shows how to give Agent Vox one narrowly limited, lasting key, so you stop signing in repeatedly.
-You can use other storage that works like Amazon's, such as Cloudflare's. The health check tells
-you plainly what it could and could not confirm about your storage. Later, and only if you choose
-it, you can skip storage entirely and pass the messages through a public message service (a
-"relay") and a public web page. Your own private storage stays the recommended way.
+**What changes for you.** Nothing yet: this is a plan. If it goes ahead, the setup guide shows how
+to give Agent Vox one narrowly limited, lasting key, so you stop signing in. You can use other
+storage that works like Amazon's, such as Cloudflare's, and the health check says plainly what it
+could and could not confirm. Later, only if you choose it, you can skip storage and pass messages
+through a public message service and a public web page. Your own private storage stays the
+recommended way.
 
-The trade-offs: a lasting key works for whoever steals it until you cancel it, and replacing or
-cancelling it can cut a phone call in progress. Some other storage cannot lock the exact phone page
-the way Amazon's can, so anyone able to write to that storage could swap the page and take the
-call. Public services see when you connect, message sizes and your network address, but not what
-the messages say; they can keep copies, and the page's host could change the page to take over a
-call.
+The costs: a stolen lasting key works until you cancel it, and replacing or cancelling it can cut a
+call in progress. Some storage cannot lock the exact phone page the way Amazon's can, so anyone who
+can write to it could swap the page and take the call. Public services see when you connect,
+message sizes and your network address, but not what messages say; they can keep copies, and the
+page's host could change the page to take over a call.
 
 **How it ships.**
 
-1. Setup and key-replacement guidance: you can set up a lasting key and know how to replace it.
-2. Support for other compatible storage: you can point Agent Vox at it, and the health check says
-   what that storage can and cannot do.
-3. Once the page-locking question below is settled: a tested step-by-step guide for a specific
-   provider.
-4. Separately, only after the public-service choices are made, a relay is shown to work and the
-   take-over gap below is closed: the optional public relay and page.
+1. Guidance for setting up and replacing a lasting key.
+2. Support for other compatible storage, with a health check that says what that storage can and
+   cannot do.
+3. Once "Storage that can't lock the phone page" is decided: a tested guide for one provider.
+4. Separately, once the public-service decisions are made, a service is shown to work and "Keeping
+   your call to your phone" is solved: the optional public service and page.
 
 **Decisions needed.**
 
 Part 1, storage you bring:
 
-- **Credential guidance:** should the main setup use the lasting key, or keep the expiring sign-in
-  as main and offer the key as an alternative? The key ends repeated sign-in, but cancelling and
-  replacing it becomes your job. The design suggests documenting the key while still accepting
-  the expiring sign-in.
-- **Configuration surface:** do you enter the storage's address and region in settings files that
-  technical users already know, or through a guided setup? One is familiar; the other adds a
-  visible setup step.
-- **Unpinned stores:** for storage that cannot lock the phone page, allow it with a clear warning,
-  or refuse phone links until locking is proven? The first allows more providers; the second
-  blocks links on them.
-- **Doctor wording:** how loudly should the health check show a missing page lock, checks it could
-  not run, and an expiring key? Louder makes the risk visible but adds noise to routine checks.
+- **Which setup to recommend:** lead with the lasting key, or keep the expiring sign-in first and
+  offer the key as an option? The key ends repeated sign-in but makes cancelling and replacing it
+  your job; the design suggests documenting the key while still accepting the sign-in.
+- **How you set up other storage:** enter its address and region in settings files technical users
+  know, or through a guided setup? The first is familiar; the second adds a visible setup step.
+- **Storage that can't lock the phone page:** allow it with a clear warning, or refuse phone links
+  on it until locking is proven? The first allows more providers; the second blocks them.
+- **How loud the health-check warnings are:** how prominently should it show a missing page lock,
+  checks it could not run and an expiring key? Louder shows the risk but adds noise to routine
+  checks.
 
-Part 2, public relay and page:
+Part 2, public service and page:
 
-- **Relay and host:** which public services, if any, are acceptable, or should this wait for a
-  suitable one? They differ in terms, reliability, how long they keep messages, trust and cost.
-  The design suggests not shipping until a service's terms, capacity and message-keeping are
-  checked; the free services looked at so far each have limits not yet shown to fit.
-- **Opt-in scope:** agree for each link, or once as a lasting preference with a clear indicator?
-  The first repeats a step; the second is easier to forget.
-- **Presentation and disclosure:** what warning, terms link, service name, and cost and
-  message-keeping details appear before you agree? More detail helps you decide but makes joining
-  slower.
-- **Selection and failure:** offer only named services, or let you name your own? Your own gives
-  choice but adds setup and compatibility risk. When the service is down, either stop or offer a
-  clear retry or choice; it never quietly switches where your messages go.
-- **Claimant isolation:** today, someone else holding the same link could, over a public service,
-  read the phone's reply and take the call. The options are a one-way lock carried in the link, so
-  only your laptop can open the phone's reply (no extra step, and it holds even if every message
-  leaks); a service that lets only your laptop read the phone's first message (can need an account
-  or payment, and protects the call only while the service keeps that message from others); or a
-  separate pairing confirmation (adds a step to joining). The design suggests the one-way lock.
+- **Which public service:** which services and page hosts, if any, are acceptable, or should this
+  wait? They differ in terms, reliability, how long they keep messages, trust and cost; the design
+  suggests waiting until one is shown to fit, which none of the free ones looked at yet is.
+- **Asking each time or once:** agree for each link, or once as a lasting setting with a clear
+  indicator? The first repeats a step; the second is easier to forget.
+- **What you're told first:** which warning, terms link, service name, and cost and message-keeping
+  details appear before you agree? More detail helps you decide but slows joining.
+- **Your own service, and what happens when it's down:** offer only named services, or let you
+  name your own, and when it is down, stop or offer a clear retry or choice? Your own gives choice
+  but adds setup and compatibility risk; either way it never quietly switches where messages go.
+- **Keeping your call to your phone:** anyone else with the same link could read the phone's
+  reply over a public service and take the call, so how should that be stopped? A one-way lock in
+  the link needs no extra step and holds even if every message leaks; a service that lets only your
+  laptop read the phone's first message can need an account or payment and protects you only while
+  it keeps that message private; a pairing confirmation adds a step; the design suggests the lock.
 
 This proposal extends the [mailbox](2026-11-01-mailbox-remote-design.md) and its
 [cancellation contract](2026-11-08-phone-link-cancellation-design.md); those remain governing
