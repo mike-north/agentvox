@@ -101,18 +101,39 @@ storage account but introduces shared infrastructure, metadata exposure and less
 retention. A self-hosted relay or private bucket offers more control but requires setup.
 
 The present protocol does more than exchange offer and answer: sealed status and desired-state
-control continue throughout a call, cancellation publishes a sealed terminal answer, and a claimed
-link supports reconnect. A relay adapter must carry all of these, not just SDP. Keep existing
-sealing, AAD, per-attempt reply and call keys, claim isolation, size limits, sequencing, expiry,
+control continue throughout a call, and cancellation publishes a sealed terminal answer. A link
+accepts one attempt and cannot be reused after consumption; reconnect is outside this design. A
+relay adapter must carry call-time traffic and cancellation, not just SDP. Preserve sealing, role
+binding, per-attempt reply and call keys, claim isolation, size limits, sequencing, expiry,
 cancellation race and local retirement semantics. Only authenticated, decryptable offers can start
 setup; controls remain authenticated desired state from the claimed phone, never arbitrary commands.
 Use separate random per-link routing identifiers and sealed payloads, bound to mailbox and role;
 no keys, SDP, state or signed capabilities in relay-visible plaintext. Define bounded replay,
-deduplication, stale-message and reconnect rules before implementation; lost or reordered messages
+deduplication and stale-message rules before implementation; lost or reordered messages
 must not resurrect a cancelled link, roll state backward or mistake an old answer for a new one.
 Failure to publish cancellation still retires locally and is reported honestly. A relay may retain
 or replay ciphertext indefinitely; erasure cannot be promised. Traffic and cadence must fit the
 chosen relay rather than blindly copying bucket polling.
+
+**Claimant isolation is a prerequisite:** the current offer puts the reply key under the shared
+link key. A second link holder who can subscribe to or retrieve that offer can open the claimant
+answer and take the call channel. Random topics and disabling caching cannot prevent a live
+subscriber recording it. Recommend a reviewed public-key encryption scheme: the laptop generates
+an ephemeral key pair per link, includes the public key in the link and keeps the private key
+local. The phone generates a fresh reply key and encrypts it to that public key; the offer remains
+sealed under the link key. Bind the encrypted reply key to the link, offer role and attempt, and
+bind the accepted answer to that same offer. The laptop decrypts the reply key and seals the
+claimant answer under it; the phone retains the reply key only in memory. The call key and routes
+travel only inside that answer. Neither the relay nor another holder of the full link and all
+traffic can derive the reply key or accepted call channel. A link holder can still race to claim
+the link or disrupt delivery; this does not authenticate a particular person. Specify and review
+the exact cryptographic protocol and reject invalid keys and bindings before implementation.
+
+An alternative is a relay with enforced write-only offer access and laptop-only read access;
+it preserves the existing envelopes but depends on provider access controls and retention, and
+may require an account or paid service. A separate out-of-band secret or pairing confirmation
+could establish phone-specific authority but adds a user step and needs its own authenticated
+protocol. Neither random routing identifiers nor shared-link encryption alone provides isolation.
 
 A static HTTPS page cannot contain mint-specific sealed routes as today's per-link uploaded page
 does. Put the minimum relay routing information and key in the link fragment; the page removes it
@@ -141,8 +162,9 @@ Candidate public relays (not approved selections):
   public subscribers may observe ciphertext and identifiers. Neither should see plaintext or keys.
 
 Candidate static hosts: [Cloudflare Pages](https://developers.cloudflare.com/pages/platform/limits/)
-free tier has 500 builds/month and deployment retention limits, subject to
-[Cloudflare terms](https://www.cloudflare.com/website-terms/); old deployment URLs can disappear.
+free tier has 500 builds/month and deployment retention limits; old deployment URLs can disappear.
+Assess the [Self-Serve Subscription Agreement](https://www.cloudflare.com/terms/), including free
+services, and applicable service-specific terms; the agreement for this deployment is **[Unverified]**.
 [GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 has a 100 GB/month soft bandwidth limit and restrictions on commercial SaaS and sensitive
 transactions; suitability for a page carrying a link credential is **[Unverified]**. Both can
@@ -166,14 +188,17 @@ bucket failure without another explicit choice. A link is still a credential.
 - **Selection and failure:** offer a named service only or allow a user-specified relay/host? The
   latter offers choice but adds configuration and compatibility risks. Fail closed or offer an
   explicit retry/choice when unavailable; never silently change the storage path.
+- **Claimant isolation:** use a public-key exchange in the link, a relay with restricted offer
+  reads, or separate pairing confirmation? The first needs no extra user step; restricted access
+  may require an account or payment, while confirmation adds a step to joining.
 
 ## Verification, delivery and invariants
 
 Deliver in small steps, Part 1 first: (1) credential/setup documentation and rotation guidance;
 (2) endpoint and addressing support with provider-aware diagnostics; (3) only after resolving the
 page-pinning choice, a tested provider guide; (4) separately, after the public choices and relay
-feasibility are resolved, the public transport and static page. Each user-visible implementation
-ships its own docs and appropriate 0.x changeset.
+feasibility and claimant isolation prerequisite are resolved, the public transport and static page.
+Each user-visible implementation ships its own docs and appropriate 0.x changeset.
 
 Write specification-derived unit tests first for configuration, presigning, credential expiry,
 redacted failure classification and provider-specific unknown/unsupported checks. Exercise actual
@@ -184,8 +209,11 @@ requests, addressing, CORS, lifecycle reporting and page-version behavior where 
 Tier A `phone-link` against the existing local S3-compatible endpoint with a disposable bucket and
 no real cloud contact; report unsupported capabilities rather than treating emulation as proof of
 R2 interoperability. Public transport tests need a local relay and static host, actual phone page,
-replay/reordering, claim, cancellation, reconnect, overload and unavailable-host cases. No public
-service is needed for automated tests. **[Unverified]** A compatible local endpoint proves the
+replay/reordering, claim, cancellation, single-use, overload and unavailable-host cases. A local
+adversarial test gives a second holder the full link and every relayed ciphertext, including the
+accepted offer and answer, and proves it cannot recover the reply key or accepted call channel;
+also test a competing offer, substituted keys and bindings, and retained or replayed messages.
+No public service is needed for automated tests. **[Unverified]** A compatible local endpoint proves the
 protocol subset it implements, not any particular provider's policy or availability.
 
 Loopback-only remains: the bridge listens locally and makes outbound connections; no bridge route
