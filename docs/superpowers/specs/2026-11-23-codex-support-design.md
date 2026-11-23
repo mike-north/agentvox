@@ -1,0 +1,138 @@
+# Codex support through the agent adapter
+
+## Scope and evidence
+
+The first slice is a visible Codex CLI session answering the call loop's `what-branch` question
+through both `say` paths. The existing bridge and call remain the front door. This design builds on
+the [app-server spike](2026-11-02-codex-app-server-spike.md) and the
+[adapter design](2026-11-01-agent-adapters-design.md); neither is a guarantee about later Codex
+versions. The spike observed codex-cli 0.144.5. Installed codex-cli 0.171.0 help describes
+`--remote`, app-server listeners and authentication, a daemon, `codex queue`, and MCP configuration;
+help alone does not establish their runtime behavior. **[Unverified]** means a behavior still needs
+proof on the supported version. No networked Codex session was started for this design.
+
+## Boundary and delivery
+
+`packages/server/src/bridge/agent-adapter.ts` already separates `post`, `postMessage`, `withdraw`,
+`stopFollowing`, `interrupt`, `events`, `answerPermission`, `describe` and `close`. The data-only
+`DelegatedRequest`, `AgentDescription` and `AgentEvent` in `packages/contracts/src/agent.ts` model
+exchange, activity, permission holds and delivery independently of a transport. The router can keep
+one adapter for one bound session. `turn.finished` text is bookkeeping, not speech.
+
+There are still host assumptions: `SpokenRequest` and `PermissionDecision.passthrough` describe
+Claude's envelope and hook; `postContext` assumes receipt of hidden rows; and delivery's claim,
+reoffer and withdrawal semantics reflect the plugin's handoff. `AgentDescription.activitySeen`
+mentions hooks and plugins. The composition root, binding and `say` identity still rely on Claude
+session reports and environment (`packages/server/src/claude/adapter.ts`, `session-report.ts`,
+`packages/server/src/http/session-report-api.ts`, `packages/server/src/mcp/voice-tools.ts`).
+`doctor-command.ts` also diagnoses Claude-specific settings. Keep the public events semantic; move
+host-specific formatting and diagnostics behind their respective host boundaries. Do not claim an
+app-server acceptance is a plugin claim or a completed turn.
+
+For a Codex adapter, keep each request and its id in a local ledger. With a subscribed, explicitly
+identified loaded thread, submit the full `DelegatedRequest` exchange as a user input, preserving
+speaker attribution and including voice-reply instructions and the current call's reply token.
+The token is never spoken or given to subagents. Since no hidden-row receipt is established, omit
+`postContext` and use the full fallback context. This refines the spike's plain-text proposal:
+plain input alone loses the reply instructions, token and distinction between voice and user lines.
+A visible mark and the resulting text are product decisions below.
+
+Map an accepted `turn/start` to delivery, and a correlated user-message/turn observation to take-up;
+for a typed terminal turn use a null request id. **[Unverified]** The current protocol's correlation
+and event ordering, including `clientUserMessageId` for both start and steer, need proof. Maintain a
+single in-flight submission, serialize state changes, and do not infer take-up from an RPC response.
+Queue while a turn runs until ordering and correlation are proven; `turn/steer` is an alternative that
+changes the running turn. A request held locally can be withdrawn; after server acceptance it cannot
+be recalled merely because the delivery deadline elapsed. On timeout or disconnect, retain an
+ambiguous outcome rather than retrying an accepted-or-unknown request and duplicating work. Reconcile
+against the same thread's history where reliable; otherwise report uncertainty. Late observations
+must not answer a different request. Do not fabricate `request.reoffered` or `request.dropped`.
+
+## Capabilities and gaps
+
+| Capability            | Evidence and design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request and activity  | Claude's `inbox.ts`, `envelope.ts`, `hooks-receiver.ts` and plugin `hooks/register.tsx` provide an inbox fallback, claim/submit receipts, hooks and context rows. The spike observed Codex `turn/start`, `turn/steer`, `turn/started`, items and `turn/completed` after `thread/resume`; it observed typed turns too. Translate only events for the bound thread. Capture the final `agentMessage` with phase `final_answer`; don't read it aloud. **[Unverified]** current event completeness, correlation, idle/failed/interrupted semantics, concurrent requests and subagent attribution. If the adapter cannot establish take-up, surface uncertainty rather than success.                                                                                                                                                                                                                                                                                                             |
+| Interrupt             | Claude sends Escape when its terminal supports it (`claude/interrupt.ts`). The spike observed `turn/interrupt` with thread and turn ids. Use the currently observed turn id, handle already-finished races and report failure; never interrupt another thread. **[Unverified]** current latency and race behavior.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Permission            | Claude's `PermissionRequest` hook holds a response, with withdrawal and terminal fallback; its hooks also report tool activity. The spike observed command approval requests on both Codex clients, first answer wins and `serverRequest/resolved` withdraws the other. Map only an understood, pending approval to an opaque local id and a bounded description; route allow/deny only after the existing voice-model trigger-phrase flow. Resolve once, discard late responses, and clear holds on disconnect, thread change or resolution. Do not translate `passthrough` to allow or deny: release local ownership and leave the terminal to answer if the protocol permits; otherwise mark voice approval unavailable. **[Unverified]** file changes, other approval kinds, timeout, disconnect and terminal fallback. Unsupported prompts remain terminal-only and are announced as such, never silently approved.                                                                    |
+| `say` and `doctor`    | Codex help exposes MCP configuration and shell execution; their effective permissions and socket access depend on its configuration. Register the existing `vox mcp` or offer `vox say` and `vox doctor` as the alternative, with the same `packages/contracts/src/tools.ts` schemas, validation, limits, outcomes and the one `inspectBridge` implementation. The private socket remains the transport. Both paths need a reliable bound-thread identity and current reply token; `CLAUDE_CODE_SESSION_ID` cannot supply Codex identity. **[Unverified]** whether Codex supplies a trustworthy per-thread identity to MCP and shell children. Do not substitute a global configured thread id or accept an arbitrary supplied id as authentication. Until identity and token delivery work for both paths, do not claim parity or speak on behalf of a session. Adapt `doctor` to report the selected host's actual configuration without presenting Claude remedies as Codex remedies.    |
+| Discovery and binding | Claude resolves interactive sessions and inboxes (`claude/sessions.ts`, `bound-session.ts`), and the plugin reports and retires session identity. The spike attached only a TUI started against a shared app-server; a separately resumed disk thread was not the live TUI. Help now mentions a shared daemon and `--no-daemon`, so the spike's plain-TUI limitation must not be asserted for 0.171.0 without a new test. List loaded thread ids, distinguish them from disk-only results, and bind an explicitly selected live thread on the same server; cwd is a filter, never proof of unique identity or a visible TUI. Refuse ambiguity and stale/replaced bindings. The spike found a fresh thread could not be resumed until a rollout existed: **[Unverified]** whether this still applies and how to subscribe before the first turn. Do not send the first request without an observable and safe handoff. Never override the thread's model, cwd, approval or sandbox settings. |
+| In-session pieces     | Claude's plugin provides `/agentvox:vox`, direct-user-only `/agentvox:link`, hooks, band, context and token delivery, notices, and `voice-etiquette`; commands have guarded fallbacks (`agent-plugins/agentvox/`). Codex app-server notifications may replace activity hooks, but do not provide these UI and delivery features by themselves. A launcher and companion page can provide call control; instructions supplied with each request can provide etiquette and token context. **[Unverified]** Codex equivalents for an in-session command, status display, direct-user attestation, hidden context and dropped-reply notices. Until proven, no equivalent band or in-session link minting is promised; retain the human `vox link` path and its existing restrictions. A status line is an option, not an assumed replacement for the band.                                                                                                                                      |
+
+The app-server is experimental. Generate and pin protocol types for a tested Codex version, validate
+untrusted messages at the boundary and define a supported-version policy. Prefer a private Unix
+listener with access controlled by its directory, if the client transport and shared-server setup
+are proven; loopback WebSocket is an alternative only with explicit authentication and exposure
+analysis. Do not assume loopback alone authenticates a client. Reconnect must re-establish the same
+server and thread, invalidate outstanding approvals and token handoffs, and reconcile state before
+accepting new work. Never start or stop a user's shared server as a side effect without a defined
+ownership and lifecycle policy.
+
+## Verification and delivery
+
+Write behavior-derived tests first. Unit tests cover exchange attribution, token handling, event
+translation, request correlation, queue/withdraw races, timeout and uncertain delivery, terminal
+versus voice approval races, stale events, reconnect and close. Include typed turns, unsupported
+approvals and negative cases for wrong thread and stale reply token. Protocol fixtures must describe
+individual expected behavior, not merely reproduce captured output. Integration tests use the real
+router and private socket with a controlled app-server peer: bind, deliver, observe take-up and
+finish, answer or withdraw permissions, exercise both `say` surfaces and `doctor`, and prove another
+thread cannot speak or affect the bound one. Test host-specific diagnostics and schema parity.
+
+Extend the Tier A loop with an isolated scratch Codex TUI and its own app-server, configuration,
+workspace, port and socket; preserve the existing kernel guard, owned-process cleanup and evidence
+of isolation (`packages/server/e2e/harness/scratch-session.ts`). Run `what-branch` once with only
+MCP `say` and once with only CLI `say`, proving the correct path, request take-up, actual branch and
+spoken reply. A missing identity, subscription or reply is NOT EXERCISED or FAIL as appropriate,
+not a pass. No real voice model is needed for Tier A. Prove approval and interrupt separately; the
+branch scenario alone cannot establish them.
+
+Ship in small, independently checked steps: (1) verify the current protocol, identity, launch and
+security constraints without changing call behavior; (2) isolate host-specific binding, identity
+and diagnostics while keeping Claude behavior and tests intact; (3) add a Codex adapter with
+controlled-peer tests and safe delivery; (4) add the agreed setup, token and user surfaces, both tool
+paths and Tier A variants; (5) enable support only after the product decisions and gaps below are
+resolved. Each behavioral step carries the normal checks and the applicable call-loop report.
+
+## Invariants
+
+MCP/CLI parity and the setup choice apply equally to Codex; neither path may bypass the shared
+schema or identity checks. Only the voice model's trigger phrases authorize a permission answer;
+raw speech is never parsed as consent. Only accepted `say` text becomes speech. An unreachable
+bridge, failed notification or permission timeout must not block the agent indefinitely. Claude
+hooks and band continue to run in every session where enabled; Codex notifications do not replace
+or weaken that invariant. Loopback/private-socket and secret boundaries remain in force.
+
+## Product decisions
+
+These choices are open; the technical direction above is conditional on them.
+
+1. **Which agent and session?** Explicit agent and session selection makes the target visible but
+   adds a step; automatic detection or a saved default is quicker but risks choosing the wrong
+   session. Multiple matches require a choice. Decide the default and how a call changes targets.
+2. **Starting or attaching Codex.** A dedicated launcher can create a shareable session but changes
+   how a user starts Codex; attaching to an already shared server is less disruptive but may be
+   unavailable. Decide what to offer when an existing session cannot be attached, including whether
+   a restart is requested and who owns the server.
+3. **MCP or CLI setup.** Offer both: MCP registration and CLI permissions have different setup and
+   sandbox costs. Decide the setup flow, any suggested default, and how to explain unavailable
+   socket access without requiring either path.
+4. **Spoken request presentation.** A visible marker and reply instructions distinguish a voice
+   request and enable a spoken answer, but add text to the conversation; an unmarked prompt is
+   cleaner but can look like something typed and still needs a safe instruction/token channel.
+   Decide the presentation and how the token reaches the main session.
+5. **While a turn is running.** Queueing preserves ordering but delays the request; steering can
+   change current work sooner and may interrupt its train of thought. Decide which behavior and
+   what the caller hears about queued, started, uncertain or failed delivery.
+6. **Permissions.** Voice approvals are convenient where supported; terminal-only approval is more
+   restrictive but avoids unsupported or ambiguous mappings. Decide how unsupported prompts,
+   timeouts and competing terminal answers are announced, and any default when voice is unavailable.
+7. **Controls and feedback.** A companion-page or terminal launcher can place and end calls; an
+   in-session command, status line or band equivalent could reduce switching but needs host support.
+   Decide which controls, status, notices and setup messages are required, including how dropped
+   spoken replies are reported. Codex may initially lack Claude's band and direct in-session link
+   command; decide whether that reduced capability is acceptable and how to explain it.
+8. **Connection and recovery.** A private shared server can allow multiple clients but adds setup
+   and trust choices; a bridge-owned server simplifies isolation but changes launch and lifecycle.
+   Decide what the user sees on disconnection, ambiguous delivery or a version mismatch, and whether
+   reconnection is automatic once identity is established.
