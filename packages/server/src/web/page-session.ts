@@ -26,9 +26,10 @@
  *    a start that failed (a refused microphone) is not retried behind the person's back.
  *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
  *    of this page's call, so a call this page had up ends.
- *  - A confirmed bridge ending applies to this page only while it carries that call. An ending
- *    phase is intentional; a final idle state releases media immediately, with the drop reason
- *    if one exists. A fresh page keeps its Start call action after someone else's dropped call.
+ *  - A confirmed bridge ending applies to this page only while it carries that call. A detailed
+ *    ending broadcast is ignored by fresh and duplicate pages; an ending phase is intentional;
+ *    a final idle state releases media immediately, with the drop reason if one exists. A fresh
+ *    page keeps its Start call action after someone else's dropped call.
  *  - A phone's media loss is tentative until a bounded final mailbox read can distinguish a
  *    requested ending from a drop. Media is released first; unavailable final state keeps the
  *    genuine-loss fallback, without reconnecting or replaying anything.
@@ -42,7 +43,7 @@
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16)
  */
-import type { BridgeState, CallDropReason } from "@agtvox/contracts";
+import type { BridgeState, CallDropReason, ReceivedCallEndedBy } from "@agtvox/contracts";
 
 /** How long after deferring a tab treats the other call's end as a reload's handover. */
 export const HANDOVER_MS = 3_000;
@@ -65,6 +66,8 @@ export type PageSessionInput =
   | { readonly type: "local-call"; readonly phase: LocalCallPhase }
   /** A media-plane loss is tentative on the phone until its final bridge state can be read. */
   | { readonly type: "media-dropped"; readonly reason: CallDropReason }
+  /** The bridge ended a call and named its source; it applies only to this page's acknowledged call. */
+  | { readonly type: "call-ended"; readonly by: ReceivedCallEndedBy }
   /** The bounded final read completed; null means the media fallback remains all we know. */
   | { readonly type: "final-call-state"; readonly state: BridgeState | null; readonly fallback: CallDropReason }
   /** An authoritative ending was rendered; a later generic snapshot must not downgrade it. */
@@ -85,6 +88,8 @@ export type PageSessionEffect =
   | { readonly kind: "end-local-call"; readonly why: "bridge-restarted" | "moved-to-phone" }
   /** The bridge is intentionally ending the call: begin the media client's normal close. */
   | { readonly kind: "end-call" }
+  /** The bridge ended this page's call: render its source and close this page. */
+  | { readonly kind: "call-ended"; readonly by: ReceivedCallEndedBy }
   /** The bridge already ended this call: stop local media without another close handshake. */
   | { readonly kind: "release-call"; readonly dropped: CallDropReason | null }
   /** Keep only the call's read-only follower until its bounded final state read completes. */
@@ -161,6 +166,8 @@ export class PageSession {
         if (this.#remote) this.#pendingMediaDrop = input.reason;
         else this.#provisionalLocalLoss = this.#ownedLocalCall;
         return [];
+      case "call-ended":
+        return this.#localCall !== "idle" && this.#callAcknowledged ? [{ kind: "call-ended", by: input.by }] : [];
       case "final-call-state": {
         const final = input.state;
         const terminal = final !== null && (final.call.phase === "idle" || final.call.phase === "ending");

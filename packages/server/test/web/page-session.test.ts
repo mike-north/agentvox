@@ -1,10 +1,10 @@
 /**
  * Tests for the companion page's session decisions: whether a fresh page starts its call, defers
  * to another tab that holds it, takes it over on a reload's handover, closes when the other tab's
- * call ends, ends its own call when the bridge restarted under it, and what leaving the page
- * sends. One case per rule; expected values follow the plan's rules for `PageSession`, which carry
- * today's page behavior (`HANDOVER_MS` of 3 000 ms, the duplicate tab's closing message) plus the
- * new-run rule.
+ * call ends, applies a detailed ending only to the page carrying that call, ends its own call when
+ * the bridge restarted under it, and what leaving the page sends. One case per rule; expected
+ * values follow the plan's rules for `PageSession`, which carry today's page behavior
+ * (`HANDOVER_MS` of 3 000 ms, the duplicate tab's closing message) plus the new-run rule.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16, `page-session.ts`)
  */
@@ -117,6 +117,14 @@ describe("PageSession with no state yet", () => {
 });
 
 describe("PageSession while duplicate", () => {
+  it("keeps a reloaded duplicate open when the old tab's ending broadcast precedes its idle handover", () => {
+    const { session, advance } = localPage();
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE })).toEqual([{ kind: "show-duplicate" }]);
+    advance(1_000);
+    expect(session.handle({ type: "call-ended", by: "page" })).toEqual([]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
+  });
+
   it("leaves duplicate without starting on a handover within the window (a reload)", () => {
     const { session, advance } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
@@ -280,6 +288,14 @@ describe("PageSession with a placement in the first state", () => {
 /** Bridge-confirmed endings apply to the device carrying audio, on either transport. */
 describe("PageSession and bridge-confirmed call endings", () => {
   const dropped: BridgeState = { ...IDLE, call: { ...IDLE.call, dropped: "connection-lost" } };
+
+  it("returns an ending broadcast only for the page carrying the acknowledged call", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    expect(session.handle({ type: "call-ended", by: "terminal" })).toEqual([{ kind: "call-ended", by: "terminal" }]);
+  });
 
   for (const remote of [false, true]) {
     function running(): PageSession {
