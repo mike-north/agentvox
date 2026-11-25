@@ -68,6 +68,9 @@
  * bridge hands each request out here once and never posts it to the inbox too.
  * See docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
  *
+ * Context claims and append receipts belong to one binding. An observed rebind invalidates
+ * both, even when the session id stays the same.
+ *
  * The call-start token handoff retries an unconfirmed append while the same call remains bound
  * here. Delivery requires the host to confirm it stored the complete hidden user row.
  */
@@ -1655,6 +1658,7 @@ export const register: Register = (on) => {
         const sessionId = await $.session.id();
         const surfaces = await $.session.surfaces();
         const compatible = surfaces.length > 0 && surfaces.every((surface) => surface === "terminal");
+        const generation = link.contextGeneration;
         const res = await fetchBridge($, link, CONTEXT_CLAIM_URL, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId, compatible }),
@@ -1664,8 +1668,11 @@ export const register: Register = (on) => {
         let stored = false;
         try {
           const current = await $.session.surfaces();
-          if (compatible && link.contextCompactions === 0 && (await $.session.id()) === sessionId && current.length > 0 && current.every((surface) => surface === "terminal")) {
-            const generation = link.contextGeneration;
+          if (
+            compatible && link.contextCompactions === 0 && (await $.session.id()) === sessionId &&
+            current.length > 0 && current.every((surface) => surface === "terminal") &&
+            generation === link.contextGeneration
+          ) {
             stored = storedContext(await $.session.append({ message: { type: "user", content: [{ type: "text", text: row.text }] } }), row.text);
             if (stored && (await $.session.id()) === sessionId && generation === link.contextGeneration && link.contextCompactions === 0) rememberContextRow(link.contextRows, row.id, row.text);
             else stored = false;
