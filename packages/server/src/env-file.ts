@@ -11,10 +11,9 @@
  * or `AWS_ENDPOINT_URL` in the file therefore changes nothing in the bridge or its children. The
  * shell wins over the file for every setting it sets, so the file only fills gaps.
  *
- * Because the file holds an API key it is kept owner-only: the bridge's operational reader narrows
- * a looser mode and tells the caller, rather than refusing to start (the exposure is closed from
- * now on, and the user is told to consider the key seen). Diagnostic reads use a bounded helper
- * that leaves the file unchanged so they can report its existing permissions.
+ * The file can hold an API key. Operational reads report whether the opened file was already
+ * private, was made private, or still grants access to others. The bridge can start in all three
+ * cases. A symlink target keeps its mode. Diagnostic reads leave permissions as they found them.
  *
  * Only a small regular file is loaded. Symlinks to regular files remain supported, but a pipe,
  * device or oversized file is ignored so neither startup nor a live reread can block or consume
@@ -29,7 +28,7 @@ import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
 import type { VoiceSettings } from "./config.js";
 import { userNameSetting, type UserNameSetting } from "./core/user-name.js";
-import { makePrivate } from "./private-files.js";
+import { makeOpenedFilePrivate, type FilePermissions } from "./private-files.js";
 
 /**
  * Every setting the bridge takes from the settings file or the shell; no other variable is ever
@@ -83,17 +82,20 @@ export interface UserEnvFile {
   readonly file: string | null;
   /** The allowed settings the file sets. */
   readonly values: Settings;
-  /** True when the file could be read by other users and has been narrowed to the owner. */
-  readonly tightened: boolean;
+  /** The permission outcome for the opened file, or null when no file was read. */
+  readonly permissions: FilePermissions | null;
 }
 
 /**
- * The text in a small regular file, or null when `path` cannot be read safely. The opened object is
- * checked through its descriptor, so a symlink is supported without a path check/read race. The
- * nonblocking open prevents a pipe from waiting before its type is known, no non-regular descriptor
- * is read, and the fixed buffer bounds a regular file that grows while it is read. Never throws.
+ * The text in a small regular file, or null when `path` cannot be read safely. The descriptor
+ * identifies the object for type, size and permission checks. The nonblocking open prevents a
+ * pipe from waiting before its type is known, and the buffer bounds a file that grows during the
+ * read. Operational reads also attempt to narrow permissions after a successful read. Never throws.
  */
-function boundedRegularFileText(path: string): string | null {
+function readBoundedRegularFile(
+  path: string,
+  purpose: "load" | "diagnose",
+): { text: string; permissions: FilePermissions | null } | null {
   let descriptor: number | undefined;
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -104,7 +106,12 @@ function boundedRegularFileText(path: string): string | null {
     let length = 0;
     while (length < bytes.length) {
       const read = readSync(descriptor, bytes, length, bytes.length - length, null);
-      if (read === 0) return bytes.toString("utf8", 0, length);
+      if (read === 0) {
+        return {
+          text: bytes.toString("utf8", 0, length),
+          permissions: purpose === "load" ? makeOpenedFilePrivate(path, descriptor, info) : null,
+        };
+      }
       length += read;
     }
     return null;
@@ -122,19 +129,19 @@ function boundedRegularFileText(path: string): string | null {
 }
 
 /**
- * Reads the allowed settings from a small regular file at `path`; never throws and never touches
- * `process.env`.
+ * Reads the allowed settings from a small regular file at `path` and reports the permission
+ * outcome. Never throws and leaves `process.env` as it is.
  */
 export function readUserEnvFile(path: string = userEnvFilePath()): UserEnvFile {
-  const text = boundedRegularFileText(path);
-  if (text === null) {
-    return { file: null, values: {}, tightened: false };
+  const read = readBoundedRegularFile(path, "load");
+  if (read === null) {
+    return { file: null, values: {}, permissions: null };
   }
-  const tightened = makePrivate(path);
+  const { text, permissions } = read;
   try {
-    return { file: path, values: pick(parseEnv(text)), tightened };
+    return { file: path, values: pick(parseEnv(text)), permissions };
   } catch {
-    return { file: path, values: {}, tightened };
+    return { file: path, values: {}, permissions };
   }
 }
 
@@ -219,14 +226,14 @@ function settingsNamedIn(file: string): SettingName[] {
  * Nothing about the file is changed (its mode included).
  */
 function ownSettingsText(file: string): string | null {
-  return boundedRegularFileText(file);
+  return readBoundedRegularFile(file, "diagnose")?.text ?? null;
 }
 
 /**
  * The allowed settings in the user's settings file, parsed without changing the file. An empty
  * result means it sets none or cannot be read (see {@link ownSettingsText}). This is for
- * diagnostics that must report the file as it is; operational reads use {@link readUserEnvFile}
- * so a file containing secrets becomes owner-only.
+ * diagnostics that must report the file as it is. {@link readUserEnvFile} handles permission
+ * narrowing when loading settings for the bridge.
  */
 export function settingsSetIn(file: string): Settings {
   const text = ownSettingsText(file);

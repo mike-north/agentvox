@@ -2,17 +2,17 @@
  * Tests for the bridge's settings file, `~/.agentvox/.env`: it is read, never merged into
  * `process.env`; only the settings the bridge needs are taken from it, so a variable such as
  * `OPENAI_BASE_URL`, `NODE_OPTIONS` or `AWS_ENDPOINT_URL` in the file changes nothing; the shell's
- * values win over the file's; a file other users can read is narrowed to the owner; and a project's
- * `.env` is never a source, only something `doctor` can point out.
+ * values win over the file's; the reader reports whether permissions are private, were narrowed,
+ * or still allow access by others. A project's `.env` is only something `doctor` can point out.
  *
  * @see https://nodejs.org/api/util.html#utilparseenvcontent
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, fchmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ENV_FILE_SETTINGS,
   ignoredProjectEnvFiles,
@@ -22,6 +22,12 @@ import {
   userEnvFilePath,
   userNameSetIn,
 } from "../src/env-file.js";
+
+// Use the real filesystem and simulate a volume that refuses the permission change.
+vi.mock(import("node:fs"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, fchmodSync: vi.fn(fs.fchmodSync) };
+});
 
 let root: string;
 
@@ -97,7 +103,7 @@ describe("readUserEnvFile", () => {
     expect(readUserEnvFile(join(root, "missing", ".env"))).toEqual({
       file: null,
       values: {},
-      tightened: false,
+      permissions: null,
     });
   });
 
@@ -105,15 +111,37 @@ describe("readUserEnvFile", () => {
   it("narrows a file other users can read to the owner and says it did", () => {
     const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o644);
     const read = readUserEnvFile(file);
-    expect(read.tightened).toBe(true);
+    expect(read.permissions).toBe("tightened");
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(read.values).toEqual({ OPENAI_API_KEY: "sk-file" });
   });
 
   it("leaves an owner-only file as it is", () => {
     const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o600);
-    expect(readUserEnvFile(file).tightened).toBe(false);
+    expect(readUserEnvFile(file).permissions).toBe("private");
     expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it.each([
+    { mode: 0o600, permissions: "private" },
+    { mode: 0o644, permissions: "exposed" },
+  ])("reads linked settings and reports the target as $permissions without changing its mode", ({ mode, permissions }) => {
+    const target = settingsFile("OPENAI_API_KEY=sk-file\n", mode);
+    const link = join(root, "linked.env");
+    symlinkSync(target, link);
+
+    expect(readUserEnvFile(link)).toEqual({ file: link, values: { OPENAI_API_KEY: "sk-file" }, permissions });
+    expect(statSync(target).mode & 0o777).toBe(mode);
+  });
+
+  it("reports settings as still exposed when the permission change fails", () => {
+    const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o644);
+    vi.mocked(fchmodSync).withImplementation(() => {
+      throw new Error("read-only file system");
+    }, () => {
+      expect(readUserEnvFile(file)).toEqual({ file, values: { OPENAI_API_KEY: "sk-file" }, permissions: "exposed" });
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o644);
   });
 });
 
@@ -191,7 +219,7 @@ describe("rereadVoiceSettings", () => {
       expect(run.error).toBeUndefined();
       expect(run.status).toBe(0);
       expect(JSON.parse(run.stdout.trim())).toEqual({
-        read: { file: null, values: {}, tightened: false },
+        read: { file: null, values: {}, permissions: null },
         reread: { openaiApiKey: null, openaiProjectId: null },
       });
     },
