@@ -2,10 +2,11 @@
  * Raising the browser tab that already shows the companion page.
  *
  * The page is a per-call transport, so there should be exactly one tab of it. When the
- * terminal (or the start command) wants the page in front, the browser is asked for a tab
- * whose URL starts with the page's address and that tab is selected and its window raised,
- * rather than opening another copy. Only macOS can be asked this way (AppleScript); elsewhere,
- * or when no browser holds the page, the result is `false` and the caller opens a fresh tab.
+ * terminal (or the start command) wants the page in front, the browser is asked to raise an
+ * existing tab. Matching starts at the bridge origin followed by `/`, which keeps ports
+ * distinct and allows the page URL to carry a query or fragment. Only macOS can be asked this
+ * way (AppleScript). Elsewhere, or when no browser holds the page, the result is `false` and
+ * the caller opens a fresh tab.
  */
 import type { RunCommand } from "../claude/run-command.js";
 
@@ -63,16 +64,17 @@ on run argv
 end run`;
 
 /**
- * Brings the tab showing `pageUrl` (by prefix) to the front. Resolves `true` when a browser
- * confirmed it raised such a tab, `false` when none has the page or the platform cannot be
- * asked. Never throws: a browser refusing automation counts as "not found".
+ * Brings the tab showing the companion page for `bridgeOrigin` to the front. Resolves `true`
+ * when a browser confirmed it raised such a tab, `false` when none has the page or the platform
+ * cannot be asked. A browser refusing automation also yields `false` if no other browser succeeds.
  */
 export async function focusPage(
-  pageUrl: string,
+  bridgeOrigin: string,
   run: RunCommand,
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
   if (platform !== "darwin") return false;
+  const pageUrl = `${bridgeOrigin}/`;
   for (const app of CHROMIUM_APPS) {
     if (!(await isRunning(app, run))) continue;
     if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, DUPLICATE_TITLE])) return true;
