@@ -22,6 +22,7 @@
  */
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { CommentaryAppendEvent, CommentaryAppendedEvent, OutputTranscriptDeltaEvent } from "openai/resources/live/live";
 import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
 import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
@@ -35,6 +36,9 @@ import type { MailboxStore } from "./localstack.js";
 /** The port every user's bridge listens on, and the one the loop must never use. */
 export const LIVE_BRIDGE_PORT = 7331;
 
+/** Sideband evidence for scenarios that compare commentary acceptance with speech on the same clock. */
+export type VoiceTimelineEvent = CommentaryAppendEvent | CommentaryAppendedEvent | OutputTranscriptDeltaEvent;
+
 /** A bridge the loop started, and how to stop it. */
 export interface RunningBridge {
   readonly port: number;
@@ -47,6 +51,8 @@ export interface RunningBridge {
   readonly run: string;
   /** Every event the bridge recorded so far, in order, as its log file holds them. */
   readonly events: readonly LoggedEvent[];
+  /** The latest call's sideband evidence, kept in memory only when requested. */
+  readonly voiceTimeline: readonly VoiceTimelineEvent[];
   /**
    * Binds the bridge to the Claude Code session with this id (looked up as `vox start` does) and
    * returns the session's pid, which names its inbox socket.
@@ -81,6 +87,8 @@ export interface StartBridgeOptions {
   readonly voiceInstructions?: string;
   /** Whether the run records transcript text; existing scenarios opt in by default. */
   readonly logTranscript?: boolean;
+  /** Record the call's commentary and speech timings for a Tier B scenario. */
+  readonly recordVoiceTimeline?: boolean;
   /**
    * The phone-link mailbox: where its objects live and the store that reaches them. Absent, the
    * bridge has no remote links.
@@ -113,18 +121,36 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
       : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
   // `home` is spelled out beside this checkout's option type, which may predate it: a checkout
   // whose bridge has a private socket requires it, and an older one ignores it.
-  const probeLive = opts.liveSessionDeps === null && opts.voiceInstructions !== undefined
+  let voiceTimeline: VoiceTimelineEvent[] = [];
+  const probeLive = opts.liveSessionDeps === null && (opts.voiceInstructions !== undefined || opts.recordVoiceTimeline === true)
     ? await loadLiveSessionForCheckout(opts.checkout)
     : null;
   const probeDeps: LiveSessionDeps | null = probeLive !== null
     ? {
         createSession: (params, credentials) => {
           const client = probeLive.createOpenAiClient(credentials.apiKey, credentials.projectId);
-          return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions ?? ""}` } });
+          return client.live.create(opts.voiceInstructions === undefined
+            ? params
+            : { ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions}` } });
         },
         connect: (id) => {
           if (voice.openaiApiKey === null) throw new Error("missing voice credentials");
-          return probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+          const sideband = probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+          if (opts.recordVoiceTimeline !== true) return sideband;
+          const timeline: VoiceTimelineEvent[] = [];
+          voiceTimeline = timeline;
+          sideband.on("event", (event) => {
+            if (event.type === "session.commentary.appended" || event.type === "session.output_transcript.delta") timeline.push(event);
+          });
+          return {
+            get isOpen() { return sideband.isOpen; },
+            on: sideband.on.bind(sideband),
+            send(event) {
+              sideband.send(event);
+              if (event.type === "session.commentary.append") timeline.push(event);
+            },
+            close: sideband.close.bind(sideband),
+          };
         },
       }
     : opts.liveSessionDeps;
@@ -152,6 +178,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     server,
     run,
     events: recorded,
+    get voiceTimeline() { return voiceTimeline; },
     bind: async (sessionId) => {
       const session = await resolveSession(sessionId, { cwd: opts.checkout });
       server.bindSession(session);
