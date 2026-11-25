@@ -209,7 +209,7 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
   }
   if (grantsOthersAccess(userFile)) {
     lines.push(
-      "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
+      "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
     );
   }
   return lines;

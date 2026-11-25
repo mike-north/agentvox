@@ -168,13 +168,16 @@ export function voiceSettingsFrom(
 
 /**
  * The voice settings as they are now: `shell`'s values where it set them, otherwise the settings
- * file at `path`, read afresh. Never throws.
+ * file at `path`, read afresh. Reports the file's permission outcome to the caller when requested.
  */
 export function rereadVoiceSettings(
   shell: Readonly<Record<string, string | undefined>>,
   path: string = userEnvFilePath(),
+  onRead?: (file: UserEnvFile) => void,
 ): VoiceSettings {
-  return voiceSettingsFrom(resolveSettings(shell, readUserEnvFile(path).values));
+  const file = readUserEnvFile(path);
+  onRead?.(file);
+  return voiceSettingsFrom(resolveSettings(shell, file.values));
 }
 
 /** A project `.env` that sets Agent Vox settings the bridge no longer reads from there. */

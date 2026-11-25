@@ -212,6 +212,13 @@ function mutesSent(sideband: FakeSideband | undefined): number {
 }
 
 describe("POST /api/surface/commands", () => {
+  it("rejects unknown command arguments without echoing caller-supplied keys", async () => {
+    const answer = await send(P1, "call.setMuted", { muted: true, source: "toolbar" });
+
+    expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+    expect(answer.body).toHaveProperty("message", "Unexpected command argument keys.");
+  });
+
   it("regression: a silent drop stays visible after the bridge returns to idle", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     sidebands[0]?.drop("connection_lost");
