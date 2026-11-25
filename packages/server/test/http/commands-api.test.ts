@@ -915,6 +915,42 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.placement?.status).toBe("waiting");
   });
 
+  it("regression: confirmation cannot hang up a replacement call that starts during session lookup", async () => {
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toMatchObject({ outcome: "placing" });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+
+    let releaseLookup: () => void = () => undefined;
+    const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const lookup = vi.fn(async (id: string) => {
+      await lookupGate;
+      return boundSessionFor(id, `proj-${id}`);
+    });
+    resolveBound = lookup;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    try {
+      await until(() => lookup.mock.calls.length > 0, "the confirmed switch to reach session lookup");
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call.phase).toBe("live");
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      releaseLookup();
+    }
+
+    const result = placeResult(await confirmation);
+    expect(result).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(sidebands[1]?.open).toBe(true);
+    expect(placeResult(await send(BAND, "call.place", target))).toEqual(result);
+  });
+
   it("places at once when the call the yes named has already ended and nothing replaced it", async () => {
     await liveCallOn("s-a", "proj-s-a");
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };

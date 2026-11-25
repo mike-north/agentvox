@@ -1518,6 +1518,11 @@ export class AgentVoxServer {
     return phase === "connecting" || phase === "live" || this.#placement?.status === "waiting";
   }
 
+  /** Identifies the call a person can confirm ending, including one still being placed. */
+  #upOrPlacedCallId(): string | null {
+    return this.#callUpOrPlaced() ? (this.#callId ??= this.#mintCallId()) : null;
+  }
+
   /** Clears the call notices (waiting/lapsed placement and last drop) on an explicit call action. */
   #clearCallNotices(): void {
     this.#dropped = null;
@@ -1640,9 +1645,21 @@ export class AgentVoxServer {
     if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
   }
 
+  /** Describes the current call so the person can decide whether to end it. */
+  #busyCallResult(call: string): CommandResult<"call.place"> {
+    return {
+      outcome: "busy",
+      call,
+      starting: this.#callPhase() !== "live",
+      media: this.#callMedia(),
+      session: { label: this.boundSession?.label ?? "another session" },
+    };
+  }
+
   /**
    * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
-   * one session choice, so nothing else binds between the check and the bind.
+   * one session choice. A page may still start a call during lookup, and a confirmation applies
+   * only to the call the person agreed to end.
    */
   async #placeCall(
     surface: SurfaceIdentity,
@@ -1655,24 +1672,18 @@ export class AgentVoxServer {
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
-    const up = this.#callUpOrPlaced();
-    if (up && boundHere) return { outcome: "here" };
-    const callId = up ? (this.#callId ??= this.#mintCallId()) : null;
-    if (callId !== null && replacing !== callId) {
-      const phase = this.#callPhase();
-      return {
-        outcome: "busy",
-        call: callId,
-        starting: phase !== "live",
-        media: this.#callMedia(),
-        session: { label: bound?.label ?? "another session" },
-      };
-    }
+    if (boundHere && this.#callUpOrPlaced()) return { outcome: "here" };
+    const callId = this.#upOrPlacedCallId();
+    if (callId !== null && replacing !== callId) return this.#busyCallResult(callId);
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
     this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
-    if (callId !== null) await this.#hangUp(surface);
+    const currentCallId = this.#upOrPlacedCallId();
+    if (currentCallId !== null) {
+      if (currentCallId !== callId) return this.#busyCallResult(currentCallId);
+      await this.#hangUp(surface);
+    }
     this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
