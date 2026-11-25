@@ -62,6 +62,8 @@ let dir: string;
 let exits: number;
 /** When set, OpenAI's session creation waits for it, holding a started call in "connecting". */
 let creationGate: Promise<void> | null;
+/** A held session resolution and its signal that lookup has reached the asynchronous boundary. */
+let resolutionGate: { readonly wait: Promise<void>; readonly entered: () => void } | null;
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "stop-page" };
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "stop-band" };
 let commandCount = 0;
@@ -86,6 +88,7 @@ beforeEach(async () => {
   throwOnClose = false;
   allVoices = [];
   creationGate = null;
+  resolutionGate = null;
   onExit = () => undefined;
   const home = privateHome();
   server = new AgentVoxServer({
@@ -106,8 +109,14 @@ beforeEach(async () => {
       },
     },
     socketValidationSupported: () => Promise.resolve(true),
-    resolveBoundSession: (sessionId) =>
-      Promise.resolve({ sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } }),
+    resolveBoundSession: async (sessionId) => {
+      const gate = resolutionGate;
+      if (gate !== null) {
+        gate.entered();
+        await gate.wait;
+      }
+      return { sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } };
+    },
     exit: () => {
       exits += 1;
       onExit();
@@ -171,6 +180,26 @@ function holdCreation(): () => void {
   return () => {
     creationGate = null;
     release();
+  };
+}
+
+/** Holds the next session lookup after it begins; the returned function releases it. */
+function holdResolution(): { readonly entered: Promise<void>; readonly release: () => void } {
+  let markEntered!: () => void;
+  let releaseWait!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    releaseWait = resolve;
+  });
+  resolutionGate = { wait, entered: markEntered };
+  return {
+    entered,
+    release: () => {
+      resolutionGate = null;
+      releaseWait();
+    },
   };
 }
 
@@ -288,6 +317,23 @@ describe("POST /api/bridge/stop", () => {
       reason: "not-allowed-now",
       message: "The bridge is stopping.",
     });
+  });
+
+  it("refuses a pending call placement when its session lookup finishes after stop is accepted", async () => {
+    const lookup = holdResolution();
+    const placing = command(BAND, "call.place", { sessionId: "pending-placement-session" });
+    await lookup.entered;
+
+    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    lookup.release();
+
+    expect((await placing).body).toMatchObject({
+      type: "rejected",
+      reason: "not-allowed-now",
+      message: "The bridge is stopping.",
+    });
+    expect(server.boundSession?.sessionId).toBe("stop-session");
+    expect(server.stateStore.state.call.placement).toBeNull();
   });
 
   // Regression (S4, hang-up path): the flag must be set before the hang-up, so a start that
