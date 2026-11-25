@@ -949,6 +949,39 @@ describe("MailboxService state for the phone", () => {
     expect(await stateIn(h, link)).toMatchObject({ rev: 6 });
   });
 
+  it("does not lose the queued final status when the in-flight live status write fails", async () => {
+    const fake = fakeStore();
+    let rejectLiveWrite: (reason?: unknown) => void = () => undefined;
+    let statusWrites = 0;
+    const putObject = vi.fn<MailboxStore["putObject"]>((key, body, type) => {
+      if (!key.endsWith("/status") || body.byteLength === 0) return fake.store.putObject(key, body, type);
+      statusWrites++;
+      if (statusWrites === 1) {
+        return new Promise<string | null>((_resolve, reject) => {
+          rejectLiveWrite = reject;
+        });
+      }
+      return fake.store.putObject(key, body, type);
+    });
+    const h = harness({ fake, store: { ...fake.store, putObject } });
+    const link = await answeredCall(h);
+    await vi.waitFor(() => {
+      expect(statusWrites).toBe(1);
+    });
+
+    // As the bridge does: it tells the service, then publishes the ended call in the same turn.
+    h.service.noteCallEnded();
+    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
+    h.bridge.change = { run: "r_test", rev: 6, state: idle };
+    await Promise.resolve();
+    rejectLiveWrite(storageFailure());
+
+    await vi.waitFor(() => {
+      expect(statusWrites).toBe(2);
+    });
+    await expect(stateIn(h, link)).resolves.toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });
+  });
+
   // Regression: an answer still being delivered when the service stopped went on to start a
   // status heartbeat that nothing would ever stop.
   it("publishes nothing for an answer that completes after the service stopped", async () => {
