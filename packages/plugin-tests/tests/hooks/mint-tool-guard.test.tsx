@@ -41,10 +41,12 @@ const MINTS = [
   `node -e 'socket.send(JSON.stringify({name:"remoteLink.mintForSession"}))'`,
 ];
 
-/** Leading shell redirections leave the mint program and its arguments visible. */
+/** Shell redirections leave the mint program and its arguments visible. */
 const REDIRECTED_MINTS = [
   ">/dev/null vox link",
   "> /dev/null vox link",
+  "vox >/dev/null link",
+  "pnpm >/dev/null exec vox link",
   "</dev/null vox link",
   "2>&1 vox link",
   "2>& 1 vox link",
@@ -55,7 +57,7 @@ const REDIRECTED_MINTS = [
 
 for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
   const behavior = REDIRECTED_MINTS.includes(command)
-    ? "leading redirections cannot hide an explicit mint from the Bash guard"
+    ? "redirections cannot hide an explicit mint from the Bash guard"
     : "the model's explicit mint is denied before Bash";
   test(`${behavior}: ${command}`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -76,6 +78,8 @@ for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
 for (const command of [
   "vox doctor",
   ">/dev/null vox doctor",
+  ">/tmp/remoteLink.mint curl https://example.invalid",
+  "</tmp/remoteLink.mint nc -U /synthetic/bridge.sock",
   "2>&1 < /dev/null vox doctor",
   "'>' target vox link",
   "vox say 'Type /agentvox:link to get a phone link.'",
