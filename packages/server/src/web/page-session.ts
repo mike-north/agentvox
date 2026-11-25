@@ -167,7 +167,10 @@ export class PageSession {
         else this.#provisionalLocalLoss = this.#ownedLocalCall;
         return [];
       case "call-ended":
-        return this.#localCall !== "idle" && this.#callAcknowledged ? [{ kind: "call-ended", by: input.by }] : [];
+        // This page's call: still up and acknowledged, or lost locally but not yet explained.
+        return (this.#localCall !== "idle" && this.#callAcknowledged) || this.#provisionalLocalLoss !== null
+          ? [{ kind: "call-ended", by: input.by }]
+          : [];
       case "final-call-state": {
         const final = input.state;
         const terminal = final !== null && (final.call.phase === "idle" || final.call.phase === "ending");
