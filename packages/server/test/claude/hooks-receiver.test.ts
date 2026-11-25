@@ -410,7 +410,10 @@ describe("PermissionRequest", () => {
     expect(events.map((e) => e.kind)).toEqual(["permission_request", "permission_withdrawn"]);
   });
 
-  it("removes a timed-out permission before an identical later tool call", async () => {
+  it.each([
+    { phase: "bound", retire: false },
+    { phase: "awaiting session confirmation", retire: true },
+  ])("removes a permission that timed out while $phase before an identical later tool call", async ({ retire }) => {
     const adapterEvents: AgentEvent[] = [];
     const adapter = new ClaudeCodeAdapter({
       session: {
@@ -426,6 +429,7 @@ describe("PermissionRequest", () => {
     });
     adapter.events.subscribe((event) => {
       adapterEvents.push(event);
+      if (retire && adapterEvents.length === 1 && event.kind === "permission.requested") adapter.retireSession();
     });
     const acceptEvent = (event: ClaudeEvent): void => {
       adapter.acceptHookEvent(event);
@@ -435,7 +439,7 @@ describe("PermissionRequest", () => {
     expect(await post("/hooks/permission-request", permissionPayload)).toEqual({ status: 200, json: {} });
     const expired = adapterEvents.find((event) => event.kind === "permission.requested");
     if (expired?.kind !== "permission.requested") throw new Error("expected the expired permission request");
-    expect(adapter.answerPermission(expired.id, { behavior: "allow" })).toBe(false);
+    if (retire) adapter.followClearedSession(adapter.session);
 
     await restart(5_000, false, acceptEvent);
     const currentResponse = post("/hooks/permission-request", permissionPayload);
@@ -447,9 +451,17 @@ describe("PermissionRequest", () => {
       hook_event_name: "PostToolUse",
       tool_response: { stdout: "" },
     });
-    expect(adapter.answerPermission(current.id, { behavior: "allow" })).toBe(false);
-    expect(await currentResponse).toEqual({ status: 200, json: {} });
-    adapter.close();
+    try {
+      expect(adapterEvents.filter((event) => event.kind === "permission.withdrawn").map((event) => event.id))
+        .toEqual([expired.id, current.id]);
+      expect(adapter.answerPermission(expired.id, { behavior: "allow" })).toBe(false);
+      expect(adapter.answerPermission(current.id, { behavior: "allow" })).toBe(false);
+      expect(await currentResponse).toEqual({ status: 200, json: {} });
+    } finally {
+      lastPermission().resolve({ behavior: "passthrough" });
+      await currentResponse;
+      adapter.close();
+    }
   });
 
   it("passes through when the event consumer throws", async () => {
@@ -662,6 +674,16 @@ describe("a call's PermissionRequest and its PostToolUse", () => {
 });
 
 describe("toolCallKey", () => {
+  it.each([
+    { kind: "object", container: {} },
+    { kind: "array", container: [] },
+  ])("accepts 100 nested containers and rejects a deeper $kind before stack exhaustion", ({ container }) => {
+    let input: unknown = container;
+    for (let depth = 1; depth < 100; depth += 1) input = { nested: input };
+    expect(() => toolCallKey("Read", input)).not.toThrow();
+    expect(() => toolCallKey("Read", { nested: input })).toThrow(RangeError);
+  });
+
   it("sorts object keys at every depth but keeps array order", () => {
     expect(toolCallKey("Edit", { b: 1, a: { d: [2, 1], c: null } })).toBe(toolCallKey("Edit", { a: { c: null, d: [2, 1] }, b: 1 }));
     expect(toolCallKey("Edit", { a: [1, 2] })).not.toBe(toolCallKey("Edit", { a: [2, 1] }));

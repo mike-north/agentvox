@@ -191,6 +191,34 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(target)).toBe(0o644);
   });
 
+  it("warns when settings picked up on a live reread remain exposed", async () => {
+    await startBridge({}, "OPENAI_API_KEY is not set");
+    const target = join(root, "dotfiles.env");
+    const file = join(home, ".agentvox", ".env");
+    const projectId = "proj-fake-reread-settings";
+    writeFileSync(target, `OPENAI_PROJECT_ID=${projectId}\n`);
+    chmodSync(target, 0o644);
+    symlinkSync(target, file);
+
+    const response = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        surface: { host: "page", role: "media", id: "settings-reread-page" },
+        command: { type: "command", id: "retry-call", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      }),
+    });
+    const answer: unknown = await response.json();
+    expect(answer).toMatchObject({ type: "rejected", reason: "unavailable" });
+    expect(answer).toHaveProperty("message", expect.stringContaining("OPENAI_API_KEY"));
+    await waitForOutput(() => output, "still missing after reading .env again");
+
+    const warning = output.split("\n").find((line) => line.includes(`.env: read ${file}`));
+    expect(warning).toMatch(/\bwarn\b.*other users may still be able to read it/);
+    expect(output).not.toContain(projectId);
+    expect(mode(target)).toBe(0o644);
+  });
+
   it("takes a setting from the shell over the user's file", async () => {
     mkdirSync(join(home, ".agentvox"));
     writeFileSync(

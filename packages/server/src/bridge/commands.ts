@@ -255,7 +255,13 @@ export class CommandDispatcher {
     rawArgs: unknown,
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
-    if (!parsed.success) return rejected(commandId, "invalid-args", z.prettifyError(parsed.error));
+    if (!parsed.success) {
+      // Strict-object errors can include caller-supplied keys of any length in a cached answer.
+      const message = parsed.error.issues.some((issue) => issue.code === "unrecognized_keys")
+        ? "Unexpected command argument keys."
+        : z.prettifyError(parsed.error);
+      return rejected(commandId, "invalid-args", message);
+    }
     const handler: CommandHandlers[N] = this.#handlers[name];
     let result: CommandResult<N>;
     try {
