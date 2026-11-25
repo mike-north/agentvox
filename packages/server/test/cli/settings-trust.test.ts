@@ -4,8 +4,9 @@
  *
  * Expected behavior (the bridge reads the user's own configuration only): `~/.agentvox/.env` and
  * the shell are the sources; a `.env` in the session's directory, or above it, is never read, so
- * it cannot move the event log, redirect OpenAI traffic or add loader hooks; the user's file and
- * the user's file is narrowed when needed, and a writable state directory is refused unchanged.
+ * it cannot move the event log, redirect OpenAI traffic or add loader hooks. Start-up warns when
+ * the user's file grants access to others, says whether it narrowed the permissions, and refuses a
+ * writable state directory unchanged.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
  * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
@@ -24,6 +25,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -167,6 +169,25 @@ describe("vox start settings", { timeout: 30_000 }, () => {
       `.env: none found at ${join(home, ".agentvox", ".env")}; using the shell's environment only`,
     );
     expect(output).toContain("OPENAI_API_KEY is not set");
+  });
+
+  it("warns when linked settings remain exposed without printing the key", async () => {
+    const state = join(home, ".agentvox");
+    mkdirSync(state);
+    const target = join(root, "dotfiles.env");
+    const file = join(state, ".env");
+    const key = "sk-fake-linked-settings";
+    writeFileSync(target, `OPENAI_API_KEY=${key}\n`);
+    chmodSync(target, 0o644);
+    symlinkSync(target, file);
+
+    await startBridge({}, "OPENAI_PROJECT_ID is not set");
+
+    const warning = output.split("\n").find((line) => line.includes(`.env: read ${file}`));
+    expect(warning).toMatch(/\bwarn\b.*other users may still be able to read it/);
+    expect(warning).toContain("permissions could not be narrowed");
+    expect(output).not.toContain(key);
+    expect(mode(target)).toBe(0o644);
   });
 
   it("takes a setting from the shell over the user's file", async () => {

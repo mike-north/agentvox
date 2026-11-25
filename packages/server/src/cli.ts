@@ -396,15 +396,17 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({
-    level: userEnv.tightened ? "warn" : "info",
+    level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
     src: "cli",
     kind: "bridge.env-file",
     msg:
       userEnv.file === null
         ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
-        : userEnv.tightened
+        : userEnv.permissions === "tightened"
           ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
-          : `.env: read ${userEnv.file}`,
+          : userEnv.permissions === "exposed"
+            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
+            : `.env: read ${userEnv.file}`,
     data: { path: userEnv.file },
   });
   events.emit({
