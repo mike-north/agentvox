@@ -89,8 +89,42 @@ describe("stopBridge", () => {
     const sandboxed = await stopBridge(7, false, { fetchImpl: refused, env: { SANDBOX_RUNTIME: "1" } });
     expect(sandboxed.code).toBe(1);
     expect(sandboxed.stdout).toBe("");
-    const plain = await stopBridge(7, false, { fetchImpl: refused, env: {} });
-    expect(plain).toEqual({ code: 0, stdout: "Agent Vox is not running on port 7; nothing to stop.\n", stderr: "" });
+  });
+
+  it("does not report success when the private socket is absent or stale", async () => {
+    const refused = (): Promise<Response> => Promise.reject(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    const out = await stopBridge(7, false, { fetchImpl: refused, env: {} });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: no reachable Agent Vox private bridge on port 7; an older TCP-only bridge may still be running.\n",
+    });
+  });
+
+  it("does not report success when permission denies the stop request", async () => {
+    const denied = (): Promise<Response> => Promise.reject(new TypeError("fetch failed", { cause: { code: "EACCES" } }));
+    const out = await stopBridge(7, false, { fetchImpl: denied, env: {} });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: Agent Vox's private socket on port 7 could not be reached (EACCES); it may still be running.\n",
+    });
+  });
+
+  it("does not confirm a stop when permission denies the post-acknowledgment probe", async () => {
+    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    const out = await stopBridge(7, false, {
+      fetchImpl: json(200, { ok: true, outcome: "stopping" }),
+      isListening: () => Promise.reject(denied),
+    });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: Agent Vox agreed to stop, but its private socket could not be checked (EACCES); it may still be running.\n",
+    });
   });
 
   it("tells an older bridge's reader to check vox doctor for a call before the guarded kill", async () => {
