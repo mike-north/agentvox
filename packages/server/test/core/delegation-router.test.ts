@@ -5814,6 +5814,27 @@ describe("spoken consent the bridge enforces itself", () => {
       ]);
     });
 
+    it("clears a buffered stop phrase and prior speech evidence with the session", async () => {
+      const h = harness();
+      const interrupt = vi.spyOn(h.agent, "interrupt");
+      h.interruptResult = true;
+      userSpeaks(h, 1_500, "stop that");
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}.`, 2_000, 2_500));
+      h.router.onSessionCleared();
+
+      h.nowMs += DEFAULT_QUIET_FLUSH_MS;
+      const quietTimer = h.timers.find((timer) => timer.ms === DEFAULT_QUIET_FLUSH_MS);
+      if (quietTimer !== undefined && !quietTimer.cancelled) quietTimer.fn();
+      await flushMicrotasks();
+
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 3_000, 3_500));
+      for (const timer of graceTimers(h)) timer.fn();
+      await flushMicrotasks();
+
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(h.events.map((event) => event.kind)).not.toContain("interrupt.requested");
+    });
+
     it("drops a stop phrase waiting for a transcript when a new call starts", async () => {
       const h = harness();
       h.interruptResult = true;
