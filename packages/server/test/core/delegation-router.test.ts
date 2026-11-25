@@ -5656,6 +5656,25 @@ describe("spoken consent the bridge enforces itself", () => {
       }
     });
 
+    it("does not let an out-of-order later output make an objection approve permission", () => {
+      // Consent follows the phrase fragment's session timestamp even when a later sentence arrives
+      // first: speech at 6200 ms began after this approval phrase ended at 5600 ms.
+      for (const completion of ["whitespace-completed", "quiet-flushed"] as const) {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onOutputTranscript(outputDelta("I've let it run, it should take a moment. ", 5600, 8000));
+        h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+        const trailingSpace = completion === "whitespace-completed" ? " " : "";
+        h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}.${trailingSpace}`, 5000, 5600));
+        if (completion === "quiet-flushed") {
+          for (const timer of h.timers.filter((x) => !x.cancelled && x.ms !== UNHEARD_TRIGGER_GRACE_MS && x.ms < 1000)) timer.fn();
+        }
+        expect(decisions, completion).toEqual([]);
+        expect(h.router.pendingPermission()?.requestId, completion).toBe("abcde");
+      }
+    });
+
     it("still counts an answer begun before the phrase ended when the model keeps talking past it", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];

@@ -813,8 +813,14 @@ export class DelegationRouter {
   #lastToolThinkingAt = Number.NEGATIVE_INFINITY;
   #cancelQuietTimer: (() => void) | null = null;
   #lastPermissionHandledAt = Number.NEGATIVE_INFINITY;
-  /** Absolute end of the newest output transcript fragment: when the model's audio so far ends. */
+  /** Greatest absolute output-fragment end seen: the high-water mark for audio playback. */
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
+  /**
+   * Absolute end carried by the most recently received non-empty output fragment. Sentence timing
+   * follows this arrival-order value so consent stays tied to the fragment that completed it even
+   * when transcript fragments arrive out of timeline order.
+   */
+  #lastOutputFragmentEndMs = Number.NEGATIVE_INFINITY;
   /** Where the sentence the splitter is holding began on the call's timeline; null when it holds none. */
   #sentenceStartMs: number | null = null;
   /** When (the router's clock) the newest output fragment holding words arrived. */
@@ -984,16 +990,18 @@ export class DelegationRouter {
     // A sentence whose terminator was already buffered was complete when the previous fragment
     // ended; it is emitted only now because this fragment brought the whitespace after it. Its
     // phrase ended there, not at the end of this fragment's later words.
-    const heldEndMs = this.#splitter.peekTerminated() === null ? null : this.#lastOutputEndMs;
+    const heldEndMs = this.#splitter.peekTerminated() === null ? null : this.#lastOutputFragmentEndMs;
     const fragmentStartMs = this.#assembler.absoluteMs(delta.start_ms);
+    const fragmentEndMs = this.#assembler.absoluteMs(delta.end_ms);
     // The first sentence this fragment completes began where the held words did (or here);
     // any later one began within this fragment.
     const firstStartMs = this.#sentenceStartMs ?? fragmentStartMs;
-    this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, this.#assembler.absoluteMs(delta.end_ms));
+    this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, fragmentEndMs);
+    if (delta.delta !== "") this.#lastOutputFragmentEndMs = fragmentEndMs;
     // Stamped with when it arrived: only words that arrive after a reply is offered can say it.
     const sentences = this.#splitter.pushStamped(delta.delta, this.#now());
     sentences.forEach((sentence, i) => {
-      this.#handleAssistantSentence(sentence, { startMs: i === 0 ? firstStartMs : fragmentStartMs, endMs: i === 0 && heldEndMs !== null ? heldEndMs : this.#lastOutputEndMs });
+      this.#handleAssistantSentence(sentence, { startMs: i === 0 ? firstStartMs : fragmentStartMs, endMs: i === 0 && heldEndMs !== null ? heldEndMs : fragmentEndMs });
     });
     this.#sentenceStartMs = this.#splitter.buffering() ? (sentences.length === 0 ? firstStartMs : fragmentStartMs) : null;
     // The hang-up phrase is the model's last words, so no whitespace follows it to complete the
@@ -1455,6 +1463,7 @@ export class DelegationRouter {
     this.#cancelHangUp?.();
     this.#cancelHangUp = null;
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
+    this.#lastOutputFragmentEndMs = Number.NEGATIVE_INFINITY;
     this.#audioUntil = Number.NEGATIVE_INFINITY;
     this.#voicedReplyAudioUntil = Number.NEGATIVE_INFINITY;
     this.#sentenceStartMs = null;
@@ -2849,7 +2858,10 @@ export class DelegationRouter {
    * call's timeline; the splitter then holds nothing.
    */
   #heldSentenceSpan(): SentenceSpan {
-    const span = { startMs: this.#sentenceStartMs ?? this.#lastOutputEndMs, endMs: this.#lastOutputEndMs };
+    const span = {
+      startMs: this.#sentenceStartMs ?? this.#lastOutputFragmentEndMs,
+      endMs: this.#lastOutputFragmentEndMs,
+    };
     this.#sentenceStartMs = null;
     return span;
   }
