@@ -20,6 +20,9 @@
  * policy, then a delegation policy with "Backend tools" and when / when-not to generate
  * `<|SpawnThinking|>`.
  *
+ * Settled conversation can reach the terminal as context before any hand-over. Only a hand-over
+ * requests work.
+ *
  * The voice model knows the terminal side only from what the bridge tells it (these instructions
  * and the notes after a hand-over), so the instructions forbid it to describe how or when requests
  * reach Claude, or what Claude has received, beyond that: asked whether it passes things on at
@@ -278,7 +281,7 @@ ${handoverStatus}
 You know how requests reach the terminal, and what ${terminalAgent} has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that ${terminalAgent} has something no note confirms.
 - ${deliveryStatus}
 - If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus}
-- What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.
+- Settled conversation can reach the terminal as context even without a hand-over. Only a hand-over signals a request for work, and its note confirms the request's status.
 - With no note to answer from, say you do not know; never describe how it probably works.
 
 # Progress notes are background
