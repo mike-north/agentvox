@@ -168,6 +168,35 @@ describe("rereadVoiceSettings", () => {
     });
     expect(process.env["OPENAI_API_KEY"]).toBeUndefined();
   });
+
+  // Regression: opening a settings FIFO for a blocking read stopped both bridge startup and the
+  // live settings reread. A child turns that hang into a bounded test failure.
+  it.each(["fifo", "symlink-to-fifo"])(
+    "does not block startup or live settings rereads when the settings path is a %s",
+    (kind) => {
+      const fifo = join(root, "settings-pipe");
+      execFileSync("mkfifo", [fifo]);
+      const file = kind === "fifo" ? fifo : join(root, "settings-link.env");
+      if (kind === "symlink-to-fifo") symlinkSync(fifo, file);
+      const module = fileURLToPath(new URL("../src/env-file.ts", import.meta.url));
+      const script =
+        `import { readUserEnvFile, rereadVoiceSettings } from ${JSON.stringify(module)};\n` +
+        `console.log(JSON.stringify({ read: readUserEnvFile(${JSON.stringify(file)}), reread: rereadVoiceSettings({}, ${JSON.stringify(file)}) }));`;
+      const run = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        timeout: 8_000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      expect(run.error).toBeUndefined();
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout.trim())).toEqual({
+        read: { file: null, values: {}, tightened: false },
+        reread: { openaiApiKey: null, openaiProjectId: null },
+      });
+    },
+    15_000,
+  );
 });
 
 describe("ignoredProjectEnvFiles", () => {
