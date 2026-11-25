@@ -540,6 +540,29 @@ describe("POST /api/surface/commands", () => {
     expect(res.body).toMatchObject({ error: expect.any(String) as unknown });
   });
 
+  it("regression: an oversized command name is rejected before dispatch instead of being retained", async () => {
+    const oversizedName = "x".repeat(129);
+    const oversized = await send(BAND, oversizedName, {}, "oversized");
+    expect(oversized.status).toBe(400);
+    expect(oversized.body).toMatchObject({ error: expect.any(String) as unknown });
+    const error = (oversized.body as { error: string }).error;
+    expect(error.length).toBeLessThanOrEqual(512);
+    expect(error).toContain("<=128");
+    expect(error).not.toContain(oversizedName);
+    expect(events.filter((event) => event.kind === "surface.command" || event.kind === "surface.rejected")).toEqual([]);
+
+    const ordinary = await send(BAND, "call.unknown", {}, "ordinary");
+    expect(ordinary).toEqual({
+      status: 200,
+      body: {
+        type: "rejected",
+        commandId: "ordinary",
+        reason: "unknown-command",
+        message: 'There is no command named "call.unknown".',
+      },
+    });
+  });
+
   it("answers 400 to a body that is not JSON", async () => {
     const res = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, "{not json");
     expect(res.status).toBe(400);

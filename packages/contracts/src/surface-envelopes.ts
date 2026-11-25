@@ -2,7 +2,8 @@
  * The envelopes a surface and the bridge exchange, the same on every transport (WebSocket,
  * polling, the phone's mailbox): a surface says `hello` and sends `command`s; the bridge answers
  * with the full `state` (after `hello` and after every change), an `ack` or `rejected` for each
- * command, and `event`s that enrich state but are never needed to render it.
+ * command, and `event`s that enrich state but are never needed to render it. Command names are
+ * length-bounded because transports may retain command outcomes for idempotency and polling.
  *
  * A surface is identified by `{ host, role, id }`. The role says what it is and is what the allow
  * list and field visibility key on; the host only names where it runs, so a new host needs no
@@ -53,8 +54,9 @@ export interface HelloEnvelope {
 }
 
 /**
- * An intent from a surface. `name` is any string, so an unknown command still parses and can be
- * rejected by its `id`; `id` is unique per surface, and a repeated id is the same command.
+ * An intent from a surface. `name` is any string up to 128 characters, so an ordinary unknown
+ * command still parses and can be rejected by its `id`; `id` is unique per surface, and a repeated
+ * id is the same command.
  */
 export interface CommandEnvelope {
   readonly type: "command";
@@ -67,7 +69,7 @@ export interface CommandEnvelope {
 export const commandEnvelopeSchema = z.strictObject({
   type: z.literal("command"),
   id: z.string().min(1).max(128),
-  name: z.string(),
+  name: z.string().max(128),
   args: z.unknown(),
 });
 
