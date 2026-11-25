@@ -35,7 +35,7 @@ import { SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socke
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
-import { listen, type RunningServer } from "./helpers.js";
+import { listen, postJson, TEST_REPLY_TOKEN, type RunningServer } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
@@ -155,6 +155,7 @@ const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 
 describe("the surface socket on the assembled bridge", () => {
   let server: AgentVoxServer;
+  let httpUrl: string;
   let wsUrl: string;
   let sidebands: FakeSideband[];
   /** Everything the bridge logged, so a test can see that it noticed a socket close. */
@@ -182,11 +183,14 @@ describe("the surface socket on the assembled bridge", () => {
       home: privateHome(),
       liveSessionDeps: deps,
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+      mintReplyToken: () => TEST_REPLY_TOKEN,
       emit: (event) => {
         events.push(event);
       },
     });
-    wsUrl = `ws://127.0.0.1:${String(await server.listen())}${SURFACE_SOCKET_PATH}`;
+    const port = await server.listen();
+    httpUrl = `http://127.0.0.1:${String(port)}`;
+    wsUrl = `ws://127.0.0.1:${String(port)}${SURFACE_SOCKET_PATH}`;
   }
 
   async function connect(surface?: SurfaceIdentity): Promise<TestClient> {
@@ -335,6 +339,35 @@ describe("the surface socket on the assembled bridge", () => {
     const event = await owner.next("event");
     expect(event.event).toEqual({ kind: "call.ended", by: "terminal" });
     expect(endedLog()).toEqual([{ by: "terminal" }]);
+  });
+
+  it("regression: accepted say diagnostics redact OpenAI key shapes before reaching a surface", async () => {
+    await startBridge();
+    const client = await connect(P1);
+    client.command("start-1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await client.next("ack", (frame) => frame.commandId === "start-1");
+    const fakeKey = "sk-proj-0000000000000000NOTAREALKEY";
+
+    expect(
+      await postJson(`${httpUrl}/api/tools/say`, {
+        text: `Reply with ${fakeKey}.`,
+        replyToken: TEST_REPLY_TOKEN,
+      }),
+    ).toEqual({
+      status: 200,
+      body: { ok: true, outcome: "sent" },
+    });
+    const diagnostic = await client.next(
+      "event",
+      (frame) => frame.event.kind === "log" && frame.event.message.startsWith("say: "),
+    );
+
+    expect(diagnostic.event).toEqual({
+      kind: "log",
+      level: "info",
+      message: "say: Reply with [redacted:openai-key].",
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain(fakeKey);
   });
 
   /** The `by` of every `call.ended` the bridge logged. */
