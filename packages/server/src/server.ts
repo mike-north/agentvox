@@ -28,6 +28,8 @@
  *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
+ *  - Once shutdown begins, accepts neither a new call start nor a placement whose asynchronous
+ *    session choice finishes late, even while listeners remain open to drain existing work.
  *  - A person pressing Call in another session is asked before the existing call ends. A clear
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
@@ -416,8 +418,9 @@ export class AgentVoxServer {
   #placement: CallPlacement | null = null;
 
   /**
-   * Set once a stop has been agreed to (`POST /api/bridge/stop`) and never cleared: the process is
-   * about to exit, so no new call may start or be placed, since the exit would cut it.
+   * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
+   * may start or be placed while true because process exit would cut it. A stop that cannot finish
+   * its required hang-up restores normal operation.
    */
   #stopping = false;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
@@ -1305,9 +1308,11 @@ export class AgentVoxServer {
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
    * listener. Resolves once the listener has closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
-   * process right after leaves no phone call's state in the bucket and no child running.
+   * process right after leaves no phone call's state in the bucket and no child running. New calls
+   * are refused synchronously, before any asynchronous shutdown work begins.
    */
   async close(): Promise<void> {
+    this.#stopping = true;
     clearInterval(this.#reportSweep);
     this.#cancelSetups();
     this.#sayNotices.close();
@@ -1621,6 +1626,11 @@ export class AgentVoxServer {
     return { ...await this.#resolveForSurface(sessionId), listingBased };
   }
 
+  /** Refuses a placement before it can mutate call or binding state once shutdown has begun. */
+  #requirePlacementAllowed(): void {
+    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+  }
+
   /**
    * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
    * one session choice, so nothing else binds between the check and the bind.
@@ -1630,7 +1640,7 @@ export class AgentVoxServer {
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
-    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+    this.#requirePlacementAllowed();
     // With a call up or placed, the settings it uses stay as they are.
     const missing = this.#callUpOrPlaced() ? this.#voiceMissing() : this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
@@ -1651,8 +1661,10 @@ export class AgentVoxServer {
     }
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
+    this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (callId !== null) await this.#hangUp(surface);
+    this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
