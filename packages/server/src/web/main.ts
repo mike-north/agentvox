@@ -613,7 +613,7 @@ function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
       if (event.level !== "info") console.warn(event.message);
       break;
     case "call.ended":
-      endedBy(event.by);
+      decide({ type: "call-ended", by: event.by });
       break;
   }
 }
@@ -844,6 +844,9 @@ function carryOut(effect: PageSessionEffect): void {
       break;
     case "end-call":
       voice.end();
+      break;
+    case "call-ended":
+      endedBy(effect.by);
       break;
     case "release-call":
       if (effect.dropped !== null) showDrop(effect.dropped);
