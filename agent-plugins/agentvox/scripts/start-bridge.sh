@@ -8,8 +8,12 @@
 # bridge receives the session id and folder here and its inbox socket and token through the
 # inherited session environment. The credential is never placed in a process argument.
 #
+# Starting a bridge requires a private log. An existing log must be a user-owned regular file
+# at the log path itself.
+#
 # Exit status: 0 when a bridge answers (already, or once started; stdout says which); 1 when it
-# could not be found or did not come up (stderr says why, with the bridge's last log lines);
+# could not be found, startup was refused or the bridge did not come up (stderr says why and
+# includes the bridge's last log lines if it was launched);
 # 2 when called without a session id.
 #
 # Server resolution: $VOX_BIN (a path to the `vox` command), then `vox` on PATH, both run as
@@ -100,9 +104,12 @@ fi
 # The log holds session ids and working directories, so it is for this user only: the directory
 # 0700 and the file 0600. The umask makes both private from creation; a safe existing parent is
 # left alone, and the log file is narrowed if needed.
-# A symlinked directory or log is refused, since writing through it would put the log (or the
-# chmod) somewhere this script did not choose; so is any step that cannot make them private.
+# Refuse symlinks so neither append nor chmod follows a redirect. Opening a FIFO for append
+# could wait indefinitely for a reader.
 [ -L "${LOG_FILE}" ] && refuse_log "${LOG_FILE}"
+if [ -e "${LOG_FILE}" ]; then
+  [ -f "${LOG_FILE}" ] && [ -O "${LOG_FILE}" ] || refuse_log "${LOG_FILE}"
+fi
 (umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}") 2>/dev/null || refuse_log "${LOG_DIR}"
 chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Record this start's boundary; another concurrent start can still append within the same slice.
