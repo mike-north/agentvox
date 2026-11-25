@@ -1,8 +1,8 @@
 /**
  * Tests for the bridge's command runner: it runs commands as `execRunCommand` does, and when it is
- * closed no child or stdout reader it owns is left running. Shell children record their own pid,
- * and the inherited-stdout fixture records reader closure, so tests can inspect those resources
- * rather than trusting the runner's word.
+ * closed no child or stdout reader it owns is left running. Shell children record their pid when
+ * ready for signals, and the inherited-stdout fixture records reader closure, so tests can inspect
+ * those resources directly.
  *
  * Expected behavior comes from the runner's contract in `src/claude/run-command.ts`: close sends
  * `SIGTERM`, then `SIGKILL` after the grace period, and resolves once every child and stdout reader
@@ -10,7 +10,7 @@
  *
  * @see https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback
  */
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,10 +54,14 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Starts `script` under `/bin/sh` through `commands`, and resolves with its pid once it has recorded it. */
-async function startShell(commands: CommandRunner, script: string): Promise<{ pid: number; result: Promise<string> }> {
-  const pidFile = join(mkdtempSync(join(tmpdir(), "vox-cmd-")), "pid");
-  const result = commands.run("/bin/sh", ["-c", `echo $$ > '${pidFile}'; ${script}`]);
+/** Starts a shell command and returns its pid once any signal setup is in effect. */
+async function startShell(
+  commands: CommandRunner,
+  script: string,
+  beforeReady = "",
+): Promise<{ pid: number; result: Promise<string> }> {
+  const pidFile = join(mkdtempSync(join(tmpdir(), "vox-cmd-")), "ready-pid");
+  const result = commands.run("/bin/sh", ["-c", `${beforeReady}\necho $$ > '${pidFile}'\n${script}`]);
   result.catch(() => undefined);
   await vi.waitFor(() => {
     expect(readFileSync(pidFile, "utf8").trim()).toMatch(/^\d+$/);
@@ -194,15 +198,35 @@ describe("createCommandRunner", () => {
     await expect(result).rejects.toThrow();
   });
 
-  it("kills a command that ignores SIGTERM once the grace period has passed", async () => {
+  it("sends SIGTERM immediately and SIGKILL at the grace boundary, then waits for exit", async () => {
     const commands = runner();
-    const { pid } = await startShell(commands, `trap '' TERM; while :; do sleep 0.05; done`);
-    const started = Date.now();
+    const { pid, result } = await startShell(commands, "exec /bin/sleep 30", "trap '' TERM");
 
-    await commands.close();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const kill = vi.spyOn(ChildProcess.prototype, "kill");
+    const onClosed = vi.fn<() => void>();
+    const closing = commands.close().then(onClosed);
+    try {
+      expect(kill.mock.calls).toEqual([["SIGTERM"]]);
+      // Hold escalation delivery so sending SIGKILL and observing child exit are distinct events.
+      kill.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(COMMAND_STOP_GRACE_MS - 1);
+      expect(kill.mock.calls).toEqual([["SIGTERM"]]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(kill.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]]);
+      expect(alive(pid)).toBe(true);
+      expect(onClosed).not.toHaveBeenCalled();
+    } finally {
+      kill.mockRestore();
+      vi.useRealTimers();
+      if (alive(pid)) {
+        process.kill(pid, "SIGKILL");
+      }
+    }
 
+    await closing;
     expect(alive(pid)).toBe(false);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(COMMAND_STOP_GRACE_MS - 50);
+    await expect(result).rejects.toThrow("the command runner closed");
   });
 
   it("starts nothing once closed", async () => {
