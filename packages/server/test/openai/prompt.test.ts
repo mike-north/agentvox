@@ -542,9 +542,10 @@ describe("buildInstructions", () => {
       expect(section).toMatch(/Once a note says it has started, say you are on it now\./);
     });
 
-    it("never says it has words it answered itself and has not handed over", () => {
-      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach the terminal then/);
-      expect(section).toMatch(/goes along only with the next request you hand over\. Never say you have it in hand before then\./);
+    it("allows settled conversation to reach the terminal before a hand-over without requesting work", () => {
+      expect(section).not.toContain("only with the next request");
+      expect(section).toContain("Settled conversation can reach the terminal as context even without a hand-over.");
+      expect(section).toContain("Only a hand-over signals a request for work, and its note confirms the request's status.");
     });
 
     it("says it does not know, and never describes how it probably works", () => {
