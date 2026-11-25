@@ -7,6 +7,8 @@
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { AgentEvent } from "@agtvox/contracts";
+import { ClaudeCodeAdapter } from "../../src/claude/adapter.js";
 import {
   describeToolRequest,
   generateRequestId,
@@ -33,14 +35,19 @@ let server: Server;
 let baseUrl: string;
 let events: ClaudeEvent[];
 
-/** Starts a hook server; `throwing` makes the event consumer throw after recording the event. */
-async function start(permissionHoldMs: number, throwing = false): Promise<void> {
+/** Starts a hook server; optionally forwards each recorded event to another real consumer. */
+async function start(
+  permissionHoldMs: number,
+  throwing = false,
+  acceptEvent?: (event: ClaudeEvent) => void,
+): Promise<void> {
   events = [];
   const router = new Router();
   registerHookRoutes(router, {
     isBoundSession: (id) => id === BOUND,
     onEvent: (e) => {
       events.push(e);
+      acceptEvent?.(e);
       if (throwing) throw new Error("consumer exploded");
     },
     permissionHoldMs,
@@ -55,9 +62,13 @@ async function stop(): Promise<void> {
   await new Promise<void>((done) => server.close(() => { done(); }));
 }
 
-async function restart(holdMs: number, throwing = false): Promise<void> {
+async function restart(
+  holdMs: number,
+  throwing = false,
+  acceptEvent?: (event: ClaudeEvent) => void,
+): Promise<void> {
   await stop();
-  await start(holdMs, throwing);
+  await start(holdMs, throwing, acceptEvent);
 }
 
 async function post(path: string, body: unknown): Promise<{ status: number; json: unknown }> {
@@ -380,11 +391,53 @@ describe("PermissionRequest", () => {
     expect(events.map((e) => e.kind)).toEqual(["permission_request"]);
   });
 
-  it("B6: reports no withdrawal when the hold expires and falls through", async () => {
+  it("B6: reports withdrawal when the receiver hold expires and falls through", async () => {
     const res = await post("/hooks/permission-request", permissionPayload);
     expect(res).toEqual({ status: 200, json: {} });
     await new Promise((r) => setTimeout(r, 50));
-    expect(events.map((e) => e.kind)).toEqual(["permission_request"]);
+    expect(events.map((e) => e.kind)).toEqual(["permission_request", "permission_withdrawn"]);
+  });
+
+  it("removes a timed-out permission before an identical later tool call", async () => {
+    const adapterEvents: AgentEvent[] = [];
+    const adapter = new ClaudeCodeAdapter({
+      session: {
+        sessionId: BOUND,
+        socketPath: "/tmp/cc-socks/permission-timeout.sock",
+        token: null,
+        label: "permission timeout test",
+        cwd: COMMON.cwd,
+        interrupt: { kind: "none" },
+      },
+      watchPresence: () => () => undefined,
+      userName: () => null,
+    });
+    adapter.events.subscribe((event) => {
+      adapterEvents.push(event);
+    });
+    const acceptEvent = (event: ClaudeEvent): void => {
+      adapter.acceptHookEvent(event);
+    };
+
+    await restart(20, false, acceptEvent);
+    expect(await post("/hooks/permission-request", permissionPayload)).toEqual({ status: 200, json: {} });
+    const expired = adapterEvents.find((event) => event.kind === "permission.requested");
+    if (expired?.kind !== "permission.requested") throw new Error("expected the expired permission request");
+    expect(adapter.answerPermission(expired.id, { behavior: "allow" })).toBe(false);
+
+    await restart(5_000, false, acceptEvent);
+    const currentResponse = post("/hooks/permission-request", permissionPayload);
+    await expect.poll(() => adapterEvents.filter((event) => event.kind === "permission.requested").length).toBe(2);
+    const current = adapterEvents.findLast((event) => event.kind === "permission.requested");
+    if (current?.kind !== "permission.requested") throw new Error("expected the current permission request");
+    await post("/hooks/post-tool-use", {
+      ...permissionPayload,
+      hook_event_name: "PostToolUse",
+      tool_response: { stdout: "" },
+    });
+    expect(adapter.answerPermission(current.id, { behavior: "allow" })).toBe(false);
+    expect(await currentResponse).toEqual({ status: 200, json: {} });
+    adapter.close();
   });
 
   it("passes through when the event consumer throws", async () => {
