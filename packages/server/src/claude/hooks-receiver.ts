@@ -19,9 +19,10 @@
  * not reported.
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
- * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
- * (the hook timed out or the session ended), that is reported as `permission_withdrawn`, so the
- * adapter forgets the hold and the router stops waiting for a verdict nobody needs. Answering the
+ * hook is acknowledged immediately. When this receiver's deadline settles a held request with no
+ * decision, or the client closes it before it was answered, that is reported as
+ * `permission_withdrawn`. The adapter forgets the hold and the router stops waiting for a verdict
+ * nobody needs. Answering the
  * terminal dialog first did not close the held request when it was recorded with `http` hooks on
  * Claude Code 2.1.317 (the hook stayed open until this receiver's own hold ran out); it has not
  * been re-recorded with the command hooks that run now. The adapter is correct in both orders: if
@@ -319,18 +320,21 @@ function permissionHandler(deps: HookRouteDeps): Handler {
     // The response is held for a verdict, so the arrival is reported as the hold starts.
     reportArrival(deps, "permission-request", bound.sessionId, true);
 
+    const requestId = generateRequestId();
     let answered = false;
     const timer = setTimeout(() => {
-      answer({ behavior: "passthrough" });
+      if (answer({ behavior: "passthrough" })) {
+        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
+      }
     }, holdMs);
-    /** Answers the held response exactly once; later calls (e.g. after timeout) are no-ops. */
-    function answer(decision: PermissionDecision): void {
-      if (answered) return;
+    /** Answers the held response exactly once and reports whether this call settled it. */
+    function answer(decision: PermissionDecision): boolean {
+      if (answered) return false;
       answered = true;
       clearTimeout(timer);
       sendJson(res, 200, permissionResponseBody(decision));
+      return true;
     }
-    const requestId = generateRequestId();
     // The client went away before an answer (hook timeout or session exit): nothing left to
     // answer, and the router must stop waiting for a verdict.
     res.on("close", () => {
