@@ -405,11 +405,16 @@ export class AgentVoxServer {
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
   #closing = 0;
   /**
-   * Why the bridge asked each live session to close, kept until that session has ended: its
-   * socket can close after the bridge stops waiting (the close timed out), and that end is still
-   * the one the bridge asked for, never a drop.
+   * Why the bridge asked each live session to close, kept until its finalizer runs. A completed
+   * close wait is an end even when the transport reports closure later, and is still the ending
+   * the bridge asked for, never a drop.
    */
   readonly #closeRequests = new WeakMap<LiveVoiceSession, CloseRequest>();
+  /**
+   * Idempotent per-session cleanup, shared by voice events and the completed close wait so token
+   * retirement and router cleanup do not depend on when the transport reports closure.
+   */
+  readonly #liveFinalizers = new WeakMap<LiveVoiceSession, () => void>();
   /**
    * A call placed from the bound session that no page has started yet (the contracts package's
    * `CallPlacement`); null when none. It belongs to the bound session, so a bind elsewhere
@@ -866,6 +871,7 @@ export class AgentVoxServer {
     this.#publishState();
     try {
       await live.close();
+      this.#liveFinalizers.get(live)?.();
     } finally {
       this.#closing -= 1;
       this.#publishState();
@@ -1153,6 +1159,7 @@ export class AgentVoxServer {
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#liveFinalizers.delete(live);
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
       this.#closeRequests.delete(live);
@@ -1183,6 +1190,9 @@ export class AgentVoxServer {
       });
       this.#publishStatus();
     };
+    this.#liveFinalizers.set(live, () => {
+      ended("close-timeout");
+    });
     live.on("closed", (event) => {
       this.#emit({
         level: "info",
@@ -1325,8 +1335,7 @@ export class AgentVoxServer {
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
     if (this.#live !== null) {
-      this.#closeRequests.set(this.#live, "bridge-stopping");
-      await this.#live.close();
+      await this.#closeLive(this.#live, "bridge-stopping");
     }
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
