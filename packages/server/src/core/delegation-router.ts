@@ -26,9 +26,10 @@
  *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
  *    `say`, never contains a trigger phrase or the pending codeword, and while a permission
  *    waits for the user's answer Claude's replies are held, not spoken; they play in order once
- *    it is settled, and are dropped if the call or the binding ends first (a reply held when a call
- *    dropped is kept for the next call, like one the model never began). A held reply is never
- *    reported spoken unless it was handed to the voice model.
+ *    it is settled, with the request attribution and original request words they had when held,
+ *    and are dropped if the call or the binding ends first (a reply held when a call dropped is
+ *    kept for the next call, like one the model never began). A held reply is never reported
+ *    spoken unless it was handed to the voice model.
  *  - Text from outside the bridge (a tool name, a command, Claude's final text) enters an append
  *    to the voice model only bounded and flattened to one line, and never in the append that
  *    carries the codeword.
@@ -299,13 +300,13 @@ export type HeldSayFate =
   | { readonly kind: "kept" }
   | { readonly kind: "dropped"; readonly reason: "call-ended" | "re-bound" | "no-live-call" };
 
-/** A reply held while a permission waits, and who is told how it ended. */
+/** A reply held while a permission waits, its original attribution, and who is told how it ended. */
 interface HeldSay {
   readonly text: string;
   /**
-   * What a reply kept from a dropped call needs to be offered on the next one, taken when it was
-   * held: the request it answers and that request's words (see {@link TrackedReply}), and when it
-   * was held, which orders it against the replies the same drop left unheard.
+   * What the reply needs to retain from when it was held: the request it answers and that
+   * request's words (see {@link TrackedReply}), plus when it was held, which orders it against
+   * the replies the same drop left unheard.
    */
   readonly requestId: string | null;
   readonly askedWith: string;
@@ -2279,7 +2280,7 @@ export class DelegationRouter {
   #playHeldSays(): void {
     for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.reason);
     for (const held of this.#heldSays.splice(0)) {
-      if (this.#speak(held.text)) {
+      if (this.#speak(held.text, held.requestId, held.askedWith)) {
         held.settled?.({ kind: "sent" });
       } else {
         this.#sayDropped(held, "no-live-call");
@@ -2328,7 +2329,7 @@ export class DelegationRouter {
       level: "warn",
       kind: "request.say-dropped",
       msg: `held say dropped unspoken: ${reason === "call-ended" ? "the call ended" : reason === "re-bound" ? "the bridge was re-bound" : "no live call took it"}`,
-      ids: this.#requestIds(),
+      ids: this.#requestIds(held.requestId),
       data: { chars: held.text.length, reason },
     });
     held.settled?.({ kind: "dropped", reason });
@@ -2336,43 +2337,47 @@ export class DelegationRouter {
 
   /**
    * Hands Claude's reply to the current voice session, returning whether it accepted the text.
-   * A refusal records no spoken summary; it is never queued for a later call.
-   * The words belong to the current turn's most recently taken-up request and reach
-   * the voice keyed to it, but do not answer it: only the turn's end does. With no such request
-   * the words are spoken unattributed; while a request still waits to be taken up they are an
-   * earlier turn's, neither proof it arrived nor its answer.
+   * A refusal records no spoken summary; it is never queued for a later call. By default the
+   * words belong to the current turn's most recently taken-up request; a reply released from a
+   * permission hold instead supplies the request id and original request words captured when it
+   * was held. The reply reaches the voice keyed to that request, but does not answer it: only the
+   * turn's end does. With no such request the words are spoken unattributed; while a request still
+   * waits to be taken up they are an earlier turn's, neither proof it arrived nor its answer.
    *
    * A reply written while a newer spoken request waits for the turn to end is out of date by the
    * time it is heard: it goes to the voice model framed with what the user said since, so the
    * model says only what still applies. Every reply is then followed until it is visibly spoken
    * (`core/reply-tracker.ts`).
    */
-  #speak(text: string): boolean {
-    const target = this.#attributionTarget();
+  #speak(
+    text: string,
+    requestId: string | null = this.#attributionTarget()?.id ?? null,
+    askedWith: string = requestId === null ? "" : (this.#requestWords.get(requestId) ?? ""),
+  ): boolean {
     // Only requests spoken in the call now up: an ended call's words never reach the next one.
-    const newer = target === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
+    const newer = requestId === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
     const content = stale ? staleReplyCommentary(text, saidSince, this.#user()) : text;
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
-    this.#replies.supersede(target?.id ?? null);
-    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content })) return false;
-    this.#supersedeHeldReoffers(target?.id ?? null);
+    this.#replies.supersede(requestId);
+    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(requestId), content })) return false;
+    this.#supersedeHeldReoffers(requestId);
     this.#replies.offer({
-      requestId: target?.id ?? null,
+      requestId,
       text,
       reoffer: false,
       staleSince: stale ? saidSince : null,
-      askedWith: target === null ? "" : (this.#requestWords.get(target.id) ?? ""),
+      askedWith,
       quotedSince: "",
     });
-    if (target !== null) {
-      this.#earlyOutcomeWords.end(target.id);
+    if (requestId !== null) {
+      this.#earlyOutcomeWords.end(requestId);
       this.#saidInTurn = true;
     }
-    const waiting = target === null ? this.#waiting()[0] : undefined;
+    const waiting = requestId === null ? this.#waiting()[0] : undefined;
     const earlierTurn = waiting !== undefined;
     this.#emit({
       level: "info",
@@ -2380,15 +2385,15 @@ export class DelegationRouter {
       msg: earlierTurn
         ? `say from an earlier turn, before the request entered${this.#quote(text, 80, ":")}`
         : `say${this.#quote(text, 80)}`,
-      ids: target !== null ? { request: target.id } : waiting !== undefined ? { request: waiting.id } : {},
+      ids: requestId !== null ? { request: requestId } : waiting !== undefined ? { request: waiting.id } : {},
       data: { chars: text.length, earlierTurn },
     });
-    if (stale && target !== null) {
+    if (stale && requestId !== null) {
       this.#emit({
         level: "debug",
         kind: "request.reply-stale",
         msg: `the reply was written before the session saw ${String(newer.length)} newer spoken request${newer.length === 1 ? "" : "s"}; sent framed with what the user said since`,
-        ids: { request: target.id },
+        ids: { request: requestId },
         data: { newerWaiting: newer.length },
       });
     }

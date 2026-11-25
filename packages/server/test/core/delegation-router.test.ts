@@ -7,6 +7,8 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/live-prompting
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
+ * @see ../../../../docs/superpowers/specs/2026-11-09-say-consent-controls.md
+ * @see ../../../../docs/superpowers/specs/2026-11-12-settled-exchange-delivery.md
  */
 import type {
   DelegationCreatedEvent,
@@ -3226,11 +3228,12 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     expect(h.events.filter((e) => e.kind === "permission.held").at(-1)?.ids).toEqual({ permission: "perm2", request: "d_b" });
   });
 
-  it("keeps a held permission on its own request when the hold expires after another request was taken up", async () => {
+  it("keeps a held reply attributed to A when B enters before the permission expires", async () => {
     const h = harness();
     await speak(h, "d_a");
     h.router.onAgentEvent(takenUp("d_a"));
     h.router.onAgentEvent(permissionEvent("perm1", []));
+    expect(h.router.acceptSay("The parser is fixed.")).toBe("held-for-permission");
     await speak(h, "d_b");
     h.router.onAgentEvent(takenUp("d_b")); // folded into A's turn
     h.voice.length = 0;
@@ -3238,7 +3241,14 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     h.timers.find((t) => t.ms === 20_000)?.fn();
 
     expect(h.events.find((e) => e.kind === "permission.expired")?.ids).toEqual({ permission: "perm1", request: "d_a" });
-    expect(h.voice).toEqual([expect.objectContaining({ kind: "instructions", delegationId: "d_a" })]);
+    expect(h.voice).toEqual([
+      expect.objectContaining({ kind: "instructions", delegationId: "d_a" }),
+      { kind: "commentary", delegationId: "d_a", content: "The parser is fixed." },
+    ]);
+
+    h.router.onOutputTranscript(outputDelta("You asked me to fix the parser. ", 10_000, 11_000));
+    h.timers.findLast((entry) => entry.ms === DEFAULT_QUIET_FLUSH_MS && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced")).toEqual([]);
   });
 
   it("attributes a say to the later of two requests folded into one turn; its Stop answers both, once each", async () => {
