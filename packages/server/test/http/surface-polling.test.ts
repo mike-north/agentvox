@@ -2,8 +2,9 @@
  * The polling surface transport on an assembled bridge: `GET /api/surface/snapshot` for state and
  * answers, and `POST /api/surface/commands` with `answer: "poll"` for commands. A real
  * {@link AgentVoxServer} listens on loopback with only OpenAI (and, where a case needs links, the
- * mailbox's S3 store) replaced. The answer queue's global bound is exercised on a standalone
- * route with a fake dispatcher, since the assembled bridge uses the default bound.
+ * mailbox's S3 store) replaced. Cached-answer restrictions and the answer queue's global bound
+ * are exercised on a standalone route with a fake dispatcher, since the assembled bridge uses
+ * the default bound.
  *
  * Expected values follow the plan's Task 20 and its "cannot follow" items 10 and 11 (state and
  * answers have independent cursors; a secret-result command is never answered through a store;
@@ -310,11 +311,13 @@ describe("remoteLink.mint over the two answer modes", () => {
   });
 });
 
-/** The answer queue's global bound, on a standalone route with a fake dispatcher. */
-describe("the answer queue's bound", () => {
+/** Cached-answer restrictions and the queue's global bound, on a route with a fake dispatcher. */
+describe("the standalone polling route", () => {
   let running: RunningServer;
+  let mintCalls: number;
 
   beforeEach(async () => {
+    mintCalls = 0;
     const store = new BridgeStateStore(
       {
         call: { phase: "idle", media: null, placement: null },
@@ -336,7 +339,10 @@ describe("the answer queue's bound", () => {
       "call.hangUp": none,
       "conversation.end": none,
       "remoteLink.cancel": () => Promise.resolve(undefined),
-      "remoteLink.mint": () => Promise.resolve({ id: "m", link: "https://b.example/p", expiresAt: "2026-11-02T19:16:13.412Z" }),
+      "remoteLink.mint": () => {
+        mintCalls += 1;
+        return Promise.resolve({ id: "m", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" });
+      },
       "page.focus": () => Promise.resolve({ focused: true }),
       "call.reportPeer": () => Promise.resolve({ outcome: "logged" as const }),
       "session.bind": none,
@@ -356,6 +362,42 @@ describe("the answer queue's bound", () => {
 
   afterEach(async () => {
     await running.close();
+  });
+
+  it.each([
+    ["the original name", "remoteLink.mint"],
+    ["a different name", "call.hangUp"],
+  ])("bug: a cached invitation cannot enter a polling snapshot when replayed with %s", async (_case, replayName) => {
+    const commandId = "mint-replay";
+    const minted = await post(running.baseUrl, LINK_CLI, "remoteLink.mint", {}, {}, commandId);
+    expect(minted).toEqual({
+      status: 200,
+      body: {
+        type: "ack",
+        commandId,
+        rev: 0,
+        result: { id: "m", link: "https://b.example/p#m=key-not-real", expiresAt: "2026-11-02T19:16:13.412Z" },
+      },
+    });
+
+    expect(await post(running.baseUrl, LINK_CLI, replayName, {}, { answer: "poll" }, commandId)).toEqual({
+      status: 202,
+      body: { ok: true },
+    });
+    const snapshot = await poll(running.baseUrl, LINK_CLI);
+    expect(snapshot.body.answers).toEqual([
+      {
+        seq: 1,
+        envelope: {
+          type: "rejected",
+          commandId,
+          reason: "not-allowed",
+          message: "remoteLink.mint answers with a secret, so it needs a connection transport.",
+        },
+      },
+    ]);
+    expect(JSON.stringify(snapshot)).not.toContain("#m=key-not-real");
+    expect(mintCalls).toBe(1);
   });
 
   it("evicts the oldest answer across all surfaces, and a repeated id gets the identical outcome under a fresh sequence", async () => {
