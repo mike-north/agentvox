@@ -7,7 +7,8 @@
  *
  * The HTTP surface has two listeners on one router: the loopback TCP port and the private socket
  * in `~/.agentvox/run/` (see `private-socket.ts`). Terminal-only routes require the socket; the bridge starts only
- * when both are bound, except on Windows, which has no socket.
+ * when both are bound, except on Windows, which has no socket. Shutdown bounds the drain of active
+ * HTTP connections on both listeners. The surface transport owns closure of upgraded WebSockets.
  *
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
@@ -1316,7 +1317,7 @@ export class AgentVoxServer {
 
   /**
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
-   * listener. Resolves once the listener has closed, every command it started has exited, and the
+   * listeners. Resolves once both listeners have closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
    * process right after leaves no phone call's state in the bucket and no child running. New calls
    * are refused synchronously, before any asynchronous shutdown work begins.
@@ -1981,11 +1982,18 @@ async function olderBridgeAnswers(port: number): Promise<boolean> {
   }
 }
 
-/** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
+/** Grace period for active HTTP requests, so an unfinished upload cannot hold shutdown open. */
+const HTTP_DRAIN_TIMEOUT_MS = 500;
+
+/** Stops accepting connections and waits for the listener to close after a bounded HTTP drain. */
 function closeServer(server: HttpServer | null): Promise<void> {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve) => {
+    const deadline = setTimeout(() => {
+      server.closeAllConnections();
+    }, HTTP_DRAIN_TIMEOUT_MS);
     server.close(() => {
+      clearTimeout(deadline);
       resolve();
     });
   });
