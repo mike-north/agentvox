@@ -37,8 +37,20 @@ describe("say-mid-reply verdict", () => {
     expect(scenarioOutcome(null, checks)).toBe("FAIL");
   });
 
+  it("recognizes the second reply when the transcript joins it to an unfinished count", () => {
+    const joined = event(5, "voice.said", { text: "Eleven, twelve, and that is the second reply." });
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, joined], first, second);
+    expect(scenarioOutcome(null, checks)).toBe("PASS");
+  });
+
+  it("fails when the model mentions the second reply without speaking it", () => {
+    const mention = event(5, "voice.said", { text: "I'm still waiting for the second reply." });
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, mention], first, second);
+    expect(scenarioOutcome(null, checks)).toBe("FAIL");
+  });
+
   it("fails when the second reply marker is spoken only before its commentary", () => {
-    const prematureMarker = event(3, "voice.said", { text: "The second reply comes next." });
+    const prematureMarker = event(3, "voice.said", { text: "And that is the second reply." });
     const { checks } = evaluateSayMidReply([first, firstSpeech, prematureMarker, second], first, second);
     expect(scenarioOutcome(null, checks)).toBe("FAIL");
   });

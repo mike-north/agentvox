@@ -19,8 +19,8 @@ const REQUEST =
 
 /** The last word of the scripted count marks completion of the first reply. */
 const FIRST_END = /\bfifteen\b/iu;
-/** The phrase that identifies speech from the second reply. */
-const SECOND = /\bsecond reply\b/iu;
+/** The requested words, which may share a transcript sentence with the interrupted count. */
+const SECOND = /\band that is the second reply\b/iu;
 
 function textOf(e: LoggedEvent): string {
   const text = (e.data as { text?: unknown }).text;
