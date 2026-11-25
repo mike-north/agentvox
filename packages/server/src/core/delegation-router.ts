@@ -686,6 +686,7 @@ export class DelegationRouter {
   readonly #contextFragments = new Map<number, { readonly sequence: number; readonly stored: Promise<boolean>; readonly userTurns: readonly string[]; readonly utterances: readonly string[] }>();
   /** Identities are unique for this bridge run, even across binding changes. */
   #nextUtterance = 0;
+  /** Utterance IDs for entry timing, needed only until the request is taken up or ends. */
   readonly #requestUtterances = new Map<string, readonly string[]>();
   /** Rows are offered in order; an unresponsive earlier row cannot make a later one overtake it. */
   #contextSendChain: Promise<void> = Promise.resolve();
@@ -1850,6 +1851,7 @@ export class DelegationRouter {
   #onTransition(record: RequestRecord, transition: RequestTransition): void {
     if (isEnded(transition.state)) {
       this.#deliveryAttemptAt.delete(record.id);
+      this.#requestUtterances.delete(record.id);
       if (this.#recapRequests.delete(record.id) && this.#gap !== null) {
         if (transition.state === "answered") this.#gap.requestsEnded += 1;
         else if (record.turn === null) this.#gap.notTakenUp += 1;
