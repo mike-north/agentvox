@@ -769,7 +769,7 @@ async function handOverToken($: EngineInterface, link: BandLink): Promise<void> 
     });
     const row = res.ok ? callStartRow(res.text) : null;
     const needsAppend = row !== null && (owed.kind === "again" || row !== token.appendedRow);
-    if (needsAppend && token.seen === sessionId && (await $.session.id()) === sessionId) {
+    if (needsAppend && (await $.session.id()) === sessionId && token.seen === sessionId && token.owed === owed) {
       const receipt = await $.session.append({ message: { type: "user", content: [{ type: "text", text: row }] } });
       if (!storedContext(receipt, row)) {
         return;

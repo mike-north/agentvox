@@ -10,13 +10,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
-import { beforeAll, expect, it } from "vitest";
-import type { BridgeState } from "@agtvox/contracts";
+import { beforeAll, expect, it, vi } from "vitest";
+import type { BridgeState, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 
 /** The page state inspected by this integration test. */
 interface Page {
   readonly facts: { readonly muted: boolean };
   readonly muteControl: { readonly view: () => { readonly muted: boolean; readonly syncing: boolean } } | null;
+  readonly onBridgeEvent: (event: ReceivedSurfaceEventBody) => void;
+  readonly transcript: { readonly turns: () => readonly { readonly text: string }[] };
   readonly onBridgeState: (state: BridgeState, rev: number, run: string) => void;
   readonly voice: { readonly state: string; readonly start: () => Promise<void> };
 }
@@ -62,7 +64,7 @@ beforeAll(async () => {
         name: "inert-page-edges",
         setup(builder) {
           builder.onLoad({ filter: /\/web\/main\.ts$/ }, (args) => ({
-            contents: `${readFileSync(args.path, "utf8")}\nexport { facts, muteControl, onBridgeState, voice };`,
+            contents: `${readFileSync(args.path, "utf8")}\nexport { facts, muteControl, onBridgeEvent, onBridgeState, transcript, voice };`,
             loader: "ts",
           }));
           builder.onLoad({ filter: /\/web\/bridge-connection\.ts$/ }, () => ({
@@ -106,6 +108,8 @@ const IDLE: BridgeState = {
   features: { remoteLinks: false, voice: { missing: [] } },
 };
 
+const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop", placement: null } };
+
 const MUTED_CONNECTING: BridgeState = {
   ...IDLE,
   call: { phase: "connecting", media: "laptop", placement: null },
@@ -113,7 +117,14 @@ const MUTED_CONNECTING: BridgeState = {
 };
 
 /** Starts an isolated page with one observable synthetic microphone track. */
-function bootPage(): { readonly channel: () => Channel; readonly page: Page; readonly track: { enabled: boolean } } {
+function bootPage(): {
+  readonly channel: () => Channel;
+  readonly clickForget: () => void;
+  readonly close: () => void;
+  readonly page: Page;
+  readonly track: { enabled: boolean };
+} {
+  const close = vi.fn();
   const elements = new Map<string, Element>();
   const channels: Channel[] = [];
   const track = Object.assign(new EventTarget(), {
@@ -180,7 +191,7 @@ function bootPage(): { readonly channel: () => Channel; readonly page: Page; rea
       },
     },
     window: {
-      close: () => undefined,
+      close,
       addEventListener: () => undefined,
       matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
     },
@@ -195,6 +206,8 @@ function bootPage(): { readonly channel: () => Channel; readonly page: Page; rea
   });
   return {
     page: module.exports as Page,
+    close,
+    clickForget: () => { elements.get("forget")?.dispatchEvent(new Event("click")); },
     track,
     channel: () => {
       const channel = channels.at(-1);
@@ -216,4 +229,39 @@ it("regression: a terminal mute confirmed during setup disables the microphone w
   expect(h.track.enabled).toBe(false);
   expect(h.page.muteControl?.view()).toEqual({ muted: true, syncing: false });
   expect(h.page.facts.muted).toBe(true);
+});
+
+it("silences a microphone opened after terminal mute without waiting for session.started", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  const starting = h.page.voice.start();
+  h.page.onBridgeState(MUTED_CONNECTING, 2, "run");
+  await starting;
+
+  expect(h.page.voice.state).toBe("connecting");
+  expect(h.track.enabled).toBe(false);
+});
+
+it("keeps a reloaded tab open when the other tab's ending arrives before idle", () => {
+  const h = bootPage();
+  h.page.onBridgeState(LIVE, 1, "run");
+  h.page.onBridgeEvent({ kind: "call.ended", by: "page" });
+  h.page.onBridgeState(IDLE, 2, "run");
+
+  expect(h.close).not.toHaveBeenCalled();
+});
+
+it("keeps a forgotten transcript empty when a bridge caption arrives after the media closes", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  await h.page.voice.start();
+  h.channel().message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 2, "run");
+  h.clickForget();
+  await vi.waitFor(() => { expect(h.page.voice.state).toBe("closing"); });
+  h.channel().message({ type: "session.closed" });
+  expect(h.page.voice.state).toBe("idle");
+
+  h.page.onBridgeEvent({ kind: "caption", role: "user", text: "previous turn", final: false });
+  expect(h.page.transcript.turns()).toHaveLength(0);
 });
