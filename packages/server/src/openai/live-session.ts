@@ -7,9 +7,10 @@
  * transcripts to the server and accepts context appends, mute and close commands from it.
  *
  * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
- * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
- * the session logic is testable without a network; {@link connectSideband} is the only code that
- * touches the real SDK socket.
+ * delegation router depends on, validating delegation events before exposing them to that trusted
+ * surface. The sideband connection is injected as a {@link SidebandLike} so the session logic is
+ * testable without a network; {@link connectSideband} is the only code that touches the real SDK
+ * socket.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
@@ -164,10 +165,41 @@ export type LiveSessionError =
       readonly event: ErrorEvent;
     }
   | {
-      /** The sideband socket itself failed. */
+      /** The sideband transport failed or delivered a malformed known event. */
       readonly source: "transport";
       readonly error: Error;
     };
+
+/**
+ * Fixed diagnostic for malformed delegation events. Payload values stay out of errors because a
+ * peer can make them arbitrarily large or include content that must not reach logs or surfaces.
+ */
+const INVALID_DELEGATION_EVENT_MESSAGE =
+  "Invalid session.delegation.created event from the Live sideband";
+
+/** True when a value satisfies the complete Live delegation event contract used by the bridge. */
+function isDelegationCreatedEvent(event: unknown): event is DelegationCreatedEvent {
+  if (!isRecord(event) || !isRecord(event["delegation"])) return false;
+  const delegation = event["delegation"];
+  return (
+    event["type"] === "session.delegation.created" &&
+    typeof event["event_id"] === "string" &&
+    typeof event["offset_ms"] === "number" &&
+    Number.isFinite(event["offset_ms"]) &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string") &&
+    typeof delegation["id"] === "string" &&
+    (delegation["target"] === "client" ||
+      delegation["target"] === "responses" ||
+      delegation["target"] === "decisions") &&
+    delegation["type"] === "delegation" &&
+    (delegation["response_id"] === undefined || typeof delegation["response_id"] === "string")
+  );
+}
+
+/** Whether an untrusted decoded JSON value has named fields that can be validated individually. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * The most bytes of a WebSocket close reason the log keeps. The protocol already limits a close
@@ -420,6 +452,13 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         this.emit("started", event);
         break;
       case "session.delegation.created":
+        if (!isDelegationCreatedEvent(event)) {
+          this.emit("error", {
+            source: "transport",
+            error: new Error(INVALID_DELEGATION_EVENT_MESSAGE),
+          });
+          break;
+        }
         this.emit("delegation", event);
         break;
       case "session.input_transcript.delta":
