@@ -63,34 +63,56 @@ export type SocketAnswer =
   /** Any other failure, with the system's wording. */
   | { readonly kind: "failed"; readonly message: string };
 
-/** GETs `path` from the bridge on the socket at `socketPath`, waiting at most `timeoutMs`. */
+/** The health payload is small metadata. Bound buffering even when the local peer is faulty. */
+const MAX_HEALTH_RESPONSE_BYTES = 64 * 1024;
+
+/** GETs a diagnostic response within `timeoutMs`, buffering at most 64 KiB of body data. */
 export function getOverSocket(socketPath: string, path: string, timeoutMs: number): Promise<SocketAnswer> {
   return new Promise((resolve) => {
-    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" }, timeout: timeoutMs }, (res) => {
+    let settled = false;
+    const settle = (answer: SocketAnswer): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(answer);
+    };
+
+    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" } }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        bytes += chunk.length;
+        if (bytes > MAX_HEALTH_RESPONSE_BYTES) {
+          settle({ kind: "failed", message: `Health response exceeds ${String(MAX_HEALTH_RESPONSE_BYTES)} bytes` });
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
       res.on("end", () => {
+        if (settled) return;
         let body: unknown = null;
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+          body = JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")) as unknown;
         } catch {
           body = null;
         }
-        resolve({ kind: "answered", status: res.statusCode ?? 0, body });
+        settle({ kind: "answered", status: res.statusCode ?? 0, body });
       });
       res.on("error", (err) => {
-        resolve({ kind: "failed", message: err.message });
+        settle({ kind: "failed", message: err.message });
       });
     });
-    req.on("timeout", () => {
+    const deadline = setTimeout(() => {
+      settle({ kind: "timeout" });
       req.destroy();
-      resolve({ kind: "timeout" });
-    });
+    }, timeoutMs);
     req.on("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") resolve({ kind: "absent" });
-      else if (err.code === "ECONNREFUSED") resolve({ kind: "refused" });
-      else if (err.code === "EACCES" || err.code === "EPERM") resolve({ kind: "denied" });
-      else resolve({ kind: "failed", message: err.message });
+      if (err.code === "ENOENT") settle({ kind: "absent" });
+      else if (err.code === "ECONNREFUSED") settle({ kind: "refused" });
+      else if (err.code === "EACCES" || err.code === "EPERM") settle({ kind: "denied" });
+      else settle({ kind: "failed", message: err.message });
     });
     req.end();
   });
