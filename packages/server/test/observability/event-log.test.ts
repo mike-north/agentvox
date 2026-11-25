@@ -334,13 +334,19 @@ describe("EventLog permissions", () => {
     expect(mode(file)).toBe(0o644);
   });
 
-  it("does not narrow the target of a symlinked event file", () => {
+  // Regression: appending by pathname followed a dated symlink and exposed event contents through
+  // a target that another account could read.
+  it("does not append events through a symlink to a readable file", async () => {
     const target = join(dir, "target");
-    writeFileSync(target, "", { mode: 0o644 });
+    writeFileSync(target, "sentinel\n", { mode: 0o644 });
     chmodSync(target, 0o644);
     symlinkSync(target, join(dir, TODAY_FILE));
-    openLog({ dir, narrowDir: true });
+    const log = openLog({ dir, narrowDir: true });
+    log.emit(started());
+    await log.close();
+    expect(readFileSync(target, "utf8")).toBe("sentinel\n");
     expect(mode(target)).toBe(0o644);
+    expect(log.writeErrors).toBe(1);
   });
 
   // Regression: a VOX_EVENTS_DIR naming an existing directory (a home or a shared folder) had the
