@@ -49,6 +49,7 @@ import {
   userEnvFilePath,
   voiceSettingsFrom,
   type Settings,
+  type UserEnvFile,
 } from "./env-file.js";
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
@@ -302,6 +303,24 @@ function pageUserName(
   return setting.name;
 }
 
+/** Reports a settings read and whether permissions needed attention, without logging values. */
+function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
+  emit({
+    level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
+    src: "cli",
+    kind: "bridge.env-file",
+    msg:
+      userEnv.file === null
+        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
+        : userEnv.permissions === "tightened"
+          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
+          : userEnv.permissions === "exposed"
+            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
+            : `.env: read ${userEnv.file}`,
+    data: { path: userEnv.file },
+  });
+}
+
 async function runServer(cli: ParsedCli): Promise<void> {
   // The socket's identity rests on this directory. Check it before reading settings or opening
   // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
@@ -337,7 +356,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
     home: homedir(),
     emit: events.emit,
     run,
-    rereadVoiceSettings: () => rereadVoiceSettings(shell),
+    rereadVoiceSettings: () => rereadVoiceSettings(shell, undefined, (file) => {
+      if (file.permissions === "tightened" || file.permissions === "exposed") reportSettingsRead(events.emit, file);
+    }),
     exit: () => {
       shutdown();
     },
@@ -395,20 +416,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
-  events.emit({
-    level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
-    src: "cli",
-    kind: "bridge.env-file",
-    msg:
-      userEnv.file === null
-        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
-        : userEnv.permissions === "tightened"
-          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
-          : userEnv.permissions === "exposed"
-            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
-            : `.env: read ${userEnv.file}`,
-    data: { path: userEnv.file },
-  });
+  reportSettingsRead(events.emit, userEnv);
   events.emit({
     level: "info",
     src: "cli",
