@@ -15,10 +15,14 @@
  * is read and the caller is told, rather than refusing to start (the exposure is closed from now
  * on, and the user is told to consider the key seen).
  *
+ * Only a small regular file is loaded. Symlinks to regular files remain supported, but a pipe,
+ * device or oversized file is ignored so neither startup nor a live reread can block or consume
+ * unbounded memory.
+ *
  * The voice settings can be read again while the bridge runs, so a key added after start-up
  * reaches the next call without a restart.
  */
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
@@ -50,6 +54,12 @@ export type Settings = Readonly<Partial<Record<SettingName, string>>>;
 /** How many directories above `cwd` are searched for a project `.env` to point out. */
 const MAX_DEPTH = 6;
 
+/**
+ * The largest settings file the bridge loads or inspects. A real settings file is a few hundred
+ * bytes; the limit keeps startup, live rereads and diagnostics bounded if the path is replaced.
+ */
+const MAX_ENV_FILE_BYTES = 64 * 1024;
+
 /** Where the user's settings file is: `.agentvox/.env` under `home`. */
 export function userEnvFilePath(home: string = homedir()): string {
   return join(home, ".agentvox", ".env");
@@ -76,12 +86,47 @@ export interface UserEnvFile {
   readonly tightened: boolean;
 }
 
-/** Reads the allowed settings from `path`; never throws, never touches `process.env`. */
-export function readUserEnvFile(path: string = userEnvFilePath()): UserEnvFile {
-  let text: string;
+/**
+ * The text in a small regular file, or null when `path` cannot be read safely. The opened object is
+ * checked through its descriptor, so a symlink is supported without a path check/read race. The
+ * nonblocking open prevents a pipe from waiting before its type is known, no non-regular descriptor
+ * is read, and the fixed buffer bounds a regular file that grows while it is read. Never throws.
+ */
+function boundedRegularFileText(path: string): string | null {
+  let descriptor: number | undefined;
   try {
-    text = readFileSync(path, "utf8");
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const info = fstatSync(descriptor);
+    if (!info.isFile() || info.size > MAX_ENV_FILE_BYTES) return null;
+
+    const bytes = Buffer.alloc(MAX_ENV_FILE_BYTES + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const read = readSync(descriptor, bytes, length, bytes.length - length, null);
+      if (read === 0) return bytes.toString("utf8", 0, length);
+      length += read;
+    }
+    return null;
   } catch {
+    return null;
+  } finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {
+        // Settings are best-effort; a close error must not break the reader's never-throw contract.
+      }
+    }
+  }
+}
+
+/**
+ * Reads the allowed settings from a small regular file at `path`; never throws and never touches
+ * `process.env`.
+ */
+export function readUserEnvFile(path: string = userEnvFilePath()): UserEnvFile {
+  const text = boundedRegularFileText(path);
+  if (text === null) {
     return { file: null, values: {}, tightened: false };
   }
   const tightened = makePrivate(path);
@@ -131,12 +176,6 @@ export interface IgnoredProjectEnvFile {
   readonly names: readonly SettingName[];
 }
 
-/**
- * The most a `.env` can be and still be scanned for setting names. A real settings file is a few
- * hundred bytes; anything larger is not what this hint is for.
- */
-const MAX_SCANNED_ENV_BYTES = 64 * 1024;
-
 /** The line that sets `name`: optional `export`, the name, then `=`. Comments never match. */
 function settingLine(name: SettingName): RegExp {
   return new RegExp(`^[ \\t]*(?:export[ \\t]+)?${name}[ \\t]*=`, "m");
@@ -154,7 +193,7 @@ const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETT
 function scannableEnvText(file: string): string | null {
   try {
     const info = lstatSync(file);
-    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
+    if (!info.isFile() || info.size > MAX_ENV_FILE_BYTES) return null;
     return readFileSync(file, "utf8");
   } catch {
     return null;
@@ -174,18 +213,12 @@ function settingsNamedIn(file: string): SettingName[] {
 /**
  * The text of the user's own settings file for a read-only check, or null when what it names is not
  * a small regular file. Unlike {@link scannableEnvText} it follows a symlink, as loading the file
- * does (a dotfiles manager may link it), but the guard holds on the target: a pipe or device behind
- * the link is never opened and an oversized file is skipped, so the check cannot block. Nothing about
- * the file is changed (its mode included).
+ * does (a dotfiles manager may link it), but the guard holds on the opened target: a pipe or device
+ * behind the link is never read and an oversized file is skipped, so the check cannot block.
+ * Nothing about the file is changed (its mode included).
  */
 function ownSettingsText(file: string): string | null {
-  try {
-    const info = statSync(file);
-    if (!info.isFile() || info.size > MAX_SCANNED_ENV_BYTES) return null;
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
+  return boundedRegularFileText(file);
 }
 
 /**
