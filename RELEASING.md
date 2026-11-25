@@ -53,9 +53,10 @@ Agent Vox stays on 0.x until the owner deliberately decides to release 1.0. Whil
 Changesets turns a `major` bump of a 0.x package into 1.0.0, so a single wrong choice would
 publish 1.0 by accident. `scripts/check-zero-major.ts` prevents that: it fails if any released
 package's version is already 1.0.0 or higher, or if a pending changeset asks for a `major` bump
-of one. It runs in `pnpm check`, as its own `zero-major` CI check, and once more right before
-the release workflow packs a release. Leaving 0.x means changing or removing that guard on
-purpose, in its own pull request.
+of one. It runs in `pnpm check`, as its own `zero-major` CI check, and at the start of
+`pnpm version-packages`, before Changesets writes any release files. The release workflow
+also checks before packing. Leaving 0.x means changing or removing that guard on purpose, in
+its own pull request.
 
 ## CI checks
 
