@@ -4,14 +4,16 @@
  * while a reply is being spoken cut that reply short too? The permission request sends a
  * commentary and two instructions appends together, so this separates the commentary's part.
  *
- * Tier B only: the second commentary must arrive after speech has begun and before the first
- * reply's end marker. A first reply that finished before the second arrived leaves the premise
- * unexercised. With overlap, the scenario requires the second reply to be spoken after its
- * commentary and records whether the first reply reached its end.
+ * Tier B only: a timed fragment of the first reply's count must span acceptance of the second
+ * commentary on the session timeline. A completed count before acceptance leaves the premise
+ * unexercised. With overlap, the scenario checks the second reply was spoken and reports whether
+ * the first reply reached its end.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation ("Send progress and results")
+ * @see https://developers.openai.com/api/docs/api-reference/live (commentary and output transcript events)
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
+import type { VoiceTimelineEvent } from "../harness/bridge.js";
 import type { Check, Scenario } from "../harness/scenario.js";
 
 const REQUEST =
@@ -21,6 +23,9 @@ const REQUEST =
 const FIRST_END = /\bfifteen\b/iu;
 /** The requested words, which may share a transcript sentence with the interrupted count. */
 const SECOND = /\band that is the second reply\b/iu;
+const COUNT = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split(" ");
+const COUNT_START = COUNT.slice(0, 3);
+const WORD_CHAR = /[\p{L}\p{N}]/u;
 
 function textOf(e: LoggedEvent): string {
   const text = (e.data as { text?: unknown }).text;
@@ -36,9 +41,61 @@ function isSecondSpeech(e: LoggedEvent, commentarySeq: number): boolean {
   return e.kind === "voice.said" && e.seq > commentarySeq && SECOND.test(textOf(e));
 }
 
+/** Acknowledgments and transcript fragments use the same session-relative clock. */
+function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
+  const name = "the second reply landed while the first was being spoken (the situation under test)";
+  const commands = timeline.filter((e) => e.type === "session.commentary.append");
+  const acknowledgments = timeline.filter((e) => e.type === "session.commentary.appended");
+  const [first, second] = commands;
+  const firstAt = typeof first?.event_id === "string" ? acknowledgments.find((e) => e.client_event_id === first.event_id) : undefined;
+  const secondAt = typeof second?.event_id === "string" ? acknowledgments.find((e) => e.client_event_id === second.event_id) : undefined;
+  if (commands.length !== 2 || first === undefined || second === undefined || first.delegation_id === null ||
+      first.delegation_id !== second.delegation_id || !SECOND.test(second.content) ||
+      firstAt === undefined || secondAt === undefined ||
+      ![firstAt.start_ms, firstAt.end_ms, secondAt.start_ms, secondAt.end_ms].every(Number.isFinite) ||
+      !(firstAt.start_ms <= firstAt.end_ms && firstAt.end_ms < secondAt.start_ms && secondAt.start_ms <= secondAt.end_ms)) {
+    return { name, ok: false, noVerdict: "confounded", evidence: "the two scripted commentaries could not be timed from their acknowledgments" };
+  }
+
+  // Rejoin deltas in delivery order, tracking which audio range supplied each piece of text.
+  // Appended context can appear in zero-duration transcript events and is not speech.
+  let text = "";
+  const fragments = timeline.flatMap((e) => {
+    if (e.type !== "session.output_transcript.delta" ||
+        !(firstAt.end_ms <= e.start_ms && e.start_ms < e.end_ms && Number.isFinite(e.end_ms))) return [];
+    const from = text.length;
+    text += e.delta;
+    return [{ from, to: text.length, startMs: e.start_ms, endMs: e.end_ms }];
+  });
+  const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+  const start = words.findIndex((_, i) => COUNT_START.every((word, j) => words[i + j]?.[0].toLowerCase() === word));
+  if (start < 0) {
+    return { name, ok: false, noVerdict: "confounded", evidence: "the timed transcript did not identify the first reply's count" };
+  }
+  let countLength = COUNT_START.length;
+  while (countLength < COUNT.length && words[start + countLength]?.[0].toLowerCase() === COUNT[countLength]) countLength++;
+  const countStart = words[start]?.index ?? 0;
+  const countEnd = words[start + countLength]?.index ?? text.length;
+  const lastWord = words[start + countLength - 1];
+  const wordEnd = lastWord === undefined ? countEnd : lastWord.index + lastWord[0].length;
+  const lastFragment = fragments.find((f) => f.from < wordEnd && wordEnd <= f.to);
+  if (countLength === COUNT.length && lastFragment !== undefined && lastFragment.endMs <= secondAt.start_ms) {
+    return { name, ok: false, noVerdict: "not exercised", evidence: "the spoken count finished before the second commentary was accepted" };
+  }
+
+  // Both sides of acceptance must fall within a fragment attributable to the first count.
+  // A gap between fragments, or a fragment containing other speech, cannot prove overlap.
+  const witness = fragments.find((f) => f.startMs < secondAt.start_ms && secondAt.end_ms < f.endMs &&
+    WORD_CHAR.test(text.slice(Math.max(f.from, countStart), Math.min(f.to, wordEnd))) &&
+    !WORD_CHAR.test(text.slice(f.from, Math.min(f.to, countStart)) + text.slice(Math.max(f.from, wordEnd), f.to)));
+  if (witness !== undefined) {
+    return { name, ok: true, evidence: `count fragment ${String(witness.startMs)}–${String(witness.endMs)} ms spans second commentary at ${String(secondAt.start_ms)} ms on the session timeline` };
+  }
+  return { name, ok: false, noVerdict: "confounded", evidence: "no timed fragment of the first count spans the second commentary" };
+}
+
 /**
  * The checks and speech evidence this scenario records from the bridge's reply timeline.
- * Sequence numbers order events even when the report's timestamps coincide.
  *
  * @internal
  */
@@ -46,6 +103,7 @@ export function evaluateSayMidReply(
   events: readonly LoggedEvent[],
   first: LoggedEvent,
   second: LoggedEvent | null,
+  timeline: readonly VoiceTimelineEvent[],
 ): { checks: readonly Check[]; notes: readonly string[] } {
   const said = events.filter((e) => e.kind === "voice.said" && e.seq > first.seq);
   const firstEnd = said.find((e) => FIRST_END.test(textOf(e)));
@@ -57,18 +115,14 @@ export function evaluateSayMidReply(
   }];
 
   if (second !== null) {
-    const name = "the second reply landed while the first was being spoken (the situation under test)";
-    if (firstEnd !== undefined && firstEnd.seq < second.seq) {
-      checks.push({ name, ok: false, noVerdict: "not exercised", evidence: "the first reply finished before the second commentary" });
-    } else if (said.some((e) => e.seq < second.seq)) {
-      checks.push({ name, ok: true, evidence: "speech had begun and the first reply had yet to finish" });
+    const overlap = overlapCheck(timeline);
+    checks.push(overlap);
+    if (overlap.ok) {
       checks.push({
         name: "the model spoke the second reply after its commentary",
         ok: secondSaid !== undefined,
         evidence: secondSaid === undefined ? "no matching speech after the second commentary" : `"${textOf(secondSaid)}" at ${secondSaid.ts}`,
       });
-    } else {
-      checks.push({ name, ok: false, evidence: "both were queued before speech began" });
     }
   }
 
@@ -76,7 +130,7 @@ export function evaluateSayMidReply(
     checks,
     notes: [
       `the model's speech from the first reply's arrival: ${said.map((e) => `+${String(at(e) - at(first))} ms "${textOf(e)}"`).join(" ") || "nothing"}`,
-      `the first reply's end was ${firstEnd === undefined ? "never spoken: cut" : "spoken"}; the second reply was ${secondSaid === undefined ? "not spoken" : "spoken"}`,
+      `first reply's end marker: ${firstEnd === undefined ? "not observed" : "spoken"}; second reply: ${secondSaid === undefined ? "not observed" : "spoken"}`,
     ],
   };
 }
@@ -85,6 +139,7 @@ const scenario: Scenario = {
   name: "say-mid-reply",
   summary: "Records whether a second reply landing while the first is spoken cuts the first short (the real model's behavior).",
   tiers: ["B"],
+  recordVoiceTimeline: true,
   utterance: REQUEST,
   say: "mcp",
   caller: "companion-page",
@@ -101,7 +156,7 @@ const scenario: Scenario = {
       await ctx.waitForEvent("the second reply spoken", (e) => isSecondSpeech(e, second.seq), 40_000).catch(() => null);
     }
     await new Promise((r) => setTimeout(r, 3_000));
-    const { checks, notes } = evaluateSayMidReply(ctx.bridge.events, first, second);
+    const { checks, notes } = evaluateSayMidReply(ctx.bridge.events, first, second, ctx.bridge.voiceTimeline);
     for (const { name, ok, evidence, noVerdict } of checks) {
       if (noVerdict === undefined) {
         ctx.check(name, ok, evidence);
