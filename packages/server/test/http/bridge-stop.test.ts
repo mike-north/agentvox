@@ -3,12 +3,14 @@
  * a stop while idle is agreed to and exits once the answer is written; a call that is not idle
  * refuses it with its phase unless the caller says `hangUp`, which ends the call first; browsers
  * (any `Origin`) and non-loopback hosts are refused; only POST exists.
+ * An unfinished request on either listener cannot hold an agreed shutdown open.
  *
  * Expected answers are written from the stop contract (`packages/contracts/src/bridge-stop.ts`),
  * not read from program output.
  *
  * @see ../../../contracts/src/bridge-stop.ts
  */
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import type { Socket } from "node:net";
@@ -213,6 +215,37 @@ describe("POST /api/bridge/stop", () => {
     const answer = await postStop({});
     expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
     expect(await exited()).toBe(1);
+  });
+
+  it.each(["tcp", "socket"])("flushes the stop response and finishes shutdown with an incomplete body on %s", async (listener) => {
+    const target = listener === "tcp"
+      ? { hostname: "127.0.0.1", port: new URL(base).port }
+      : { socketPath: requireSocket(server.socketPath) };
+    const partial = request({
+      ...target,
+      agent: false,
+      path: SURFACE_COMMANDS_PATH,
+      method: "POST",
+      headers: { host: "127.0.0.1", "content-length": "2", expect: "100-continue" },
+    });
+    // Shutdown can reset the connection while the upload is still in progress.
+    partial.on("error", () => undefined);
+    let closing: Promise<void> | undefined;
+    let closed = false;
+    onExit = () => {
+      closing = server.close().then(() => { closed = true; });
+    };
+    try {
+      // Wait for the listener to acknowledge the HTTP request and leave its body incomplete.
+      partial.write("{");
+      await once(partial, "continue", { signal: AbortSignal.timeout(1_000) });
+      expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+      // Allow one second for the short HTTP drain and the listener close callbacks.
+      await expect.poll(() => closed, { timeout: 1_000 }).toBe(true);
+    } finally {
+      partial.destroy();
+      await closing;
+    }
   });
 
   it("treats an empty body as no options", async () => {
