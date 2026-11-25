@@ -297,6 +297,18 @@ describe("PageSession and bridge-confirmed call endings", () => {
     expect(session.handle({ type: "call-ended", by: "terminal" })).toEqual([{ kind: "call-ended", by: "terminal" }]);
   });
 
+  it("applies a phone handover broadcast after acknowledged laptop media was lost", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    session.handle({ type: "media-dropped", reason: "connection-lost" });
+    session.handle({ type: "local-call", phase: "idle" });
+    expect(session.handle({ type: "call-ended", by: "moved-to-phone" })).toEqual([
+      { kind: "call-ended", by: "moved-to-phone" },
+    ]);
+  });
+
   for (const remote of [false, true]) {
     function running(): PageSession {
       const { session } = harness();

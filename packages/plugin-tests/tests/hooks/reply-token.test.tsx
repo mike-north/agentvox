@@ -222,9 +222,9 @@ test("hands over the phone's token when the phone takes the call over from the l
 });
 
 // Regression: the band asks for the token on the same tick as the poll, without waiting. A poll
-// that sees the token's number change while an ask is still out must leave the new token owed;
-// clearing it when the older answer lands would mean the new token is never handed over.
-test("still hands over the new token when its number changes while the band is asking for the old one", async ($, on) => {
+// that sees the token's number change while an ask is still out must discard the retired token
+// and leave the new token owed.
+test("only hands over the new token when its number changes during the ask", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const session = mock.session(on);
   const engine = standIn(on, HERE, liveWithToken(1));
@@ -245,7 +245,7 @@ test("still hands over the new token when its number changes while the band is a
   engine.bridge.releaseReplyToken();
   await clock.advance(3_000);
   expect(tokenAsks(engine)).toBe(2);
-  expect(session.appended().map((r) => r.message.content).at(-1)).toEqual([{ type: "text", text: row(NEXT_TOKEN) }]);
+  expect(session.appended().map((r) => r.message.content)).toEqual([[{ type: "text", text: row(NEXT_TOKEN) }]]);
 });
 
 test("asks once per token: polls that show the same token again ask nothing more", async ($, on) => {

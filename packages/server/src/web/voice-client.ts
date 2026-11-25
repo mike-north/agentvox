@@ -228,6 +228,7 @@ export class VoiceClient {
       this.#events.onMicrophone("on");
       this.#events.onStreams(microphone, null);
       for (const track of microphone.getAudioTracks()) {
+        track.enabled = !this.#muted;
         const sender = connection.addTrack(track, microphone);
         if (this.#sender !== null) continue;
         this.#sender = sender;
@@ -275,17 +276,18 @@ export class VoiceClient {
   }
 
   /**
-   * Mutes or unmutes the microphone. The track is silenced here, so muting holds even if the
-   * server ignores the request, and the server is asked to stop consuming input as well. The UI
-   * is told at once: GPT-Live documents no acknowledgement for these commands, so waiting for
-   * one left the button unchanged.
+   * Applies mute to the microphone, including a capture being opened or moved into the sender.
+   * Once live, the device also tells the service and updates the UI without waiting for an ack.
    */
   setMuted(muted: boolean): void {
-    if (this.#state !== "live") return;
+    if (this.#state !== "connecting" && this.#state !== "live") return;
     this.#muted = muted;
-    this.#microphone?.getAudioTracks().forEach((track) => {
-      track.enabled = !muted;
-    });
+    for (const stream of [this.#microphone, this.#pendingMicrophone]) {
+      stream?.getAudioTracks().forEach((track) => {
+        track.enabled = !muted;
+      });
+    }
+    if (this.#state !== "live") return;
     this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
     this.#events.onMuteChanged(muted);
   }
@@ -351,8 +353,6 @@ export class VoiceClient {
     const previous = this.#microphone;
     this.#microphone = stream;
     this.#pendingMicrophone = null;
-    // A mute pressed while the sender switched acted on the old track; this one must match it.
-    track.enabled = !this.#muted;
     previous?.getTracks().forEach((old) => {
       old.stop();
     });
