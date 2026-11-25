@@ -116,6 +116,13 @@ function shortPath(raw: string): string {
  */
 const TOOL_NAME_MAX_CHARS = 64;
 
+/**
+ * Deepest container nesting accepted when deriving a tool call key. Hook bodies are byte-bounded,
+ * but nesting depth is an independent limit needed to keep normalization within the JavaScript
+ * stack; legitimate tool inputs are far shallower than this boundary.
+ */
+const TOOL_CALL_KEY_MAX_DEPTH = 100;
+
 /** Control, format and line or paragraph separator characters, which never belong in one line. */
 const NON_TEXT_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
@@ -217,14 +224,22 @@ export function toolCallKey(toolName: string, toolInput: unknown): string {
   return JSON.stringify([toolName, canonical(toolInput)]);
 }
 
-/** `value` with every object's keys in sorted order, so equal inputs serialize equally. */
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
+/**
+ * `value` with every object's keys in sorted order, so equal inputs serialize equally. Throws
+ * when nested containers exceed {@link TOOL_CALL_KEY_MAX_DEPTH}, making untrusted input unusable
+ * before it can exhaust the JavaScript stack.
+ */
+function canonical(value: unknown, depth = 0): unknown {
+  if (Array.isArray(value)) {
+    if (depth >= TOOL_CALL_KEY_MAX_DEPTH) throw new RangeError("tool input exceeds maximum nesting depth");
+    return value.map((item) => canonical(item, depth + 1));
+  }
   if (!isJsonObject(value)) return value;
+  if (depth >= TOOL_CALL_KEY_MAX_DEPTH) throw new RangeError("tool input exceeds maximum nesting depth");
   return Object.fromEntries(
     Object.keys(value)
       .sort()
-      .map((key) => [key, canonical(value[key])]),
+      .map((key) => [key, canonical(value[key], depth + 1)]),
   );
 }
 
@@ -290,7 +305,11 @@ function containedEmit(deps: HookRouteDeps, event: ClaudeEvent): void {
   }
 }
 
-/** Builds a handler for hooks that are observed and acknowledged immediately. */
+/**
+ * Builds a handler for hooks that are observed and acknowledged immediately. Acknowledgment and
+ * arrival reporting precede event conversion, because input unusable as an event is still a
+ * successfully delivered hook.
+ */
 function observeHandler(
   hook: HookName,
   deps: HookRouteDeps,
@@ -299,10 +318,14 @@ function observeHandler(
   return async (_req, res, ctx) => {
     const bound = await readBoundPayload(hook, ctx, res, deps);
     if (bound === null) return;
-    const event = toEvent(bound.payload, bound.sessionId);
     sendJson(res, 200, {});
     reportArrival(deps, hook, bound.sessionId, true);
-    if (event) containedEmit(deps, event);
+    try {
+      const event = toEvent(bound.payload, bound.sessionId);
+      if (event) containedEmit(deps, event);
+    } catch {
+      return;
+    }
   };
 }
 

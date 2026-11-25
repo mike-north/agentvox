@@ -16,7 +16,7 @@ import {
   summarizeToolUse,
   toolCallKey,
 } from "../../src/claude/hooks-receiver.js";
-import { Router } from "../../src/http/router.js";
+import { MAX_BODY_BYTES, Router } from "../../src/http/router.js";
 import type { ClaudeEvent } from "../../src/claude/events.js";
 import { HookArrivals, UNBOUND_HOOK_REPORT_INTERVAL_MS } from "../../src/observability/hook-arrivals.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -197,6 +197,18 @@ describe("PostToolUse", () => {
 
   it("ignores a payload without tool_name", async () => {
     const res = await post("/hooks/post-tool-use", { session_id: BOUND, hook_event_name: "PostToolUse" });
+    expect(res).toEqual({ status: 200, json: {} });
+    expect(events).toEqual([]);
+  });
+
+  it("acknowledges deeply nested tool input without emitting a tool event", async () => {
+    const depth = 10_000;
+    const toolInput = `${'{"nested":'.repeat(depth)}null${"}".repeat(depth)}`;
+    const body = `{"session_id":"${BOUND}","hook_event_name":"PostToolUse","tool_name":"Read","tool_input":${toolInput}}`;
+    expect(Buffer.byteLength(body)).toBeLessThan(MAX_BODY_BYTES);
+
+    const res = await post("/hooks/post-tool-use", body);
+
     expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([]);
   });
