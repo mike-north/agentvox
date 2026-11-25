@@ -6,11 +6,12 @@
  * validated type and code identifiers at the source. Provider message and param fields are
  * discarded before sink redaction.
  *
- * What it removes: the OpenAI key shape (`sk-…`, and the masked form OpenAI echoes), AWS access
- * key ids, the signing parameters of a presigned URL, a mailbox link's `#m=` fragment (it carries
- * the link's key), the messaging token, a call's reply token (`vrt_…`), and anything under a secret-bearing field name (`token`,
- * `link`, `key`, `secret`, …); an SDP body becomes its byte length. What it keeps: everything
- * else, including the user's name, which is not a secret.
+ * What it removes: OpenAI key and project-id shapes (including their named environment
+ * assignments), AWS access key ids, the signing parameters of a presigned URL, a mailbox link's
+ * `#m=` fragment (it carries the link's key), the messaging token, a call's reply token (`vrt_…`),
+ * and anything under a secret-bearing field name (`token`, `link`, `key`, `secret`, …); an SDP
+ * body becomes its byte length. What it keeps: everything else, including the user's name, which
+ * is not a secret.
  *
  * It never modifies its input and never throws on a value it does not recognise.
  *
@@ -42,13 +43,15 @@ const STRING_RULES: readonly StringRule[] = [
   { pattern: /\bsk-[A-Za-z0-9_-]*(?:\*+|\.{2,}|…)[A-Za-z0-9_*.…-]*/g, replacement: "[redacted:openai-key]" },
   // OpenAI API keys (`sk-…`, `sk-proj-…`).
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}/g, replacement: "[redacted:openai-key]" },
+  // OpenAI project ids (`proj_…`). Provider errors may embed one inside another identifier.
+  { pattern: /proj_[A-Za-z0-9_-]+/g, replacement: "[redacted:openai-project]" },
   // A call's reply token: whoever reads it can speak into that call.
   { pattern: REPLY_TOKEN_IN_TEXT, replacement: "[redacted:reply-token]" },
   // AWS access key ids (long-term `AKIA…`, temporary `ASIA…`).
   { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replacement: "[redacted:aws-key]" },
   // Environment assignments of the secrets the bridge knows by name.
   {
-    pattern: /\b(CLAUDE_CODE_MESSAGING_TOKEN|OPENAI_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)=\S+/g,
+    pattern: /\b(CLAUDE_CODE_MESSAGING_TOKEN|OPENAI_API_KEY|OPENAI_PROJECT_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)=\S+/g,
     replacement: "$1=[redacted]",
   },
 ];
@@ -59,7 +62,7 @@ const STRING_RULES: readonly StringRule[] = [
  * camelCase or snake_case word (`messagingToken`, `remoteLink`, `api_key`), so `monkey` is not
  * caught. Numbers and booleans under these names carry no secret and pass through.
  */
-const SECRET_FIELD_WHOLE = /^(?:token|link|key|apikey|api_key|secret|password|authorization|credentials?)$/i;
+const SECRET_FIELD_WHOLE = /^(?:token|link|key|apikey|api_key|openaiProjectId|openai_project_id|secret|password|authorization|credentials?)$/i;
 const SECRET_FIELD_SUFFIX = /(?:[a-z0-9](?:Token|Link|Key|Secret|Password|Credentials?)|_(?:token|link|key|secret|password|credentials?))$/;
 
 function isSecretField(name: string): boolean {

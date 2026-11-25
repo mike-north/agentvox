@@ -166,6 +166,39 @@ describe("EventLog", () => {
     expect(received[0]?.data).toEqual({ version: "https://b.example/p#m=[redacted]", port: 7444, socket: null, pid: 4242 });
   });
 
+  it("keeps an OpenAI project ID out of the event file and terminal line", async () => {
+    const projectId = "proj_test_not_real_0123456789abcdef";
+    const received: LoggedEvent[] = [];
+    const log = openLog({ sinks: [(event) => received.push(event)] });
+    log.emit({
+      level: "error",
+      src: "voice",
+      kind: "voice.error",
+      msg: `voice: project ${projectId} was refused`,
+      data: {
+        source: "server",
+        code: "invalid_request_error",
+        message: `OpenAI project ${projectId} was refused`,
+        clientEventId: null,
+      },
+    });
+    await log.close();
+
+    const fileText = readFileSync(join(dir, TODAY_FILE), "utf8");
+    expect(fileText).not.toContain(projectId);
+    expect(readLines(TODAY_FILE)[0]).toMatchObject({
+      msg: "voice: project [redacted:openai-project] was refused",
+      data: { message: "OpenAI project [redacted:openai-project] was refused" },
+    });
+    expect(received).toHaveLength(1);
+    const [event] = received;
+    if (event === undefined) throw new Error("event sink did not receive the emitted event");
+    expect(humanLine(event)).toBe(
+      "2026-11-02T19:06:13.412Z error voice voice.error voice: project [redacted:openai-project] was refused",
+    );
+    expect(humanLine(event)).not.toContain(projectId);
+  });
+
   it("never throws when the directory cannot be written, and counts the lost write", async () => {
     const notADir = join(dir, "plain-file");
     writeFileSync(notADir, "");
