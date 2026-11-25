@@ -347,7 +347,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
     expect(stopped.status).toBe(200);
     expect(state().agent.requests.map((r) => r.id)).toEqual(["d_late"]);
 
-    const delivered = await postJson(`${baseUrl}/api/requests/delivered`, {
+    const delivered = await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", {
       sessionId: SESSION_ID,
       requestId: "d_late",
     });
@@ -477,7 +477,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(await held).toEqual({ status: 200, body: {} });
     expect(state().permission).toBeNull();
     expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
-    expect((await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
     expect(await postJson(`${baseUrl}/hooks/stop`, { session_id: SESSION_ID, last_assistant_message: "old" })).toEqual({ status: 200, body: {} });
     expect(state().session).toMatchObject({ label: "rebound", cwd: null, id: NEW_SESSION });
     expect(state().session?.activitySeen).toBe(false);
