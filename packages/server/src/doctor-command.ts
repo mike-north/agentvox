@@ -61,7 +61,7 @@ import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
   configuredUserName,
   ignoredProjectEnvFiles,
-  readUserEnvFile,
+  settingsSetIn,
   userEnvFilePath,
   userNameSetIn,
 } from "./env-file.js";
@@ -316,7 +316,8 @@ async function bucketLines(
   home: string,
   read: BucketReader,
 ): Promise<string[]> {
-  const fromFile = readUserEnvFile(userEnvFilePath(home)).values;
+  const needsFile = env["VOX_MAILBOX_BUCKET"] === undefined || env["AWS_REGION"] === undefined;
+  const fromFile = needsFile ? settingsSetIn(userEnvFilePath(home)) : {};
   const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
   const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
   if (bucket === undefined || bucket === "" || region === undefined || region === "") return [];
