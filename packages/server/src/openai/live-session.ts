@@ -5,6 +5,7 @@
  * SDP exchange, so the API key never reaches the page) and then attaches a trusted "sideband"
  * WebSocket to it. The sideband is the control plane: it delivers delegation requests and
  * transcripts to the server and accepts context appends, mute and close commands from it.
+ * API diagnostics stay on that sideband so the bridge can redact them before notifying a page.
  *
  * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
  * delegation router depends on, validating delegation events before exposing them to that trusted
@@ -47,14 +48,14 @@ export const DEFAULT_ACKNOWLEDGEMENT_DELAY_MS = 800;
 
 /**
  * Server events a browser data channel may receive: just enough to render captions and know the
- * session started or ended. Delegation, appends and usage stay on the trusted sideband only.
+ * session started or ended. Diagnostics, delegation, appends and usage stay on the trusted
+ * sideband only.
  */
 export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
   "session.started",
   "session.closed",
   "session.input_transcript.delta",
   "session.output_transcript.delta",
-  "error",
 ];
 
 /**
