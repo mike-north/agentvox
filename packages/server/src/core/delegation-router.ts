@@ -56,6 +56,9 @@
  *  - A re-bind withdraws through the adapter of the binding it ends, never the one bound since:
  *    only that adapter knows whether a request it holds can still be taken back, or was handed
  *    over and runs in that session anyway.
+ *  - A stop belongs to the binding where it began. If its interrupt or fallback message finishes
+ *    after the binding changes, its outcome cannot close a turn or withdraw work in the binding
+ *    now current.
  *  - The last request a binding reports ended in that binding: a newly bound session starts with
  *    none, so no request of the previous session, nor how the re-bind ended it, reaches its state,
  *    not even in a state published while the bind is under way.
@@ -630,8 +633,8 @@ export class DelegationRouter {
    */
   #lastCut: { readonly id: string; readonly delegatedAt: number; lateReported: boolean } | null = null;
   /**
-   * How many times the bridge has been bound to a session: a delegation that waited across a
-   * change of binding belongs to the previous one.
+   * How many times the bridge has been bound to a session: asynchronous work that waited across
+   * a change of binding belongs to the previous one and must not affect the one now current.
    */
   #bindings = 0;
   /** Ending a conversation also invalidates work that has not yet been handed over. */
@@ -3047,6 +3050,8 @@ export class DelegationRouter {
   async #stopAgent(): Promise<void> {
     const inScope = this.#activeProjection();
     const delegationId = this.#keyFor(inScope);
+    const binding = this.#bindings;
+    const agent = this.#deps.agent();
     this.#emit({
       level: "info",
       kind: "interrupt.requested",
@@ -3056,10 +3061,10 @@ export class DelegationRouter {
     });
     let interrupted = false;
     try {
-      interrupted = (await this.#deps.agent()?.interrupt()) ?? false;
-      if (this.#isClosed()) return;
+      interrupted = (await agent?.interrupt()) ?? false;
+      if (this.#isClosed() || binding !== this.#bindings || agent !== this.#deps.agent()) return;
     } catch (err) {
-      if (this.#isClosed()) return;
+      if (this.#isClosed() || binding !== this.#bindings || agent !== this.#deps.agent()) return;
       const error = errorMessage(err);
       this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(inScope), data: { error } });
     }
@@ -3090,10 +3095,9 @@ export class DelegationRouter {
       return;
     }
     try {
-      const agent = this.#deps.agent();
       if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
       await agent.postMessage(queuedStopMessage(this.#userName));
-      if (this.#isClosed()) return;
+      if (this.#isClosed() || binding !== this.#bindings || agent !== this.#deps.agent()) return;
       this.#voice({
         kind: "thinking",
         delegationId,
@@ -3101,7 +3105,7 @@ export class DelegationRouter {
           `${this.#phrases.terminology.name} could not be interrupted immediately; a stop message is queued and it will stop at its next tool boundary.`,
       });
     } catch (err) {
-      if (this.#isClosed()) return;
+      if (this.#isClosed() || binding !== this.#bindings || agent !== this.#deps.agent()) return;
       this.#voice({
         kind: "commentary",
         delegationId,
