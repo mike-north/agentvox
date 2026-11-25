@@ -5,6 +5,8 @@
  * helpers, and a static-file handler. No middleware chain; the request-wide policies are applied
  * at the entry points so no route can omit them:
  *
+ *  - the request target must be a parseable origin-form target; an invalid or unsupported target
+ *    is answered with 400 before any route or upgrade handler runs,
  *  - the {@link isAllowedHost} check (DNS rebinding): the bridge answers only to `127.0.0.1`,
  *  - the {@link isBridgeOrigin} check, which refuses any request a browser page sends from an
  *    origin other than the bridge's own (cross-site request forgery), whatever its method or body
@@ -80,6 +82,28 @@ const MIME: Record<string, string> = {
  * a page the user trusts as "localhost" must not be able to speak to the bridge as a peer.
  */
 const BRIDGE_HOST = "127.0.0.1";
+
+/**
+ * The synthetic origin used only to resolve an origin-form request target into a {@link URL}.
+ * Request routing depends on the path and query, never on this authority.
+ */
+const REQUEST_TARGET_BASE = "http://localhost";
+
+/**
+ * Parses the origin-form request target the bridge supports. Other request-target forms and
+ * network-path references are outside the router's contract; parse failures are client errors,
+ * not exceptions that may escape a server entry point.
+ */
+function parseRequestTarget(target: string | undefined): URL | null {
+  const requestTarget = target ?? "/";
+  if (!requestTarget.startsWith("/") || requestTarget.startsWith("//")) return null;
+  try {
+    const url = new URL(requestTarget, REQUEST_TARGET_BASE);
+    return url.origin === REQUEST_TARGET_BASE ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Largest request body the bridge reads. Every legitimate body is small: hook payloads carry a
@@ -266,7 +290,11 @@ export class Router {
     socket.on("error", () => {
       socket.destroy();
     });
-    const url = new URL(req.url ?? "/", "http://localhost");
+    const url = parseRequestTarget(req.url);
+    if (url === null) {
+      refuseUpgrade(socket, 400, "Bad Request", { error: "invalid request target" });
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
@@ -287,7 +315,11 @@ export class Router {
   }
 
   async #dispatch(req: IncomingMessage, res: ServerResponse, listener: Listener): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    const url = parseRequestTarget(req.url);
+    if (url === null) {
+      sendJson(res, 400, { error: "invalid request target" });
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
