@@ -115,7 +115,11 @@ function failure(message: string): StopOutcome {
   return { code: 1, stdout: "", stderr: `vox: ${message}\n` };
 }
 
-/** Whether the private socket accepts connections; rejects unless absence or refusal proves it does not. */
+/**
+ * Whether the private socket accepts connections; rejects unless absence or refusal proves it does
+ * not. A reset counts as still accepting: a listener took the connection and then dropped it, as a
+ * bridge does while it closes, so the caller should look again rather than give up.
+ */
 export function socketAccepts(port: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const socket = connect({ path: bridgeSocketPath(homedir(), port) });
@@ -126,6 +130,7 @@ export function socketAccepts(port: number): Promise<boolean> {
     socket.once("error", (err: NodeJS.ErrnoException) => {
       socket.destroy();
       if (err.code === "ENOENT" || err.code === "ECONNREFUSED") resolve(false);
+      else if (err.code === "ECONNRESET") resolve(true);
       else reject(err);
     });
   });
