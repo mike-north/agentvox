@@ -1,10 +1,9 @@
 /**
- * Regression: OpenAI's 401 for a refused key echoes a masked form of that key ("Incorrect API key
- * provided: sk-...abcd"), and a failed call start relayed that text verbatim to the page that asked.
- * Secrets stay on the laptop, so no part of a key, masked or not, may reach a surface, the event
- * file or the terminal. The assembled server on loopback, a real page socket, the real event log
- * (its terminal lines formatted as the CLI prints them), and OpenAI's own error class for the
- * refusal; the key fixtures are obviously fake.
+ * Regression coverage for credentials echoed by OpenAI error events. Secrets stay on the laptop,
+ * so no part of an API key or project ID may reach a surface, the event file or the terminal. The
+ * tests use the assembled server on loopback, a real page socket, the real event log (with terminal
+ * lines formatted as the CLI prints them), and OpenAI's own error class for a refused key; every
+ * credential fixture is obviously fake.
  *
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
  * @see https://platform.openai.com/docs/guides/error-codes
@@ -26,6 +25,8 @@ import { privateHome } from "../support/private-home.js";
 const MASKED_KEY = "sk-...abcd";
 /** The same refusal as OpenAI words it, with the masked key in the middle. */
 const OPENAI_401_TEXT = `Incorrect API key provided: ${MASKED_KEY}. You can find your API key at https://platform.openai.com/account/api-keys.`;
+/** A fake configured project ID distinctive enough to detect in every error sink. */
+const PROJECT_ID = "proj_test_not_real_0123456789abcdef";
 /** Anything that would show a piece of the key, or OpenAI's own words. */
 const LEAKS = [/sk-/, /abcd/, /Incorrect API key/];
 
@@ -121,7 +122,7 @@ beforeEach(async () => {
   refuseKey = true;
   page = null;
   server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: PROJECT_ID },
     publicDir: dir,
     home: privateHome(),
     emit: log.emit,
@@ -190,6 +191,35 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
       await log.flush();
       expect(await eventFiles()).not.toMatch(leak);
       expect(terminal.join("\n")).not.toMatch(leak);
+    }
+  });
+
+  it("keeps the active OpenAI project ID in a sideband error away from the page and logs", async () => {
+    refuseKey = false;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+    sideband.emit({
+      type: "error",
+      event_id: "e-project",
+      error: {
+        type: "invalid_request_error",
+        code: `project_${PROJECT_ID}`,
+        message: `OpenAI project ${PROJECT_ID} was refused`,
+      },
+      client_event_id: `answering_${PROJECT_ID}`,
+    });
+    await page.until((frame) => frame.type === "event" && JSON.stringify(frame).includes("voice:"));
+    await log.flush();
+
+    const outputs = {
+      frames: page.raw.join("\n"),
+      file: await eventFiles(),
+      terminal: terminal.join("\n"),
+    };
+    for (const [where, text] of Object.entries(outputs)) {
+      expect(text, `${where} exposes the project ID`).not.toContain(PROJECT_ID);
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-project]");
     }
   });
 });

@@ -1,7 +1,8 @@
 /**
- * Pure, bounded background for a resumed voice session. The router owns provenance and
- * lifecycle; this formatter describes its observations without inferring task success or
- * promising speech delivery. Only accepted say inputs supply agent-result quotations.
+ * Pure background for a resumed voice session, bounded by both the local character ceiling and
+ * the voice service's shared append budget. The router owns provenance and lifecycle; this
+ * formatter describes its observations without inferring task success or promising speech
+ * delivery. Only accepted say inputs supply agent-result quotations.
  *
  * The voice model may read background back, so nothing in it is a phrase the bridge acts on: the
  * user's turns are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
@@ -9,14 +10,16 @@
  * (`untrustedText`) and accepted whole by the `say` guard, is left out when its cut holds a phrase
  * or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
  */
+import { estimateSayTokens, SAY_TOKEN_BUDGET } from "@agtvox/contracts";
 import { quotedUserWords, untrustedText } from "../openai/prompt.js";
 import { containsTriggerPhrase } from "./triggers.js";
 import type { UserTurn } from "./turns.js";
 
 /**
- * Character ceiling for the whole background append, leaving room under the API token cap. The
- * facts, which are counts, always fit; the newest user turn and then the say line are cut to fit
- * what is left, and earlier turns are added while they fit whole.
+ * Independent character ceiling for the whole background append. The shared token budget is the
+ * service-safety bound; this ceiling also keeps ASCII-heavy recaps concise. The facts, which are
+ * counts, always fit; the newest user turn and then the say line are cut to fit what is left, and
+ * earlier turns are added while they fit whole.
  */
 export const RECAP_MAX_CHARS = 1400;
 
@@ -50,15 +53,22 @@ export interface RecapSource {
 }
 
 /**
- * The longest line `line(max)` gives that fits in `room` characters, cutting its text to fewer
- * code points until it does; null when none fits or `line` leaves the text out.
+ * Whether one more line keeps the complete recap inside both independent append bounds.
  */
-function fitted(line: (max: number) => string | null, room: number): string | null {
-  for (let max = CONTEXT_MAX_POINTS; max > 0; ) {
+function fitsRecap(parts: readonly string[], line: string): boolean {
+  const recap = [...parts, line].join("\n");
+  return recap.length <= RECAP_MAX_CHARS && estimateSayTokens(recap) <= SAY_TOKEN_BUDGET;
+}
+
+/**
+ * The longest line `line(max)` gives that keeps the complete recap within its bounds, cutting its
+ * text to fewer code points until it does; null when none fits or `line` leaves the text out.
+ */
+function fitted(parts: readonly string[], line: (max: number) => string | null): string | null {
+  for (let max = CONTEXT_MAX_POINTS; max > 0; max -= 1) {
     const text = line(max);
     if (text === null) return null;
-    if (text.length <= room) return text;
-    max -= Math.max(1, text.length - room);
+    if (fitsRecap(parts, text)) return text;
   }
   return null;
 }
@@ -97,20 +107,18 @@ export function buildRecap(source: RecapSource): string | null {
     );
   }
   if (gap !== null) parts.push("No stored say result from the gap; do not invent the outcome.");
-  /** Characters left for one more line under the ceiling, its line break included. */
-  const room = (): number => RECAP_MAX_CHARS - parts.join("\n").length - 1;
   // Reserve the newest user context before earlier say context; neither may displace the facts.
   const newest = turns.pop();
-  const newestLine = newest === undefined ? null : fitted((max) => `User context: ${quotedUserWords(newest, max)}`, room());
+  const newestLine = newest === undefined ? null : fitted(parts, (max) => `User context: ${quotedUserWords(newest, max)}`);
   if (newestLine !== null) parts.push(newestLine);
-  const sayLine = fitted((max) => {
+  const sayLine = fitted(parts, (max) => {
     const say = sayQuote(sayText, max, source.codeword);
     return say === null ? null : `Claude previously supplied to say: "${say}"`;
-  }, room());
+  });
   if (sayLine !== null) parts.push(sayLine);
   for (const turn of turns.reverse()) {
     const line = `Earlier user context: ${quotedUserWords(turn, CONTEXT_MAX_POINTS)}`;
-    if (line.length <= room()) parts.push(line);
+    if (fitsRecap(parts, line)) parts.push(line);
   }
   return parts.join("\n");
 }

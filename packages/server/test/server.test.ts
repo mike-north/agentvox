@@ -13,11 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LiveCreateParams } from "openai/resources/live/live";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
-import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
+import { CLOSE_TIMEOUT_MS, type LiveSessionDeps, type SidebandEvents, type SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
-import { postJson, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
+import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
 import { FORMER_BUILT_IN_USER_NAME } from "./support/former-user-name.js";
 
@@ -33,6 +33,8 @@ class ClosingSideband implements SidebandLike {
   open = true;
   /** Hold the close handshake open to exercise replies during ending and replacement. */
   holdClose = false;
+  /** Delay the transport's close event after the session has given up waiting for it. */
+  delayCloseEvent = false;
   failSend = false;
   isOpen = true;
 
@@ -51,6 +53,12 @@ class ClosingSideband implements SidebandLike {
   close(): void {
     this.open = false;
     this.isOpen = false;
+    if (this.delayCloseEvent) return;
+    this.releaseCloseEvent();
+  }
+
+  /** Delivers a close event that the transport delayed beyond the session's close timeout. */
+  releaseCloseEvent(): void {
     for (const l of this.#onClose.splice(0)) l();
   }
 }
@@ -102,6 +110,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await server.close();
 });
 
@@ -332,6 +341,68 @@ describe("say-no-call: never claim a dropped reply was sent", () => {
     expect(await say()).toEqual({ status: 200, body: { ok: true, outcome: "sent" } });
     expect(old.sent.filter((e) => e.type === "session.commentary.append")).toEqual([]);
     expect(spokenCommentary()).toEqual(["Test reply."]);
+  });
+
+  it("retires the old token and held replies when a replacement close times out before its socket closes", async () => {
+    bindTo("sess-bound");
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const old = sidebands[0];
+    if (old === undefined) throw new Error("missing fake sideband");
+
+    const permissionController = new AbortController();
+    const permission = fetch(`${baseUrl}/hooks/permission-request`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        session_id: "sess-bound",
+        hook_event_name: "PermissionRequest",
+        tool_name: "Bash",
+        tool_input: { command: "pnpm test" },
+      }),
+      signal: permissionController.signal,
+    }).catch((error: unknown) => {
+      if (!permissionController.signal.aborted) throw error;
+    });
+    await expect.poll(() => server.stateStore.state.permission?.toolName).toBe("Bash");
+    expect(await postJson(`${baseUrl}/api/tools/say`, {
+      sessionId: "sess-bound",
+      replyToken: TEST_REPLY_TOKEN,
+      text: "The tests pass.",
+    })).toEqual({ status: 200, body: { ok: true, outcome: "held-for-permission" } });
+
+    old.holdClose = true;
+    old.delayCloseEvent = true;
+    let releaseCreation = (): void => undefined;
+    creationGate = new Promise<void>((resolve) => {
+      releaseCreation = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const replacing = server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-2", userName: null });
+    try {
+      await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+      vi.useRealTimers();
+
+      expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: "sess-bound" })).toEqual({
+        status: 200,
+        body: { token: null, handoff: null },
+      });
+
+      releaseCreation();
+      await replacing;
+      permissionController.abort();
+      await permission;
+      await expect.poll(() => server.stateStore.state.permission).toBeNull();
+      const replacement = sidebands[1];
+      if (replacement === undefined) throw new Error("replacement attached no sideband");
+      expect(replacement.sent.filter((event) => event.type === "session.commentary.append")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      releaseCreation();
+      permissionController.abort();
+      old.releaseCloseEvent();
+      await permission;
+      await replacing.catch(() => undefined);
+    }
   });
 
   it("does not queue a reply while the call's SDP exchange is connecting", async () => {

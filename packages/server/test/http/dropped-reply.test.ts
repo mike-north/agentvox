@@ -247,9 +247,8 @@ describe("a reply the call ended on before it was spoken", () => {
     expect((await callStarted()).commentary()).toEqual([]);
   });
 
-  // A hang-up the service never answered timed out, and the socket's close came after the bridge
-  // had stopped waiting: the ending read as a lost connection, shown as a dropped call, and the
-  // reply was kept as if the call had dropped.
+  // A hang-up the service never answered timed out. The completed close wait finalizes that
+  // requested ending, so the socket's later close event is a no-op rather than a dropped call.
   it("is not kept, and no drop is shown, when a hang-up's close times out before the socket closes (bug: read as a lost connection)", async () => {
     const first = await callStarted();
     expect(await claudeSays(REPLY)).toBe("sent");
@@ -258,9 +257,10 @@ describe("a reply the call ended on before it was spoken", () => {
     const ending = server.endVoice();
     await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
     expect(await ending).toBe(true);
+    expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["close-timeout"]);
     vi.useRealTimers();
     first.lose({ code: 1006, reason: "", unsent: 0 });
-    expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["disconnected"]);
+    expect(kinds("voice.ended")).toHaveLength(1);
     expect(server.stateStore.state.call.dropped).toBeUndefined();
     expect(kinds("request.reply-kept")).toEqual([]);
     expect((await callStarted()).commentary()).toEqual([]);

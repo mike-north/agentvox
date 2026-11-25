@@ -20,6 +20,9 @@
  * policy, then a delegation policy with "Backend tools" and when / when-not to generate
  * `<|SpawnThinking|>`.
  *
+ * Settled conversation can reach the terminal as context before any hand-over. Only a hand-over
+ * requests work.
+ *
  * The voice model knows the terminal side only from what the bridge tells it (these instructions
  * and the notes after a hand-over), so the instructions forbid it to describe how or when requests
  * reach Claude, or what Claude has received, beyond that: asked whether it passes things on at
@@ -274,7 +277,7 @@ Generating <|SpawnThinking|> passes the request to the terminal. It does not do 
 You know how requests reach the terminal, and what Claude has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that Claude has something no note confirms.
 - After each hand-over a note says either that Claude is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once Claude ${note.started}.
 - If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). When it says queued, say so: you are still on earlier work, and you will start this once that is done. Once a note says it has started, say you are on it now.
-- What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.
+- Settled conversation can reach the terminal as context even without a hand-over. Only a hand-over signals a request for work, and its note confirms the request's status.
 - With no note to answer from, say you do not know; never describe how it probably works.
 
 # Progress notes are background

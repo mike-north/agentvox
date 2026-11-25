@@ -11,6 +11,7 @@
  *
  * @see https://curl.se/docs/manpage.html#--data-urlencode
  * @see https://url.spec.whatwg.org/#application/x-www-form-urlencoded
+ * @see https://tc39.es/ecma262/#sec-trimstring
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
@@ -305,7 +306,7 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
 }
 
 describe("terminal callers with a TCP-only bridge", () => {
-  it.each(["say", "doctor", "link", "stop"])("treats %s as not running without a private socket", async (command) => {
+  it.each(["say", "doctor", "link"])("treats %s as not running without a private socket", async (command) => {
     const home = privateHome();
     const args = command === "say" ? [command, "hello"] : [command];
     const result = await run(args, {
@@ -313,6 +314,22 @@ describe("terminal callers with a TCP-only bridge", () => {
       env: { ...NODE_SUBCOMMAND_ENV, HOME: home },
     });
     expect(`${result.stdout}${result.stderr}`).toMatch(/not running/i);
+    expect(events).toEqual([]);
+    expect(snapshotQueries).toEqual([]);
+    expect(mints).toEqual([]);
+  });
+
+  it("does not report a TCP-only bridge as stopped when its private socket is absent", async () => {
+    const result = await run(["stop"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: privateHome() },
+    });
+
+    expect(result).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `vox: no reachable Agent Vox private bridge on port ${String(port)}; an older TCP-only bridge may still be running.\n`,
+    });
     expect(events).toEqual([]);
     expect(snapshotQueries).toEqual([]);
     expect(mints).toEqual([]);
@@ -500,6 +517,13 @@ describe("vox say", () => {
 
       expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
       expect(events).toEqual([{ sessionId: "s-42", text: text.trim() }]);
+    });
+
+    it.each(["C", "C.UTF-8"])("does not count nonbreaking space padding toward the text cap in %s", async (locale) => {
+      const res = await run(["say", `\u00a0${ENGLISH_AT_CAP}\u00a0`], { env: { LC_ALL: locale } });
+
+      expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
+      expect(events).toEqual([{ sessionId: "s-42", text: ENGLISH_AT_CAP }]);
     });
 
     // Bug: `vox say` left the limit to the bridge, so over-long text exited 0 with the
@@ -855,7 +879,7 @@ describe("clients released before the reply token, against a bridge that refuses
   });
 });
 
-describe("vox say, reading VOX_PORT", () => {
+describe("vox say preflight with a recording transport", () => {
   let fakeBin: string;
   let urlFile: string;
 
@@ -872,6 +896,30 @@ describe("vox say, reading VOX_PORT", () => {
 
   afterEach(() => {
     rmSync(fakeBin, { recursive: true, force: true });
+  });
+
+  it.each(["C", "C.UTF-8"])("rejects nonbreaking-space-only text before calling curl in %s", async (locale) => {
+    const res = await run(["say", "\u00a0\u00a0"], { env: { LC_ALL: locale, PATH: `${fakeBin}:/usr/bin:/bin` } });
+
+    expect(existsSync(urlFile)).toBe(false);
+    expect(res.code).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("vox: say needs the text to speak\n");
+  });
+
+  // The shared say contract caps the optional reply token at 64 code points.
+  // @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The say contract")
+  it.each(["x", "😀"])("calls curl at 64 reply-token code points and rejects 65 before transport (%s)", async (point) => {
+    const options = { env: { PATH: `${fakeBin}:/usr/bin:/bin` } };
+
+    expect((await run(["say", "--reply-token", point.repeat(64), "Hi."], options)).code).toBe(0);
+    expect(readFileSync(urlFile, "utf8")).toBe(`http://127.0.0.1:${String(port)}/api/tools/say`);
+    rmSync(urlFile);
+
+    const res = await run(["say", "--reply-token", point.repeat(65), "Hi."], options);
+
+    expect(existsSync(urlFile)).toBe(false);
+    expect(res).toEqual({ code: 2, stdout: "", stderr: "vox: say reply token must be at most 64 characters\n" });
   });
 
   async function urlPostedFor(voxPort: string): Promise<string> {
@@ -2427,8 +2475,8 @@ describe("vox log lines", () => {
  * route to produce the bridge's refusals and an older bridge's missing route. Every command sets
  * VOX_PORT to a test port; nothing here can reach a bridge on 7331.
  *
- * Messages and exit codes follow the stop contract: stopped and not-running exit 0; a refusal
- * because of a call, an older bridge and a lingering listener exit 1; a usage error exits 2.
+ * Messages and exit codes follow the stop contract: a confirmed stop exits 0; an unreachable
+ * private bridge, a refusal and a lingering listener exit 1; a usage error exits 2.
  */
 describe("vox stop", () => {
   const stop = (args: readonly string[], stopPort: number, extraEnv: Record<string, string> = {}): Promise<RunResult> =>
@@ -2495,15 +2543,15 @@ describe("vox stop", () => {
     }
   }, 30_000);
 
-  it("says no bridge is running, and succeeds, when the port refuses", async () => {
+  it("reports no reachable private bridge, and fails, when the socket is absent", async () => {
     const closed = await freePort();
 
     const res = await stop([], closed);
 
     expect(res).toEqual({
-      code: 0,
-      stdout: `Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`,
-      stderr: "",
+      code: 1,
+      stdout: "",
+      stderr: `vox: no reachable Agent Vox private bridge on port ${String(closed)}; an older TCP-only bridge may still be running.\n`,
     });
   });
 
@@ -2522,11 +2570,14 @@ describe("vox stop", () => {
     );
   });
 
-  it.each(["0", "", "true"])("keeps the not-running answer when SANDBOX_RUNTIME is %j", async (value) => {
+  it.each(["0", "", "true"])("reports no reachable private bridge when SANDBOX_RUNTIME is %j", async (value) => {
     const closed = await freePort();
     const res = await stop([], closed, { SANDBOX_RUNTIME: value });
-    expect(res.code).toBe(0);
-    expect(res.stdout).toBe(`Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`);
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe(
+      `vox: no reachable Agent Vox private bridge on port ${String(closed)}; an older TCP-only bridge may still be running.\n`,
+    );
   });
 
   it("refuses while a call is up, naming the phase, the session and --hang-up", async () => {

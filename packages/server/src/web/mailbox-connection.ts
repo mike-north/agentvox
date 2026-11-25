@@ -10,7 +10,9 @@
  * a different `run` means the bridge restarted, and every command issued under the old run settles
  * as `bridge-restarted`. The link reads `connecting` until the first state, `open` while the
  * object keeps changing (each bridge write, heartbeats included, seals with a fresh nonce), and
- * `lost` once it has not changed for {@link STATUS_STALE_MS}.
+ * `lost` once it has not changed for {@link STATUS_STALE_MS}. Each status read, including its
+ * body, is bounded by the remaining freshness window so a stalled request cannot hide a lost
+ * bridge or prevent a later poll from recovering.
  *
  * Commands become the phone's desired state, never commands in the bucket: `call.setMuted` sets
  * `muted`, `call.reportMicrophone` sets `microphoneLost` and `call.hangUp` sets `call: "ended"` in
@@ -117,8 +119,8 @@ export class MailboxConnection {
   #polling: Promise<void> = Promise.resolve();
   /** A requested final read reuses an active poll rather than overlapping it. */
   #pollInFlight = false;
-  /** Only status GETs are aborted; an already queued user hang-up write still belongs to the call. */
-  readonly #statusAbort = new AbortController();
+  /** The status read in flight; each poll owns a fresh controller so an aborted read is recoverable. */
+  #statusAbort: AbortController | null = null;
   /** The newest authenticated object accepted by this follower's run/revision rules. */
   #latest: MailboxState | null = null;
   #finalRead: FinalStateRead | null = null;
@@ -162,7 +164,8 @@ export class MailboxConnection {
     this.#stopped = true;
     this.#cancelPoll?.();
     this.#cancelPoll = null;
-    this.#statusAbort.abort();
+    this.#statusAbort?.abort();
+    this.#statusAbort = null;
     const finalRead = this.#finalRead;
     this.#finalRead = null;
     finalRead?.cancelDeadline();
@@ -286,25 +289,47 @@ export class MailboxConnection {
   async #tick(): Promise<void> {
     if (this.#isStopped()) return;
     const { call } = this.#opts;
-    const res = await this.#fetch(call.statusGetUrl, { cache: "no-store", signal: this.#statusAbort.signal }).catch(() => null);
+    const statusAbort = new AbortController();
+    this.#statusAbort = statusAbort;
+    const remainingFreshness = STATUS_STALE_MS - (this.#now() - this.#changedAt);
+    const readBudget = this.#link === "lost" ? STATUS_STALE_MS : Math.max(0, remainingFreshness);
+    let cancelDeadline: () => void = () => undefined;
+    const read = this.#readStatus(statusAbort.signal);
+    const deadline = new Promise<null>((resolve) => {
+      const expire = (): void => {
+        statusAbort.abort();
+        resolve(null);
+      };
+      if (readBudget === 0) expire();
+      else cancelDeadline = this.#setTimer(expire, readBudget);
+    });
+    const bytes = await Promise.race([read, deadline]);
+    cancelDeadline();
+    if (this.#statusAbort === statusAbort) this.#statusAbort = null;
     if (this.#isStopped()) return;
-    if (res?.ok === true) {
-      const bytes = await res.arrayBuffer().catch(() => null);
-      if (this.#isStopped()) return;
-      const body = bytes === null ? null : new Uint8Array(bytes);
-      if (body !== null && !sameBytes(this.#lastBody, body)) {
-        const object = await openMailboxState(call.callKey, call.id, body).catch(() => null);
-        if (object !== null && !this.#isStopped()) {
-          this.#lastBody = body;
-          this.#changedAt = this.#now();
-          this.#onObject(object);
-        }
+    const body = bytes === null ? null : new Uint8Array(bytes);
+    if (body !== null && !sameBytes(this.#lastBody, body)) {
+      const object = await openMailboxState(call.callKey, call.id, body).catch(() => null);
+      if (object !== null && !this.#isStopped()) {
+        this.#lastBody = body;
+        this.#changedAt = this.#now();
+        this.#onObject(object);
       }
     }
     if (this.#isStopped()) return;
-    const stale = this.#now() - this.#changedAt > STATUS_STALE_MS;
+    const stale = this.#now() - this.#changedAt >= STATUS_STALE_MS;
     if (stale) this.#setLink("lost");
     else if (this.#greeted) this.#setLink("open");
+  }
+
+  /** Reads one complete status response; transport failures and unreadable bodies are no state. */
+  async #readStatus(signal: AbortSignal): Promise<ArrayBuffer | null> {
+    try {
+      const res = await this.#fetch(this.#opts.call.statusGetUrl, { cache: "no-store", signal });
+      return res.ok ? await res.arrayBuffer() : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

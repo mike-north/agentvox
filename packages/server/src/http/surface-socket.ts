@@ -11,7 +11,8 @@
  *  - each `command` goes to the dispatcher as a `connection` transport, and its `ack` or
  *    `rejected` goes to this connection only, so a command's result (an SDP answer, a minted link)
  *    never reaches another surface;
- *  - `event`s go to every greeted connection;
+ *  - `event`s go to every greeted connection after the transport redacts secret shapes from their
+ *    free-form text;
  *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
  *    (enforced by `ws` itself). Either way only that connection closes;
  *  - a heartbeat frame every `heartbeatMs` lets the surface judge the link's health, and a
@@ -41,6 +42,7 @@ import { z } from "zod";
 import type { CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
+import { redact } from "../observability/redact.js";
 import type { Router } from "./router.js";
 import { visibleState } from "./surface-visibility.js";
 
@@ -127,10 +129,11 @@ export class SurfaceSocket {
     });
   }
 
-  /** Sends `event` to every greeted connection. */
+  /** Sends a redacted `event` to every greeted connection. */
   broadcastEvent(event: SurfaceEventBody): void {
+    const redactedEvent = redact(event) as SurfaceEventBody;
     for (const conn of this.#connections) {
-      if (conn.surface !== null) this.#send(conn, { type: "event", event });
+      if (conn.surface !== null) this.#send(conn, { type: "event", event: redactedEvent });
     }
   }
 

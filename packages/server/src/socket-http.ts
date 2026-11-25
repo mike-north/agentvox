@@ -1,17 +1,20 @@
 /**
  * Terminal callers' HTTP requests to the bridge over its private socket. The fetch-compatible
- * client carries tool and surface requests; the diagnostic probe classifies socket failures.
+ * client carries tool and surface requests. The diagnostic probe classifies socket failures and
+ * bounds each health check by its total time and response-body size.
  *
  * Node's global `fetch` cannot address a Unix socket without an undici dispatcher, so this uses
  * `node:http` with `socketPath`. The URL host stays `127.0.0.1`, so the bridge's `Host` guard
  * treats a socket request like any other; no `Origin` is sent, since the socket refuses one.
  *
- * Every outcome is a value, never a rejection, so a caller can word each one: nothing at the
- * path, nothing listening behind it, no answer in time, or the answer itself.
+ * The diagnostic returns a classified outcome so callers can explain why a health check failed.
  */
 import { request } from "node:http";
 import { homedir } from "node:os";
 import { bridgeSocketPath } from "@agtvox/contracts";
+
+/** Gives the small health payload room to grow while bounding diagnostic response buffering. */
+const MAX_HEALTH_RESPONSE_BYTES = 16 * 1024;
 
 /** A fetch-compatible bridge client whose only transport is the selected private socket. */
 export function socketFetch(port: number, home = homedir()): typeof fetch {
@@ -58,17 +61,36 @@ export type SocketAnswer =
   | { readonly kind: "refused" }
   /** The path exists but this process may not reach it (another account's directory, a sandbox). */
   | { readonly kind: "denied" }
-  /** Something accepted the connection but did not answer within the time allowed. */
+  /** The diagnostic deadline expired before a complete answer arrived. */
   | { readonly kind: "timeout" }
-  /** Any other failure, with the system's wording. */
+  /** Any other failure, with its diagnostic message. */
   | { readonly kind: "failed"; readonly message: string };
 
-/** GETs `path` from the bridge on the socket at `socketPath`, waiting at most `timeoutMs`. */
+/**
+ * Reads health over the private socket. The deadline covers connection and the complete body.
+ * A body exceeding {@link MAX_HEALTH_RESPONSE_BYTES} is a failed probe.
+ * @internal
+ */
 export function getOverSocket(socketPath: string, path: string, timeoutMs: number): Promise<SocketAnswer> {
   return new Promise((resolve) => {
-    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" }, timeout: timeoutMs }, (res) => {
+    /** A completed probe has no remaining time budget to enforce. */
+    function settle(answer: SocketAnswer): void {
+      clearTimeout(deadline);
+      resolve(answer);
+    }
+
+    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" } }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > MAX_HEALTH_RESPONSE_BYTES) {
+          settle({ kind: "failed", message: `Response exceeds the diagnostic size limit of ${String(MAX_HEALTH_RESPONSE_BYTES)} bytes` });
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
       res.on("end", () => {
         let body: unknown = null;
         try {
@@ -76,21 +98,21 @@ export function getOverSocket(socketPath: string, path: string, timeoutMs: numbe
         } catch {
           body = null;
         }
-        resolve({ kind: "answered", status: res.statusCode ?? 0, body });
+        settle({ kind: "answered", status: res.statusCode ?? 0, body });
       });
       res.on("error", (err) => {
-        resolve({ kind: "failed", message: err.message });
+        settle({ kind: "failed", message: err.message });
       });
     });
-    req.on("timeout", () => {
+    const deadline = setTimeout(() => {
+      settle({ kind: "timeout" });
       req.destroy();
-      resolve({ kind: "timeout" });
-    });
+    }, timeoutMs);
     req.on("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") resolve({ kind: "absent" });
-      else if (err.code === "ECONNREFUSED") resolve({ kind: "refused" });
-      else if (err.code === "EACCES" || err.code === "EPERM") resolve({ kind: "denied" });
-      else resolve({ kind: "failed", message: err.message });
+      if (err.code === "ENOENT") settle({ kind: "absent" });
+      else if (err.code === "ECONNREFUSED") settle({ kind: "refused" });
+      else if (err.code === "EACCES" || err.code === "EPERM") settle({ kind: "denied" });
+      else settle({ kind: "failed", message: err.message });
     });
     req.end();
   });

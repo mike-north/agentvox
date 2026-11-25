@@ -540,6 +540,29 @@ describe("POST /api/surface/commands", () => {
     expect(res.body).toMatchObject({ error: expect.any(String) as unknown });
   });
 
+  it("regression: an oversized command name is rejected before dispatch instead of being retained", async () => {
+    const oversizedName = "x".repeat(129);
+    const oversized = await send(BAND, oversizedName, {}, "oversized");
+    expect(oversized.status).toBe(400);
+    expect(oversized.body).toMatchObject({ error: expect.any(String) as unknown });
+    const error = (oversized.body as { error: string }).error;
+    expect(error.length).toBeLessThanOrEqual(512);
+    expect(error).toContain("<=128");
+    expect(error).not.toContain(oversizedName);
+    expect(events.filter((event) => event.kind === "surface.command" || event.kind === "surface.rejected")).toEqual([]);
+
+    const ordinary = await send(BAND, "call.unknown", {}, "ordinary");
+    expect(ordinary).toEqual({
+      status: 200,
+      body: {
+        type: "rejected",
+        commandId: "ordinary",
+        reason: "unknown-command",
+        message: 'There is no command named "call.unknown".',
+      },
+    });
+  });
+
   it("answers 400 to a body that is not JSON", async () => {
     const res = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, "{not json");
     expect(res.status).toBe(400);
@@ -890,6 +913,42 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect((again as { call: string }).call).not.toBe(first);
     expect(state().session?.id).toBe("s-c");
     expect(state().call.placement?.status).toBe("waiting");
+  });
+
+  it("regression: confirmation cannot hang up a replacement call that starts during session lookup", async () => {
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toMatchObject({ outcome: "placing" });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+
+    let releaseLookup: () => void = () => undefined;
+    const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const lookup = vi.fn(async (id: string) => {
+      await lookupGate;
+      return boundSessionFor(id, `proj-${id}`);
+    });
+    resolveBound = lookup;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    try {
+      await until(() => lookup.mock.calls.length > 0, "the confirmed switch to reach session lookup");
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call.phase).toBe("live");
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      releaseLookup();
+    }
+
+    const result = placeResult(await confirmation);
+    expect(result).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(sidebands[1]?.open).toBe(true);
+    expect(placeResult(await send(BAND, "call.place", target))).toEqual(result);
   });
 
   it("places at once when the call the yes named has already ended and nothing replaced it", async () => {

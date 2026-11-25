@@ -3,7 +3,7 @@
  * whatever transport carried it. It decides whether a command may run, runs it through its
  * handler, and answers with the envelope the sender receives.
  *
- * Checks run in a fixed order, so a command is refused for the most basic reason that applies:
+ * Once a new command has room in the cache, checks run in a fixed order:
  * an unknown name (`unknown-command`), a command outside the sender's role's allow list
  * (`not-allowed`), a secret-result command on a `stored` transport (`not-allowed`), arguments
  * that do not fit the command's schema (`invalid-args`), and only then the handler, which may
@@ -13,13 +13,16 @@
  *  - an `ack` means the command was applied: its `rev` is read after the handler resolved, so the
  *    state at that revision reflects it;
  *  - a command is identified by (surface id, command id): a repeat, even while the first is still
- *    running, runs nothing and gets the identical answer. One bounded, insertion-ordered map
- *    holds every surface's outcomes (oldest evicted first), since a POST names its own surface id
- *    and the number of ids is otherwise unbounded;
- *  - every command is logged as `surface.command` and, when applied, `surface.ack`, except the
+ *    running, runs nothing. The original validated name remains authoritative, and its role and
+ *    reply-channel restrictions are checked again before a cached answer is returned, so changing
+ *    the replayed name cannot move a connection-only result into storage. One bound covers all
+ *    surfaces because a POST names its own surface id. Pending outcomes keep their slots until
+ *    they settle, and admission evicts the oldest settled outcome when full. If every slot is
+ *    pending, a new id gets an uncached `unavailable` rejection and can be retried;
+ *  - admitted commands are logged as `surface.command` and, when applied, `surface.ack`, except the
  *    {@link SELF_RECORDING_COMMANDS} (`allow-list.ts`): their handler writes its own bounded
  *    record, so the dispatcher's two lines per run would make the log's size the sender's choice.
- *    A refused run of one is still logged as `surface.rejected`;
+ *    Refusals during a run and capacity rejections are logged as `surface.rejected`;
  *  - arguments and results never reach an event: `call.start` carries an SDP offer, and the
  *    results of `call.start` and both invitation mints carry an SDP answer and a link whose fragment
  *    is the key. Events name the command, the outcome and the ids; a mint failure may also
@@ -37,6 +40,7 @@ import {
   type CommandArgs,
   type CommandName,
   type CommandResult,
+  type CorrelationIds,
   type RejectReason,
   type PhoneLinkFailureCause,
   type RejectedEnvelope,
@@ -46,7 +50,7 @@ import { z } from "zod";
 import type { EventSink } from "../observability/events.js";
 import { SECRET_RESULT_COMMANDS, SELF_RECORDING_COMMANDS, SURFACE_ALLOW_LIST, type CommandTransport } from "./allow-list.js";
 
-/** How many (surface, command) outcomes the dispatcher remembers for idempotency, by default. */
+/** How many pending commands and settled outcomes share the cache by default. */
 export const DEFAULT_REMEMBERED_COMMANDS = 1024;
 
 /** The reasons a handler may give for not applying a command it was allowed to run. */
@@ -92,7 +96,7 @@ export interface CommandDispatcherDeps {
   readonly currentRev: () => number;
   /** Where command, ack and rejection events go; none are emitted without it. */
   readonly emit?: EventSink;
-  /** How many (surface, command) outcomes to remember; defaults to {@link DEFAULT_REMEMBERED_COMMANDS}. */
+  /** How many pending commands and settled outcomes fit together; defaults to {@link DEFAULT_REMEMBERED_COMMANDS}. */
   readonly rememberCommands?: number;
 }
 
@@ -100,13 +104,23 @@ export interface CommandDispatcherDeps {
 type ArgsSchemas = { readonly [N in CommandName]: z.ZodType<CommandArgs<N>> };
 const ARGS_SCHEMAS: ArgsSchemas = commandArgsSchemas;
 
+/** An idempotent outcome together with the original command identity that governs its reuse. */
+interface RememberedOutcome {
+  /** The original validated name; null preserves an unknown command's cached rejection. */
+  readonly name: CommandName | null;
+  /** The sole execution's answer, reused only while its original command remains admissible. */
+  readonly answer: Promise<CommandAnswer>;
+  /** Settlement makes the answer eligible for eviction when the next command needs a slot. */
+  settled: boolean;
+}
+
 export class CommandDispatcher {
   readonly #handlers: CommandHandlers;
   readonly #currentRev: () => number;
   readonly #emit: EventSink | undefined;
   readonly #limit: number;
-  /** Outcomes by (surface id, command id), oldest first. */
-  readonly #outcomes = new Map<string, Promise<CommandAnswer>>();
+  /** Original command identities and outcomes by (surface id, command id), oldest first. */
+  readonly #outcomes = new Map<string, RememberedOutcome>();
 
   constructor(deps: CommandDispatcherDeps) {
     this.#handlers = deps.handlers;
@@ -117,21 +131,47 @@ export class CommandDispatcher {
 
   /**
    * Runs `command` from `surface`, received over `transport`, unless the same command was seen
-   * before; resolves to the answer for its sender. Never rejects.
+   * before or every slot is pending. A repeat is authorized as the original command before its
+   * answer is reused. Resolves to the answer for its sender and never rejects.
    */
   dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
     // JSON of a two-string array cannot collide the way joined text could ("a:b" + "c" vs "a" + "b:c").
     const key = JSON.stringify([surface.id, command.id]);
     const known = this.#outcomes.get(key);
-    if (known !== undefined) return known;
-    const outcome = this.#run(surface, command, transport);
-    this.#outcomes.set(key, outcome);
-    while (this.#outcomes.size > this.#limit) {
-      const oldest = this.#outcomes.keys().next();
-      if (oldest.done === true) break;
-      this.#outcomes.delete(oldest.value);
+    if (known !== undefined) {
+      const refusal = known.name === null ? undefined : this.#accessRefusal(surface, command.id, known.name, transport);
+      return refusal === undefined ? known.answer : Promise.resolve(refusal);
     }
-    return outcome;
+    if (!this.#makeRoom()) {
+      const answer = rejected(command.id, "unavailable", "The bridge is busy. Try again.");
+      this.#recordRejection(command.name, { surface: surface.id, command: command.id }, answer, 0);
+      return Promise.resolve(answer);
+    }
+
+    // Reserve the identity before the handler or logging can trigger another dispatch.
+    const outcome: RememberedOutcome = {
+      name: isCommandName(command.name) ? command.name : null,
+      answer: Promise.resolve().then(() => this.#run(surface, command, transport)).finally(() => {
+        outcome.settled = true;
+      }),
+      settled: false,
+    };
+    this.#outcomes.set(key, outcome);
+    return outcome.answer;
+  }
+
+  /** Preserves pending identities and gives the oldest settled answer up first when full. */
+  #makeRoom(): boolean {
+    if (this.#outcomes.size < this.#limit) {
+      return true;
+    }
+    for (const [key, outcome] of this.#outcomes) {
+      if (outcome.settled) {
+        this.#outcomes.delete(key);
+        return true;
+      }
+    }
+    return false;
   }
 
   async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
@@ -164,29 +204,46 @@ export class CommandDispatcher {
         });
       }
     } else {
-      this.#emit?.({
-        level: answer.reason === "failed" ? "error" : "warn",
-        src: "surface",
-        kind: "surface.rejected",
-        msg: `${command.name} rejected: ${answer.reason}`,
-        ids,
-        data: { name: command.name, reason: answer.reason, ...(refusalCauses.has(answer) ? { cause: refusalCauses.get(answer) } : {}) },
-        durMs,
-      });
+      this.#recordRejection(command.name, ids, answer, durMs);
     }
     return answer;
+  }
+
+  /** Records a refusal using command identity and its safe classification. */
+  #recordRejection(name: string, ids: CorrelationIds, answer: RejectedEnvelope, durMs: number): void {
+    this.#emit?.({
+      level: answer.reason === "failed" ? "error" : "warn",
+      src: "surface",
+      kind: "surface.rejected",
+      msg: `${name} rejected: ${answer.reason}`,
+      ids,
+      data: { name, reason: answer.reason, ...(refusalCauses.has(answer) ? { cause: refusalCauses.get(answer) } : {}) },
+      durMs,
+    });
   }
 
   async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
     const { id, name } = command;
     if (!isCommandName(name)) return rejected(id, "unknown-command", `There is no command named "${name}".`);
+    const refusal = this.#accessRefusal(surface, id, name, transport);
+    if (refusal !== undefined) return refusal;
+    return this.#apply(surface, id, name, command.args);
+  }
+
+  /** Enforces the sender and reply-channel restrictions that also govern cached outcomes. */
+  #accessRefusal(
+    surface: SurfaceIdentity,
+    commandId: string,
+    name: CommandName,
+    transport: CommandTransport,
+  ): RejectedEnvelope | undefined {
     if (!SURFACE_ALLOW_LIST[surface.role].includes(name)) {
-      return rejected(id, "not-allowed", `A ${surface.role} surface may not send ${name}.`);
+      return rejected(commandId, "not-allowed", `A ${surface.role} surface may not send ${name}.`);
     }
     if (transport === "stored" && SECRET_RESULT_COMMANDS.includes(name)) {
-      return rejected(id, "not-allowed", `${name} answers with a secret, so it needs a connection transport.`);
+      return rejected(commandId, "not-allowed", `${name} answers with a secret, so it needs a connection transport.`);
     }
-    return this.#apply(surface, id, name, command.args);
+    return undefined;
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- N ties one command's schema, handler and result together inside the body (correlated union, TypeScript #47109)

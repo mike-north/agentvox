@@ -12,17 +12,15 @@
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
 #
-# `say` checks its text against the shared `say` schema (`tools.ts` in @agtvox/contracts) before
-# posting, so a bridge being down never hides text the MCP tool would refuse: not empty, and at
-# most SAY_MAX_CHARS Unicode code points once trimmed. The schema's other rule, that the text fits
-# the voice model's one-append token limit, needs a token estimate that bash does not carry, so
-# the bridge makes that check (the same schema, run on the route) and `say` prints its refusal as
-# its own usage error; with no bridge running that check does not run, and nothing is spoken.
+# `say` applies the shared schema's local input checks (`tools.ts` in @agtvox/contracts) before
+# posting. Text must be nonempty after ECMAScript trimming, fit the Unicode code-point cap and
+# contain no reply token. The optional reply token has its own code-point cap. The bridge checks
+# the voice model's one-append token budget and `say` reports that refusal as a usage error.
 #
 # Exit status of `say`: 0 when the call was delivered, and also when no bridge is running or the
 # bridge is bound to another session (so Claude simply carries on in the terminal, as the MCP tool
-# does); 1 when the bridge rejected the call or did not answer. Usage errors, including text the
-# schema refuses, exit 2. `say -h`/`--help` prints help and sends nothing; a leading `--` marks the
+# does); 1 when the bridge rejected the call or did not answer. Usage errors, including invalid
+# text or an overlong reply token, exit 2. `say -h`/`--help` prints help and sends nothing; a leading `--` marks the
 # rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
 # package has not been built.
 #
@@ -84,6 +82,8 @@ TIMEOUT_SECONDS=5
 # sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SAY_MAX_CHARS=900
 SAY_EMPTY="say needs the text to speak"
+# The shared schema bounds the optional token field before the bridge checks the live call's token.
+REPLY_TOKEN_FIELD_MAX_CHARS=64
 # Say text must never carry a reply token (vrt_ and 32 base64url characters), so the token is
 # never read aloud: SAY_HOLDS_REPLY_TOKEN_MESSAGE and REPLY_TOKEN_IN_TEXT in @agtvox/contracts
 # `reply-token.ts` (the UAT pins them together).
@@ -123,8 +123,8 @@ say_usage() {
 
 Options:
   --reply-token <token>      the reply token from the latest Agent Vox message in this
-                             conversation (also --reply-token=<token>); the bridge speaks only
-                             replies that carry the live call'\''s token
+                             conversation (also --reply-token=<token>), at most 64 Unicode
+                             code points. The bridge speaks only replies with the live call'\''s token.
 
 With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
 must close before anything is sent; from a terminal it reads nothing and reports the missing text.
@@ -180,39 +180,33 @@ say_usage_error() {
   exit 2
 }
 
-# Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
-# JSON Schema's maxLength count. In UTF-8 every byte outside 80-BF starts a code point, so the
-# count is the bytes left once continuation bytes are deleted. Counts with tr and wc in the C
-# locale, so the user's locale cannot change it and a large stdin stays fast.
-code_point_length() {
-  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
-}
-
-# Sets TEXT_BYTES to the length of $1 in bytes (the C locale makes ${#} count bytes).
-byte_length() {
+# Returns true when $1 exceeds $2 Unicode code points, leaving its length in TEXT_POINTS for
+# diagnostics. A value within the cap in bytes already fits. For longer UTF-8, each byte outside
+# 80-BF starts a code point, so counting those bytes matches the schema's maxLength in any locale.
+exceeds_code_point_limit() {
   local LC_ALL=C
-  TEXT_BYTES=${#1}
+  [ "${#1}" -gt "$2" ] || return 1
+  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
+  [ "${TEXT_POINTS}" -gt "$2" ]
 }
 
 # Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
-# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
-# [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
-# Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
-# bytes cannot be too long (every code point takes at least one byte), so the common case runs no
-# subprocess; only longer text is counted exactly.
+# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused.
 SAY_PROBLEM=""
 check_say_text() {
+  local LC_ALL=C
   local text=$1
-  text=${text#"${text%%[![:space:]]*}"}
-  text=${text%"${text##*[![:space:]]}"}
+  # ECMAScript WhiteSpace and LineTerminator, matched as UTF-8 bytes so every locale trims
+  # exactly what String.prototype.trim does.
+  # @see https://tc39.es/ecma262/#sec-trimstring
+  local whitespace=$'([\t\n\v\f\r ]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)+'
+  if [[ ${text} =~ ^${whitespace} ]]; then text=${text#"${BASH_REMATCH[0]}"}; fi
+  if [[ ${text} =~ ${whitespace}$ ]]; then text=${text%"${BASH_REMATCH[0]}"}; fi
   if [ -z "${text}" ]; then
     SAY_PROBLEM=${SAY_EMPTY}
     return 1
   fi
-  byte_length "${text}"
-  [ "${TEXT_BYTES}" -le "${SAY_MAX_CHARS}" ] && return 0
-  code_point_length "${text}"
-  if [ "${TEXT_POINTS}" -gt "${SAY_MAX_CHARS}" ]; then
+  if exceeds_code_point_limit "${text}" "${SAY_MAX_CHARS}"; then
     SAY_PROBLEM="say text is ${TEXT_POINTS} characters; the limit is ${SAY_MAX_CHARS}"
     return 1
   fi
@@ -306,6 +300,11 @@ cmd_say() {
   fi
   if ! check_say_token "${text}"; then
     echo "vox: ${SAY_PROBLEM}" >&2
+    exit 2
+  fi
+  # Enforce the field limit locally so a missing bridge cannot turn invalid input into success.
+  if exceeds_code_point_limit "${reply_token}" "${REPLY_TOKEN_FIELD_MAX_CHARS}"; then
+    echo "vox: say reply token must be at most ${REPLY_TOKEN_FIELD_MAX_CHARS} characters" >&2
     exit 2
   fi
   local token_args=()

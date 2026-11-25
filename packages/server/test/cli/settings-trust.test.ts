@@ -4,8 +4,9 @@
  *
  * Expected behavior (the bridge reads the user's own configuration only): `~/.agentvox/.env` and
  * the shell are the sources; a `.env` in the session's directory, or above it, is never read, so
- * it cannot move the event log, redirect OpenAI traffic or add loader hooks; the user's file and
- * the user's file is narrowed when needed, and a writable state directory is refused unchanged.
+ * it cannot move the event log, redirect OpenAI traffic or add loader hooks. Start-up warns when
+ * the user's file grants access to others, says whether it narrowed the permissions, and refuses a
+ * writable state directory unchanged.
  *
  * No bridge on 7331 is touched and no OpenAI call is made: the bridge starts on a free port, never
  * places a call, and is stopped. Its session socket is absent, so the bridge looks the session up
@@ -24,6 +25,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -169,6 +171,25 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(output).toContain("OPENAI_API_KEY is not set");
   });
 
+  it("warns when linked settings remain exposed without printing the key", async () => {
+    const state = join(home, ".agentvox");
+    mkdirSync(state);
+    const target = join(root, "dotfiles.env");
+    const file = join(state, ".env");
+    const key = "sk-fake-linked-settings";
+    writeFileSync(target, `OPENAI_API_KEY=${key}\n`);
+    chmodSync(target, 0o644);
+    symlinkSync(target, file);
+
+    await startBridge({}, "OPENAI_PROJECT_ID is not set");
+
+    const warning = output.split("\n").find((line) => line.includes(`.env: read ${file}`));
+    expect(warning).toMatch(/\bwarn\b.*other users may still be able to read it/);
+    expect(warning).toContain("permissions could not be narrowed");
+    expect(output).not.toContain(key);
+    expect(mode(target)).toBe(0o644);
+  });
+
   it("takes a setting from the shell over the user's file", async () => {
     mkdirSync(join(home, ".agentvox"));
     writeFileSync(
@@ -189,13 +210,16 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(events, 0o755);
     writeFileSync(join(state, ".env"), "OPENAI_API_KEY=sk-fake-home\n", { mode: 0o644 });
     chmodSync(join(state, ".env"), 0o644);
-    const old = join(events, "bridge-2026-11-09.jsonl");
+    // Dated yesterday by the real clock: the spawned bridge prunes files older than its retention
+    // window, so a fixed date would be deleted once it fell out of that window.
+    const oldName = `bridge-${new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)}.jsonl`;
+    const old = join(events, oldName);
     writeFileSync(old, "", { mode: 0o644 });
     chmodSync(old, 0o644);
     await startBridge();
     for (
       let i = 0;
-      i < 50 && !readdirSync(events).some((n) => n !== "bridge-2026-11-09.jsonl");
+      i < 50 && !readdirSync(events).some((n) => n !== oldName);
       i += 1
     )
       await new Promise((r) => setTimeout(r, 100));
@@ -203,7 +227,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(events)).toBe(0o700);
     expect(mode(join(state, ".env"))).toBe(0o600);
     expect(mode(old)).toBe(0o600);
-    const fresh = readdirSync(events).filter((n) => n !== "bridge-2026-11-09.jsonl");
+    const fresh = readdirSync(events).filter((n) => n !== oldName);
     expect(fresh.length).toBeGreaterThan(0);
     for (const name of fresh) expect(mode(join(events, name))).toBe(0o600);
     expect(output).toMatch(/warn .*narrowed/);

@@ -1,7 +1,8 @@
 /**
- * Bridge shutdown owns delivery cleanup, including work waiting on the session's inbox.
- * These tests use real listeners and a synthetic session; only the voice transport and clock
- * are replaced. Once close resolves, delivery must leave neither deadlines nor observable work.
+ * Bridge shutdown owns delivery cleanup, including work waiting on the session's inbox, and
+ * refuses new calls from the moment shutdown begins. These tests use real listeners and a
+ * synthetic session; only the voice transport and clock are replaced. Once close resolves,
+ * delivery must leave neither deadlines nor observable work.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md
  * @see https://developers.openai.com/api/docs/guides/live-delegation
@@ -21,6 +22,10 @@ import { privateHome } from "./support/private-home.js";
 /** Records outgoing event types without retaining request or reply text in test failures. */
 class ShutdownSideband implements SidebandLike {
   isOpen = true;
+  /** Lets a test keep shutdown inside the live session's close handshake. */
+  holdClose = false;
+  /** Whether the bridge has asked this live session to close. */
+  closeRequested = false;
   readonly sent: string[] = [];
   readonly #events: ((event: ConnectServerEvent) => void)[] = [];
   readonly #closes: (() => void)[] = [];
@@ -33,7 +38,10 @@ class ShutdownSideband implements SidebandLike {
 
   send(event: ConnectClientEvent): void {
     this.sent.push(event.type);
-    if (event.type === "session.close") this.close();
+    if (event.type === "session.close") {
+      this.closeRequested = true;
+      if (!this.holdClose) this.close();
+    }
   }
 
   close(): void {
@@ -53,6 +61,7 @@ let sideband: ShutdownSideband;
 let eventKinds: string[];
 let inboxSockets: Socket[];
 let inboxReceived: boolean;
+let voiceSessionsCreated: number;
 
 beforeEach(async () => {
   // Real I/O continues while every application deadline, including presence checks, is counted.
@@ -61,6 +70,7 @@ beforeEach(async () => {
   eventKinds = [];
   inboxSockets = [];
   inboxReceived = false;
+  voiceSessionsCreated = 0;
   const dir = mkdtempSync(join(tmpdir(), "vox-shutdown-"));
   const socketPath = join(dir, "inbox.sock");
   // A silent inbox keeps the post's reply window armed until its owner cancels it.
@@ -77,7 +87,10 @@ beforeEach(async () => {
     validateSessionSocket: () => Promise.resolve(process.pid),
     emit: (event) => { eventKinds.push(event.kind); },
     liveSessionDeps: {
-      createSession: () => Promise.resolve({ session: { id: "live_shutdown" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+      createSession: () => {
+        voiceSessionsCreated += 1;
+        return Promise.resolve({ session: { id: "live_shutdown" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
       connect: () => sideband,
     },
   });
@@ -105,6 +118,36 @@ async function claim(): Promise<{ id: string } | null> {
 }
 
 describe("bridge shutdown", () => {
+  it("refuses a new call while shutdown is waiting for the old voice session to close", async () => {
+    sideband.holdClose = true;
+    const closing = server.close();
+    expect(sideband.closeRequested).toBe(true);
+
+    let startSettled = false;
+    const starting = postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
+      surface: { host: "page", role: "media", id: "shutdown-racing-tab" },
+      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { sdpOffer: "v=0 second offer" } },
+    }).then((answer) => {
+      startSettled = true;
+      return answer;
+    });
+    await vi.waitFor(() => {
+      expect(startSettled || server.stateStore.state.call.phase === "connecting").toBe(true);
+    });
+
+    sideband.holdClose = false;
+    sideband.close();
+    const answer = await starting;
+    await closing;
+
+    expect(answer.body).toMatchObject({
+      type: "rejected",
+      reason: "not-allowed-now",
+      message: "The bridge is stopping.",
+    });
+    expect(voiceSessionsCreated).toBe(1);
+  });
+
   it.each(["confirmation", "busy-turn extension", "claimed-request start bound", "inbox reply"] as const)(
     "stopping the bridge cancels pending delivery timers: %s",
     async (pending) => {

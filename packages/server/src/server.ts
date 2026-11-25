@@ -7,7 +7,8 @@
  *
  * The HTTP surface has two listeners on one router: the loopback TCP port and the private socket
  * in `~/.agentvox/run/` (see `private-socket.ts`). Terminal-only routes require the socket; the bridge starts only
- * when both are bound, except on Windows, which has no socket.
+ * when both are bound, except on Windows, which has no socket. Shutdown bounds the drain of active
+ * HTTP connections on both listeners. The surface transport owns closure of upgraded WebSockets.
  *
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
@@ -28,6 +29,8 @@
  *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
+ *  - Once shutdown begins, accepts neither a new call start nor a placement whose asynchronous
+ *    session choice finishes late, even while listeners remain open to drain existing work.
  *  - A person pressing Call in another session is asked before the existing call ends. A clear
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
@@ -403,11 +406,16 @@ export class AgentVoxServer {
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
   #closing = 0;
   /**
-   * Why the bridge asked each live session to close, kept until that session has ended: its
-   * socket can close after the bridge stops waiting (the close timed out), and that end is still
-   * the one the bridge asked for, never a drop.
+   * Why the bridge asked each live session to close, kept until its finalizer runs. A completed
+   * close wait is an end even when the transport reports closure later, and is still the ending
+   * the bridge asked for, never a drop.
    */
   readonly #closeRequests = new WeakMap<LiveVoiceSession, CloseRequest>();
+  /**
+   * Idempotent per-session cleanup, shared by voice events and the completed close wait so token
+   * retirement and router cleanup do not depend on when the transport reports closure.
+   */
+  readonly #liveFinalizers = new WeakMap<LiveVoiceSession, () => void>();
   /**
    * A call placed from the bound session that no page has started yet (the contracts package's
    * `CallPlacement`); null when none. It belongs to the bound session, so a bind elsewhere
@@ -416,8 +424,9 @@ export class AgentVoxServer {
   #placement: CallPlacement | null = null;
 
   /**
-   * Set once a stop has been agreed to (`POST /api/bridge/stop`) and never cleared: the process is
-   * about to exit, so no new call may start or be placed, since the exit would cut it.
+   * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
+   * may start or be placed while true because process exit would cut it. A stop that cannot finish
+   * its required hang-up restores normal operation.
    */
   #stopping = false;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
@@ -863,6 +872,7 @@ export class AgentVoxServer {
     this.#publishState();
     try {
       await live.close();
+      this.#liveFinalizers.get(live)?.();
     } finally {
       this.#closing -= 1;
       this.#publishState();
@@ -1150,6 +1160,7 @@ export class AgentVoxServer {
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#liveFinalizers.delete(live);
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
       this.#closeRequests.delete(live);
@@ -1180,6 +1191,9 @@ export class AgentVoxServer {
       });
       this.#publishStatus();
     };
+    this.#liveFinalizers.set(live, () => {
+      ended("close-timeout");
+    });
     live.on("closed", (event) => {
       this.#emit({
         level: "info",
@@ -1303,11 +1317,13 @@ export class AgentVoxServer {
 
   /**
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
-   * listener. Resolves once the listener has closed, every command it started has exited, and the
+   * listeners. Resolves once both listeners have closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
-   * process right after leaves no phone call's state in the bucket and no child running.
+   * process right after leaves no phone call's state in the bucket and no child running. New calls
+   * are refused synchronously, before any asynchronous shutdown work begins.
    */
   async close(): Promise<void> {
+    this.#stopping = true;
     clearInterval(this.#reportSweep);
     this.#cancelSetups();
     this.#sayNotices.close();
@@ -1320,8 +1336,7 @@ export class AgentVoxServer {
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
     if (this.#live !== null) {
-      this.#closeRequests.set(this.#live, "bridge-stopping");
-      await this.#live.close();
+      await this.#closeLive(this.#live, "bridge-stopping");
     }
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
@@ -1504,6 +1519,11 @@ export class AgentVoxServer {
     return phase === "connecting" || phase === "live" || this.#placement?.status === "waiting";
   }
 
+  /** Identifies the call a person can confirm ending, including one still being placed. */
+  #upOrPlacedCallId(): string | null {
+    return this.#callUpOrPlaced() ? (this.#callId ??= this.#mintCallId()) : null;
+  }
+
   /** Clears the call notices (waiting/lapsed placement and last drop) on an explicit call action. */
   #clearCallNotices(): void {
     this.#dropped = null;
@@ -1555,14 +1575,11 @@ export class AgentVoxServer {
 
   /**
    * The session with this id as it runs now, for an adapter whose session lost its inbox socket
-   * (a resumed session runs in a new process); null when no running session has the id.
+   * (a resumed session runs in a new process). Discovery failures reject so the adapter does not
+   * mistake an unresolved retired conversation for one proven to have no successor.
    */
-  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
-    try {
-      return await (listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId));
-    } catch {
-      return null;
-    }
+  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession> {
+    return listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId);
   }
 
   /** The session `sessionId` names now: an injected resolver or its own validated report. */
@@ -1624,38 +1641,51 @@ export class AgentVoxServer {
     return { ...await this.#resolveForSurface(sessionId), listingBased };
   }
 
+  /** Refuses a placement before it can mutate call or binding state once shutdown has begun. */
+  #requirePlacementAllowed(): void {
+    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+  }
+
+  /** Describes the current call so the person can decide whether to end it. */
+  #busyCallResult(call: string): CommandResult<"call.place"> {
+    return {
+      outcome: "busy",
+      call,
+      starting: this.#callPhase() !== "live",
+      media: this.#callMedia(),
+      session: { label: this.boundSession?.label ?? "another session" },
+    };
+  }
+
   /**
    * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
-   * one session choice, so nothing else binds between the check and the bind.
+   * one session choice. A page may still start a call during lookup, and a confirmation applies
+   * only to the call the person agreed to end.
    */
   async #placeCall(
     surface: SurfaceIdentity,
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
-    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+    this.#requirePlacementAllowed();
     // With a call up or placed, the settings it uses stay as they are.
     const missing = this.#callUpOrPlaced() ? this.#voiceMissing() : this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
-    const up = this.#callUpOrPlaced();
-    if (up && boundHere) return { outcome: "here" };
-    const callId = up ? (this.#callId ??= this.#mintCallId()) : null;
-    if (callId !== null && replacing !== callId) {
-      const phase = this.#callPhase();
-      return {
-        outcome: "busy",
-        call: callId,
-        starting: phase !== "live",
-        media: this.#callMedia(),
-        session: { label: bound?.label ?? "another session" },
-      };
-    }
+    if (boundHere && this.#callUpOrPlaced()) return { outcome: "here" };
+    const callId = this.#upOrPlacedCallId();
+    if (callId !== null && replacing !== callId) return this.#busyCallResult(callId);
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
+    this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
-    if (callId !== null) await this.#hangUp(surface);
+    const currentCallId = this.#upOrPlacedCallId();
+    if (currentCallId !== null) {
+      if (currentCallId !== callId) return this.#busyCallResult(currentCallId);
+      await this.#hangUp(surface);
+    }
+    this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
@@ -1952,11 +1982,18 @@ async function olderBridgeAnswers(port: number): Promise<boolean> {
   }
 }
 
-/** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
+/** Grace period for active HTTP requests, so an unfinished upload cannot hold shutdown open. */
+const HTTP_DRAIN_TIMEOUT_MS = 500;
+
+/** Stops accepting connections and waits for the listener to close after a bounded HTTP drain. */
 function closeServer(server: HttpServer | null): Promise<void> {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve) => {
+    const deadline = setTimeout(() => {
+      server.closeAllConnections();
+    }, HTTP_DRAIN_TIMEOUT_MS);
     server.close(() => {
+      clearTimeout(deadline);
       resolve();
     });
   });
