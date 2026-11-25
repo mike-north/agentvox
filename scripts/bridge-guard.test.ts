@@ -15,7 +15,16 @@
  * @see ./bridge-guard/curl-shim.ts
  */
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir, userInfo } from "node:os";
@@ -955,6 +964,43 @@ describe("the test sandbox wrapper", () => {
           });
         });
       const url = (): string => `http://127.0.0.1:${String(scratchPort)}/`;
+
+      it("refuses a nested wrapper that adds an unguarded port before starting its command", async () => {
+        const sentinel = join(dir, "inner-started");
+        const command = script(
+          "inner-command",
+          '#!/bin/bash\n: > "$1"\nexec /usr/bin/curl -q -sS --max-time 5 "$2"\n',
+        );
+        const out = await new Promise<{ code: number | string | undefined; stderr: string }>((resolve) => {
+          // The spawn guard supplies the scratch port to children. Only the inner wrapper requests it.
+          execFile(
+            "/usr/bin/env",
+            [
+              "-u",
+              EXTRA_PORTS_ENV,
+              "/bin/bash",
+              wrapper,
+              "/usr/bin/env",
+              `${EXTRA_PORTS_ENV}=${String(scratchPort)}`,
+              "/bin/bash",
+              wrapper,
+              command,
+              sentinel,
+              url(),
+            ],
+            { env: cleanEnv({ HOME: dir }), encoding: "utf8", timeout: 20_000 },
+            (err, _stdout, stderr) => resolve({ code: err === null ? 0 : err.code, stderr }),
+          );
+        });
+        expect({ code: out.code, hits, commandStarted: existsSync(sentinel) }).toEqual({
+          code: 78,
+          hits: 0,
+          commandStarted: false,
+        });
+        expect(out.stderr).toContain(
+          `the inherited sandbox does not cover requested extra port ${String(scratchPort)}`,
+        );
+      });
 
       it("is needed: an unsandboxed `env -i curl` reaches a listener on the port (control)", async () => {
         const out = await new Promise<number>((resolve) => {
