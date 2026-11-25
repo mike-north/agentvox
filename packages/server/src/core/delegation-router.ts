@@ -819,7 +819,7 @@ export class DelegationRouter {
   /** Greatest absolute output-fragment end seen: the high-water mark for audio playback. */
   #lastOutputEndMs = Number.NEGATIVE_INFINITY;
   /**
-   * Absolute end carried by the most recently received non-empty output fragment. Sentence timing
+   * Absolute end carried by the most recently received output fragment containing text. Sentence timing
    * follows this arrival-order value so consent stays tied to the fragment that completed it even
    * when transcript fragments arrive out of timeline order.
    */
@@ -1000,7 +1000,7 @@ export class DelegationRouter {
     // any later one began within this fragment.
     const firstStartMs = this.#sentenceStartMs ?? fragmentStartMs;
     this.#lastOutputEndMs = Math.max(this.#lastOutputEndMs, fragmentEndMs);
-    if (delta.delta !== "") this.#lastOutputFragmentEndMs = fragmentEndMs;
+    if (delta.delta.trim() !== "") this.#lastOutputFragmentEndMs = fragmentEndMs;
     // Stamped with when it arrived: only words that arrive after a reply is offered can say it.
     const sentences = this.#splitter.pushStamped(delta.delta, this.#now());
     sentences.forEach((sentence, i) => {
@@ -1639,6 +1639,7 @@ export class DelegationRouter {
     this.#cancelQuietTimer = null;
     this.#splitter.flush();
     this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
+    this.#lastOutputFragmentEndMs = Number.NEGATIVE_INFINITY;
     this.#sentenceStartMs = null;
     this.#lastOutputAt = Number.NEGATIVE_INFINITY;
     this.#audioUntil = Number.NEGATIVE_INFINITY;

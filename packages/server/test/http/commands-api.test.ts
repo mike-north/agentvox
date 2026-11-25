@@ -42,6 +42,7 @@ class FakeSideband implements SidebandLike {
   readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
+  holdClose = false;
 
   constructor(private readonly failMute: boolean) {}
 
@@ -55,7 +56,7 @@ class FakeSideband implements SidebandLike {
   send(event: ConnectClientEvent): void {
     if (this.failMute && event.type === "session.input_audio.mute") throw new Error("sideband is not open");
     this.sent.push(event);
-    if (event.type === "session.close") this.close();
+    if (event.type === "session.close" && !this.holdClose) this.close();
   }
 
   /** Delivers `session.started` from the service, as the sideband does once the session is up. */
@@ -371,6 +372,16 @@ describe("POST /api/surface/commands", () => {
       expect(state().call.dropped ?? null).toBe(expected);
     });
   }
+
+  it("ends a call using an unknown reason when the service does not provide a string", async () => {
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    sidebands[0]?.receive({ type: "session.closed", reason: null });
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "unknown" });
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: "voice.closed",
+      data: { reason: "unknown" },
+    }));
+  });
 
   it("a person's hang-up produces no drop warning even if the sideband disconnects", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
@@ -949,6 +960,34 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect((result as { call: string }).call).not.toBe(first);
     expect(sidebands[1]?.open).toBe(true);
     expect(placeResult(await send(BAND, "call.place", target))).toEqual(result);
+  });
+
+  it("leaves a newer call on its original session when it starts during a confirmed hang-up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, "proj-s-b"));
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+    const original = sidebands[0];
+    if (original === undefined) throw new Error("the original call must have a sideband");
+    original.holdClose = true;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    let starting: ReturnType<typeof send> | undefined;
+    try {
+      await until(() => original.sent.some((event) => event.type === "session.close"), "hang-up to reach the sideband");
+      starting = send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" });
+      await until(() => state().call.phase === "connecting", "the replacement to start");
+    } finally {
+      original.close();
+    }
+
+    const [confirmed, started] = await Promise.all([confirmation, starting]);
+    const result = placeResult(confirmed);
+    expect(result).toMatchObject({ outcome: "busy", session: { label: "proj-s-a" } });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(started.body).toMatchObject({ type: "ack" });
+    expect(server.boundSession?.sessionId).toBe("s-a");
+    expect(state().call.placement).toBeNull();
+    expect(sidebands[1]?.open).toBe(true);
   });
 
   it("places at once when the call the yes named has already ended and nothing replaced it", async () => {

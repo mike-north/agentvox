@@ -59,8 +59,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Permission bits that allow any access by the file's group or other accounts. */
 const GROUP_AND_OTHER = 0o077;
 
-/** Append access may create the file, but must never follow its final path component as a link. */
-const PRIVATE_APPEND_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW;
+/**
+ * Opens a destination for validation without following a final symlink or waiting on a FIFO.
+ * Non-regular files are rejected before anything is written.
+ */
+const PRIVATE_APPEND_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 /**
  * The order the human line names ids in: the narrowest first (the request or permission a line is

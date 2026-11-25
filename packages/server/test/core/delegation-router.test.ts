@@ -5732,7 +5732,25 @@ describe("spoken consent the bridge enforces itself", () => {
         }
         expect(decisions, completion).toEqual([]);
         expect(h.router.pendingPermission()?.requestId, completion).toBe("abcde");
+        expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data), completion).toEqual([
+          { trigger: "approve", why: "spoke-after" },
+        ]);
       }
+    });
+
+    it("does not extend a quiet-flushed verdict's spoken duration with whitespace", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onOutputTranscript(outputDelta(approvalPhrase("maple"), 5000, 5600));
+      h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+      h.router.onOutputTranscript(outputDelta(" ", 6600, 8000));
+      for (const timer of h.timers.filter((x) => !x.cancelled && x.ms === DEFAULT_QUIET_FLUSH_MS)) timer.fn();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "approve", why: "spoke-after" },
+      ]);
     });
 
     it("still counts an answer begun before the phrase ended when the model keeps talking past it", () => {
