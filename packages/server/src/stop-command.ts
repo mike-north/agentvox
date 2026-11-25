@@ -116,18 +116,24 @@ function failure(message: string): StopOutcome {
 }
 
 /**
- * Whether the private socket accepts connections; rejects unless absence or refusal proves it does
- * not. A reset counts as still accepting: a listener took the connection and then dropped it, as a
+ * Whether the private socket accepts connections. A timeout or an inconclusive error rejects.
+ * A reset counts as still accepting: a listener took the connection and then dropped it, as a
  * bridge does while it closes, so the caller should look again rather than give up.
  */
-export function socketAccepts(port: number): Promise<boolean> {
+export function socketAccepts(port: number, timeoutMs = STOP_WAIT_MS): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const socket = connect({ path: bridgeSocketPath(homedir(), port) });
+    const timeout = setTimeout(() => {
+      socket.destroy();
+      reject(Object.assign(new Error("Private socket probe timed out"), { code: "ETIMEDOUT" }));
+    }, timeoutMs);
     socket.once("connect", () => {
+      clearTimeout(timeout);
       socket.destroy();
       resolve(true);
     });
     socket.once("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timeout);
       socket.destroy();
       if (err.code === "ENOENT" || err.code === "ECONNREFUSED") resolve(false);
       else if (err.code === "ECONNRESET") resolve(true);
@@ -162,7 +168,6 @@ const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
  */
 export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps = {}): Promise<StopOutcome> {
   const fetchImpl = deps.fetchImpl ?? socketFetch(port);
-  const isListening = deps.isListening ?? socketAccepts;
   const waitMs = deps.waitMs ?? STOP_WAIT_MS;
   const env = deps.env ?? process.env;
   let response: Response;
@@ -207,7 +212,8 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       `a call is ${PHASE_WORDS[phase]}${where}, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.`,
     );
   }
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
+  const isListening = deps.isListening ?? (() => socketAccepts(port, Math.max(0, deadline - performance.now())));
   for (;;) {
     let listening: boolean;
     try {
@@ -218,10 +224,11 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       );
     }
     if (!listening) break;
-    if (Date.now() >= deadline) {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
       return failure(`Agent Vox agreed to stop but is still listening on port ${String(port)} after ${String(waitMs / 1000)} s`);
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, remaining)));
   }
   return { code: 0, stdout: `Agent Vox stopped (port ${String(port)}).\n`, stderr: "" };
 }
