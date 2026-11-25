@@ -1,6 +1,8 @@
 /**
  * Posting a user message into a running interactive Claude Code session through its inbox
  * Unix socket. Messages arrive between tool calls mid-turn, or start a new turn when idle.
+ * Connection and payload write acceptance are bounded independently so an unresponsive inbox
+ * cannot retain a caller's socket and message indefinitely.
  *
  * The transport is documented; the message line format is not (see {@link encodeInboxUserMessage}),
  * so the wire format is isolated in that single function.
@@ -10,7 +12,7 @@
 import { connect } from "node:net";
 import type { BoundSession } from "./bound-session.js";
 
-/** Default budget for connecting to the socket before the post is abandoned. */
+/** Default budget for connecting to the socket or having it accept a write. */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
 /** How long to keep listening for a response after the message is written. */
@@ -18,7 +20,7 @@ export const DEFAULT_REPLY_WINDOW_MS = 1000;
 
 /** Options for {@link postToSession}. */
 export interface PostOptions {
-  /** Maximum time to wait for the connection to be established. */
+  /** Maximum time to wait for either the connection or payload write to complete. */
   readonly timeoutMs?: number;
   /** Maximum time to collect response bytes after writing; the peer closing ends it sooner. */
   readonly replyWindowMs?: number;
@@ -68,7 +70,7 @@ export function encodeInboxUserMessage(text: string): string {
 /**
  * Connects to the session's inbox socket, sends the (optional) auth line and `text` as a user
  * message, then collects any response for a short window before closing.
- * Rejects with an error naming the socket path if the connection fails or times out.
+ * Rejects with an error naming the socket path if the connection or write fails or times out.
  * Owner cancellation rejects and releases the connection and timers; it cannot recall sent bytes.
  */
 export function postToSession(
@@ -90,13 +92,16 @@ export function postToSession(
     let connectTimer: NodeJS.Timeout | undefined = setTimeout(() => {
       fail(new Error(`Timed out after ${String(timeoutMs)} ms connecting to Claude Code inbox socket ${socketPath}`));
     }, timeoutMs);
+    let writeTimer: NodeJS.Timeout | undefined;
     let replyTimer: NodeJS.Timeout | undefined;
 
     function cleanup(): void {
       opts.signal?.removeEventListener("abort", abort);
       clearTimeout(connectTimer);
+      clearTimeout(writeTimer);
       clearTimeout(replyTimer);
       connectTimer = undefined;
+      writeTimer = undefined;
       replyTimer = undefined;
     }
 
@@ -145,8 +150,13 @@ export function postToSession(
       clearTimeout(connectTimer);
       connectTimer = undefined;
       const payload = (token === null ? "" : encodeInboxAuth(token)) + encodeInboxUserMessage(text);
+      writeTimer = setTimeout(() => {
+        fail(new Error(`Timed out after ${String(timeoutMs)} ms writing to inbox socket ${socketPath}`));
+      }, timeoutMs);
       socket.write(payload, (error) => {
         if (error || settled) return; // errors surface through the "error" event; cancellation must not rearm a timer
+        clearTimeout(writeTimer);
+        writeTimer = undefined;
         replyTimer = setTimeout(finish, replyWindowMs);
       });
     });
