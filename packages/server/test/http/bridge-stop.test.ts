@@ -480,11 +480,18 @@ describe("POST /api/bridge/stop", () => {
 });
 
 describe("a bridge built without an exit", () => {
-  it("has no stop route", async () => {
-    const bare = new AgentVoxServer({ run: "bare", home: privateHome(), config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
-    const url = `http://127.0.0.1:${String(await bare.listen())}/api/bridge/stop`;
+  it("leaves the stop route unmounted on the private socket", async () => {
+    const home = privateHome();
+    const bare = new AgentVoxServer({ run: "bare", home, config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
     try {
-      expect((await postJson(url, {}).catch(() => ({ status: 404 }))).status).toBe(404);
+      const fetchFromBare = socketFetch(await bare.listen(), home);
+      const response = await fetchFromBare("http://127.0.0.1/api/bridge/stop", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("not found");
     } finally {
       await bare.close();
     }
