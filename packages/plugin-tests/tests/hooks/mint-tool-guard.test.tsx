@@ -5,6 +5,7 @@
  * The engine world beneath the plugin serves Bash locally and counts every run.
  *
  * @see https://code.claude.com/docs/en/hooks (tool-call interception)
+ * @see https://www.gnu.org/software/bash/manual/html_node/Redirections.html
  */
 import { expect, mock, test } from "claude-code/testing";
 import { idleState, standIn } from "./testing/fake-bridge";
@@ -41,8 +42,23 @@ const MINTS = [
   `node -e 'socket.send(JSON.stringify({name:"remoteLink.mintForSession"}))'`,
 ];
 
-for (const command of MINTS) {
-  test(`the model's explicit mint is denied before Bash: ${command}`, async ($, on) => {
+/** Leading shell redirections leave the mint program and its arguments visible. */
+const REDIRECTED_MINTS = [
+  ">/dev/null vox link",
+  "> /dev/null vox link",
+  "</dev/null vox link",
+  "2>&1 vox link",
+  "2>& 1 vox link",
+  "VOX_PORT=47981 </dev/null 2>> /dev/null command vox link",
+  `>/dev/null curl https://example.invalid --data '{"command":{"name":"remoteLink.mintForSession"}}'`,
+  `&>> /dev/null curl https://example.invalid --data '{"command":{"name":"remoteLink.mintForSession"}}'`,
+];
+
+for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
+  const behavior = REDIRECTED_MINTS.includes(command)
+    ? "leading redirections cannot hide an explicit mint from the Bash guard"
+    : "the model's explicit mint is denied before Bash";
+  test(`${behavior}: ${command}`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     standIn(on, HERE, idleState(HERE));
     let runs = 0;
@@ -61,6 +77,9 @@ for (const command of MINTS) {
 for (const command of [
   "vox doctor",
   "vox session start --port 47981",
+  ">/dev/null vox doctor",
+  "2>&1 < /dev/null vox doctor",
+  "'>' target vox link",
   "vox say 'Type /agentvox:link to get a phone link.'",
   "pnpm test",
   "rg 'remoteLink.mint' packages",

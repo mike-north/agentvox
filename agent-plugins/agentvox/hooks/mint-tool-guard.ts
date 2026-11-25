@@ -1,7 +1,8 @@
 /**
  * Refuses ordinary explicit phone-link mints in the model's Bash tool. The user's
  * command uses engine-origin checks and process primitives instead, so this guard
- * never blocks its mint or the band's transport. This recognizes visible command
+ * never blocks its mint or the band's transport. Leading shell redirections
+ * preserve the command's identity for this check. This recognizes visible command
  * expressions; it is not authentication against deliberately disguised same-user
  * code, shell aliases or data reconstructed at execution time.
  */
@@ -27,17 +28,31 @@ const STDIN_REQUEST_PROGRAMS = new Set(["nc", "ncat", "socat", "websocat"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 
 /**
- * Keeps quoted arguments together while separating visible shell invocations. This
+ * Bash redirection operators, including an adjacent file descriptor where allowed.
+ *
+ * @see https://www.gnu.org/software/bash/manual/html_node/Redirections.html
+ */
+const REDIRECTION_OPERATOR = /(?:[0-9]*(?:<<<|<<-?|<[>&]?|>[>&|]?)|&>>?)/;
+
+/** Only a complete, unquoted operator can introduce a redirection operand. */
+const REDIRECTION_TOKEN = new RegExp(`^${REDIRECTION_OPERATOR.source}$`);
+
+/**
+ * Keeps quoted arguments together and separates redirection operators from their
+ * operands, preserving the executable's position within each command. This
  * is a spelling recognizer, not a shell evaluator: quoted source is inspected only
  * for a shell's -c argument, command substitution, or an explicit request program.
  */
 function commandWords(source: string): readonly (readonly string[])[] {
   const groups: string[][] = [];
   let words: string[] = [];
-  const parts = /(?:(?:\\[^\n]|[^\s'";|&()\\])|"(?:\\[\s\S]|[^"\\])*"|'[^']*')+|[;|&()\n]/g;
+  const parts = new RegExp(
+    String.raw`${REDIRECTION_OPERATOR.source}|(?:(?:\\[^\n]|[^\s'";|&()<>\\])|"(?:\\[\s\S]|[^"\\])*"|'[^']*')+|&&|[;|&()\n]`,
+    "g",
+  );
   for (const match of source.replace(/\\\n/g, "").matchAll(parts)) {
     const part = match[0];
-    if (/^[;|&()\n]$/.test(part)) {
+    if (/^(?:&&|[;|&()\n])$/.test(part)) {
       if (words.length > 0) groups.push(words);
       words = [];
     } else words.push(part);
@@ -51,10 +66,14 @@ function wordValue(word: string): string {
   return word.replace(/["']/g, "").replace(/\\([\s\S])/g, "$1");
 }
 
-/** The first visible program after ordinary environment and command wrappers. */
-function programAt(words: readonly string[]): number {
+/** The first visible program after leading redirections, assignments and wrappers. */
+function programAt(raw: readonly string[], words: readonly string[]): number {
   let at = 0;
   while (at < words.length) {
+    if (REDIRECTION_TOKEN.test(raw[at] ?? "")) {
+      at += 2;
+      continue;
+    }
     const word = words[at] ?? "";
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { at++; continue; }
     const name = word.split("/").at(-1) ?? "";
@@ -93,7 +112,7 @@ export function isMintBashCommand(command: unknown): boolean {
       }
     }
     const words = raw.map(wordValue);
-    const at = programAt(words);
+    const at = programAt(raw, words);
     const program = words[at]?.split("/").at(-1) ?? "";
     // Session start itself verifies a fresh, owned bridge before minting in an agent environment.
     if ((program === "vox" || program === "agentvox") && words[at + 1] === "link") return true;
