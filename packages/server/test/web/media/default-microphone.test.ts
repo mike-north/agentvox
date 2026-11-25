@@ -477,6 +477,7 @@ describe("device changes that land while a move is under way", () => {
     call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
     await settled();
     call.voice.setMuted(true);
+    expect(call.devices.opened[1]?.enabled).toBe(false);
     finish();
     await settled();
     expect(call.sender.track.label).toBe("Headset microphone");
