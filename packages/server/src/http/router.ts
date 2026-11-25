@@ -25,6 +25,10 @@
  *    handler ever sees an oversized body or has to decide what to say about one. The cap does not
  *    apply to upgrades: a WebSocket carries frames, which its own server bounds.
  *
+ * Static HTML carries a framing policy so browsers display it only as a top-level document.
+ * This keeps another page from disguising companion controls, including the one that creates a
+ * phone link.
+ *
  * One router serves every listener the bridge has: its TCP port and its private socket
  * ({@link Listener}). Each listener gets its own `node:http` server from {@link Router.createServer},
  * and every request's context names the listener it arrived on, so a policy can depend on the
@@ -389,7 +393,11 @@ export class Router {
       const info = await stat(file);
       if (!info.isFile()) throw new Error("not a file");
       const body = await readFile(file);
-      res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream", "content-length": body.byteLength });
+      const extension = extname(file);
+      if (extension === ".html") {
+        res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+      }
+      res.writeHead(200, { "content-type": MIME[extension] ?? "application/octet-stream", "content-length": body.byteLength });
       res.end(body);
     } catch {
       sendText(res, 404, "not found");
