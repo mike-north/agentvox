@@ -646,6 +646,27 @@ describe("MailboxService polling", () => {
     h.service.noteCallEnded();
   });
 
+  it("keeps the invitation pending and the laptop call live after a whitespace-only phone offer", async () => {
+    const h = harness();
+    h.call.live = "laptop";
+    const minted = await h.service.mint();
+    const link = linkOf(minted.link);
+    const answerKey = `calls/${link.id}/answer`;
+    await putOffer(h.fake, link, offerJson({ sdp: " \t\r\n", clientId: "client-1" }));
+    await tick();
+    // WebCrypto runs outside the fake clock. Wait for the poll to reject or answer the offer.
+    await vi.waitFor(() => {
+      const ignored = h.events.some((event) => event.kind === "mailbox.offer-ignored");
+      expect(ignored || h.fake.objects.has(answerKey)).toBe(true);
+    });
+    expect(h.service.status()).toEqual({ pending: { id: minted.id, expiresAt: minted.expiresAt }, remoteLive: false });
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.reserveCall).not.toHaveBeenCalled();
+    expect(h.answerOffer).not.toHaveBeenCalled();
+    expect(h.call.live).toBe("laptop");
+    expect(h.fake.objects.has(answerKey)).toBe(false);
+  });
+
   // Regression: an offer in the stop window made the mailbox hand the laptop's call over (telling
   // the laptop page it moved to the phone) and then left the phone to time out.
   it("refuses a laptop-call offer as stopping, without handing the call over or opening a session", async () => {
