@@ -106,6 +106,8 @@ export interface FakeBridge {
   readonly claims: { id: string; text: string; context?: { rows: { id: string; text: string }[]; fallback: string } }[];
   /** Context rows awaiting a compatible session's claim. */
   readonly contextRows: { id: string; text: string }[];
+  /** Delays delivery of the next fetched context claim after the bridge has selected its row. */
+  holdContextClaimUntil: Promise<void> | null;
   /**
    * What `POST /api/reply-token` answers: a status and body, as the bridge's route would (its
    * `{ token, handoff }`, or nulls); 404 by default, as a bridge without the route answers.
@@ -219,6 +221,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     duringPoll: null,
     claims: [],
     contextRows: [],
+    holdContextClaimUntil: null,
     replyToken: { status: 404, body: { error: "not found" } },
     duringReplyToken: null,
     holdReplyToken: false,
@@ -466,7 +469,13 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     }
     const sent = Object.fromEntries(Object.entries(e.init?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
     const served = serve("fetch", e.init?.method ?? "GET", e.url, e.init?.body, sent);
-    if (!bridge.holdReplyToken || new URL(e.url).pathname !== "/api/reply-token") return served;
+    const path = new URL(e.url).pathname;
+    if (path === "/api/context/claim" && bridge.holdContextClaimUntil !== null) {
+      const release = bridge.holdContextClaimUntil;
+      bridge.holdContextClaimUntil = null;
+      return release.then(() => served);
+    }
+    if (!bridge.holdReplyToken || path !== "/api/reply-token") return served;
     bridge.holdReplyToken = false;
     return new Promise<typeof served>((resolve) => {
       heldReplyTokens.push(() => {

@@ -1,4 +1,7 @@
-/** A plugin claims context only on proven surfaces and acknowledges the exact stored row. */
+/**
+ * Context claims stay within their binding and acknowledge only the exact row stored.
+ * @see ../../../../docs/superpowers/specs/2026-11-12-settled-exchange-delivery.md
+ */
 import { expect, mock, test } from "claude-code/testing";
 import { liveState, standIn } from "./testing/fake-bridge";
 
@@ -198,6 +201,32 @@ test("rebinding the same session invalidates its earlier receipts", async ($, on
   engine.bridge.claims.push({ id: "d-1", text: "short signal", context: { rows: [{ id: "row-1", text: ROW }], fallback: "full request" } });
   await clock.advance(2_000);
   expect(submitted).toEqual(["full request"]);
+});
+
+test("a delayed context claim cannot append a row after a same-session rebind", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const session = mock.session(on);
+  const engine = standIn(on, HERE, liveState(HERE));
+  const claimResponse = Promise.withResolvers<undefined>();
+  engine.bridge.holdContextClaimUntil = claimResponse.promise;
+  engine.bridge.contextRows.push({ id: "row-1", text: ROW });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  try {
+    await clock.advance(2_000);
+    expect(engine.bridge.contextRows).toEqual([]);
+    expect(session.appended()).toEqual([]);
+    const bound = engine.bridge.state.session;
+    if (bound === null) throw new Error("expected a bound session");
+    engine.bridge.change({ session: { ...bound, bindingGeneration: bound.bindingGeneration + 1 } });
+    await clock.advance(2_000);
+  } finally {
+    claimResponse.resolve(undefined);
+  }
+  await clock.advance(2_000);
+  expect(session.appended()).toEqual([]);
+  expect(engine.bridge.hits.filter((hit) => hit.path === "/api/context/receipt").map((hit) => hit.body)).toEqual([
+    { sessionId: HERE, id: "row-1", stored: false },
+  ]);
 });
 
 test("a pending append cannot restore a receipt after a same-session rebind", async ($, on) => {
