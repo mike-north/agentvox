@@ -312,7 +312,13 @@ export class TranscriptAssembler {
       .map((group) => ({ group, turn: this.#turnOf(group) }))
       .filter(({ turn }) => turn.text !== "")
       .at(-1);
-    if (latest === undefined || cutMs - latest.turn.endMs > this.#turnGapMs) return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [] };
+    if (
+      latest === undefined ||
+      latest.turn.startMs - cutMs > this.#turnGapMs ||
+      cutMs - latest.turn.endMs > this.#turnGapMs
+    ) {
+      return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [] };
+    }
     const words = latest.group.filter((f) => f.text.trim() !== "");
     const unclaimed = words.filter((f) => f.claimedBy === null);
     if (unclaimed.length === 0) {
