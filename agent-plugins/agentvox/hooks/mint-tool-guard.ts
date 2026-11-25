@@ -65,14 +65,10 @@ function wordValue(word: string): string {
   return word.replace(/["']/g, "").replace(/\\([\s\S])/g, "$1");
 }
 
-/** The first visible program after leading redirections, assignments and wrappers. */
-function programAt(raw: readonly string[], words: readonly string[]): number {
+/** The first visible program after ordinary environment and command wrappers. */
+function programAt(words: readonly string[]): number {
   let at = 0;
   while (at < words.length) {
-    if (REDIRECTION_TOKEN.test(raw[at] ?? "")) {
-      at += 2;
-      continue;
-    }
     const word = words[at] ?? "";
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { at++; continue; }
     const name = word.split("/").at(-1) ?? "";
@@ -99,10 +95,20 @@ function programAt(raw: readonly string[], words: readonly string[]): number {
   return at;
 }
 
+/** A here-string supplies literal input. Other redirection operands name a target, not a request. */
+function requestText(words: readonly string[]): string {
+  return words.filter((_, index) => {
+    const before = words[index - 1] ?? "";
+    return !REDIRECTION_TOKEN.test(before) || before.endsWith("<<<");
+  }).join(" ");
+}
+
 /** Whether an ordinary explicit Bash expression would ask for a phone invitation. */
 export function isMintBashCommand(command: unknown): boolean {
   if (typeof command !== "string") return false;
-  for (const raw of commandWords(command)) {
+  const groups = commandWords(command);
+  let inputText: string | undefined;
+  for (const raw of groups) {
     // A substitution in double quotes still executes; single-quoted text does not.
     for (const word of raw) {
       if (word.startsWith("'")) continue;
@@ -110,17 +116,20 @@ export function isMintBashCommand(command: unknown): boolean {
         if (isMintBashCommand(nested[1])) return true;
       }
     }
-    const words = raw.map(wordValue);
-    const at = programAt(raw, words);
+    const words = raw.filter((word, index) =>
+      !REDIRECTION_TOKEN.test(word) && !REDIRECTION_TOKEN.test(raw[index - 1] ?? "")
+    ).map(wordValue);
+    const at = programAt(words);
     const program = words[at]?.split("/").at(-1) ?? "";
     if ((program === "vox" || program === "agentvox") && words[at + 1] === "link") return true;
     if (REQUEST_PROGRAMS.has(program)) {
-      const request = raw.join(" ");
-      if (MINT_NAME.test(request)) return true;
+      if (MINT_NAME.test(requestText(raw))) return true;
       // A visible piped JSON body belongs to the request reading stdin, not to its producer.
-      if (STDIN_REQUEST_PROGRAMS.has(program) && MINT_NAME.test(command)) return true;
       const readsStdin = words.some(word => word === "@-" || /^-d@-$/.test(word) || /^--data(?:-binary|-raw)?=@-$/.test(word));
-      if (readsStdin && command.includes(COMMAND_PATH) && MINT_NAME.test(command)) return true;
+      if (STDIN_REQUEST_PROGRAMS.has(program) || readsStdin) {
+        inputText ??= groups.map(requestText).join(" ");
+        if (MINT_NAME.test(inputText) && (STDIN_REQUEST_PROGRAMS.has(program) || inputText.includes(COMMAND_PATH))) return true;
+      }
     }
     if (SHELLS.has(program)) {
       const commandFlag = words.findIndex((word, index) => index > at && /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
