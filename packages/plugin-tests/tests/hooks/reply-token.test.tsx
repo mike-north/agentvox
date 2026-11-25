@@ -154,6 +154,40 @@ function liveWithToken(generation: number, media: "laptop" | "phone" = "laptop")
   return liveState(HERE, { call: { phase: "live", media, placement: null, tokenGeneration: generation } });
 }
 
+test("does not count a denied call-start append as delivery and retries the same token", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, liveWithToken(1));
+  answering(engine, TOKEN);
+  let appendAttempts = 0;
+  const storedRows: unknown[] = [];
+  on("session.append", async (_, e, next) => {
+    appendAttempts += 1;
+    if (appendAttempts === 1) {
+      return { deny: "refused" };
+    }
+    const result = await next(e);
+    storedRows.push(result.message);
+    return result;
+  });
+
+  await $.session.start(start);
+  await clock.advance(1_000);
+  expect(tokenAsks(engine)).toBe(1);
+  expect(appendAttempts).toBe(1);
+  expect(storedRows).toEqual([]);
+
+  await clock.advance(4_000);
+  expect(tokenAsks(engine)).toBe(2);
+  expect(appendAttempts).toBe(2);
+  expect(storedRows).toEqual([
+    expect.objectContaining({
+      type: "user",
+      isMeta: true,
+      content: [{ type: "text", text: row(TOKEN) }],
+    }),
+  ]);
+});
+
 // Regression: a call replaced in place never stops being live, so the band, keyed on "a live call
 // bound here", never fetched the replacing call's token, and Claude's replies were refused.
 test("hands over the new token when the call is replaced while it stays live", async ($, on) => {

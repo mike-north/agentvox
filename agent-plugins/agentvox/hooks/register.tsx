@@ -67,6 +67,9 @@
  * start a turn in every host: an idle desktop session drops it. While this module polls, the
  * bridge hands each request out here once and never posts it to the inbox too.
  * See docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
+ *
+ * The call-start token handoff retries an unconfirmed append while the same call remains bound
+ * here. Delivery requires the host to confirm it stored the complete hidden user row.
  */
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, Timer } from "claude-code";
@@ -350,13 +353,13 @@ interface TokenHandoff {
    * once per call it sees go live, as before).
    */
   generation: number | null;
-  /** Whether a call-start row is owed, and whether one already appended for this token counts. */
-  owed: "new" | "again" | null;
-  /** Whether a request for the row is in flight; one at a time. */
+  /** The pending handoff, with a distinct identity for each call transition or compaction. */
+  owed: { readonly kind: "new" | "again" } | null;
+  /** Prevents overlapping handoffs while a bridge answer or host receipt is pending. */
   asking: boolean;
   /**
-   * The row appended last, kept in memory only (never stored or drawn), so that seeing the same
-   * call again after a missed poll does not append its row twice.
+   * The last row confirmed stored, cached in memory to deduplicate handoffs when the same call
+   * comes back into view.
    */
   appendedRow: string | null;
 }
@@ -732,26 +735,27 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
 function observeTokenCall(token: TokenHandoff, state: BridgeState, sessionId: string): void {
   const seen = state.call.phase === "live" && state.session?.id === sessionId ? sessionId : null;
   const generation = seen === null ? null : (state.call.tokenGeneration ?? null);
-  if (seen === null) token.owed = null;
-  else if (seen !== token.seen || generation !== token.generation) token.owed = "new";
+  if (seen === null) {
+    token.owed = null;
+  } else if (seen !== token.seen || generation !== token.generation) {
+    token.owed = { kind: "new" };
+  }
   token.seen = seen;
   token.generation = generation;
 }
 
 /**
  * Hands the live call's reply token to this session's main conversation, when a row is owed: asks
- * the bridge for the call-start row and appends it as a hidden row (`$.session.append`, stored
- * `isMeta`, no turn, never a subagent's conversation). A bridge without the route (404), one with
- * no live call for this session, and a malformed answer each end the attempt with nothing drawn; an
- * unreachable bridge leaves the row owed for the next tick. Nothing is appended if the session
- * moved on while the band asked.
+ * the bridge for the call-start row and appends it as a hidden user row without starting a turn.
+ * A bridge without the route (404), one with no live call for this session, and a malformed answer
+ * each end the attempt silently. An unreachable bridge or unconfirmed append leaves the row owed
+ * for the next tick. Nothing is appended if the session moved on while the band asked.
  * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md ("How the mod gets the token")
  */
 async function handOverToken($: EngineInterface, link: BandLink): Promise<void> {
   const { token } = link;
   const owed = token.owed;
   const sessionId = token.seen;
-  const generation = token.generation;
   if (owed === null || sessionId === null || token.asking) return;
   token.asking = true;
   try {
@@ -760,13 +764,19 @@ async function handOverToken($: EngineInterface, link: BandLink): Promise<void> 
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId }),
     });
-    // A token seen to change while the band asked is still owed: the answer may predate it.
-    if (token.owed === owed && token.generation === generation) token.owed = null;
     const row = res.ok ? callStartRow(res.text) : null;
-    if (row === null || (owed === "new" && row === token.appendedRow)) return;
-    if (token.seen !== sessionId || (await $.session.id()) !== sessionId) return;
-    token.appendedRow = row;
-    await $.session.append({ message: { type: "user", content: [{ type: "text", text: row }] } });
+    const needsAppend = row !== null && (owed.kind === "again" || row !== token.appendedRow);
+    if (needsAppend && token.seen === sessionId && (await $.session.id()) === sessionId) {
+      const receipt = await $.session.append({ message: { type: "user", content: [{ type: "text", text: row }] } });
+      if (!storedContext(receipt, row)) {
+        return;
+      }
+      token.appendedRow = row;
+    }
+    // A newer call or compaction can owe another row while this handoff is in flight.
+    if (token.owed === owed) {
+      token.owed = null;
+    }
   } catch {
     // The bridge went away mid-request, or the session refused the row; a later tick decides again.
   } finally {
@@ -1533,7 +1543,9 @@ export const register: Register = (on) => {
     }
     try {
       const result = await next(e);
-      if (main && result.skip === undefined && link.token.seen !== null) link.token.owed = "again";
+      if (main && result.skip === undefined && link.token.seen !== null) {
+        link.token.owed = { kind: "again" };
+      }
       return result;
     } finally {
       if (main) {
