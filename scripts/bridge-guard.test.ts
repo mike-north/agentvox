@@ -989,7 +989,9 @@ describe("the test sandbox wrapper", () => {
               url(),
             ],
             { env: cleanEnv({ HOME: dir }), encoding: "utf8", timeout: 20_000 },
-            (err, _stdout, stderr) => resolve({ code: err === null ? 0 : err.code, stderr }),
+            (err, _stdout, stderr) => {
+              resolve({ code: err === null ? 0 : (err.code ?? undefined), stderr });
+            },
           );
         });
         expect({ code: out.code, hits, commandStarted: existsSync(sentinel) }).toEqual({
