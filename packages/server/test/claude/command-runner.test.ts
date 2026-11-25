@@ -1,11 +1,12 @@
 /**
  * Tests for the bridge's command runner: it runs commands as `execRunCommand` does, and when it is
- * closed no child it started is left running. Each child is a real `/bin/sh` that records its own
- * pid, so a test can check that the process is gone rather than trusting the runner's word.
+ * closed no child or stdout reader it owns is left running. Shell children record their own pid,
+ * and the inherited-stdout fixture records reader closure, so tests can inspect those resources
+ * rather than trusting the runner's word.
  *
  * Expected behavior comes from the runner's contract in `src/claude/run-command.ts`: close sends
- * `SIGTERM`, then `SIGKILL` after the grace period, and resolves once every child has exited; a
- * run after close starts nothing.
+ * `SIGTERM`, then `SIGKILL` after the grace period, and resolves once every child and stdout reader
+ * has settled; a run after close starts nothing.
  *
  * @see https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback
  */
@@ -15,11 +16,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { COMMAND_STOP_GRACE_MS, createCommandRunner, type CommandRunner } from "../../src/claude/run-command.js";
+import {
+  COMMAND_STOP_GRACE_MS,
+  COMMAND_TIMEOUT_MS,
+  createCommandRunner,
+  type CommandRunner,
+} from "../../src/claude/run-command.js";
 
 const runners: CommandRunner[] = [];
+const descendants = new Set<number>();
 afterEach(async () => {
-  for (const runner of runners.splice(0)) await runner.close();
+  vi.useRealTimers();
+  for (const runner of runners.splice(0)) {
+    await runner.close();
+  }
+  for (const pid of descendants) {
+    if (alive(pid)) {
+      process.kill(pid, "SIGKILL");
+    }
+  }
+  descendants.clear();
 });
 
 function runner(): CommandRunner {
@@ -49,9 +65,118 @@ async function startShell(commands: CommandRunner, script: string): Promise<{ pi
   return { pid: Number(readFileSync(pidFile, "utf8").trim()), result };
 }
 
+/** Process identities written by the inherited-stdout fixture before its direct process exits. */
+interface HeldStdoutProcesses {
+  readonly direct: number;
+  readonly descendant: number;
+}
+
+/** Reads the two decimal process ids emitted by the controlled stdout-holder fixture. */
+function readHeldStdoutProcesses(path: string): HeldStdoutProcesses {
+  const match = /^(\d+):(\d+)$/.exec(readFileSync(path, "utf8"));
+  const direct = match?.[1];
+  const descendant = match?.[2];
+  if (direct === undefined || descendant === undefined) {
+    throw new Error("stdout-holder fixture wrote invalid process identities");
+  }
+  return { direct: Number(direct), descendant: Number(descendant) };
+}
+
+/** The resources used to prove that a command run releases an inherited stdout reader. */
+interface HeldStdoutCommand {
+  readonly readerClosedFile: string;
+  readonly result: Promise<string>;
+}
+
+/** Yields without using the command deadline timer controlled by the timeout regression test. */
+async function yieldToProcessEvents(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/** Waits for an external process condition while Vitest controls only timeout timers. */
+async function waitForProcessCondition(condition: () => boolean): Promise<void> {
+  while (!condition()) {
+    await yieldToProcessEvents();
+  }
+}
+
+/** Starts a successful direct process whose bounded descendant keeps the command's stdout open. */
+async function startHeldStdout(commands: CommandRunner): Promise<HeldStdoutCommand> {
+  const fixtureRoot = mkdtempSync(join(tmpdir(), "vox-held-stdout-"));
+  const processesFile = join(fixtureRoot, "processes.json");
+  const readerClosedFile = join(fixtureRoot, "reader-closed");
+  const fixture = fileURLToPath(new URL("fixtures/inherited-stdout-holder.ts", import.meta.url));
+  const result = commands.run(process.execPath, ["--import", "tsx", fixture, processesFile, readerClosedFile]);
+  result.catch(() => undefined);
+
+  await waitForProcessCondition(() => existsSync(processesFile));
+  const processes = readHeldStdoutProcesses(processesFile);
+  descendants.add(processes.descendant);
+  await waitForProcessCondition(() => !alive(processes.direct));
+  await yieldToProcessEvents();
+  return { readerClosedFile, result };
+}
+
+/** Maximum wait for local process and stream events after the runner has acted. */
+const SETTLEMENT_PROOF_MS = 1_000;
+
+/** Observable promise outcome used to prove a run does not remain pending. */
+type Settlement =
+  | { readonly status: "fulfilled" }
+  | { readonly status: "rejected"; readonly message: string }
+  | { readonly status: "pending" };
+
+/** Reports whether `promise` settles within the local event-delivery allowance. */
+async function settlementWithin(promise: Promise<unknown>): Promise<Settlement> {
+  return Promise.race([
+    promise.then<Settlement, Settlement>(
+      () => ({ status: "fulfilled" }),
+      (error: unknown) => ({
+        status: "rejected",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    ),
+    new Promise<Settlement>((resolve) => {
+      setTimeout(() => {
+        resolve({ status: "pending" });
+      }, SETTLEMENT_PROOF_MS);
+    }),
+  ]);
+}
+
 describe("createCommandRunner", () => {
   it("resolves with a command's stdout", async () => {
     await expect(runner().run("/bin/sh", ["-c", "echo hello"])).resolves.toBe("hello\n");
+  });
+
+  it("rejects by the deadline when an exited command leaves stdout open", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const command = await startHeldStdout(runner());
+
+    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+    vi.useRealTimers();
+
+    await expect(settlementWithin(command.result)).resolves.toEqual({
+      status: "rejected",
+      message: `${process.execPath} failed: timed out after ${String(COMMAND_TIMEOUT_MS)} ms`,
+    });
+    await vi.waitFor(() => {
+      expect(readFileSync(command.readerClosedFile, "utf8")).toBe("closed");
+    });
+  });
+
+  it("closes the reader and rejects a run whose exited command left stdout open", async () => {
+    const commands = runner();
+    const command = await startHeldStdout(commands);
+
+    await expect(settlementWithin(commands.close())).resolves.toEqual({ status: "fulfilled" });
+
+    await expect(settlementWithin(command.result)).resolves.toMatchObject({ status: "rejected" });
+    await vi.waitFor(() => {
+      expect(readFileSync(command.readerClosedFile, "utf8")).toBe("closed");
+    });
   });
 
   it("rejects a command that exits non-zero", async () => {
