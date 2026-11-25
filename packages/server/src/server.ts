@@ -1555,14 +1555,11 @@ export class AgentVoxServer {
 
   /**
    * The session with this id as it runs now, for an adapter whose session lost its inbox socket
-   * (a resumed session runs in a new process); null when no running session has the id.
+   * (a resumed session runs in a new process). Discovery failures reject so the adapter does not
+   * mistake an unresolved retired conversation for one proven to have no successor.
    */
-  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
-    try {
-      return await (listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId));
-    } catch {
-      return null;
-    }
+  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession> {
+    return listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId);
   }
 
   /** The session `sessionId` names now: an injected resolver or its own validated report. */
