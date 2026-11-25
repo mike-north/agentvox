@@ -57,7 +57,7 @@ import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
 import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
-import { redact } from "./observability/redact.js";
+import { providerErrorRedactor, redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
@@ -1073,9 +1073,10 @@ export class AgentVoxServer {
       sessionLabel: bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
     });
+    const projectId = this.#voiceSettings.openaiProjectId;
     const live = await LiveVoiceSession.create({
       apiKey,
-      projectId: this.#voiceSettings.openaiProjectId,
+      projectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions,
@@ -1133,28 +1134,21 @@ export class AgentVoxServer {
       lastVoiceActivityAt = Date.now();
       this.#delegation.onOutputTranscript(event);
     });
+    const redactProviderError = providerErrorRedactor(apiKey, projectId);
     live.on("error", (error) => {
-      const message =
-        error.source === "server"
-          ? `${error.event.error.code}: ${error.event.error.message}${error.event.client_event_id === undefined ? "" : ` (answering ${error.event.client_event_id})`}`
-          : error.error.message;
+      const provider = error.source === "server" ? error.event : null;
+      const errorText = redactProviderError(error.source === "server" ? error.event.error.message : error.error.message);
+      const code = provider === null ? null : redactProviderError(provider.error.code);
+      const clientEventId = provider?.client_event_id === undefined ? null : redactProviderError(provider.client_event_id);
+      const message = code === null ? errorText : `${code}: ${errorText}${clientEventId === null ? "" : ` (answering ${clientEventId})`}`;
       this.#emit({
         level: "error",
         src: "voice",
         kind: "voice.error",
         msg: `voice: ${message}`,
         ids: { call: live.sessionId },
-        data:
-          error.source === "server"
-            ? {
-                source: "server",
-                code: error.event.error.code,
-                message: error.event.error.message,
-                clientEventId: error.event.client_event_id ?? null,
-              }
-            : { source: "client", code: null, message: error.error.message, clientEventId: null },
+        data: { source: provider === null ? "client" : "server", code, message: errorText, clientEventId },
       });
-      // Surfaces get the same redaction the event log applies, so no key shape reaches a page.
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
     });
     const ended = (why: string, sideband?: SidebandClose) => {
@@ -1185,7 +1179,11 @@ export class AgentVoxServer {
             ? { reason: why }
             : {
                 reason: why,
-                sideband: { code: sideband.code, closeReason: boundCloseReason(sideband.reason), unsent: sideband.unsent },
+                sideband: {
+                  code: sideband.code,
+                  closeReason: boundCloseReason(redactProviderError(sideband.reason)),
+                  unsent: sideband.unsent,
+                },
                 msSinceLastVoiceActivity: lastVoiceActivityAt === null ? null : Date.now() - lastVoiceActivityAt,
               },
       });

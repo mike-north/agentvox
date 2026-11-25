@@ -386,6 +386,33 @@ describe("close handshake", () => {
     expect(sideband.closeCalls).toBe(1);
   });
 
+  it("ignores a retired sideband's speech and errors while retaining its close reason", async () => {
+    const { session, sideband } = setup();
+    const transcript = vi.fn();
+    const closed = vi.fn();
+    const error = vi.fn();
+    session.on("error", error);
+    session.on("outputTranscript", transcript);
+    session.on("closed", closed);
+
+    const done = session.close();
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+    await done;
+
+    sideband.receive({
+      type: "session.output_transcript.delta",
+      event_id: "late-output",
+      delta: "Old call speech.",
+      start_ms: 100,
+      end_ms: 200,
+    });
+    sideband.fail(new Error("Old transport closed."));
+    sideband.receive(closedEvent);
+    expect(transcript).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledExactlyOnceWith(closedEvent);
+  });
+
   it("resolves early if the sideband drops mid-handshake", async () => {
     const { session, sideband } = setup();
     const done = session.close();

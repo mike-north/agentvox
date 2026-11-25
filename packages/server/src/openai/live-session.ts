@@ -310,6 +310,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       this.#handle(event);
     });
     this.#sideband.on("error", (error) => {
+      if (this.#finished) return;
       this.#transportErrors += 1;
       this.emit("error", { source: "transport", error });
     });
@@ -429,6 +430,8 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   }
 
   #handle(event: ConnectServerEvent): void {
+    // Late close reasons still serve diagnostics. Other events belong to the retired call.
+    if (this.#finished && event.type !== "session.closed") return;
     switch (event.type) {
       case "session.started":
         this.emit("started", event);

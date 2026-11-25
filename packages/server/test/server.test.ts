@@ -382,7 +382,7 @@ describe("say-no-call: never claim a dropped reply was sent", () => {
       await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
       vi.useRealTimers();
 
-      expect(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: "sess-bound" })).toEqual({
+      expect.soft(await postSocketJson(requireSocket(server.socketPath), "/api/reply-token", { sessionId: "sess-bound" })).toEqual({
         status: 200,
         body: { token: null, handoff: null },
       });
