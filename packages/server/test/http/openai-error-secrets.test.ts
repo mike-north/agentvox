@@ -397,4 +397,53 @@ describe("OpenAI call-start diagnostics", () => {
       expect(terminal.join("\n")).not.toMatch(leak);
     }
   });
+
+  it.each([
+    { kind: "recognized credential shapes", projectId: "proj_test_not_real_0123456789abcdef", apiKey: "sk-fake_0123456789abcdef" },
+    { kind: "exact configured credentials", projectId: PROJECT_ID, apiKey: API_KEY },
+  ])("redacts $kind from a sideband error in the page and logs", async ({ projectId, apiKey }) => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+    sideband.emit({
+      type: "error",
+      event_id: "e-project",
+      error: {
+        type: "invalid_request_error",
+        code: `refused_${projectId}: ${apiKey}`,
+        message: `OpenAI project ${projectId} was refused for ${apiKey} (project ${projectId})`,
+      },
+      client_event_id: `answering ${apiKey} / ${projectId}`,
+    });
+    await page.until((frame) => frame.type === "event" && JSON.stringify(frame).includes("voice:"));
+    await log.flush();
+
+    const outputs = {
+      frames: page.raw.join("\n"),
+      file: await eventFiles(),
+      terminal: terminal.join("\n"),
+    };
+    for (const [where, text] of Object.entries(outputs)) {
+      expect(text, `${where} exposes the project ID`).not.toContain(projectId);
+      expect(text, `${where} exposes the API key`).not.toContain(apiKey);
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-project]");
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-key]");
+    }
+  });
+
+  it("redacts configured credentials from the sideband's close reason before logging it", async () => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+
+    sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).not.toContain(API_KEY);
+    expect(file).not.toContain(PROJECT_ID);
+    expect(file).toContain('"closeReason":"Refused [redacted:openai-key] for [redacted:openai-project]"');
+  });
 });
