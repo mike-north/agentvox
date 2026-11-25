@@ -41,6 +41,7 @@ import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { DEFAULT_HISTORY_LIMIT } from "../../src/bridge/request-ledger.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
 import type { ScheduleTimer } from "../../src/util/timers.js";
 
@@ -1162,6 +1163,35 @@ describe("DelegationRouter", () => {
     expect(h.voice[0]?.content).toContain("socket refused");
     expect(inFlightIds(h)).toEqual([]);
     expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(0);
+  });
+
+  it("releases failed requests' utterance metadata even when failures exceed ledger history", async () => {
+    const h = harness();
+    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    h.postShouldFail = true;
+    const requestIds = Array.from({ length: DEFAULT_HISTORY_LIMIT + 1 }, (_, index) => `d_failed_${String(index)}`);
+    // Capture the private map through the first request's utterance insertion so the test can check retention directly.
+    const mapSet = vi.spyOn(Map.prototype, "set");
+    let utterancesByRequest: unknown;
+    try {
+      h.router.onInputTranscript(inputDelta("Synthetic request.", 100, 500));
+      await h.router.onDelegation(delegation("d_failed_0", 600));
+      const insertion = mapSet.mock.calls.findIndex(([key, value]) => key === "d_failed_0" && Array.isArray(value) && value.length > 0);
+      utterancesByRequest = mapSet.mock.contexts[insertion];
+    } finally {
+      mapSet.mockRestore();
+    }
+    if (!(utterancesByRequest instanceof Map)) throw new Error("expected utterance metadata for the first request");
+
+    for (const [index, id] of requestIds.entries()) {
+      if (index === 0) continue;
+      const start = index * 2_000 + 100;
+      h.router.onInputTranscript(inputDelta("Synthetic request.", start, start + 400));
+      await h.router.onDelegation(delegation(id, start + 500));
+    }
+
+    expect(h.events.filter((event) => event.kind === "request.undelivered").map((event) => event.ids?.request)).toEqual(requestIds);
+    expect([...utterancesByRequest.keys()]).toEqual([]);
   });
 
   /**
