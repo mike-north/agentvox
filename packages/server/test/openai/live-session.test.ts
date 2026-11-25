@@ -439,7 +439,7 @@ describe("buildSessionConfig", () => {
     expect(config.audio).toEqual({ output: { voice: "marin" } });
   });
 
-  it("restricts the browser data channel to captions and lifecycle events and sends nothing", () => {
+  it("regression: keeps raw OpenAI errors off the browser data channel", () => {
     expect(config.client?.data_channel).toEqual({
       allowed_client_events: ["session.close", "session.input_audio.mute", "session.input_audio.unmute"],
       allowed_server_events: [
@@ -447,9 +447,9 @@ describe("buildSessionConfig", () => {
         { type: "session.closed" },
         { type: "session.input_transcript.delta" },
         { type: "session.output_transcript.delta" },
-        { type: "error" },
       ],
     });
+    expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("error");
     expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("session.delegation.created");
   });
 });
