@@ -1430,6 +1430,7 @@ export class AgentVoxServer {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
+      if (wasCancelled(setup)) throw new CallSetupCancelledError();
     }
     if (wasCancelled(setup)) throw new CallSetupCancelledError();
     const bound = this.boundSession;
@@ -1579,15 +1580,17 @@ export class AgentVoxServer {
       ended("close-timeout");
     });
     live.on("closed", (event) => {
+      const reportedReason: unknown = event.reason;
+      const reason = typeof reportedReason === "string" ? reportedReason : "unknown";
       this.#emit({
         level: "info",
         src: "voice",
         kind: "voice.closed",
-        msg: `voice session ${live.sessionId} closed: ${event.reason}`,
+        msg: `voice session ${live.sessionId} closed: ${reason}`,
         ids: { call: live.sessionId },
-        data: { reason: event.reason },
+        data: { reason },
       });
-      ended(event.reason);
+      ended(reason);
     });
     live.on("disconnected", (close) => {
       ended("disconnected", close);
@@ -2143,6 +2146,8 @@ export class AgentVoxServer {
       await this.#hangUp(surface);
     }
     this.#requirePlacementAllowed();
+    const newerCallId = this.#upOrPlacedCallId();
+    if (newerCallId !== null) return this.#busyCallResult(newerCallId);
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });

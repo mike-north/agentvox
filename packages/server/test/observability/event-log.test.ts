@@ -11,6 +11,7 @@
  */
 import {
   chmodSync,
+  constants,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,11 +21,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as files from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_EVENTS_DIR, EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "../../src/observability/event-log.js";
 import type { EmitInput, LoggedEvent } from "../../src/observability/events.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 /** The fixed instant every test's clock reports. */
 const NOW = new Date("2026-11-02T19:06:13.412Z");
@@ -349,6 +353,17 @@ describe("EventLog permissions", () => {
     expect(mode(file)).toBe(0o600);
     // Only the log's own files are touched.
     expect(mode(other)).toBe(0o644);
+  });
+
+  it("opens an event destination in nonblocking mode so a special file cannot stall log shutdown", async () => {
+    const openFile = vi.mocked(files.open);
+    openFile.mockClear();
+    const log = openLog();
+    log.emit(started());
+    await log.close();
+    const flags = openFile.mock.calls.find(([path]) => path === join(dir, TODAY_FILE))?.[1];
+    expect(typeof flags === "number" && (flags & constants.O_NONBLOCK) !== 0).toBe(true);
+    expect(log.writeErrors).toBe(0);
   });
 
   it("leaves a symlinked events directory and its existing log files unchanged", async () => {

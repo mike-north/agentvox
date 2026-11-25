@@ -208,6 +208,45 @@ describe("event fan-out", () => {
     expect(delegations).toEqual([validDelegation]);
   });
 
+  it.each([
+    ["session.input_transcript.delta", "inputTranscript"],
+    ["session.output_transcript.delta", "outputTranscript"],
+  ] as const)("drops malformed %s payloads and forwards the next transcript", (type, channel) => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const transcripts: unknown[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on(channel, (event) => transcripts.push(event));
+
+    const valid = { type, event_id: "valid", delta: "hello", start_ms: 100, end_ms: 400 };
+    sideband.receive({ ...valid, delta: null });
+    sideband.receive({ ...valid, start_ms: "100" });
+    sideband.receive(valid);
+
+    expect(transcripts).toEqual([valid]);
+    expect(errors).toHaveLength(2);
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        source: "transport",
+        error: { message: `Invalid ${type} event from the Live sideband` },
+      });
+    }
+  });
+
+  it("reports a malformed API error as a bounded diagnostic", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    session.on("error", (error) => errors.push(error));
+
+    sideband.receive({ type: "error", event_id: "missing_error_details" });
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid error event from the Live sideband" },
+    });
+  });
+
   it("surfaces API error events as server errors with their client_event_id", () => {
     const { session, sideband } = setup();
     const errors: LiveSessionError[] = [];

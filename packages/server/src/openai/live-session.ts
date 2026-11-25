@@ -8,7 +8,7 @@
  * API diagnostics stay on that sideband so the bridge can redact them before notifying a page.
  *
  * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
- * delegation router depends on, validating delegation events before exposing them to that trusted
+ * delegation router depends on, validating payloads before exposing them to that trusted
  * surface. The sideband connection is injected as a {@link SidebandLike} so the session logic is
  * testable without a network; {@link connectSideband} is the only code that touches the real SDK
  * socket.
@@ -171,13 +171,6 @@ export type LiveSessionError =
       readonly error: Error;
     };
 
-/**
- * Fixed diagnostic for malformed delegation events. Payload values stay out of errors because a
- * peer can make them arbitrarily large or include content that must not reach logs or surfaces.
- */
-const INVALID_DELEGATION_EVENT_MESSAGE =
-  "Invalid session.delegation.created event from the Live sideband";
-
 /** True when a value satisfies the complete Live delegation event contract used by the bridge. */
 function isDelegationCreatedEvent(event: unknown): event is DelegationCreatedEvent {
   if (!isRecord(event) || !isRecord(event["delegation"])) return false;
@@ -195,6 +188,21 @@ function isDelegationCreatedEvent(event: unknown): event is DelegationCreatedEve
     delegation["type"] === "delegation" &&
     (delegation["response_id"] === undefined || typeof delegation["response_id"] === "string")
   );
+}
+
+/** Validates the text and timeline fields consumed by the transcript and consent paths. */
+function hasTranscriptFields(event: unknown): boolean {
+  return isRecord(event) && typeof event["delta"] === "string" &&
+    typeof event["start_ms"] === "number" && Number.isFinite(event["start_ms"]) &&
+    typeof event["end_ms"] === "number" && Number.isFinite(event["end_ms"]);
+}
+
+/** Validates the fields logged and forwarded to surfaces when the service reports an error. */
+function hasServerErrorFields(event: unknown): boolean {
+  if (!isRecord(event)) return false;
+  const error = event["error"];
+  return isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string" &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string");
 }
 
 /** Whether an untrusted decoded JSON value has named fields that can be validated individually. */
@@ -447,6 +455,14 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.#resolveClose?.();
   }
 
+  /** Keep malformed payload values out of diagnostics, logs and surfaces. */
+  #malformedEvent(type: ConnectServerEvent["type"]): void {
+    this.emit("error", {
+      source: "transport",
+      error: new Error(`Invalid ${type} event from the Live sideband`),
+    });
+  }
+
   #handle(event: ConnectServerEvent): void {
     switch (event.type) {
       case "session.started":
@@ -454,26 +470,26 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         break;
       case "session.delegation.created":
         if (!isDelegationCreatedEvent(event)) {
-          this.emit("error", {
-            source: "transport",
-            error: new Error(INVALID_DELEGATION_EVENT_MESSAGE),
-          });
+          this.#malformedEvent("session.delegation.created");
           break;
         }
         this.emit("delegation", event);
         break;
       case "session.input_transcript.delta":
-        this.emit("inputTranscript", event);
+        if (hasTranscriptFields(event)) this.emit("inputTranscript", event);
+        else this.#malformedEvent(event.type);
         break;
       case "session.output_transcript.delta":
-        this.emit("outputTranscript", event);
+        if (hasTranscriptFields(event)) this.emit("outputTranscript", event);
+        else this.#malformedEvent(event.type);
         break;
       case "session.closed":
         this.emit("closed", event);
         this.#finish();
         break;
       case "error":
-        this.emit("error", { source: "server", event });
+        if (hasServerErrorFields(event)) this.emit("error", { source: "server", event });
+        else this.#malformedEvent(event.type);
         break;
       default:
         break;
