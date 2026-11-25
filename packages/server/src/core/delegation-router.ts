@@ -2383,8 +2383,10 @@ export class DelegationRouter {
     });
     if (requestId !== null) {
       this.#earlyOutcomeWords.end(requestId);
-      // A held reply speaks for its own request, which may no longer be the turn now open.
-      if (requestId === current?.id) this.#saidInTurn = true;
+      // A held reply can reach the voice after its own turn ended.
+      if (this.#openTurn !== null && this.#inFlight(requestId)?.turn === this.#openTurn) {
+        this.#saidInTurn = true;
+      }
     }
     const waiting = requestId === null ? this.#waiting()[0] : undefined;
     const earlierTurn = waiting !== undefined;
