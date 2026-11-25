@@ -760,9 +760,9 @@ export class DelegationRouter {
    */
   readonly #seenCodewords = new Set<string>();
   /**
-   * Absolute start of each fragment of the user's speech transcribed in this call, in arrival
-   * order (only fragments holding a letter or digit). Speech from an earlier call answers nothing
-   * now, so the list starts empty with each call.
+   * Absolute start of each fragment of the user's speech transcribed in this binding and call, in
+   * arrival order (only fragments holding a letter or digit). Speech from an earlier binding or
+   * call answers nothing now, so the list starts empty at either boundary.
    */
   #callSpeech: number[] = [];
   /** Trigger phrases waiting for a late transcript of the user's speech, oldest first. */
@@ -1630,6 +1630,17 @@ export class DelegationRouter {
 
   onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null; readonly preservePending?: boolean }): void {
     if (this.#isClosed()) return;
+    // A binding boundary invalidates both the words and the speech evidence that could authorize
+    // them; output arriving afterward starts a fresh sentence timeline for the new binding.
+    this.#cancelQuietTimer?.();
+    this.#cancelQuietTimer = null;
+    this.#splitter.flush();
+    this.#lastOutputEndMs = Number.NEGATIVE_INFINITY;
+    this.#sentenceStartMs = null;
+    this.#lastOutputAt = Number.NEGATIVE_INFINITY;
+    this.#audioUntil = Number.NEGATIVE_INFINITY;
+    this.#voicedReplyAudioUntil = Number.NEGATIVE_INFINITY;
+    this.#callSpeech = [];
     const observingGap = this.#gap !== null;
     this.#clearRecap();
     if (observingGap) this.#gap = { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
