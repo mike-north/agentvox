@@ -356,6 +356,14 @@ describe("the guard as a hook program", () => {
     expect(log).toEqual([{ event: "PreToolUse", sessionId: "s1", toolUseId: "toolu_1", tool: "Bash", input: "VOX_PORT=7331 vox say hi", allow: false, reason: expect.stringContaining("may not name that port") as unknown }]);
   });
 
+  it("blocks a refused tool call with exit code 2 when the audit log cannot be written", () => {
+    const log = scratchDir("agentvox-e2e-guard-log-");
+    const payload = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", tool_use_id: "toolu_1", tool_name: "Bash", tool_input: bash("echo 7331") });
+    const { status, stderr } = runGuard(payload, {}, { log });
+    expect(status).toBe(2);
+    expect(stderr).toContain("; refusing");
+  });
+
   it("lets an allowed tool call through with exit code 0 and logs it", () => {
     const payload = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", tool_use_id: "toolu_2", tool_name: "Bash", tool_input: bash("git status") });
     const { status, log } = runGuard(payload);
