@@ -70,9 +70,12 @@ class FakeSideband implements SidebandLike {
     this.closeCalls += 1;
   }
 
-  /** Delivers a decoded server event as the SDK's "event" channel would. */
-  receive(event: ConnectServerEvent): void {
-    for (const l of this.#listeners.event) l(event);
+  /**
+   * Delivers a decoded JSON value as the SDK's "event" channel does. The SDK asserts its static
+   * event union after checking only the top-level `type`, so malformed known events belong here.
+   */
+  receive(event: unknown): void {
+    for (const l of this.#listeners.event) l(event as ConnectServerEvent);
   }
 
   fail(error: Error): void {
@@ -175,6 +178,34 @@ describe("event fan-out", () => {
     expect(inputs).toEqual([inputEvt]);
     expect(outputs).toEqual([outputEvt]);
     expect(closed).toEqual([closedEvent]);
+  });
+
+  it("regression: a malformed delegation event reports a bounded error and leaves the next delegation usable", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const delegations: DelegationCreatedEvent[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on("delegation", (event) => delegations.push(event));
+    const validDelegation: DelegationCreatedEvent = {
+      type: "session.delegation.created",
+      event_id: "event_valid_delegation",
+      offset_ms: 4200,
+      delegation: { id: "deleg_valid", target: "client", type: "delegation" },
+    };
+
+    sideband.receive({
+      type: "session.delegation.created",
+      event_id: "event_without_delegation",
+      offset_ms: 4100,
+    });
+    sideband.receive(validDelegation);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid session.delegation.created event from the Live sideband" },
+    });
+    expect(delegations).toEqual([validDelegation]);
   });
 
   it("surfaces API error events as server errors with their client_event_id", () => {
