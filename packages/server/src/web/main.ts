@@ -428,10 +428,11 @@ const transcript = new TranscriptLog();
 const ROLE_LABEL: Record<TranscriptRole, string> = { user: "You", assistant: "Voice" };
 
 /**
- * Reflects one transcript change in the list. The list follows the newest turn unless the user
- * has scrolled up to read something earlier, in which case their position is left alone.
+ * Reflects a recorded transcript change in the list. A discarded fragment leaves the list alone.
+ * The list follows the newest turn unless the user has scrolled up to read something earlier.
  */
-function renderTranscriptChange(change: TranscriptChange): void {
+function renderTranscriptChange(change: TranscriptChange | null): void {
+  if (change === null) return;
   const nearBottom = transcriptList.scrollHeight - transcriptList.scrollTop - transcriptList.clientHeight < 40;
   transcriptList.querySelector(".empty")?.remove();
   const id = `turn-${String(change.turn.id)}`;
@@ -979,7 +980,8 @@ function onVoiceState(state: VoiceState): void {
   decide({ type: "local-call", phase: localCallPhase(state) });
   followCallBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
-  if (facts.voice !== "idle" && state === "idle") transcript.endSession();
+  // An idle cleanup also completes Forget when the user pressed it between calls.
+  if (state === "idle") transcript.endSession();
   const patch: Partial<MutableFacts> = { voice: state };
   if (state === "connecting") {
     delete facts.dropped;
@@ -1110,6 +1112,7 @@ forgetButton.addEventListener("click", () => {
   });
   const waited = new Promise<void>((resolve) => setTimeout(resolve, FORGET_WAIT_MS));
   void Promise.race([told, waited]).then(() => {
+    transcript.forgetCurrentSession();
     transcriptList.replaceChildren(createElement("li", "empty", "Nothing said yet."));
     voice.end();
   });
