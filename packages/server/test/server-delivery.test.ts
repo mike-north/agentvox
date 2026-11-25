@@ -5,6 +5,8 @@
  * a session whose plugin is polling gets the request through `/api/requests/claim` and nothing on
  * its inbox socket; a session with no plugin polling gets it on the inbox socket and nothing to
  * claim. Either way the request's UserPromptSubmit confirms it and its Stop ends the delegation.
+ * Claimed delivery remains under observation across retirement until lifecycle evidence proves
+ * loss or makes the request eligible for a successor conversation.
  *
  * Design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
  *
@@ -117,6 +119,8 @@ let inbox: Server;
 let inboxLines: string[];
 /** Every event the bridge recorded, by kind. */
 let eventKinds: string[];
+/** Test-controlled socket presence lets lifecycle cases observe discovery without wall-clock waits. */
+let presenceSocketExists: (path: string) => Promise<boolean>;
 
 beforeEach(async () => {
   sideband = new ScriptedSideband();
@@ -127,6 +131,7 @@ beforeEach(async () => {
   inboxBehavior = "hang-up";
   onInboxLine = null;
   inboxPostsFinished = 0;
+  presenceSocketExists = () => Promise.resolve(true);
   const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
   inbox = await listenInbox(socketPath, inboxLines);
   const deps: LiveSessionDeps = {
@@ -149,6 +154,10 @@ beforeEach(async () => {
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     home: privateHome(),
     liveSessionDeps: deps,
+    presence: {
+      probe: { processAlive: () => true, socketExists: (path) => presenceSocketExists(path) },
+      intervalMs: 20,
+    },
     emit: (event) => {
       eventKinds.push(event.kind);
     },
@@ -888,6 +897,40 @@ describe("a module-reported session clears while a call is live", () => {
     expect(moved.id).toBe(old.id);
     expect(inboxLines).toEqual([]);
     expect((await postSocketJson(socket, "/api/requests/delivered", { sessionId: NEW_ID, requestId: moved.id })).status).toBe(200);
+  });
+  it("does not treat failed discovery during retirement as proof that a claimed request was lost", async () => {
+    const path = await prepareModule();
+    speakAndDelegate("d_discovery_failed", "check the build");
+    const old = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+    expect(old.id).toBe("d_discovery_failed");
+
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: ++reportSequence })).status).toBe(200);
+    let oldSocketPresent = true;
+    let observedMissingSocket: (() => void) | undefined;
+    const missingSocketObserved = new Promise<void>((resolve) => { observedMissingSocket = resolve; });
+    presenceSocketExists = (candidate) => {
+      const exists = candidate !== path || oldSocketPresent;
+      if (!exists) observedMissingSocket?.();
+      return Promise.resolve(exists);
+    };
+    await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
+    oldSocketPresent = false;
+    await missingSocketObserved;
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+    expect(eventKinds).not.toContain("request.session-gone");
+    expect(eventKinds).not.toContain("request.undelivered");
+    expect(state().agent.requests).toEqual([{ id: old.id, delivery: "delivered" }]);
+
+    inbox = await listenInbox(path, inboxLines);
+    oldSocketPresent = true;
+    await report(NEW_ID, path);
+    expect((await postSocketJson(socket, "/api/requests/dropped", { sessionId: SESSION_ID, requestId: old.id, reason: "session-changed" })).status).toBe(200);
+    const moved = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
+    expect(moved.id).toBe(old.id);
+    expect(eventKinds).toContain("request.reoffered");
+    expect(eventKinds).not.toContain("request.undelivered");
   });
   it("follows the new report without retirement and accepts a late mismatch from the old claim", async () => {
     const path = await prepareModule();
