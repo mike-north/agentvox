@@ -11,6 +11,7 @@
  *
  * @see https://curl.se/docs/manpage.html#--data-urlencode
  * @see https://url.spec.whatwg.org/#application/x-www-form-urlencoded
+ * @see https://tc39.es/ecma262/#sec-trimstring
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
@@ -1379,6 +1380,13 @@ describe("vox say", () => {
       expect(events).toEqual([{ sessionId: "s-42", text: text.trim() }]);
     });
 
+    it.each(["C", "C.UTF-8"])("does not count nonbreaking space padding toward the text cap in %s", async (locale) => {
+      const res = await run(["say", `\u00a0${ENGLISH_AT_CAP}\u00a0`], { env: { LC_ALL: locale } });
+
+      expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
+      expect(events).toEqual([{ sessionId: "s-42", text: ENGLISH_AT_CAP }]);
+    });
+
     // Bug: `vox say` left the limit to the bridge, so over-long text exited 0 with the
     // bridge-down text when no bridge was running, while the MCP tool rejected it.
     it.each([
@@ -1751,7 +1759,7 @@ describe("clients released before the reply token, against a bridge that refuses
   });
 });
 
-describe("vox say, reading VOX_PORT", () => {
+describe("vox say preflight with a recording transport", () => {
   let fakeBin: string;
   let urlFile: string;
 
@@ -1768,6 +1776,30 @@ describe("vox say, reading VOX_PORT", () => {
 
   afterEach(() => {
     rmSync(fakeBin, { recursive: true, force: true });
+  });
+
+  it.each(["C", "C.UTF-8"])("rejects nonbreaking-space-only text before calling curl in %s", async (locale) => {
+    const res = await run(["say", "\u00a0\u00a0"], { env: { LC_ALL: locale, PATH: `${fakeBin}:/usr/bin:/bin` } });
+
+    expect(existsSync(urlFile)).toBe(false);
+    expect(res.code).toBe(2);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("vox: say needs the text to speak\n");
+  });
+
+  // The shared say contract caps the optional reply token at 64 code points.
+  // @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The say contract")
+  it.each(["x", "😀"])("calls curl at 64 reply-token code points and rejects 65 before transport (%s)", async (point) => {
+    const options = { env: { PATH: `${fakeBin}:/usr/bin:/bin` } };
+
+    expect((await run(["say", "--reply-token", point.repeat(64), "Hi."], options)).code).toBe(0);
+    expect(readFileSync(urlFile, "utf8")).toBe(`http://127.0.0.1:${String(port)}/api/tools/say`);
+    rmSync(urlFile);
+
+    const res = await run(["say", "--reply-token", point.repeat(65), "Hi."], options);
+
+    expect(existsSync(urlFile)).toBe(false);
+    expect(res).toEqual({ code: 2, stdout: "", stderr: "vox: say reply token must be at most 64 characters\n" });
   });
 
   async function urlPostedFor(voxPort: string): Promise<string> {
