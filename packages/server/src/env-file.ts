@@ -22,7 +22,7 @@
  * The voice settings can be read again while the bridge runs, so a key added after start-up
  * reaches the next call without a restart.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
@@ -94,11 +94,12 @@ export interface UserEnvFile {
  */
 function readBoundedRegularFile(
   path: string,
-  purpose: "load" | "diagnose",
+  purpose: "load" | "diagnose" | "scan-project",
 ): { text: string; permissions: FilePermissions | null } | null {
   let descriptor: number | undefined;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+    descriptor = openSync(path, purpose === "scan-project" ? flags | constants.O_NOFOLLOW : flags);
     const info = fstatSync(descriptor);
     if (!info.isFile() || info.size > MAX_ENV_FILE_BYTES) return null;
 
@@ -197,18 +198,11 @@ const SETTING_LINES: readonly (readonly [SettingName, RegExp])[] = ENV_FILE_SETT
 
 /**
  * The text of `file` for a read-only scan, or null when it is not a plain, small regular file. The
- * file is not followed if it is a symlink and is never opened if it is a pipe or a device, so a
- * planted `.env` cannot make the scan block or grow without bound. Nothing about the file is
- * changed (its mode included).
+ * scan refuses symlinks, reads only from regular descriptors and bounds the read even if a file
+ * grows. Nothing about the file is changed (its mode included).
  */
 function scannableEnvText(file: string): string | null {
-  try {
-    const info = lstatSync(file);
-    if (!info.isFile() || info.size > MAX_ENV_FILE_BYTES) return null;
-    return readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
+  return readBoundedRegularFile(file, "scan-project")?.text ?? null;
 }
 
 /**

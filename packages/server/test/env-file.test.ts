@@ -8,7 +8,8 @@
  * @see https://nodejs.org/api/util.html#utilparseenvcontent
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, fchmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import type * as fsModule from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,10 +24,10 @@ import {
   userNameSetIn,
 } from "../src/env-file.js";
 
-// Use the real filesystem and simulate a volume that refuses the permission change.
-vi.mock(import("node:fs"), async (importOriginal) => {
-  const fs = await importOriginal();
-  return { ...fs, fchmodSync: vi.fn(fs.fchmodSync) };
+// Use the real filesystem and allow individual tests to simulate permission failures or concurrent writes.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof fsModule>();
+  return { ...fs, fchmodSync: vi.fn(fs.fchmodSync), fstatSync: vi.fn(fs.fstatSync), lstatSync: vi.fn(fs.lstatSync) };
 });
 
 let root: string;
@@ -199,17 +200,19 @@ describe("rereadVoiceSettings", () => {
 
   // Regression: opening a settings FIFO for a blocking read stopped both bridge startup and the
   // live settings reread. A child turns that hang into a bounded test failure.
-  it.each(["fifo", "symlink-to-fifo"])(
-    "does not block startup or live settings rereads when the settings path is a %s",
-    (kind) => {
+  describe.each(["fifo", "symlink-to-fifo"])("when the settings path is a %s", (kind) => {
+    it.each([
+      { reader: "readUserEnvFile", args: "", expected: { file: null, values: {}, permissions: null } },
+      { reader: "rereadVoiceSettings", args: "{}, ", expected: { openaiApiKey: null, openaiProjectId: null } },
+    ])("$reader returns promptly", ({ reader, args, expected }) => {
       const fifo = join(root, "settings-pipe");
       execFileSync("mkfifo", [fifo]);
       const file = kind === "fifo" ? fifo : join(root, "settings-link.env");
       if (kind === "symlink-to-fifo") symlinkSync(fifo, file);
       const module = fileURLToPath(new URL("../src/env-file.ts", import.meta.url));
       const script =
-        `import { readUserEnvFile, rereadVoiceSettings } from ${JSON.stringify(module)};\n` +
-        `console.log(JSON.stringify({ read: readUserEnvFile(${JSON.stringify(file)}), reread: rereadVoiceSettings({}, ${JSON.stringify(file)}) }));`;
+        `import { ${reader} } from ${JSON.stringify(module)};\n` +
+        `console.log(JSON.stringify(${reader}(${args}${JSON.stringify(file)})));`;
       const run = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
         cwd: fileURLToPath(new URL("..", import.meta.url)),
         timeout: 8_000,
@@ -218,13 +221,9 @@ describe("rereadVoiceSettings", () => {
       });
       expect(run.error).toBeUndefined();
       expect(run.status).toBe(0);
-      expect(JSON.parse(run.stdout.trim())).toEqual({
-        read: { file: null, values: {}, permissions: null },
-        reread: { openaiApiKey: null, openaiProjectId: null },
-      });
-    },
-    15_000,
-  );
+      expect(JSON.parse(run.stdout.trim())).toEqual(expected);
+    }, 15_000);
+  });
 });
 
 describe("ignoredProjectEnvFiles", () => {
@@ -292,6 +291,27 @@ describe("ignoredProjectEnvFiles", () => {
     mkdirSync(project, { recursive: true });
     writeFileSync(join(project, ".env"), `OPENAI_API_KEY=x\n${"A=b\n".repeat(40_000)}`);
     expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+  });
+
+  it("skips a project .env that grows past the scan limit after the size check", () => {
+    const project = join(root, "project");
+    mkdirSync(project);
+    const file = join(project, ".env");
+    writeFileSync(file, "OPENAI_API_KEY=fake\n");
+    const before = statSync(file);
+    const grow = () => {
+      writeFileSync(file, `OPENAI_API_KEY=fake\n${"A=b\n".repeat(40_000)}`);
+      return before;
+    };
+    vi.mocked(lstatSync).mockImplementationOnce(grow);
+    vi.mocked(fstatSync).mockImplementationOnce(grow);
+    try {
+      expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+      expect(statSync(file).size).toBeGreaterThan(before.size);
+    } finally {
+      vi.mocked(lstatSync).mockReset();
+      vi.mocked(fstatSync).mockReset();
+    }
   });
 
   // Regression: a repository can commit `.env` as a symlink to a pipe or device. Reading it

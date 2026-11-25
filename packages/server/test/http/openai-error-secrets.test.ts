@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import { EventLog, humanLine, newRunId } from "../../src/observability/event-log.js";
-import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
 
@@ -26,7 +26,8 @@ const MASKED_KEY = "sk-...abcd";
 /** The same refusal as OpenAI words it, with the masked key in the middle. */
 const OPENAI_401_TEXT = `Incorrect API key provided: ${MASKED_KEY}. You can find your API key at https://platform.openai.com/account/api-keys.`;
 /** A fake configured project ID distinctive enough to detect in every error sink. */
-const PROJECT_ID = "proj_test_not_real_0123456789abcdef";
+const PROJECT_ID = "fake-configured-project.0123456789abcdef";
+const API_KEY = "fake-configured-key+0123456789abcdef";
 /** Anything that would show a piece of the key, or OpenAI's own words. */
 const LEAKS = [/sk-/, /abcd/, /Incorrect API key/];
 
@@ -47,7 +48,13 @@ class FakeSideband implements SidebandLike {
   }
 
   close(): void {
-    for (const l of this.#listeners.get("close") ?? []) l();
+    this.disconnect({ code: 1000, reason: "", unsent: 0 });
+  }
+
+  disconnect(close: SidebandClose): void {
+    const listeners = this.#listeners.get("close") ?? [];
+    this.#listeners.delete("close");
+    for (const l of listeners) (l as (event: SidebandClose) => void)(close);
   }
 
   emit(event: ConnectServerEvent): void {
@@ -122,7 +129,7 @@ beforeEach(async () => {
   refuseKey = true;
   page = null;
   server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: PROJECT_ID },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: API_KEY, openaiProjectId: PROJECT_ID },
     publicDir: dir,
     home: privateHome(),
     emit: log.emit,
@@ -194,7 +201,10 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
     }
   });
 
-  it("keeps the active OpenAI project ID in a sideband error away from the page and logs", async () => {
+  it.each([
+    { kind: "recognized credential shapes", projectId: "proj_test_not_real_0123456789abcdef", apiKey: "sk-fake_0123456789abcdef" },
+    { kind: "exact configured credentials", projectId: PROJECT_ID, apiKey: API_KEY },
+  ])("redacts $kind from a sideband error in the page and logs", async ({ projectId, apiKey }) => {
     refuseKey = false;
     page = await PageSocket.open(wsUrl);
     page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
@@ -204,10 +214,10 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
       event_id: "e-project",
       error: {
         type: "invalid_request_error",
-        code: `project_${PROJECT_ID}`,
-        message: `OpenAI project ${PROJECT_ID} was refused`,
+        code: `refused_${projectId}: ${apiKey}`,
+        message: `OpenAI project ${projectId} was refused for ${apiKey} (project ${projectId})`,
       },
-      client_event_id: `answering_${PROJECT_ID}`,
+      client_event_id: `answering ${apiKey} / ${projectId}`,
     });
     await page.until((frame) => frame.type === "event" && JSON.stringify(frame).includes("voice:"));
     await log.flush();
@@ -218,8 +228,25 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
       terminal: terminal.join("\n"),
     };
     for (const [where, text] of Object.entries(outputs)) {
-      expect(text, `${where} exposes the project ID`).not.toContain(PROJECT_ID);
+      expect(text, `${where} exposes the project ID`).not.toContain(projectId);
+      expect(text, `${where} exposes the API key`).not.toContain(apiKey);
       expect(text, `${where} does not show redaction`).toContain("[redacted:openai-project]");
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-key]");
     }
+  });
+
+  it("redacts configured credentials from the sideband's close reason before logging it", async () => {
+    refuseKey = false;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+
+    sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).not.toContain(API_KEY);
+    expect(file).not.toContain(PROJECT_ID);
+    expect(file).toContain('"closeReason":"Refused [redacted:openai-key] for [redacted:openai-project]"');
   });
 });

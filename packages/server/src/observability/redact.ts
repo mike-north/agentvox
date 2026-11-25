@@ -1,8 +1,9 @@
 /**
  * The bridge's shared redaction pass: strips every secret shape the bridge handles from a value
  * before the value reaches an outbound diagnostic sink (the event file, the terminal or a
- * surface), so the no-secrets invariant holds even for an event added carelessly. It runs at each
- * sink, once per event, not at the call sites.
+ * surface), so the no-secrets invariant holds even for an event added carelessly. Shape-based
+ * redaction runs at each sink. Provider errors also need literal credential redaction before the
+ * call site hands them to the sinks.
  *
  * What it removes: OpenAI key and project-id shapes (including their named environment
  * assignments), AWS access key ids, the signing parameters of a presigned URL, a mailbox link's
@@ -19,6 +20,19 @@
  * @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md (the token's shape)
  */
 import { REPLY_TOKEN_IN_TEXT } from "@agtvox/contracts";
+
+/** Redacts exact configured credentials from provider strings before they reach any sink. */
+export function providerErrorRedactor(apiKey: string, projectId: string | null): (value: unknown) => string {
+  const markers = new Map<string, string>();
+  if (apiKey !== "") markers.set(apiKey, "[redacted:openai-key]");
+  if (projectId !== null && projectId !== "") markers.set(projectId, "[redacted:openai-project]");
+  if (markers.size === 0) return (value) => String(value);
+  const patterns = [...markers.keys()]
+    .sort((left, right) => right.length - left.length)
+    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(patterns.join("|"), "g");
+  return (value) => String(value).replace(pattern, (secret) => markers.get(secret) ?? "[redacted]");
+}
 
 /** A string-level rewrite: every match of `pattern` is replaced by `replacement`. */
 interface StringRule {
