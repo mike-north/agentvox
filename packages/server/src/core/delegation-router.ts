@@ -57,6 +57,7 @@
  *  - A re-bind withdraws through the adapter of the binding it ends, never the one bound since:
  *    only that adapter knows whether a request it holds can still be taken back, or was handed
  *    over and runs in that session anyway.
+ *  - Requests carried through a session clear keep their original words for reply tracking.
  *  - A stop belongs to the binding where it began. If its interrupt or fallback message finishes
  *    after the binding changes, its outcome cannot close a turn or withdraw work in the binding
  *    now current.
@@ -738,9 +739,9 @@ export class DelegationRouter {
   /** Every reply from `say`, followed until the voice model visibly speaks it. */
   readonly #replies: ReplyTracker;
   /**
-   * The user's words of each recent spoken request, by id: what a reply written before the
-   * session saw the request quotes back to the call. In-flight requests are retained even
-   * when they exceed {@link REMEMBERED_REQUESTS}; older finished requests are pruned first.
+   * The user's words of each recent spoken request, by id, for stale reply framing and to
+   * distinguish a restatement from a spoken reply. In-flight requests are retained even when
+   * they exceed {@link REMEMBERED_REQUESTS}; older finished requests are pruned first.
    */
   readonly #requestWords = new Map<string, string>();
   readonly #splitter = new SentenceSplitter();
@@ -1702,7 +1703,16 @@ export class DelegationRouter {
     this.#assembler.beginBinding(this.#now());
     this.#afterHandover = null;
     this.#spokenSays.length = 0;
-    this.#requestWords.clear();
+    if (binding.preservePending === true) {
+      const surviving = new Set(this.#ledger.inFlight().map((record) => record.id));
+      for (const id of this.#requestWords.keys()) {
+        if (!surviving.has(id)) {
+          this.#requestWords.delete(id);
+        }
+      }
+    } else {
+      this.#requestWords.clear();
+    }
     const released = this.#releasePermissionToTerminal("the bridge was re-bound");
     // Replies held behind it were the previous session's; the call now speaks for another one.
     this.#dropHeldSays("re-bound");
