@@ -245,8 +245,14 @@ it.each(["session.bind", "call.place", "remoteLink.mintForSession"] as const)("b
   const h = await heldOffer({ resolving, choice: name });
   resolving.release();
   const result = await h.laterChoice;
-  expect(result?.type).toBe("rejected");
-  if (result?.type === "rejected") expect(result.message).toContain("original-project");
+  if (name === "call.place") {
+    // A Call whose lookup finds the phone's call now starting is told about that call, so the
+    // person can choose to end it, rather than binding over it.
+    expect(result).toMatchObject({ type: "ack", result: { outcome: "busy", starting: true, session: { label: "original-project" } } });
+  } else {
+    expect(result?.type).toBe("rejected");
+    if (result?.type === "rejected") expect(result.message).toContain("original-project");
+  }
   expect(h.server.boundSession?.sessionId).toBe("original-session");
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
