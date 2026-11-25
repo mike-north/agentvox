@@ -220,7 +220,7 @@ function harness(
   };
   h.agent = agent;
   h.router = new DelegationRouter({
-    agent: () => (h.agentBound ? agent : null),
+    agent: () => (h.agentBound ? h.agent : null),
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
@@ -3334,6 +3334,58 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     ]);
     // The user asked for the stop, so the voice hears only that Claude was interrupted.
     expect(h.voice.map((v) => v.kind)).toEqual(["thinking"]);
+  });
+
+  it.each([true, false])("does not let a pending stop affect the replacement binding when interrupt returns %s", async (interrupted) => {
+    const h = harness();
+    const firstAdapter = h.agent;
+    let interruptCalls = 0;
+    let finishInterrupt: ((value: boolean) => void) | undefined;
+    const interrupt = new Promise<boolean>((resolve) => {
+      finishInterrupt = resolve;
+    });
+    Object.assign(firstAdapter, {
+      interrupt: () => {
+        interruptCalls += 1;
+        return interrupt;
+      },
+    });
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+
+    h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 20_000, 20_500));
+    expect(interruptCalls).toBe(1);
+
+    const replacementMessages: string[] = [];
+    const replacementWithdrawals: string[] = [];
+    const replacementAdapter: AgentAdapter = {
+      ...quietAgent,
+      post: () => Promise.resolve(),
+      postMessage: (text) => {
+        replacementMessages.push(text);
+        return Promise.resolve();
+      },
+      withdraw: (id) => {
+        replacementWithdrawals.push(id);
+        return true;
+      },
+    };
+    h.agent = replacementAdapter;
+    h.router.onSessionBound({ sameSession: false, previous: { label: "first", adapter: firstAdapter } });
+    await speak(h, "d_b");
+    await speak(h, "d_c");
+    h.router.onAgentEvent(takenUp("d_b"));
+
+    finishInterrupt?.(interrupted);
+    await flushMicrotasks();
+
+    expect(replacementMessages).toEqual([]);
+    expect(replacementWithdrawals).toEqual([]);
+    expect(h.router.lastEndedRequest()).toBeNull();
+    expect(h.router.requestsInFlight()).toEqual([
+      { id: "d_b", delivery: "taken-up" },
+      { id: "d_c", delivery: "delivered" },
+    ]);
   });
 
   it("an idle notice ends a turn that sent no Stop, answering its request without a summary note", async () => {
