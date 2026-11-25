@@ -22,8 +22,9 @@
  * Mute lives on the page, which holds the microphone and is authoritative for it. On the laptop,
  * {@link MuteControl} acts on the mic at once in both directions, syncs the press to the bridge in
  * the background until it is recorded (the button shows a syncing cue meanwhile), never reverts
- * it, and applies a mute set from another surface that arrives in the bridge's state. The phone
- * does the same over its call connection, where the sync lasts about one mailbox poll.
+ * it, and applies a mute set from another surface that arrives in the bridge's state. A confirmed
+ * mute received during media setup is applied as soon as that media becomes live. The phone does
+ * the same over its call connection, where the sync lasts about one mailbox poll.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own. The
@@ -538,9 +539,15 @@ for (const [id, el] of nodeButtons) {
 
 /**
  * The page's mute for the call it holds (see `mute-control.ts`): one per call, made when the call
- * goes live, since each call's mic starts unmuted. Null outside a live call.
+ * goes live. Null outside a live call.
  */
 let muteControl: MuteControl | null = null;
+
+/**
+ * The latest bridge-confirmed mute for this media attempt. A new attempt clears it before opening
+ * its state link, so a previous call can never seed the new call's microphone.
+ */
+let latestAttemptMute: { readonly muted: boolean; readonly rev: number } | null = null;
 
 /** A mute control for a call on `link`: the mic is this page's, the bridge only records it. */
 function newMuteControl(link: BridgeLink): MuteControl {
@@ -584,16 +591,21 @@ function followMuteControl(): void {
   if (syncing !== facts.muteSyncing) update({ muteSyncing: syncing });
 }
 
+/** Retains accepted bridge mute state and applies it whenever this attempt already has live media. */
+function onConfirmedMute(muted: boolean, rev: number): void {
+  latestAttemptMute = { muted, rev };
+  if (facts.voice !== "live" || muteControl === null) return;
+  muteControl.onConfirmedState(muted, rev);
+  followMuteControl();
+}
+
 // ---------- The bridge (local page) ----------
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   if (!pageSession.acceptsState(run, rev)) return;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   renderRemoteLink(state);
-  if (facts.voice === "live" && muteControl !== null) {
-    muteControl.onConfirmedState(state.muted, rev);
-    followMuteControl();
-  }
+  onConfirmedMute(state.muted, rev);
   decide({ type: "state", run, rev, state });
 }
 
@@ -950,10 +962,7 @@ function followCallBridge(state: VoiceState): void {
     onState: (bridgeState, rev, run) => {
       if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
-      if (facts.voice === "live" && muteControl !== null) {
-        muteControl.onConfirmedState(bridgeState.muted, rev);
-        followMuteControl();
-      }
+      onConfirmedMute(bridgeState.muted, rev);
       decide({ type: "state", run, rev, state: bridgeState });
     },
     onLink: (linkState) => {
@@ -967,6 +976,7 @@ function followCallBridge(state: VoiceState): void {
 
 function onVoiceState(state: VoiceState): void {
   audioDevices.setActive(state === "live" || state === "closing");
+  if (state === "connecting") latestAttemptMute = null;
   decide({ type: "local-call", phase: localCallPhase(state) });
   followCallBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
@@ -990,7 +1000,13 @@ function onVoiceState(state: VoiceState): void {
     microphoneReport = null;
   }
   const commands = bridge ?? callLink;
-  if (state === "live" && commands !== null) muteControl ??= newMuteControl(commands);
+  if (state === "live" && commands !== null && muteControl === null) {
+    muteControl = newMuteControl(commands);
+    if (latestAttemptMute !== null) {
+      muteControl.onConfirmedState(latestAttemptMute.muted, latestAttemptMute.rev);
+      followMuteControl();
+    }
+  }
   if (state === "live" && commands !== null) microphoneReport ??= newMicrophoneReport(commands);
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
