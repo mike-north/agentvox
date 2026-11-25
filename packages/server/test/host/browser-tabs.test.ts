@@ -6,11 +6,17 @@ import { describe, expect, it } from "vitest";
 import type { RunCommand } from "../../src/claude/run-command.js";
 import { focusPage } from "../../src/host/browser-tabs.js";
 
-const URL = "http://127.0.0.1:7331";
+/** The bridge origin and the canonical address of its companion page. */
+const ORIGIN = "http://127.0.0.1:4700";
+const PAGE_URL = `${ORIGIN}/`;
 
-/** A runner that reports `running` browsers and `focusable` ones (those holding the page). */
-function fakeRun(running: string[], focusable: string[]): { run: RunCommand; calls: string[][] } {
+/** Supplies browser tabs in selection order and records which tab the script would raise. */
+function fakeRun(
+  running: readonly string[],
+  tabsByBrowser: Readonly<Record<string, readonly string[]>>,
+): { run: RunCommand; calls: string[][]; focusedTabs: string[] } {
   const calls: string[][] = [];
+  const focusedTabs: string[] = [];
   const run: RunCommand = (file, args) => {
     calls.push([file, ...args]);
     if (file === "pgrep") {
@@ -19,37 +25,49 @@ function fakeRun(running: string[], focusable: string[]): { run: RunCommand; cal
     }
     if (file === "osascript") {
       const app = args.length === 5 ? (args[2] ?? "") : "Safari";
-      return focusable.includes(app) ? Promise.resolve("focused\n") : Promise.reject(new Error("no tab"));
+      const target = args.at(-2);
+      if (target === undefined) return Promise.reject(new Error("no target"));
+      const tab = tabsByBrowser[app]?.find((url) => url.startsWith(target));
+      if (tab === undefined) return Promise.reject(new Error("no tab"));
+      focusedTabs.push(tab);
+      return Promise.resolve("focused\n");
     }
     return Promise.reject(new Error(`unexpected ${file}`));
   };
-  return { run, calls };
+  return { run, calls, focusedTabs };
 }
 
 describe("focusPage", () => {
   it("raises the tab in the first running browser that has the page", async () => {
-    const { run, calls } = fakeRun(["Google Chrome", "Safari"], ["Google Chrome"]);
-    expect(await focusPage(URL, run, "darwin")).toBe(true);
+    const { run, calls } = fakeRun(["Google Chrome", "Safari"], { "Google Chrome": [PAGE_URL] });
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
     const scripted = calls.filter((c) => c[0] === "osascript");
     expect(scripted).toHaveLength(1);
-    expect(scripted[0]?.slice(-3)).toEqual(["Google Chrome", URL, "see other tab"]);
+    expect(scripted[0]?.slice(-3)).toEqual(["Google Chrome", PAGE_URL, "see other tab"]);
   });
 
   it("skips browsers that are not running and falls through to Safari", async () => {
-    const { run, calls } = fakeRun(["Safari"], ["Safari"]);
-    expect(await focusPage(URL, run, "darwin")).toBe(true);
+    const { run, calls } = fakeRun(["Safari"], { Safari: [`${PAGE_URL}#call`] });
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
     expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(1);
-    expect(calls.find((c) => c[0] === "osascript")?.slice(-2)).toEqual([URL, "see other tab"]);
+    expect(calls.find((c) => c[0] === "osascript")?.slice(-2)).toEqual([PAGE_URL, "see other tab"]);
+  });
+
+  it.each(["Google Chrome", "Safari"])("skips a tab on a different bridge with a shared port prefix in %s", async (app) => {
+    const companionTab = `${PAGE_URL}?user=Ada`;
+    const { run, focusedTabs } = fakeRun([app], { [app]: ["http://127.0.0.1:47001/", companionTab] });
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
+    expect(focusedTabs).toEqual([companionTab]);
   });
 
   it("reports false when no running browser holds the page", async () => {
-    const { run } = fakeRun(["Google Chrome", "Safari"], []);
-    expect(await focusPage(URL, run, "darwin")).toBe(false);
+    const { run } = fakeRun(["Google Chrome", "Safari"], {});
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(false);
   });
 
   it("reports false without asking anything off macOS", async () => {
-    const { run, calls } = fakeRun(["Google Chrome"], ["Google Chrome"]);
-    expect(await focusPage(URL, run, "linux")).toBe(false);
+    const { run, calls } = fakeRun(["Google Chrome"], { "Google Chrome": [PAGE_URL] });
+    expect(await focusPage(ORIGIN, run, "linux")).toBe(false);
     expect(calls).toEqual([]);
   });
 });
