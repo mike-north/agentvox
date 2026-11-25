@@ -151,6 +151,8 @@ export interface Scenario {
   readonly voiceInstructions?: string;
   /** Whether the bridge records the script as transcript events. */
   readonly logTranscript?: boolean;
+  /** Record the real session's commentary and speech timing for this scenario's verdict. */
+  readonly recordVoiceTimeline?: boolean;
   /** Tools the scratch session may use without a prompt. */
   readonly allowedTools: readonly string[];
   /**
