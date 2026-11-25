@@ -2,7 +2,10 @@
  * Structure of the companion page's visualiser, read straight from `public/`: the layer order the design
  * asked for (model's rings at the back, then the thinking wheel, then the microphone's bars on
  * top), the thinking wheel's four inward-pointing triangles centred on its ring, and the fade that
- * dims the model's rings while it is silent but never the thinking wheel.
+ * dims the model's rings while it is silent but never the thinking wheel. The pipeline markup
+ * also keeps the visual tooltip separate from each button's accessible name.
+ *
+ * @see https://www.w3.org/TR/accname-1.2/#computation-steps for descriptions from hidden references.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -114,6 +117,18 @@ describe("thinking wheel triangles", () => {
       expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(WIDTH, 2);
       expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(DEPTH, 2);
     }
+  });
+});
+
+describe("pipeline tooltip", () => {
+  it("keeps the shared visual tooltip from describing buttons for other nodes", () => {
+    const buttons = [...html.matchAll(/<button\b[^>]*\bdata-node="([^"]+)"[^>]*>/g)];
+    expect(buttons.map(([, id]) => id)).toEqual(["mic", "voice", "bridge", "session"]);
+    for (const [tag, id] of buttons) {
+      const descriptions = /\saria-describedby\s*=\s*["']([^"']*)["']/.exec(tag)?.[1]?.split(/\s+/) ?? [];
+      expect(descriptions, `Descriptions for ${id ?? "unknown node"}`).not.toContain("node-tip");
+    }
+    expect(html).toMatch(/<span\b[^>]*\bid="node-tip"[^>]*\brole="tooltip"[^>]*>/);
   });
 });
 
