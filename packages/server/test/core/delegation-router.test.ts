@@ -4836,6 +4836,26 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
     });
 
+    it("reoffers the reply to a request preserved across a session clear when the model only restates the question", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("Check whether the parser tests passed.", 100, 500));
+      await h.router.onDelegation(delegation("d_tests", 600));
+      h.nowMs += 1_000;
+      h.router.onSessionCleared();
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_tests" });
+
+      const reply = "The parser tests passed.";
+      h.nowMs += 2_000;
+      expect(h.router.acceptSay(reply)).toBe("sent");
+      expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_tests", content: reply });
+      h.nowMs += 2_000;
+      h.router.onOutputTranscript(outputDelta("You asked whether the parser tests passed. ", 3_500, 5_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+
+      replyWindowRunsOut(h);
+      expect(kinds(h, "request.reply-reoffered").map((e) => e.ids?.request)).toEqual(["d_tests"]);
+    });
+
     // The model began "Okay, so" before the reply arrived and carried on into it with no full stop:
     // the sentence was dated by its first fragment, and the reply was offered again.
     it("counts the words that arrived after the reply in a sentence begun before it (bug: a reply folded into a sentence counted unheard)", async () => {
