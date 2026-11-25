@@ -42,11 +42,6 @@ export const FAST_MAILBOX_TIMINGS: MailboxTimings = {
   endedStatusKeptMs: ENDED_STATUS_KEPT_MS / TIME_SCALE,
 };
 
-/** The fake phone's clock, running {@link TIME_SCALE} times faster, so staleness keeps pace too. */
-function fastNow(): number {
-  return Date.now() * TIME_SCALE;
-}
-
 /**
  * An exchange's poll cadence and answer budget are independent clocks. Polls yield to real I/O;
  * only an explicit elapse spends the budget. Otherwise load can consume a compressed minute
@@ -176,7 +171,6 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
         call: call ?? holderChannel(link),
         ...follower,
         fetchFn,
-        now: fastNow,
         setTimer: (fn, ms) => {
           const handle = setTimeout(fn, ms / TIME_SCALE);
           return () => {
