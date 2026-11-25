@@ -1,6 +1,7 @@
 /**
  * `pnpm e2e:call`: runs call-loop scenarios end to end with nobody at the keyboard and reports
- * pass or fail for each.
+ * scenario outcomes and budget skips. A run with only budget skips writes a report and exits 3
+ * (no verdict).
  *
  *   pnpm e2e:call                              every Tier A scenario, against this checkout
  *   pnpm e2e:call what-branch                  one scenario file (all its variants)
@@ -891,10 +892,12 @@ async function main(): Promise<void> {
   const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const results: ScenarioResult[] = [];
+  const budgetSkips: string[] = [];
   let usedMinutes = 0;
   const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
   for (const scenario of scenarios) {
     if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
+      budgetSkips.push(scenario.name);
       process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
       continue;
     }
@@ -907,12 +910,12 @@ async function main(): Promise<void> {
     process.stdout.write(`${scenarioLine(scenario.name, result.outcome, result.durationMs)}\n`);
     results.push(result);
   }
-  if (results.length === 0) throw new Error("no scenario ran");
   const rate = Number(process.env["VOX_E2E_USD_PER_MINUTE"] ?? "");
   const { markdown, json } = renderReport({
     tier,
     checkout,
     results,
+    ...(budgetSkips.length > 0 ? { budgetSkips } : {}),
     ...(tier === "B" ? { budgetMinutes } : {}),
     ...(Number.isFinite(rate) && rate > 0 ? { ratePerMinute: rate } : {}),
   });
@@ -921,7 +924,7 @@ async function main(): Promise<void> {
   process.stdout.write(`\n${markdown}\nreport: ${join(outDir, "report.md")}\n`);
   process.exitCode = runExitCode(
     results.map((r) => r.outcome),
-    scenarios.length - results.length,
+    budgetSkips.length,
   );
 }
 
