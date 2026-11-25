@@ -11,9 +11,10 @@
  * or `AWS_ENDPOINT_URL` in the file therefore changes nothing in the bridge or its children. The
  * shell wins over the file for every setting it sets, so the file only fills gaps.
  *
- * Because the file holds an API key it is kept owner-only: a looser mode is narrowed when the file
- * is read and the caller is told, rather than refusing to start (the exposure is closed from now
- * on, and the user is told to consider the key seen).
+ * Because the file holds an API key it is kept owner-only: the bridge's operational reader narrows
+ * a looser mode and tells the caller, rather than refusing to start (the exposure is closed from
+ * now on, and the user is told to consider the key seen). Diagnostic reads use a bounded helper
+ * that leaves the file unchanged so they can report its existing permissions.
  *
  * Only a small regular file is loaded. Symlinks to regular files remain supported, but a pipe,
  * device or oversized file is ignored so neither startup nor a live reread can block or consume
@@ -222,19 +223,24 @@ function ownSettingsText(file: string): string | null {
 }
 
 /**
- * The `VOX_USER_NAME` that the user's settings file sets, read the way {@link readUserEnvFile}
- * reads it (the whole file parsed, a symlink followed) but without changing the file. Undefined
- * when the file sets none or cannot be read (see {@link ownSettingsText}). For diagnostics that
- * must stay read-only, where {@link readUserEnvFile} would narrow the file.
+ * The allowed settings in the user's settings file, parsed without changing the file. An empty
+ * result means it sets none or cannot be read (see {@link ownSettingsText}). This is for
+ * diagnostics that must report the file as it is; operational reads use {@link readUserEnvFile}
+ * so a file containing secrets becomes owner-only.
  */
-export function userNameSetIn(file: string): string | undefined {
+export function settingsSetIn(file: string): Settings {
   const text = ownSettingsText(file);
-  if (text === null) return undefined;
+  if (text === null) return {};
   try {
-    return parseEnv(text)["VOX_USER_NAME"];
+    return pick(parseEnv(text));
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The `VOX_USER_NAME` in the user's settings file, read without changing the file. */
+export function userNameSetIn(file: string): string | undefined {
+  return settingsSetIn(file).VOX_USER_NAME;
 }
 
 /**
