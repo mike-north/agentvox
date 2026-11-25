@@ -235,6 +235,60 @@ describe("following the bridge's state", () => {
     expect(h.states).toEqual([]);
   });
 
+  it("bug: a stalled live status body marks the link lost by the freshness deadline and polling recovers", async () => {
+    const clock = manualClock();
+    const initial = await sealMailboxState(CALL.callKey, CALL.id, object(1));
+    const recovered = await sealMailboxState(CALL.callKey, CALL.id, object(2));
+    const links: LinkState[] = [];
+    const revisions: number[] = [];
+    let gets = 0;
+    let stalledReadAborted = false;
+    const fetchFn: typeof fetch = (_input, init) => {
+      gets += 1;
+      if (gets === 1) return Promise.resolve(new Response(initial.slice(), { status: 200 }));
+      if (gets === 2) {
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              stalledReadAborted = true;
+              controller.error(new DOMException("The status read was aborted.", "AbortError"));
+            });
+          },
+        });
+        return Promise.resolve(new Response(stalledBody, { status: 200 }));
+      }
+      return Promise.resolve(new Response(recovered.slice(), { status: 200 }));
+    };
+    const connection = new MailboxConnection({
+      call: CALL,
+      onState: (_state, rev) => revisions.push(rev),
+      onLink: (link) => links.push(link),
+      fetchFn,
+      setTimer: clock.setTimer,
+      now: clock.now,
+    });
+
+    connection.start();
+    await connection.settled();
+    expect(links).toEqual(["connecting", "open"]);
+
+    clock.advance(STATUS_POLL_MS);
+    await vi.waitFor(() => {
+      expect(gets).toBe(2);
+    });
+    clock.advance(STATUS_STALE_MS - STATUS_POLL_MS);
+    await vi.waitFor(() => {
+      expect(links).toEqual(["connecting", "open", "lost"]);
+    });
+    expect(stalledReadAborted).toBe(true);
+    await connection.settled();
+
+    clock.advance(STATUS_POLL_MS);
+    await connection.settled();
+    expect(revisions).toEqual([1, 2]);
+    expect(links).toEqual(["connecting", "open", "lost", "open"]);
+  });
+
   it("stops polling once stopped", async () => {
     const h = connected();
     h.connection.start();
