@@ -498,6 +498,22 @@ describe("device changes that land while a move is under way", () => {
     call.voice.release();
   });
 
+  it("regression: releasing during a pending replacement stops both microphone captures immediately", async () => {
+    const call = await liveCall();
+    const finish = holdReplacement(call.sender);
+    call.devices.change([HEADSET_MIC, LAPTOP_MIC, SPEAKERS]);
+    await settled();
+    const replacement = call.devices.opened[1];
+    expect(replacement?.readyState).toBe("live");
+
+    call.voice.release();
+
+    expect(call.first.readyState).toBe("ended");
+    expect(replacement?.readyState).toBe("ended");
+    finish();
+    await settled();
+  });
+
   it("keeps the call live on the old microphone while a capture waits on a permission prompt", async () => {
     const call = await liveCall();
     const prompt = hold();

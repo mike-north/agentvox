@@ -13,7 +13,9 @@
  *
  * While a call is up the microphone follows the system's default input (see
  * `default-microphone.ts`): a new default is swapped into the connection's sender with
- * `replaceTrack`, which needs no renegotiation, and the mute state carries over.
+ * `replaceTrack`, which needs no renegotiation, and the mute state carries over. The client owns
+ * a replacement capture while that swap is pending, so ending the call releases every capture
+ * immediately even when the browser has not settled the sender operation.
  *
  * The model's audio plays through an element left on the empty sink, which the spec defines as
  * the user agent's default output. Moving such an element when the system default changes is
@@ -122,6 +124,8 @@ export class VoiceClient {
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
   #microphone: MediaStream | null = null;
+  /** A replacement capture owned by this call while its sender swap is unsettled. */
+  #pendingMicrophone: MediaStream | null = null;
   /** The sender carrying the microphone, whose track a device change replaces. */
   #sender: RTCRtpSender | null = null;
   /** The model's audio, kept so a microphone change can report both streams again. */
@@ -328,12 +332,22 @@ export class VoiceClient {
     const [track] = stream.getAudioTracks();
     if (connection !== this.#peer || sender === null || track === undefined) throw new Error("No call to move.");
     track.enabled = !this.#muted;
-    await sender.replaceTrack(track);
+    this.#pendingMicrophone = stream;
+    try {
+      await sender.replaceTrack(track);
+    } catch (err) {
+      // The follower releases a rejected stream; relinquish it only while this call still owns it.
+      if (this.#pendingMicrophone === stream) this.#pendingMicrophone = null;
+      throw err;
+    }
     // Ended while the sender switched: cleanup already released the call, and the follower
     // releases this capture.
-    if (connection !== this.#peer) throw new Error("The call ended while moving.");
+    if (connection !== this.#peer || this.#pendingMicrophone !== stream) {
+      throw new Error("The call ended while moving.");
+    }
     const previous = this.#microphone;
     this.#microphone = stream;
+    this.#pendingMicrophone = null;
     // A mute pressed while the sender switched acted on the old track; this one must match it.
     track.enabled = !this.#muted;
     previous?.getTracks().forEach((old) => {
@@ -421,11 +435,15 @@ export class VoiceClient {
     this.#microphone?.getTracks().forEach((track) => {
       track.stop();
     });
+    this.#pendingMicrophone?.getTracks().forEach((track) => {
+      track.stop();
+    });
     const channel = this.#channel;
     const peer = this.#peer;
     this.#channel = null;
     this.#peer = null;
     this.#microphone = null;
+    this.#pendingMicrophone = null;
     this.#sender = null;
     this.#output = null;
     this.#muted = false;
