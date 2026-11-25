@@ -89,6 +89,7 @@ export function postToSession(
     const socket = connect(socketPath);
     const chunks: Buffer[] = [];
     let settled = false;
+    let writeComplete = false;
     let connectTimer: NodeJS.Timeout | undefined = setTimeout(() => {
       fail(new Error(`Timed out after ${String(timeoutMs)} ms connecting to Claude Code inbox socket ${socketPath}`));
     }, timeoutMs);
@@ -135,8 +136,14 @@ export function postToSession(
     socket.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
-    socket.on("end", finish);
-    socket.on("close", finish);
+    // The peer can end its reply side while our write is still backpressured.
+    socket.on("end", () => {
+      if (writeComplete) finish();
+    });
+    socket.on("close", () => {
+      if (writeComplete) finish();
+      else fail(new Error(`Inbox socket ${socketPath} closed before accepting the message`));
+    });
     socket.on("error", (error: Error) => {
       fail(new Error(`Could not post to Claude Code inbox socket ${socketPath}: ${error.message}`, { cause: error }));
     });
@@ -155,9 +162,11 @@ export function postToSession(
       }, timeoutMs);
       socket.write(payload, (error) => {
         if (error || settled) return; // errors surface through the "error" event; cancellation must not rearm a timer
+        writeComplete = true;
         clearTimeout(writeTimer);
         writeTimer = undefined;
-        replyTimer = setTimeout(finish, replyWindowMs);
+        if (socket.readableEnded) finish();
+        else replyTimer = setTimeout(finish, replyWindowMs);
       });
     });
   });

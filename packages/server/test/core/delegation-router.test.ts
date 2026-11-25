@@ -3281,6 +3281,27 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     expect(h.events.filter((event) => event.kind === "request.reply-voiced")).toEqual([]);
   });
 
+  it("does not count a held reply from an ended turn as the next turn's summary", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(permissionEvent("perm1", []));
+    expect(h.router.acceptSay("The parser is fixed.")).toBe("held-for-permission");
+    h.router.onAgentEvent(stop());
+
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_b"));
+    h.timers.find((t) => t.ms === 20_000)?.fn();
+    expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." });
+
+    h.router.onAgentEvent(stop("I updated the docs."));
+    expect(h.events.find((event) => event.kind === "request.turn-ended" && event.ids?.request === "d_b")?.data)
+      .toEqual({ summary: "silent" });
+    const turnEnd = h.voice.at(-1);
+    expect(turnEnd).toMatchObject({ kind: "thinking", delegationId: "d_b" });
+    expect(turnEnd?.content).toContain("without a spoken summary");
+  });
+
   it("attributes a say to the later of two requests folded into one turn; its Stop answers both, once each", async () => {
     const h = harness();
     await speak(h, "d_a");
