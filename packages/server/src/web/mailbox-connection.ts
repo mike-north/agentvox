@@ -10,9 +10,8 @@
  * a different `run` means the bridge restarted, and every command issued under the old run settles
  * as `bridge-restarted`. The link reads `connecting` until the first state, `open` while the
  * object keeps changing (each bridge write, heartbeats included, seals with a fresh nonce), and
- * `lost` once it has not changed for {@link STATUS_STALE_MS}. Each status read, including its
- * body, is bounded by the remaining freshness window so a stalled request cannot hide a lost
- * bridge or prevent a later poll from recovering.
+ * `lost` once no fresh publication has arrived for {@link STATUS_STALE_MS}. The freshness timer
+ * expires even between reads and aborts any read in flight. Recovery reads have their own deadline.
  *
  * Commands become the phone's desired state, never commands in the bucket: `call.setMuted` sets
  * `muted`, `call.reportMicrophone` sets `microphoneLost` and `call.hangUp` sets `call: "ended"` in
@@ -69,8 +68,6 @@ export interface MailboxConnectionOptions {
   readonly fetchFn?: typeof fetch;
   /** Runs `fn` after `ms`; returns a cancel. Defaults to `setTimeout`. */
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
-  /** Clock in ms for the staleness window. Defaults to `Date.now`. */
-  readonly now?: () => number;
 }
 
 /** One bounded attempt to learn why this call ended after its media has already stopped. */
@@ -111,10 +108,10 @@ export class MailboxConnection {
   readonly #opts: MailboxConnectionOptions;
   readonly #fetch: typeof fetch;
   readonly #setTimer: (fn: () => void, ms: number) => () => void;
-  readonly #now: () => number;
   #started = false;
   #stopped = false;
   #cancelPoll: (() => void) | null = null;
+  #cancelStaleness: (() => void) | null = null;
   /** The poll in flight (or the last one), so polls never overlap. */
   #polling: Promise<void> = Promise.resolve();
   /** A requested final read reuses an active poll rather than overlapping it. */
@@ -133,9 +130,8 @@ export class MailboxConnection {
   /** Whether an accepted object of the current run has shown the call up (not `idle`). */
   #callWasUp = false;
   #link: LinkState | null = null;
-  /** The last sealed body read that opened, and when a different one was last read. */
+  /** The last sealed publication that advanced or refreshed the current state. */
   #lastBody: Uint8Array | null = null;
-  #changedAt = 0;
   /** What the phone states; `#seq` numbers the latest write of it. */
   #desired: Omit<DesiredState, "seq"> = { muted: false, call: "up", microphoneLost: false };
   #seq = 0;
@@ -147,14 +143,13 @@ export class MailboxConnection {
     this.#opts = opts;
     this.#fetch = opts.fetchFn ?? ((input, init) => fetch(input, init));
     this.#setTimer = opts.setTimer ?? defaultSetTimer;
-    this.#now = opts.now ?? Date.now;
   }
 
   /** Starts polling the bridge's object; it keeps polling until {@link stop}. */
   start(): void {
-    if (this.#started) return;
+    if (this.#started || this.#stopped) return;
     this.#started = true;
-    this.#changedAt = this.#now();
+    this.#armStaleness();
     this.#setLink("connecting");
     this.#pollNow();
   }
@@ -164,6 +159,8 @@ export class MailboxConnection {
     this.#stopped = true;
     this.#cancelPoll?.();
     this.#cancelPoll = null;
+    this.#cancelStaleness?.();
+    this.#cancelStaleness = null;
     this.#statusAbort?.abort();
     this.#statusAbort = null;
     const finalRead = this.#finalRead;
@@ -286,40 +283,44 @@ export class MailboxConnection {
       });
   }
 
+  #armStaleness(): void {
+    this.#cancelStaleness?.();
+    this.#cancelStaleness = this.#setTimer(() => {
+      this.#cancelStaleness = null;
+      this.#statusAbort?.abort();
+      if (!this.#isStopped()) this.#setLink("lost");
+    }, STATUS_STALE_MS);
+  }
+
   async #tick(): Promise<void> {
     if (this.#isStopped()) return;
     const { call } = this.#opts;
     const statusAbort = new AbortController();
     this.#statusAbort = statusAbort;
-    const remainingFreshness = STATUS_STALE_MS - (this.#now() - this.#changedAt);
-    const readBudget = this.#link === "lost" ? STATUS_STALE_MS : Math.max(0, remainingFreshness);
-    let cancelDeadline: () => void = () => undefined;
-    const read = this.#readStatus(statusAbort.signal);
-    const deadline = new Promise<null>((resolve) => {
-      const expire = (): void => {
-        statusAbort.abort();
-        resolve(null);
-      };
-      if (readBudget === 0) expire();
-      else cancelDeadline = this.#setTimer(expire, readBudget);
+    const { signal } = statusAbort;
+    // Once stale, give each recovery read a fresh budget.
+    const cancelDeadline = this.#cancelStaleness === null
+      ? this.#setTimer(() => { statusAbort.abort(); }, STATUS_STALE_MS)
+      : undefined;
+    const aborted = new Promise<null>((resolve) => {
+      signal.addEventListener("abort", () => { resolve(null); }, { once: true });
     });
-    const bytes = await Promise.race([read, deadline]);
-    cancelDeadline();
+    const bytes = await Promise.race([this.#readStatus(signal), aborted]);
+    cancelDeadline?.();
     if (this.#statusAbort === statusAbort) this.#statusAbort = null;
-    if (this.#isStopped()) return;
-    const body = bytes === null ? null : new Uint8Array(bytes);
-    if (body !== null && !sameBytes(this.#lastBody, body)) {
-      const object = await openMailboxState(call.callKey, call.id, body).catch(() => null);
-      if (object !== null && !this.#isStopped()) {
-        this.#lastBody = body;
-        this.#changedAt = this.#now();
-        this.#onObject(object);
-      }
+    if (bytes === null || signal.aborted || this.#isStopped()) return;
+    const body = new Uint8Array(bytes);
+    if (sameBytes(this.#lastBody, body)) return;
+    const object = await openMailboxState(call.callKey, call.id, body).catch(() => null);
+    if (object === null || this.#isStopped()) return;
+    // Heartbeats may keep the current revision, but an older revision cannot refresh it.
+    const fresh = object.run !== this.#run || object.rev >= this.#rev;
+    if (fresh) {
+      this.#lastBody = body;
+      this.#armStaleness();
     }
-    if (this.#isStopped()) return;
-    const stale = this.#now() - this.#changedAt >= STATUS_STALE_MS;
-    if (stale) this.#setLink("lost");
-    else if (this.#greeted) this.#setLink("open");
+    this.#onObject(object);
+    if (fresh && !this.#isStopped()) this.#setLink("open");
   }
 
   /** Reads one complete status response; transport failures and unreadable bodies are no state. */
